@@ -1,0 +1,59 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// LiquidVolume, second pass of a step: each particle gives the 27 cells around it its mass
+// and its momentum, the momentum as it would be at each cell (its velocity and how that
+// changes around it). The sums are atomic, in fixed point.
+
+layout(local_size_x = 64) in;
+
+#include "liquid_common.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Particles
+{
+    LiquidParticle particles[];
+} uParticles;
+
+layout(std430, set = 0, binding = 2) buffer Grid
+{
+    LiquidCell cells[];
+} uGrid;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= uint(uLiquid.grid.w))
+    {
+        return;
+    }
+    vec4 placed = uParticles.particles[index].position;
+    if (placed.w < 0.5)
+    {
+        return;
+    }
+    vec3 position = placed.xyz;
+    vec3 velocity = uParticles.particles[index].velocity.xyz;
+    mat3 affine = mat3(
+        uParticles.particles[index].c0.xyz, uParticles.particles[index].c1.xyz, uParticles.particles[index].c2.xyz);
+    ivec3 base;
+    vec3 weights[3];
+    liquidWeights(position, base, weights);
+    for (int gx = 0; gx < 3; ++gx)
+    {
+        for (int gy = 0; gy < 3; ++gy)
+        {
+            for (int gz = 0; gz < 3; ++gz)
+            {
+                float weight = weights[gx].x * weights[gy].y * weights[gz].z;
+                ivec3 cell = base + ivec3(gx - 1, gy - 1, gz - 1);
+                vec3 away = (vec3(cell) + 0.5) - position;
+                vec3 momentum = weight * (velocity + affine * away);
+                int at = liquidCellIndex(cell);
+                atomicAdd(uGrid.cells[at].mass, liquidEncode(weight));
+                atomicAdd(uGrid.cells[at].vx, liquidEncode(momentum.x));
+                atomicAdd(uGrid.cells[at].vy, liquidEncode(momentum.y));
+                atomicAdd(uGrid.cells[at].vz, liquidEncode(momentum.z));
+            }
+        }
+    }
+}

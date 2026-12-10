@@ -1,0 +1,108 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Swarm, rag dolls: an agent that has just died takes a doll, with its points where the
+// pose it was walking in has them and going as it was going, a blast's throw included. It
+// turns as it flies, so it lands as a heap and not as a statue.
+
+layout(local_size_x = 64) in;
+
+#include "swarm_ragdoll.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Agents
+{
+    SwarmDollAgent agents[];
+} uAgents;
+
+layout(std430, set = 0, binding = 2) buffer Dolls
+{
+    vec4 words[];
+} uDolls;
+
+// For each model, each pose of its walk: 16 vec4, the points with the model standing on
+// the origin at size 1.
+layout(std430, set = 0, binding = 3) buffer Poses
+{
+    vec4 points[];
+} uPoses;
+
+// Two words a model.
+layout(std430, set = 0, binding = 4) buffer Counter
+{
+    uint given[];
+} uCounter;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= uint(uDoll.sizes.w) || uDoll.sizes.z <= 0)
+    {
+        return;
+    }
+    SwarmDollAgent self = uAgents.agents[index];
+    // Dead and not a moment lain (swarm_hit.comp leaves it so; a step counts its time).
+    if (self.state.x < 1.5 || self.state.x > 2.5 || self.state.y != 0.0)
+    {
+        return;
+    }
+    // As swarm_draw.comp draws it: its model, the pose of its walk bin, its size and turn.
+    uint models = uint(max(uDoll.poses.z, 1));
+    int model = int(index % models);
+    // Of its model's ring. [0]: how many have asked since the dolls last moved. [1]: the
+    // doll the first of them takes (swarm_doll_step.comp moves it on). More at once than
+    // there are dolls: the rest are dead with none, or two would write the same doll.
+    uint per = uint(max(uDoll.poses.w, 1));
+    uint ring = uint(model) * 2u;
+    uint asked = atomicAdd(uCounter.given[ring], 1u);
+    if (asked >= per)
+    {
+        return;
+    }
+    uint doll = uint(model) * per + (uCounter.given[ring + 1u] + asked) % per;
+    int base = int(doll) * kSwarmDollWords;
+    // The doll used longest ago is still some corpse's: every doll of this model is in use.
+    // This agent goes without one (it falls as a corpse with no doll does) rather than make
+    // a corpse that is lying or flying vanish before its time.
+    if (uDolls.words[base].x > 0.5)
+    {
+        return;
+    }
+
+    int walks = max(uDoll.poses.x, 1);
+    int pose = (uDoll.poses.y + int((index / models) % uint(walks))) % walks;
+    float jitter = fract(float(index) * 0.61803398875);
+    float size = uDoll.draw.y * (1.0 + uDoll.draw.z * (jitter * 2.0 - 1.0));
+    float turn = self.state.z + uDoll.draw.w;
+    float c = cos(turn) * size;
+    float s = sin(turn) * size;
+    vec3 feet = vec3(self.position.x, self.position.y - self.position.w, self.position.z);
+    int from = (model * walks + pose) * 16;
+
+    vec3 thrown = self.velocity.xyz;
+    float fast = length(thrown);
+    // It turns about the line across its flight, head first; one that drops where it stood
+    // falls over some way of its own.
+    vec3 across = fast > 0.5
+        ? normalize(cross(vec3(0.0, 1.0, 0.0), thrown) + vec3(1.0e-4, 0.0, 0.0))
+        : vec3(cos(jitter * 6.2831853), 0.0, sin(jitter * 6.2831853));
+    float spin = min(max(fast, 1.5) * uDoll.tune.z, uDoll.tune.w) * (0.6 + 0.8 * fract(jitter * 7.0));
+    float part = uDoll.step.x / float(kSwarmDollParts);
+
+    vec3 local = uPoses.points[from].xyz;
+    vec3 hips = feet + vec3(c * local.x + s * local.z, size * local.y, -s * local.x + c * local.z);
+    for (int i = 0; i < kSwarmDollPoints; ++i)
+    {
+        local = uPoses.points[from + i].xyz;
+        vec3 point = feet + vec3(c * local.x + s * local.z, size * local.y, -s * local.x + c * local.z);
+        vec3 going = thrown + cross(across * spin, point - hips);
+        uDolls.words[base + 1 + i] = vec4(point, 0.0);
+        uDolls.words[base + kSwarmDollWas + i] = vec4(point - going * part, 0.0);
+    }
+    uDolls.words[base] = vec4(float(index) + 1.0, float(model), size, 0.0);
+
+    self.state.x = 3.0;
+    self.state.w = float(doll);
+    // What throws it from now on (a blast) is taken by the doll and cleared.
+    self.velocity.xyz = vec3(0.0);
+    uAgents.agents[index] = self;
+}

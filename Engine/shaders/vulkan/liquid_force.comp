@@ -1,0 +1,104 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// LiquidVolume, third pass of a step: each particle reads how dense the liquid is around
+// it from the mass the grid now holds, and gives the cells the push of its pressure (it
+// pushes out when it is denser than at rest) and of its viscosity.
+
+layout(local_size_x = 64) in;
+
+#include "liquid_common.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Particles
+{
+    LiquidParticle particles[];
+} uParticles;
+
+layout(std430, set = 0, binding = 2) buffer Grid
+{
+    LiquidCell cells[];
+} uGrid;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= uint(uLiquid.grid.w))
+    {
+        return;
+    }
+    vec4 placed = uParticles.particles[index].position;
+    if (placed.w < 0.5)
+    {
+        return;
+    }
+    vec3 position = placed.xyz;
+    mat3 affine = mat3(
+        uParticles.particles[index].c0.xyz, uParticles.particles[index].c1.xyz, uParticles.particles[index].c2.xyz);
+    ivec3 base;
+    vec3 weights[3];
+    liquidWeights(position, base, weights);
+
+    float density = 0.0;
+    for (int gx = 0; gx < 3; ++gx)
+    {
+        for (int gy = 0; gy < 3; ++gy)
+        {
+            for (int gz = 0; gz < 3; ++gz)
+            {
+                float weight = weights[gx].x * weights[gy].y * weights[gz].z;
+                ivec3 cell = base + ivec3(gx - 1, gy - 1, gz - 1);
+                density += weight * liquidDecode(atomicAdd(uGrid.cells[liquidCellIndex(cell)].mass, 0));
+            }
+        }
+    }
+    density = max(density, 1.0e-3);
+    float volume = 1.0 / density;
+    // Only ever pushes: a liquid thinner than at rest is not pulled together.
+    float pressure = max(0.0, uLiquid.step.z * (pow(density / uLiquid.step.w, 5.0) - 1.0));
+    mat3 stress = mat3(-pressure) + uLiquid.fluid.x * (affine + transpose(affine));
+    if (uLiquid.grain.x > 0.0)
+    {
+        // A grain: it keeps the stress of having its shape changed (it grows with how the
+        // material around it shears, and turns with it), up to what its pressure lets it
+        // hold. Past that it yields and flows. That is what lets it stand in a heap.
+        vec3 across = vec3(
+            uParticles.particles[index].c0.w, uParticles.particles[index].c1.w, uParticles.particles[index].c2.w);
+        vec3 off = uParticles.particles[index].shear.xyz;
+        mat3 kept = mat3(across.x, off.x, off.y, off.x, across.y, off.z, off.y, off.z, across.z);
+        mat3 rate = 0.5 * (affine + transpose(affine));
+        mat3 turn = 0.5 * (affine - transpose(affine));
+        rate -= mat3((rate[0][0] + rate[1][1] + rate[2][2]) / 3.0);
+        kept += uLiquid.step.x * (2.0 * uLiquid.grain.x * rate + turn * kept - kept * turn);
+        kept -= mat3((kept[0][0] + kept[1][1] + kept[2][2]) / 3.0);
+        float size = sqrt(
+            dot(kept[0], kept[0]) + dot(kept[1], kept[1]) + dot(kept[2], kept[2]));
+        float holds = uLiquid.grain.y * pressure + uLiquid.grain.z;
+        if (size > holds)
+        {
+            kept *= holds / max(size, 1.0e-9);
+        }
+        uParticles.particles[index].c0.w = kept[0][0];
+        uParticles.particles[index].c1.w = kept[1][1];
+        uParticles.particles[index].c2.w = kept[2][2];
+        uParticles.particles[index].shear = vec4(kept[1][0], kept[2][0], kept[2][1], 0.0);
+        stress += kept;
+    }
+    mat3 push = (-volume * 4.0 * uLiquid.step.x) * stress;
+    for (int gx = 0; gx < 3; ++gx)
+    {
+        for (int gy = 0; gy < 3; ++gy)
+        {
+            for (int gz = 0; gz < 3; ++gz)
+            {
+                float weight = weights[gx].x * weights[gy].y * weights[gz].z;
+                ivec3 cell = base + ivec3(gx - 1, gy - 1, gz - 1);
+                vec3 away = (vec3(cell) + 0.5) - position;
+                vec3 momentum = push * (weight * away);
+                int at = liquidCellIndex(cell);
+                atomicAdd(uGrid.cells[at].vx, liquidEncode(momentum.x));
+                atomicAdd(uGrid.cells[at].vy, liquidEncode(momentum.y));
+                atomicAdd(uGrid.cells[at].vz, liquidEncode(momentum.z));
+            }
+        }
+    }
+}

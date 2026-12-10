@@ -1,0 +1,31 @@
+{
+  "actions": [
+    {
+      "name": "pause",
+      "type": "button",
+      "context": "menu",
+      "yieldToText": true,
+      "bindings": [{ "key": "Escape" }, { "key": "P" }]
+    },
+    {
+      "name": "moveX",
+      "type": "axis",
+      "context": "gameplay",
+      "positive": ["D"],
+      "negative": ["A"]
+    },
+    {
+      "name": "moveY",
+      "type": "axis",
+      "context": "gameplay",
+      "positive": ["W"],
+      "negative": ["S"]
+    },
+    {
+      "name": "debugSceneReload",
+      "type": "button",
+      "context": "menu",
+      "bindings": [{ "key": "F11" }]
+    }
+  ]
+}

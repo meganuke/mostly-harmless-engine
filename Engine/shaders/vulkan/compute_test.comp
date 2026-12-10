@@ -1,0 +1,83 @@
+#version 450
+
+// The smallest simulation: points that fall, bounce on a floor and become the instance
+// matrices of a mesh. It proves the compute layer of a backend (GpuCompute.h): a parameter
+// block, two buffers, one read and written, one written for a draw, and a counter another
+// part of the engine reads back. Bench T23 and the engine tests run it.
+//
+// Kept inside what every backend can do: std430 blocks, integer atomics only.
+
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 0) uniform Params
+{
+    mat4 viewProj;
+    // x: seconds of this step. y: gravity. z: height of the floor. w: how much speed a bounce keeps.
+    vec4 step;
+    // x: how many points. y: the size each is drawn at.
+    vec4 count;
+} uParams;
+
+struct Point
+{
+    vec4 position; // w: unused
+    vec4 velocity; // w: unused
+};
+
+layout(std430, set = 0, binding = 1) buffer Points
+{
+    Point points[];
+} uPoints;
+
+struct Instance
+{
+    mat4 world;
+    mat4 clip;
+};
+
+// Record 0 is not drawn (RenderSystem::drawMeshInstances): point i is record i + 1.
+layout(std430, set = 0, binding = 2) buffer Instances
+{
+    Instance instances[];
+} uInstances;
+
+// Word 0: how many points are resting on the floor after this step.
+layout(std430, set = 0, binding = 3) buffer Counters
+{
+    uint resting;
+} uCounters;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= uint(uParams.count.x))
+    {
+        return;
+    }
+    float dt = uParams.step.x;
+    vec3 position = uPoints.points[index].position.xyz;
+    vec3 velocity = uPoints.points[index].velocity.xyz;
+    velocity.y += uParams.step.y * dt;
+    position += velocity * dt;
+    if (position.y < uParams.step.z)
+    {
+        position.y = uParams.step.z;
+        velocity.y = -velocity.y * uParams.step.w;
+        if (abs(velocity.y) < 0.5)
+        {
+            velocity = vec3(0.0);
+            atomicAdd(uCounters.resting, 1u);
+        }
+    }
+    uPoints.points[index].position.xyz = position;
+    uPoints.points[index].velocity.xyz = velocity;
+
+    float size = uParams.count.y;
+    mat4 world = mat4(
+        vec4(size, 0.0, 0.0, 0.0),
+        vec4(0.0, size, 0.0, 0.0),
+        vec4(0.0, 0.0, size, 0.0),
+        vec4(position, 1.0));
+    uInstances.instances[index + 1u].world = world;
+    uInstances.instances[index + 1u].clip = uParams.viewProj * world;
+}

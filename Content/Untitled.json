@@ -1,0 +1,62 @@
+{
+  "assets": [],
+  "globalLighting": {
+    "ambient": [
+      0.07999999821186066,
+      0.07999999821186066,
+      0.07999999821186066
+    ]
+  },
+  "kind": "world3d",
+  "name": "Untitled",
+  "nodes": [
+    {
+      "name": "Camera",
+      "objects": [
+        {
+          "background": [
+            0,
+            0,
+            0
+          ],
+          "cullingMask": 4294967295,
+          "enabled": true,
+          "far": 100,
+          "fov": 60,
+          "near": 0.10000000149011612,
+          "postProcessEnabled": true,
+          "priority": 0,
+          "type": "camera"
+        }
+      ],
+      "position": [
+        0,
+        1.600000023841858,
+        4
+      ]
+    },
+    {
+      "name": "Sun",
+      "objects": [
+        {
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "intensity": 1,
+          "lightType": "point",
+          "range": 24,
+          "type": "light"
+        }
+      ],
+      "position": [
+        2,
+        4,
+        2
+      ]
+    }
+  ],
+  "uiFile": "ui/scene_hud.json",
+  "visualStyle": "disney"
+}

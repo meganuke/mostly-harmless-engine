@@ -1,0 +1,19 @@
+[project]
+name = "mh-editor-mcp"
+version = "0.1.0"
+description = "stdio MCP sidecar for Mostly Harmless Editor (Option A)"
+requires-python = ">=3.10"
+dependencies = [
+  "mcp>=1.9.0,<2",
+]
+
+[project.scripts]
+mh-editor-mcp = "mh_editor_mcp.server:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["mh_editor_mcp*"]

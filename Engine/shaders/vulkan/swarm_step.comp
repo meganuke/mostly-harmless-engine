@@ -1,0 +1,416 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Swarm, third pass of a step: each agent reads the others as they were and writes itself
+// as it will be. It wants to go where the map says; it cannot overlap its neighbours, the
+// ground, a wall or a mover; and when the agents ahead stop it, it climbs over them. A
+// pile against a wall is nothing more than that rule repeated.
+
+layout(local_size_x = 64) in;
+
+#include "swarm_common.glsl"
+
+layout(std430, set = 0, binding = 1) buffer AgentsIn
+{
+    SwarmAgent agents[];
+} uIn;
+
+layout(std430, set = 0, binding = 2) buffer AgentsOut
+{
+    SwarmAgent agents[];
+} uOut;
+
+layout(std430, set = 0, binding = 3) buffer Heads
+{
+    uint heads[];
+} uHeads;
+
+layout(std430, set = 0, binding = 4) buffer Next
+{
+    uint next[];
+} uNext;
+
+// x: the height of the ground (world). y, z: where to walk from here, a unit vector on XZ,
+// zero at the goal. w: how high above the ground the pile may stand here: the wall ahead,
+// less the slope of the pile for each metre back from it. Zero where no wall is in the way.
+layout(std430, set = 0, binding = 5) buffer Map
+{
+    vec4 cells[];
+} uMap;
+
+struct SwarmMover
+{
+    vec4 a; // xyz: one end of its capsule. w: radius
+    vec4 b; // xyz: the other end
+};
+
+layout(std430, set = 0, binding = 6) buffer Movers
+{
+    SwarmMover movers[];
+} uMovers;
+
+layout(std430, set = 0, binding = 7) buffer Status
+{
+    float values[];
+} uStatus;
+
+// The shapes of the last round (swarm_common.glsl): the targets come after the zones.
+layout(std430, set = 0, binding = 8) buffer Shapes
+{
+    SwarmShape shapes[];
+} uShapes;
+
+vec4 mapAt(vec2 xz)
+{
+    ivec2 cell = ivec2(floor((xz - uSwarm.boxMin.xz) / uSwarm.boxMin.w));
+    cell = clamp(cell, ivec2(0), uSwarm.sizes.xy - ivec2(1));
+    return uMap.cells[cell.y * uSwarm.sizes.x + cell.x];
+}
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= uint(uSwarm.sizes.w))
+    {
+        return;
+    }
+    SwarmAgent self = uIn.agents[index];
+    if (self.state.x < 0.5)
+    {
+        uOut.agents[index] = self;
+        return;
+    }
+    float dt = uSwarm.step.x;
+    // The states it is in (swarm_common.glsl): their time runs down, alive or dead; what
+    // they take a second is taken from the health of the living (swarm_hit.comp sees who has
+    // none left and makes it die), and it walks at the share of its speed they leave it,
+    // one share times the other when it is in several.
+    float slowed = 1.0;
+    float hurt = 0.0;
+    int states = kSwarmStatusAgents + int(index) * kSwarmStatusSlot;
+    for (int t = 0; t < kSwarmStatusTypes; ++t)
+    {
+        float left = uStatus.values[states + t];
+        if (left > 0.0)
+        {
+            uStatus.values[states + t] = max(left - dt, 0.0);
+            slowed *= uStatus.values[t * kSwarmStatusRow];
+            hurt += uStatus.values[t * kSwarmStatusRow + 1];
+        }
+    }
+    if (hurt > 0.0 && self.state.x < 1.5)
+    {
+        self.state.y = max(self.state.y - hurt * dt, 0.0);
+    }
+    if (self.state.x > 2.5)
+    {
+        // Dead and a rag doll (swarm_ragdoll.glsl): its doll moves it. Here it only lies its
+        // time and gives its slot back.
+        self.state.y -= dt;
+        if (self.state.y < -uSwarm.game.x)
+        {
+            self.state.x = 0.0;
+        }
+        uOut.agents[index] = self;
+        return;
+    }
+    if (self.state.x > 1.5)
+    {
+        // Dead: it falls to the ground where it is (or flies where a blast threw it), lies
+        // its time and gives its slot back. It slides a little when it lands.
+        vec3 v = self.velocity.xyz;
+        float r = self.position.w;
+        v.y += uSwarm.step.y * dt;
+        vec3 moved = self.position.xyz + v * dt;
+        if (mapAt(moved.xz).x > moved.y - r + uSwarm.step.z)
+        {
+            // Into a wall: it drops down it.
+            moved.xz = self.position.xz;
+            v.xz = vec2(0.0);
+        }
+        moved.xz = clamp(moved.xz, uSwarm.boxMin.xz + vec2(r), uSwarm.boxMax.xz - vec2(r));
+        moved.y = min(moved.y, uSwarm.boxMax.y);
+        float lie = mapAt(moved.xz).x + r;
+        if (moved.y <= lie)
+        {
+            moved.y = lie;
+            v.y = 0.0;
+            v.xz *= max(0.0, 1.0 - 8.0 * dt);
+        }
+        self.position.xyz = moved;
+        self.velocity.xyz = v;
+        self.state.y -= dt;
+        if (self.state.y < -uSwarm.game.x)
+        {
+            self.state.x = 0.0;
+        }
+        uOut.agents[index] = self;
+        return;
+    }
+    vec3 p = self.position.xyz;
+    float r = self.position.w;
+    vec3 v = self.velocity.xyz;
+    // A negative walking speed: a blast threw it (swarm_hit.comp), and it flies, then
+    // slides, until it walks again.
+    bool thrown = self.velocity.w < 0.0;
+    // What it walks at when nothing slows it, which is what it keeps, and at now.
+    float pace = abs(self.velocity.w);
+    float speed = pace * slowed;
+    vec4 here = mapAt(p.xz);
+    vec2 want = here.yz;
+
+    // Within reach of something it attacks, when an attack takes time: it stops there,
+    // turns to it and goes through the attack, again and again; the blow lands at its
+    // moment and is kept for swarm_report.comp to count. Slowed, it attacks as much slower.
+    float attackSeconds = uStatus.values[kSwarmStatusGlobals];
+    float attackClock = uStatus.values[states + 8];
+    bool attacking = false;
+    vec2 facing = vec2(0.0);
+    int targetCount = int(uSwarm.camera.w);
+    if (attackSeconds > 0.0 && !thrown)
+    {
+        for (int t = 0; t < targetCount && !attacking; ++t)
+        {
+            SwarmShape target = uShapes.shapes[kSwarmMaxShapes + kSwarmMaxZones + t];
+            if (swarmInside(target, p, r) >= 0.0)
+            {
+                attacking = true;
+                vec3 axis = target.b.xyz - target.a.xyz;
+                float along = clamp(dot(p - target.a.xyz, axis) / max(dot(axis, axis), 1.0e-6), 0.0, 1.0);
+                facing = (target.a.xyz + axis * along).xz - p.xz;
+            }
+        }
+    }
+    if (attacking)
+    {
+        want = vec2(0.0);
+        float before = attackClock;
+        float after = before + dt * slowed;
+        float blow = clamp(uStatus.values[kSwarmStatusGlobals + 1], 0.0, 1.0) * attackSeconds;
+        if (before < blow && after >= blow)
+        {
+            uStatus.values[states + 9] += 1.0;
+        }
+        if (after >= attackSeconds)
+        {
+            after -= attackSeconds;
+        }
+        // Never zero while it attacks: zero is not attacking.
+        uStatus.values[states + 8] = max(after, 1.0e-4);
+    }
+    else if (attackClock != 0.0)
+    {
+        uStatus.values[states + 8] = 0.0;
+    }
+
+    // States that spread: which do, so the neighbours are only asked about those.
+    bool catching = false;
+    for (int t = 0; t < kSwarmStatusTypes; ++t)
+    {
+        catching = catching || uStatus.values[t * kSwarmStatusRow + 2] > 0.0;
+    }
+    // The neighbours: the 27 cells around. Two cells can share an entry of the table, so an
+    // agent counts only in the cell it is really in.
+    vec3 push = vec3(0.0);
+    bool supported = false;
+    bool blocked = false;
+    ivec3 cell = swarmCell(p);
+    for (int dz = -1; dz <= 1; ++dz)
+    {
+        for (int dy = -1; dy <= 1; ++dy)
+        {
+            for (int dx = -1; dx <= 1; ++dx)
+            {
+                ivec3 around = cell + ivec3(dx, dy, dz);
+                uint other = uHeads.heads[swarmBucket(around)];
+                for (int guard = 0; guard < 48 && other != kSwarmNone; ++guard)
+                {
+                    if (other != index)
+                    {
+                        vec4 otherPosition = uIn.agents[other].position;
+                        if (swarmCell(otherPosition.xyz) == around)
+                        {
+                            vec3 d = p - otherPosition.xyz;
+                            float reach = r + otherPosition.w;
+                            float distance2 = dot(d, d);
+                            if (distance2 < reach * reach)
+                            {
+                                float distance = sqrt(distance2);
+                                // Two in the same place part along a direction of their own.
+                                vec3 n = distance > 1.0e-4
+                                    ? d / distance
+                                    : normalize(vec3(fract(float(index) * 0.618) - 0.5, 0.25, fract(float(index) * 0.381) - 0.5));
+                                push += n * ((reach - distance) * 0.5);
+                                if (catching)
+                                {
+                                    // Touching one who is in a state that spreads: caught,
+                                    // by the state's chance a second, if not in it already.
+                                    int theirs = kSwarmStatusAgents + int(other) * kSwarmStatusSlot;
+                                    for (int t = 0; t < kSwarmStatusTypes; ++t)
+                                    {
+                                        float chance = uStatus.values[t * kSwarmStatusRow + 2];
+                                        float left = chance > 0.0 ? uStatus.values[theirs + t] : 0.0;
+                                        if (left > 0.0 && uStatus.values[states + t] <= 0.0)
+                                        {
+                                            // A number of its own for this pair, state and moment.
+                                            uint h = index * 747796405u + other * 2891336453u + uint(t) * 97u + floatBitsToUint(left);
+                                            h = (h ^ (h >> 16)) * 2246822519u;
+                                            h ^= h >> 13;
+                                            if (float(h & 0xFFFFu) / 65536.0 < chance * dt)
+                                            {
+                                                uStatus.values[states + t] = uStatus.values[t * kSwarmStatusRow + 3];
+                                            }
+                                        }
+                                    }
+                                }
+                                if (n.y > 0.4)
+                                {
+                                    supported = true;
+                                }
+                                // In the way: ahead of where it wants to go, and not under it.
+                                if (dot(n.xz, want) < -0.35 && n.y < 0.6)
+                                {
+                                    blocked = true;
+                                }
+                            }
+                        }
+                    }
+                    other = uNext.next[other];
+                }
+            }
+        }
+    }
+
+    bool grounded = supported || p.y - r <= here.x + 0.03;
+    vec2 walk = v.xz;
+    if (grounded)
+    {
+        vec2 change = want * speed - walk;
+        float most = uSwarm.tune.x * dt;
+        float size = length(change);
+        if (size > most)
+        {
+            change *= most / size;
+        }
+        walk += change;
+    }
+    float rise = v.y + uSwarm.step.y * dt;
+    // Stopped by those ahead where the way goes up a wall: up and over them, as far as the
+    // pile may stand here.
+    if (blocked && grounded && dot(v.xz, want) < 0.4 * speed && p.y - r - here.x < here.w)
+    {
+        rise = max(rise, uSwarm.step.w);
+    }
+    vec3 moved = p + vec3(walk.x, rise, walk.y) * dt;
+    float pushed = length(push);
+    float mostPush = r * 0.5;
+    if (pushed > mostPush)
+    {
+        push *= mostPush / pushed;
+    }
+    moved += push * uSwarm.tune.w;
+
+    // Movers (characters, bodies): an agent gets out of their way, whole.
+    int moverCount = int(uSwarm.tune.z);
+    for (int m = 0; m < moverCount; ++m)
+    {
+        vec3 a = uMovers.movers[m].a.xyz;
+        vec3 ab = uMovers.movers[m].b.xyz - a;
+        float along = clamp(dot(moved - a, ab) / max(dot(ab, ab), 1.0e-6), 0.0, 1.0);
+        vec3 d = moved - (a + ab * along);
+        float reach = r + uMovers.movers[m].a.w;
+        float distance2 = dot(d, d);
+        if (distance2 < reach * reach && distance2 > 1.0e-8)
+        {
+            float distance = sqrt(distance2);
+            moved += d / distance * (reach - distance);
+        }
+    }
+
+    // Walls: the ground a radius ahead stands taller than a step above its feet. One axis
+    // at a time, so it slides along them.
+    float tallest = moved.y - r + uSwarm.step.z;
+    if (moved.x != p.x && mapAt(vec2(moved.x + (moved.x > p.x ? r : -r), p.z)).x > tallest)
+    {
+        moved.x = p.x;
+    }
+    if (moved.z != p.z && mapAt(vec2(moved.x, moved.z + (moved.z > p.z ? r : -r))).x > tallest)
+    {
+        moved.z = p.z;
+    }
+    moved.xz = clamp(moved.xz, uSwarm.boxMin.xz + vec2(r), uSwarm.boxMax.xz - vec2(r));
+    float ground = mapAt(moved.xz).x;
+    if (ground > tallest)
+    {
+        // Squeezed into a wall after all: back to where it stood.
+        moved.xz = p.xz;
+        ground = mapAt(moved.xz).x;
+    }
+    bool landed = false;
+    if (moved.y - r < ground)
+    {
+        moved.y = ground + r;
+        landed = true;
+    }
+    moved.y = min(moved.y, uSwarm.boxMax.y);
+
+    // The velocity is what it really moved: a contact has already taken its part.
+    vec3 velocity = (moved - p) / dt;
+    bool down = landed || grounded;
+    if (thrown && !down)
+    {
+        // In the air it flies as it was thrown: the others it meets push it aside, but
+        // give it no speed, or a crowd thrown together would throw itself higher. What
+        // stopped it (a wall, the top of the box) takes that part away.
+        vec3 flight = vec3(walk.x, rise, walk.y);
+        velocity = vec3(
+            moved.x == p.x ? 0.0 : flight.x,
+            moved.y >= uSwarm.boxMax.y ? min(flight.y, 0.0) : flight.y,
+            moved.z == p.z ? 0.0 : flight.z);
+    }
+    float walked = length(velocity.xz);
+    float fastest = speed * 1.5;
+    if (walked > fastest)
+    {
+        // Walking: never faster than it walks. Thrown: it keeps its speed in the air and
+        // loses it on the ground, a slide, not a stop.
+        float kept = fastest;
+        if (thrown)
+        {
+            kept = down ? max(fastest, length(v.xz) - 25.0 * dt) : walked;
+        }
+        kept = min(kept, walked);
+        velocity.xz *= kept / walked;
+        walked = kept;
+    }
+    // Up fast only in the air: one that lands on the heads of others does not bounce off them.
+    velocity.y = clamp(velocity.y, -30.0, thrown && !down ? 40.0 : max(uSwarm.step.w, 0.0) * 1.5);
+    if (landed && velocity.y < 0.0)
+    {
+        velocity.y = 0.0;
+    }
+    // Down and no faster than it walks: it walks again.
+    thrown = thrown && !(down && walked <= fastest);
+
+    float heading = self.state.z;
+    if (attacking && dot(facing, facing) > 1.0e-6)
+    {
+        // Turned to what it attacks.
+        float target = atan(facing.x, facing.y);
+        float turn = atan(sin(target - heading), cos(target - heading));
+        heading += clamp(turn, -uSwarm.tune.y * dt, uSwarm.tune.y * dt);
+    }
+    else if (walked > 0.3)
+    {
+        float target = atan(velocity.x, velocity.z);
+        float turn = atan(sin(target - heading), cos(target - heading));
+        heading += clamp(turn, -uSwarm.tune.y * dt, uSwarm.tune.y * dt);
+    }
+
+    self.position.xyz = moved;
+    self.velocity.xyz = velocity;
+    self.velocity.w = thrown ? -pace : pace;
+    self.state.z = heading;
+    self.state.w += walked * dt;
+    uOut.agents[index] = self;
+}

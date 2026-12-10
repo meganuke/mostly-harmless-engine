@@ -1,0 +1,215 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Swarm, once a frame: each agent the camera sees becomes the instance matrix of its
+// mesh, in the run of the pose it is drawn in.
+//
+// A draw has one pose for all its copies (RenderSystem::drawMeshInstances), so the agents
+// are sorted into bins by pose, and each bin is a run of the instance buffer with a place
+// known beforehand: nothing is counted first and nothing is compacted after. That works
+// because of how the poses are given out. The living walk, and agent i is always in walk
+// bin i mod K: the CPU turns the pose of each bin as time passes, so every agent walks and
+// a bin can never hold more than its share. The dead go by how long they have lain: a bin
+// for each step of the death clip, small, and a last one, for the lying pose, that holds
+// everyone. A dead agent that finds its bin full goes straight to the last.
+//
+// The bins are there once for each level of detail (Swarm.h: which triangles, whether it
+// casts a shadow, whether it walks), and an agent is in the level its distance from the eye
+// says. A level whose agents do not walk has few bins instead: one for each still pose,
+// agent i always in the same, and one for the dead. The count of a bin is the second word
+// of its record in the indirect buffer: an agent takes its place in the run by adding one
+// to it, and the draw reads it there.
+//
+// A swarm drawn as several models has all of that once for each: agent i is model i mod M,
+// always, and its walk bin is (i / M) mod K, so a model has its share of the agents and
+// each of its bins its share of those.
+
+layout(local_size_x = 64) in;
+
+#include "swarm_common.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Agents
+{
+    SwarmAgent agents[];
+} uAgents;
+
+struct Instance
+{
+    mat4 world;
+    mat4 clip;
+};
+
+layout(std430, set = 0, binding = 2) buffer Instances
+{
+    Instance instances[];
+} uInstances;
+
+// Five words a bin: index count, instance count, first index, 0, first instance.
+layout(std430, set = 0, binding = 3) buffer Indirect
+{
+    uint words[];
+} uIndirect;
+
+// The states (swarm_common.glsl): which tint an agent in one is drawn with.
+layout(std430, set = 0, binding = 4) buffer Status
+{
+    float values[];
+} uStatus;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= uint(uSwarm.sizes.w))
+    {
+        return;
+    }
+    vec4 position = uAgents.agents[index].position;
+    vec4 state = uAgents.agents[index].state;
+    // A free slot, or a rag doll: swarm_doll_draw.comp draws that one, from its doll.
+    if (state.x < 0.5 || state.x > 2.5)
+    {
+        return;
+    }
+    // Out of sight, or too far: not drawn. The sphere is generous: it has to hold the
+    // whole character, whatever it is.
+    float reach = max(position.w * 6.0, 1.0) * uSwarm.draw.y;
+    vec4 seen = uSwarm.viewProj * vec4(position.xyz, 1.0);
+    float margin = reach * 3.0;
+    if (seen.w < -reach || abs(seen.x) > seen.w + margin || abs(seen.y) > seen.w + margin)
+    {
+        return;
+    }
+    float far = distance(uSwarm.camera.xyz, position.xyz);
+    if (far > uSwarm.draw.x)
+    {
+        return;
+    }
+    int level = (far > uSwarm.levels.x ? 1 : 0) + (far > uSwarm.levels.y ? 1 : 0) + (far > uSwarm.levels.z ? 1 : 0);
+
+    int walks = uSwarm.bins.x;
+    int deaths = uSwarm.bins.y;
+    int walkSmall = uSwarm.bins.z;
+    int capacity = int(uSwarm.anim.y);
+    int stills = uSwarm.detail.y;
+    int stillRoom = uSwarm.detail.z;
+    // A level that walks has the bins above. One that does not has a bin for each still
+    // pose and one for the dead, which holds everyone. The levels of a model follow each
+    // other, in the indirect buffer and in the instances: where this one starts.
+    // An attacking agent has bins of its own between the walk and the death: a pose of the
+    // attack each, by how far into it the agent is.
+    int attacks = int(uSwarm.levels.w);
+    int walkingBins = walks + attacks + deaths;
+    int walkingRecords = (walkingBins - 1) * walkSmall + capacity;
+    int stillBins = stills + 1;
+    int stillRecords = stills * stillRoom + capacity;
+    int binBase = 0;
+    int recordBase = 0;
+    int modelBins = 0;
+    int modelRecords = 0;
+    for (int l = 0; l < uSwarm.detail.w; ++l)
+    {
+        bool walksThere = ((uSwarm.detail.x >> l) & 1) != 0;
+        if (l == level)
+        {
+            binBase = modelBins;
+            recordBase = modelRecords;
+        }
+        modelBins += walksThere ? walkingBins : stillBins;
+        modelRecords += walksThere ? walkingRecords : stillRecords;
+    }
+    bool walking = ((uSwarm.detail.x >> level) & 1) != 0;
+
+    uint models = uint(max(uSwarm.anim.z, 1.0));
+    int model = int(index % models);
+    // Drawn with a tint when it is in a state that has one (the first such, by the order of
+    // the states): the models are there once more for each tint, after the plain ones, each
+    // set drawn with a material of that colour.
+    if (uSwarm.anim.w > 1.5)
+    {
+        int states = kSwarmStatusAgents + int(index) * kSwarmStatusSlot;
+        for (int t = 0; t < kSwarmStatusTypes; ++t)
+        {
+            float tint = uStatus.values[t * kSwarmStatusRow + 4];
+            if (tint > 0.5 && uStatus.values[states + t] > 0.0)
+            {
+                model += int(tint) * int(models);
+                break;
+            }
+        }
+    }
+    bool dead = state.x > 1.5;
+    int last = walking ? walkingBins - 1 : stills;
+    int small = walking ? walkSmall : stillRoom;
+    int bin = int((index / models) % uint(walking ? walks : stills));
+    int ownBin = bin;
+    bool striking = false;
+    if (!dead && walking && attacks > 0)
+    {
+        float into = uStatus.values[kSwarmStatusAgents + int(index) * kSwarmStatusSlot + 8];
+        float whole = uStatus.values[kSwarmStatusGlobals];
+        if (into > 0.0 && whole > 0.0)
+        {
+            striking = true;
+            bin = walks + min(int(into / whole * float(attacks)), attacks - 1);
+        }
+    }
+    if (dead)
+    {
+        float lain = -state.y;
+        bin = walking
+            ? walks + attacks + (deaths > 1 ? min(int(lain / max(uSwarm.anim.x, 1.0e-3) * float(deaths - 1)), deaths - 1) : 0)
+            : last;
+    }
+    int record = -1;
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        int room = bin == last ? capacity : small;
+        int counter = (model * modelBins + binBase + bin) * 5 + 1;
+        uint place = atomicAdd(uIndirect.words[counter], 1u);
+        if (place < uint(room))
+        {
+            record = 1 + model * modelRecords + recordBase + bin * small + int(place);
+            break;
+        }
+        // Full: the place is given back.
+        atomicAdd(uIndirect.words[counter], 0xFFFFFFFFu);
+        if (bin == last)
+        {
+            break;
+        }
+        // A dead agent whose bin is full goes to the last, which holds everyone; one that
+        // attacks goes back to the walk bin it always fits in.
+        bin = striking ? ownBin : last;
+        striking = false;
+    }
+    if (record < 0)
+    {
+        return;
+    }
+
+    // No two the same size.
+    float size = uSwarm.draw.y * (1.0 + uSwarm.draw.z * (fract(float(index) * 0.61803398875) * 2.0 - 1.0));
+    float turn = state.z + uSwarm.draw.w;
+    float c = cos(turn) * size;
+    float s = sin(turn) * size;
+    mat4 world;
+    if (dead && uSwarm.bins.w != 0)
+    {
+        // No death clip: the matrix lays it down along its heading.
+        world = mat4(
+            vec4(c, 0.0, -s, 0.0),
+            vec4(s, 0.0, c, 0.0),
+            vec4(0.0, -size, 0.0, 0.0),
+            vec4(position.xyz, 1.0));
+    }
+    else
+    {
+        world = mat4(
+            vec4(c, 0.0, -s, 0.0),
+            vec4(0.0, size, 0.0, 0.0),
+            vec4(s, 0.0, c, 0.0),
+            vec4(position.x, position.y - position.w, position.z, 1.0));
+    }
+    uInstances.instances[record].world = world;
+    uInstances.instances[record].clip = uSwarm.viewProj * world;
+}

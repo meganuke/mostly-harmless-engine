@@ -1,0 +1,2 @@
+# First scene Game.exe loads. The editor still opens the scene you had open.
+LightTest.json

@@ -1,0 +1,129 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Swarm, a round's second pass: each agent takes the damage of the shapes it is in (of a
+// probe, only if it won it), tells who asked where it is, and dies when its health is
+// gone, leaving a record of it. A round holds kSwarmMaxEvents deaths: one more waits, alive
+// with no health, for the next. A blast also throws whoever is inside, alive or dead, off
+// the ground and away from its centre (swarm_step.comp flies them).
+
+layout(local_size_x = 64) in;
+
+#include "swarm_common.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Agents
+{
+    SwarmAgent agents[];
+} uAgents;
+
+layout(std430, set = 0, binding = 2) buffer Shapes
+{
+    SwarmShape shapes[];
+} uShapes;
+
+layout(std430, set = 0, binding = 3) buffer Winners
+{
+    uint winners[];
+} uWinners;
+
+layout(std430, set = 0, binding = 4) buffer Counts
+{
+    uint counts[];
+} uCounts;
+
+layout(std430, set = 0, binding = 5) buffer Records
+{
+    vec4 records[];
+} uRecords;
+
+layout(std430, set = 0, binding = 6) buffer Status
+{
+    float values[];
+} uStatus;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= uint(uSwarm.sizes.w))
+    {
+        return;
+    }
+    SwarmAgent self = uAgents.agents[index];
+    if (self.state.x < 0.5)
+    {
+        return;
+    }
+    int count = int(uSwarm.game.y);
+    // The pushes of the blasts it is in: thrown a hand off the ground, so the next step
+    // finds it in the air.
+    vec3 push = vec3(0.0);
+    for (int s = 0; s < count; ++s)
+    {
+        SwarmShape shape = uShapes.shapes[s];
+        if (shape.c.y == kSwarmBlast && shape.c.z > 0.0 && swarmInside(shape, self.position.xyz, self.position.w) >= 0.0)
+        {
+            push += swarmBlastPush(shape, self.position.xyz, self.position.w, index);
+        }
+    }
+    if (dot(push, push) > 1.0e-4)
+    {
+        self.velocity.xyz += push;
+        float fast = length(self.velocity.xyz);
+        if (fast > 40.0)
+        {
+            self.velocity.xyz *= 40.0 / fast;
+        }
+        self.position.y += 0.1;
+        // Thrown: it flies until it lands (swarm_step.comp).
+        self.velocity.w = -abs(self.velocity.w);
+    }
+    if (self.state.x > 1.5)
+    {
+        // The dead are only thrown.
+        uAgents.agents[index] = self;
+        return;
+    }
+    float health = self.state.y;
+    for (int s = 0; s < count; ++s)
+    {
+        SwarmShape shape = uShapes.shapes[s];
+        if (shape.c.y == kSwarmProbe)
+        {
+            uint winner = uWinners.winners[s];
+            if (winner != kSwarmNone && (winner & 0x3FFFFu) == index)
+            {
+                health -= shape.c.x;
+                // Found: its place, itself (plus one, zero is nobody), and how it is left.
+                uRecords.records[s * 2] = vec4(self.position.xyz, float(index) + 1.0);
+                uRecords.records[s * 2 + 1] = vec4(self.velocity.xyz, health);
+            }
+        }
+        else if (shape.c.y == kSwarmStatus)
+        {
+            // In the state for as long as the shape says, or as it already was if longer.
+            int type = int(shape.c.x);
+            if (type >= 0 && type < kSwarmStatusTypes && swarmInside(shape, self.position.xyz, self.position.w) >= 0.0)
+            {
+                int at = kSwarmStatusAgents + int(index) * kSwarmStatusSlot + type;
+                uStatus.values[at] = max(uStatus.values[at], shape.c.z);
+            }
+        }
+        else if (shape.c.x > 0.0 && swarmInside(shape, self.position.xyz, self.position.w) >= 0.0)
+        {
+            health -= shape.c.x;
+        }
+    }
+    if (health <= 0.0)
+    {
+        uint slot = atomicAdd(uCounts.counts[0], 1u);
+        if (slot < uint(kSwarmMaxEvents))
+        {
+            uRecords.records[kSwarmDeathRecords + int(slot) * 2] = vec4(self.position.xyz, float(index));
+            uRecords.records[kSwarmDeathRecords + int(slot) * 2 + 1] = vec4(self.velocity.xyz, 0.0);
+            self.state.x = 2.0;
+        }
+        health = 0.0;
+    }
+    self.state.y = health;
+    uAgents.agents[index] = self;
+}

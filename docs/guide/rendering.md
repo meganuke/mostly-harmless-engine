@@ -1,0 +1,198 @@
+# Rendering
+
+How the engine draws a frame: the deferred passes, the limits on lights, shadows, light shafts, indirect light, fog, texture compression and texture samplers.
+
+## Renderers
+
+The editor always draws with OpenGL. The game draws with OpenGL, Vulkan or WebGPU; see `guide(topic="engine")` for where that is chosen. Unless a paragraph says otherwise, what this page describes is the same in the three.
+
+## The frame
+
+The frame is deferred:
+
+1. **Geometry** writes albedo, world normal and depth.
+2. **Lighting** accumulates the lights in HDR.
+3. **Tonemap** writes to the swapchain.
+
+## Lights and their limits
+
+| Limit | Value |
+|---|---|
+| Lights per frame, OpenGL and Vulkan | 512 |
+| Lights that get a shadow map | The first 16 that cast shadows. The rest light without a map. |
+| Lights the reactive fog reads | The first 32 |
+| Cluster grid | 16 × 9 screen zones by 24 depth slices |
+| Cluster list entries per frame | 120000 in total; no limit per cluster |
+
+The three backends light by clusters. The view is divided into the cluster grid, each cluster lists the lights that reach it, and one full-screen pass adds the lights of each pixel (`LightClusters.h`, `light_clusters.glsl`).
+
+With the environment variable `MH_LIGHT_VOLUMES` set, OpenGL and Vulkan use a pass that draws one volume per light instead, which is useful for comparing.
+
+## Indirect light
+
+In the `disney` visual style, after the direct lights, a half-resolution pass adds indirect light: 4 fixed rays, 12 steps, 12 m.
+
+- The first bounce reads the direct HDR.
+- Each following bounce, in the same frame, adds `albedo * (1 - metallic) * irradiance` of the previous pass at the hit point.
+- The apply step writes `albedo * weight * irradiance` of the last bounce. In `disney` the weight is `1 - metallic`.
+- The fixed sky reflection stays, and the screen-space reflection runs afterwards.
+
+`visualStyleHasIndirect` is the switch in code; only `disney` returns true.
+
+### Number of bounces
+
+The number of bounces is `graphics.indirectBounces` in `project.json`, from 1 to 4. Without the key it is 2. Project Settings → Graphics writes it with the Indirect bounces control. The editor viewport uses the new value while the control moves; the game reads it at startup. No MCP tool writes the project value, and `project.json` is not edited by hand.
+
+A scene can name its own value: `set_scene_settings` with `disney`, an object with `indirectBounces` (1 to 4; 0 or null clears it, and the scene draws with the project value again). A wrong type or a negative number answers `bad_disney` and writes nothing.
+
+## Shadows
+
+### Sun cascades
+
+A directional light uses three orthographic cascades, snapped to the texel, in maps 0, 1 and 2 of its light: 16 m, 64 m and 256 m.
+
+- Each cascade is centred ahead of the camera, at 0.6 of its half width along the view direction. So it reaches 12.8 m, 51 m and 205 m forwards, and covers less backwards.
+- The outer edge of each map is blended with the next one.
+- Beyond 256 m the sun casts no shadow.
+
+### The shadow atlas
+
+Every shadow map of the frame is a tile of one image of 8192 × 4096 (`ShadowAtlas.h`).
+
+| Light | Tile size |
+|---|---|
+| Directional | 2048 per cascade |
+| Spot | 2048, 1024 or 512, by the light's quality |
+| Point | 1024, 512 or 256 for each of its six faces |
+
+If the tiles do not fit, tiles are halved starting with the farthest lights, and the sun is the last to give way.
+
+A map whose light and casters did not change is not drawn again. A skinned mesh puts its pose in the key (a hash of its bones). While the pose does not change, for example a character standing still or an animation stopped on one frame, the maps it is in are not drawn again; when it moves, they are.
+
+### Shadow quality of the project
+
+The global shadow quality belongs to the project: `graphics.shadowQuality` in `project.json`, set in Project Settings → Graphics → Shadow quality. No MCP tool changes it.
+
+| Value | Atlas | What changes |
+|---|---|---|
+| `high` (default) | 8192 × 4096 (128 MB) | Three cascades. |
+| `medium` | Half on each side (32 MB) | Every tile is halved too: a quarter of what is drawn, and slightly softer edges. |
+| `low` | As `medium` | Two cascades, 16 m and 64 m, and the sun's shadow fades out about 50 m from the camera. |
+
+### Filtering
+
+The depth sampler compares in hardware with linear filtering: each tap compares the four texels around it and returns their weighted average, from 0 to 1.
+
+| Filter of the light | Taps | Disc radius | Radius limit |
+|---|---|---|---|
+| Hard | 1 | | |
+| Soft Low | 4 | 1.2 cm | 1.5 texels |
+| Soft Medium | 8 | 2.4 cm | 3 texels |
+| Soft High | 16 | 3.5 cm | 4.5 texels |
+
+- The disc turns by a noise angle at each pixel, so a penumbra shows fine grain and not bands. With `taa` that grain is averaged out.
+- The radius of the disc is a length in metres. So the penumbra measures the same in the 16 m cascade and in the 64 m one, about 4 to 6 cm in High. The 256 m cascade cannot resolve it and stays at one texel, about 12 cm.
+- A spot light uses the same disc.
+- The disc is the same in `default`, `disney`, `toon`, `comic`, `comic_no_normal` and `watercolor_comic`: the visual style only paints the 0 to 1 value.
+
+### Sun penumbra
+
+The directional light that writes the shadow mask, in Soft and High, does not use the fixed disc but PCSS: the penumbra grows with the distance to what casts the shadow, from one texel at the contact to 12.5 cm at most, in the 16 m and 64 m cascades.
+
+How much it grows is set by the size of the sun in the sky, the light's `angularDiameter`: degrees of diameter, 0 to 20, default 2, which is 1.75 cm of radius per metre. The real sun measures 0.53. Set it with `set_light` and `angularDiameter`, or with Angular Diameter in the inspector. 0 leaves the minimum penumbra.
+
+### Bias
+
+The shadow of a directional light and of a spot light stores the depth of the raster. The pass does not cull faces, is a separate shader and does not write `gl_FragDepth`.
+
+- The raster bias is slope 4 and constant 2.5: polygon offset in OpenGL, depth bias in Vulkan and WebGPU.
+- The comparison bias is a length in metres taken from the texel of the map at the point that receives the shadow: one texel towards the light, plus the radius of the filter and one texel along the normal when the surface turns away from the light.
+- In a spot light that texel grows with the distance to the light, so the shadow does not detach or disappear far from it.
+
+### Point lights
+
+A point light uses another shader (`cube_shadow.glsl`) and stores the radial distance, so the bias above does not apply to it.
+
+- Its bias follows the slope: the point moves one and a half texels of the face towards the light, and as much again along the normal as the surface turns away from the light.
+- Its six faces are six tiles of the atlas, drawn with 92 degrees so that a tap on the edge of a face reads its own tile.
+- The faces use the same comparison sampler, so each tap compares four texels.
+- In Soft its taps are a disc of 4 (Low and Medium) or 8 (High) that turns with the pixel. Each tap compares against the depth that the plane of the surface itself has in its direction, so a wall that the light grazes is not darkened.
+
+## Light shafts
+
+The sun's light shafts belong to the scene. Set them with `set_scene_settings` (or `set_environment`) and `lightShafts`, an object with these keys:
+
+| Key | Range | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | | Turns the shafts on. |
+| `intensity` | 0 to 16 | 1 | |
+| `density` | 0 to 1, per metre | 0.004 | |
+| `distance` | 1 to 500 m | 50 | |
+| `anisotropy` | 0 to 0.95 | 0.5 | How much brighter the air is when looking towards the sun. |
+
+A wrong type answers `bad_light_shafts` and writes nothing. In the editor the controls are in Scene Settings, Light shafts.
+
+- The shafts come from the sun's shadow maps: between trees, under the edge of a roof or through a window, even when the sun is not on screen.
+- Only the first directional light that casts shadows makes them. Without a shadow there are no shafts.
+- Height fog shapes the air, and any fog covers the shafts behind it.
+- They show best with a low sun, looking towards it. With a high sun behind the camera they are barely visible.
+
+## Fog
+
+A scene can have fog (`globalLighting.fog`, off by default): what is far away fades into a colour.
+
+`set_scene_settings` and `set_environment` set it with `fog`, an object with any of `enabled`, `mode`, `color`, `skyColor`, `density`, `start`, `end`, `height`, `heightFalloff`, `maxOpacity`, `sunGlow` and `sunGlowFocus`. They also read the flat keys `fogEnabled`, `fogColor` and `fogDensity`. A wrong type answers `bad_fog` and writes nothing. The answer holds the whole fog. In the editor, Scene Settings has the Fog section.
+
+### Modes
+
+| `mode` | Behaviour |
+|---|---|
+| `height` (default) | Density `density` at the height `height`, thinning upwards by `heightFalloff` (per metre; 0 keeps it the same at every height), with no fog closer than `start` metres. It reaches the background too, so the horizon is hazy and the sky overhead stays clear. |
+| `linear`, `exponential`, `exponentialSquared` | Unity's fog modes, with Unity's formulas and numbers, so the fog of a Unity scene can be entered as it is. Give them the Unity colour converted to linear. As in Unity, they measure depth along the view and leave the background without fog. |
+
+### Colour
+
+- With `skyColor` (the default) and the scene's sky on, the fog takes the colour of the sky in each direction, multiplied by `color`: the blurred sky image or the three sky colours.
+- Below the horizon it takes the sky at the horizon of that heading, because the sky lights the fog and the ground does not.
+- Without a sky, the fog is `color` alone.
+- `sunGlow` brightens the fog towards the first directional light.
+- `maxOpacity` limits how much the fog covers.
+
+### What it covers
+
+Fog covers surfaces, the background, transparent materials, particles, water and sprites, in OpenGL, Vulkan and WebGPU.
+
+It does not cover distortion particles (they already show the fogged image behind them), reactive fog volumes, or the UI.
+
+## Texture compression
+
+With `graphics.textureCompression` set to `bc7` in `project.json`, the editor writes a BC7 copy beside each texture that a material names, and the game loads the copy instead of the image. The copy uses a quarter of the video memory.
+
+| Copy | Used for |
+|---|---|
+| `<file>.bc7s.dds` | Colour |
+| `<file>.bc7l.dds` | Data |
+
+- Do not name those copies in any JSON and do not delete them by hand. Materials keep naming the `.png`, and the engine reads the copy.
+- After compressing, the editor deletes the image from the project if no JSON names it outside a material. An image that a sprite or a UI atlas also uses stays.
+- The image does not need an original in `Source` to be deleted. If `project.json` does not record the original, or that file does not exist, the image is deleted all the same and only the compressed copy remains.
+- `Restore images from Source` in Project Settings, or `Editor.exe --restore-textures <project>`, generates again the images that do have an original.
+- If the image is still there and changes, the game goes back to the image until Build Game or Play makes the copy again.
+- Sprites, tilemaps, particles and UI atlases are not compressed.
+- The editor and the web build read the copy of an image that is no longer there.
+
+## Samplers
+
+| Use | Sampler |
+|---|---|
+| World textures | Anisotropic filtering, at most 16. |
+| UI | Isotropic, clamp, linear, no mipmaps. |
+| Sprite or tilemap with `crisp` | Nearest pixel, clamp, no mipmaps, in a separate GPU copy. |
+
+- The nearest filter of a `crisp` sprite is kept when the sprite drops to half resolution.
+- A mesh that uses the same file as a `crisp` sprite keeps its mipmaps.
+- The UI atlas does not switch to nearest.
+
+## Vulkan material descriptors
+
+If the pool of material descriptors fills up, Vulkan opens another pool of the same size. Old sets are freed in the pool where they were created, and a new material keeps drawing.

@@ -1,0 +1,57 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Swarm, a round's first pass: for each probe (a shot, or a tower asking who is nearest)
+// the agents inside it race to be the nearest, with an atomic minimum over the distance
+// and their own number packed in one word.
+
+layout(local_size_x = 64) in;
+
+#include "swarm_common.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Agents
+{
+    SwarmAgent agents[];
+} uAgents;
+
+layout(std430, set = 0, binding = 2) buffer Shapes
+{
+    SwarmShape shapes[];
+} uShapes;
+
+layout(std430, set = 0, binding = 3) buffer Winners
+{
+    uint winners[];
+} uWinners;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= uint(uSwarm.sizes.w))
+    {
+        return;
+    }
+    vec4 position = uAgents.agents[index].position;
+    float alive = uAgents.agents[index].state.x;
+    if (alive < 0.5 || alive > 1.5)
+    {
+        return;
+    }
+    int count = int(uSwarm.game.y);
+    for (int s = 0; s < count; ++s)
+    {
+        if (uShapes.shapes[s].c.y != kSwarmProbe)
+        {
+            continue;
+        }
+        float far = swarmInside(uShapes.shapes[s], position.xyz, position.w);
+        if (far < 0.0)
+        {
+            continue;
+        }
+        // 14 bits of distance over the probe's reach, 18 of agent.
+        float reach = length(uShapes.shapes[s].b.xyz - uShapes.shapes[s].a.xyz) + uShapes.shapes[s].a.w + position.w;
+        uint step = min(uint(far / max(reach, 1.0e-4) * 16383.0), 16383u);
+        atomicMin(uWinners.winners[s], (step << 18) | index);
+    }
+}

@@ -1,0 +1,46 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Swarm, before the steps of a frame: the agents put in since the last one go to the
+// slots the CPU gave them. One write and one pass, however scattered the slots are.
+
+layout(local_size_x = 64) in;
+
+#include "swarm_common.glsl"
+
+struct SwarmNew
+{
+    SwarmAgent agent;
+    uvec4 slot; // x: where it goes
+};
+
+layout(std430, set = 0, binding = 1) buffer New
+{
+    SwarmNew list[];
+} uNew;
+
+layout(std430, set = 0, binding = 2) buffer Agents
+{
+    SwarmAgent agents[];
+} uAgents;
+
+layout(std430, set = 0, binding = 3) buffer Status
+{
+    float values[];
+} uStatus;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    // sizes.w is how many are new, for this pass.
+    if (index >= uint(uSwarm.sizes.w))
+    {
+        return;
+    }
+    uAgents.agents[uNew.list[index].slot.x] = uNew.list[index].agent;
+    // Whoever had the slot before may have died burning: the new one is in no state.
+    for (int t = 0; t < kSwarmStatusSlot; ++t)
+    {
+        uStatus.values[kSwarmStatusAgents + int(uNew.list[index].slot.x) * kSwarmStatusSlot + t] = 0.0;
+    }
+}

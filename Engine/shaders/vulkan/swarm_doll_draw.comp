@@ -1,0 +1,196 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Swarm, rag dolls, once a frame: each doll the camera sees becomes a copy of each piece
+// its mesh is cut into (SwarmRagdoll.h), with the matrix that takes that piece from the bind
+// pose to where the doll's points have it. A piece is drawn rigid: a doll has no palette of
+// its own, since a draw has one pose for all its copies.
+//
+// For each model, each level of detail and each piece there is a run of the instance buffer
+// as long as the model has dolls, and its record in the indirect buffer, whose second word
+// counts the copies: a doll takes its place in a run by adding one to it.
+
+layout(local_size_x = 64) in;
+
+#include "swarm_ragdoll.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Agents
+{
+    SwarmDollAgent agents[];
+} uAgents;
+
+layout(std430, set = 0, binding = 2) buffer Dolls
+{
+    vec4 words[];
+} uDolls;
+
+layout(std430, set = 0, binding = 3) buffer Rigs
+{
+    vec4 words[];
+} uRigs;
+
+struct Instance
+{
+    mat4 world;
+    mat4 clip;
+};
+
+layout(std430, set = 0, binding = 4) buffer Instances
+{
+    Instance instances[];
+} uInstances;
+
+// Five words a run: index count, instance count, first index, 0, first instance.
+layout(std430, set = 0, binding = 5) buffer Indirect
+{
+    uint words[];
+} uIndirect;
+
+// SwarmRagdoll.cpp's kSegments: the point a piece turns about, the two points its direction
+// is from, and the piece that carries its turn.
+const ivec4 kPieces[kSwarmDollSegments] = ivec4[kSwarmDollSegments](
+    ivec4(0, 0, 1, -1),
+    ivec4(1, 0, 1, -1),
+    ivec4(2, 1, 2, 1),
+    ivec4(3, 3, 4, 1),
+    ivec4(4, 4, 5, 3),
+    ivec4(6, 6, 7, 1),
+    ivec4(7, 7, 8, 5),
+    ivec4(9, 9, 10, 0),
+    ivec4(10, 10, 11, 7),
+    ivec4(12, 12, 13, 0),
+    ivec4(13, 13, 14, 9));
+
+vec3 unitOr(vec3 v, vec3 fallback)
+{
+    float size = length(v);
+    return size > 1.0e-6 ? v / size : fallback;
+}
+
+// A frame with Y along axis and X as near side as it can be.
+mat3 frameOf(vec3 axis, vec3 side)
+{
+    vec3 y = unitOr(axis, vec3(0.0, 1.0, 0.0));
+    vec3 x = side - y * dot(side, y);
+    if (length(x) < 1.0e-5)
+    {
+        x = abs(y.x) < 0.9 ? cross(y, vec3(1.0, 0.0, 0.0)) : cross(y, vec3(0.0, 0.0, 1.0));
+    }
+    x = unitOr(x, vec3(1.0, 0.0, 0.0));
+    return mat3(x, y, cross(x, y));
+}
+
+// The shortest turn that takes the unit vector from to the unit vector to.
+mat3 arcOf(vec3 from, vec3 to)
+{
+    vec3 axis = cross(from, to);
+    float w = 1.0 + dot(from, to);
+    if (w < 1.0e-5)
+    {
+        axis = abs(from.x) < 0.9 ? cross(from, vec3(1.0, 0.0, 0.0)) : cross(from, vec3(0.0, 0.0, 1.0));
+        w = 0.0;
+    }
+    float size = sqrt(dot(axis, axis) + w * w);
+    float x = axis.x / size;
+    float y = axis.y / size;
+    float z = axis.z / size;
+    w /= size;
+    return mat3(
+        vec3(1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + z * w), 2.0 * (x * z - y * w)),
+        vec3(2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * w)),
+        vec3(2.0 * (x * z + y * w), 2.0 * (y * z - x * w), 1.0 - 2.0 * (x * x + y * y)));
+}
+
+void main()
+{
+    uint doll = gl_GlobalInvocationID.x;
+    if (doll >= uint(uDoll.sizes.z))
+    {
+        return;
+    }
+    int base = int(doll) * kSwarmDollWords;
+    vec4 header = uDolls.words[base];
+    if (header.x < 0.5)
+    {
+        return;
+    }
+    uint owner = uint(header.x) - 1u;
+    SwarmDollAgent agent = uAgents.agents[owner];
+    // Its agent is gone, or has another doll: nothing to draw.
+    if (agent.state.x < 2.5 || int(agent.state.w) != int(doll))
+    {
+        return;
+    }
+    vec3 points[kSwarmDollPoints];
+    for (int i = 0; i < kSwarmDollPoints; ++i)
+    {
+        points[i] = uDolls.words[base + 1 + i].xyz;
+    }
+    float size = header.z;
+    // Out of sight, or too far: as swarm_draw.comp has it for an agent, about the hips.
+    float reach = max(agent.position.w * 6.0, 1.0) * uDoll.draw.y;
+    vec4 seen = uDoll.viewProj * vec4(points[0], 1.0);
+    float margin = reach * 3.0;
+    if (seen.w < -reach || abs(seen.x) > seen.w + margin || abs(seen.y) > seen.w + margin)
+    {
+        return;
+    }
+    float far = distance(uDoll.camera.xyz, points[0]);
+    if (far > uDoll.camera.w)
+    {
+        return;
+    }
+    int level = far > uDoll.lod.x ? 1 : 0;
+    int model = int(header.y);
+    int rig = model * kSwarmDollRigWords;
+    int per = max(uDoll.poses.w, 1);
+
+    vec3 rest[kSwarmDollPoints];
+    for (int i = 0; i < kSwarmDollPoints; ++i)
+    {
+        rest[i] = uRigs.words[rig + kSwarmDollRest + i].xyz;
+    }
+    // How each piece is turned from the bind pose. The pelvis and the torso have three
+    // points each to tell it by: the spine and the line across the hips, or the shoulders.
+    mat3 turns[kSwarmDollSegments];
+    vec3 spine = points[1] - points[0];
+    turns[0] = frameOf(spine, points[12] - points[9]) *
+               mat3(uRigs.words[rig + kSwarmDollFrames].xyz,
+                    uRigs.words[rig + kSwarmDollFrames + 1].xyz,
+                    uRigs.words[rig + kSwarmDollFrames + 2].xyz);
+    turns[1] = frameOf(spine, points[6] - points[3]) *
+               mat3(uRigs.words[rig + kSwarmDollFrames + 3].xyz,
+                    uRigs.words[rig + kSwarmDollFrames + 4].xyz,
+                    uRigs.words[rig + kSwarmDollFrames + 5].xyz);
+    // A limb has only its direction: it turns with what carries it, and then the least that
+    // points it where its two points say.
+    for (int s = 2; s < kSwarmDollSegments; ++s)
+    {
+        ivec4 piece = kPieces[s];
+        mat3 carried = turns[piece.w];
+        vec3 was = unitOr(carried * (rest[piece.z] - rest[piece.y]), vec3(0.0, 1.0, 0.0));
+        vec3 is = unitOr(points[piece.z] - points[piece.y], was);
+        turns[s] = arcOf(was, is) * carried;
+    }
+    for (int s = 0; s < kSwarmDollSegments; ++s)
+    {
+        int run = (model * kSwarmDollLevels + level) * kSwarmDollSegments + s;
+        uint place = atomicAdd(uIndirect.words[run * 5 + 1], 1u);
+        if (place >= uint(per))
+        {
+            // Never: a model has no more dolls than a run is long.
+            atomicAdd(uIndirect.words[run * 5 + 1], 0xFFFFFFFFu);
+            continue;
+        }
+        int origin = kPieces[s].x;
+        mat3 turn = turns[s] * size;
+        mat4 world = mat4(
+            vec4(turn[0], 0.0),
+            vec4(turn[1], 0.0),
+            vec4(turn[2], 0.0),
+            vec4(points[origin] - turn * rest[origin], 1.0));
+        int record = 1 + run * per + int(place);
+        uInstances.instances[record].world = world;
+        uInstances.instances[record].clip = uDoll.viewProj * world;
+    }
+}

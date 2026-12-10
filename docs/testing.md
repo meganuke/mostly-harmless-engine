@@ -1,0 +1,261 @@
+# Testing
+
+This file covers the two automatic test programs of the engine: `EngineTests`, which checks that the engine is correct, and `Bench`, which builds scenes in code, measures them and checks them against a bar. It says what each one covers, how to run it and what it writes.
+
+## EngineTests
+
+`EngineTests` is one executable built from `Engine/tests/EngineTests.cpp`. It links the engine DLL and reads its test files from `Engine/tests/data`. It checks results only. It measures no times.
+
+### Run it
+
+- Run the executable with no arguments, or run `ctest` in the build folder: the test is registered there as `EngineTests`.
+- When every check passes it prints `EngineTests passed` and exits with 0.
+- When a check fails it prints the failed checks and their count, and exits with 1.
+
+### What it covers
+
+| Area | What is checked |
+| --- | --- |
+| Math and nodes | Matrices, quaternions, look-at, world transforms of nodes, the event bus. |
+| Camera and culling | Frustum, reverse-Z, orthographic cameras and sprite order, temporal jitter, depth prepass, occlusion, stencil. |
+| Lights and shadows | Selection of the lights of a frame, shadow slots, directional cascades, the shadow atlas, light shafts. |
+| Sky, fog and post-process | Sky and sky images, fog, reactive fog and its fluid, lens passes, colour grade, half-resolution pass, decals. |
+| Materials and styles | Opacity, dissolve, fresnel shaders, vertex colours, Soft toon and Watercolor settings, pixel presentation. |
+| Meshes and skin | The mesh draw plan, GPU vertex packing, mesh instances, skin deform, skin compaction, bounds of skinned draws, texture codec. |
+| Animation | Animator clips, graphs and level of detail, motion poses, spring bones, cloth and rope. |
+| Characters with expressions | Expression rigs, clips and voice, puppet assets, layers and wrap. |
+| Particles | Colliders, prefabs and sub-emitters, curves, forces, ribbons, rings, the emitter tree, render modes, materials, noise and trails, the Effekseer importer. |
+| Physics | Collision layers, interpolation, the fixed step, joints, rag dolls, planar bodies, one-way platforms, overlap of moving bodies. |
+| Swarm and liquids | The swarm map, swarm rag doll rigs and meshes, navigation areas of the swarm, liquid ground, the shore of a liquid surface. |
+| Navigation and dungeons | Navigation, avoidance, the navigation mesh and its links, the dungeon builder (rooms, tiles, caves, missions, doors, pieces, learned levels, floors, populate), the city builder. |
+| 2D | `world2d` scenes, tilemap grids, sprite clips, sprite effects, filled sprites. |
+| UI | Sliders, tweens, clipping, text shaping with HarfBuzz, modal documents, toggle groups, UI colour effects, localized widgets. |
+| Input | The input map, gamepads, gamepad navigation of the UI, the mouse wheel. |
+| Scenes and projects | Project scenes, session scripts, the splash screen, async and additive loading, scene pools, prefab pools, the lifetime of behaviours and nodes. |
+| Files | The content pack, packs per scene, pack sections, the log ring and the log file, engine configuration, window resolution. |
+| Sound and video | The choice of a Sound clip, sources created during async loads, PCM streams, video streams, the video player. |
+| Localization | Text lookup and locale files. |
+| Renderer | The clear of the WebGPU renderer, when the build has it. |
+
+### Other modes
+
+An environment variable makes `EngineTests` do one job and exit, without running the checks.
+
+| Variable | What it does |
+| --- | --- |
+| `MH_TEST_ONLY=video` | Runs the video and PCM stream checks alone. |
+| `MH_PACK_FOLDER=<folder>` | Packs that folder in place, as a built game is packed: the files go into `<folder>/content.mhpack` and are removed from the folder. Use it on a copy of a project. `MH_PACK_TEXT` keeps JSON as text, `MH_PACK_RAW` turns compression off, `MH_PACK_SCENES` writes a pack per scene, `MH_PACK_WEB` packs as the web build does. |
+| `MH_DEFLATE_FILE=<file>` | Writes `<file>.z`, deflated as the web build deflates `index.wasm`. |
+| `MH_PIECES_DUMP="seed width height rooms emptyWeight"` | Prints a level made of the road pieces of the tests. |
+| `MH_CAVE_DUMP="seed width height rooms fill smooth tunnel"` | Prints a cave level. |
+| `MH_LEARN_DUMP="seed width height rooms"` | Prints a level learned from the example of the tests. |
+
+## Bench
+
+`Bench` is the benchmark program (`Bench/`). It opens a 1920×1080 window with vsync off, builds each test scene in code, and reports times, counts and pass or fail. It needs no art assets.
+
+Each test is launched by name. `Bench` is not part of `ctest`.
+
+Time bars are meant for a Release build. A Debug build runs the tests, and its times mean nothing.
+
+`Bench` prints `pass` or `fail` for a test, and `ok` or `no` for each check with the check's name, for example `frame`.
+
+### Run it
+
+Run it from the folder of the executable (`bin/Bench` in the build folder):
+
+```
+Bench list
+Bench T0
+Bench vulkan T0 T1
+Bench gl T1
+Bench webgpu T23
+Bench shown T12
+Bench C2 C3 C5 C7 T7 T11
+Bench all
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `list`, `help`, `-h`, `--help` | Prints the usage and every test with one line about it. No argument does the same. |
+| `vulkan` | Uses the Vulkan renderer. This is the default. |
+| `gl` or `opengl` | Uses the OpenGL renderer. |
+| `webgpu` | Uses the WebGPU renderer. |
+| `shown` | Shows the window. Without it the window is hidden. |
+| `all` | Runs every test except `C1` and `T10`. |
+| a test id | Runs that test. Upper and lower case are the same. |
+
+The exit code is 0 when every test asked for passes, 1 when a test fails or the renderer cannot open, and 2 for an unknown test id.
+
+### How a timed test measures
+
+- A timed test runs 60 warm-up frames and then 300 measured frames with a frame time of 1/60 s.
+- It keeps the median and the 99th percentile. The bar applies to the median. The 99th percentile is only reported.
+- The frame time is the wall time from `beginFrame` to the end of `present`. The time of `Scene::update` is measured apart.
+- The time of the first warm-up frame is stored as `coldWallMs`. It holds the cold compilation of pipelines and is never compared with a bar.
+
+GPU times depend on the renderer:
+
+- **Vulkan** takes them from timestamps.
+- **WebGPU** takes them from timestamps too, as the sum of its render passes. Compute passes (swarm, liquid) are in no bucket. A browser rounds each time to 0.1 ms. An adapter without `timestamp-query` leaves them at 0. On the CPU side, the record time goes from `beginFrame` to the end of `endFrame`, the fence time is 0 and the present time is the copy to the canvas, in a browser only.
+- **OpenGL** leaves them at 0, and a GPU bar is not required on it.
+
+On Vulkan and WebGPU a GPU time of 0 fails a GPU bar.
+
+### What it writes
+
+Each test writes `bench-<backend>-<id>.json` next to the executable. `<backend>` is `vulkan`, `opengl` or `webgpu`, or `cpu` for a test that needs no renderer when no renderer is open.
+
+| Key | Meaning |
+| --- | --- |
+| `id` | The test id. |
+| `pass` | True when every check passed. |
+| `renderer` | The backend name, or empty. |
+| `medianWallMs` | The median of the main measurement, when the test has one. |
+| `checks` | A list of `{ "name", "pass", "detail" }`. The detail holds the measured numbers. |
+| `p99WallMs`, `medianGpuMs`, `p99GpuMs`, `medianRecordMs`, `medianUpdateMs`, `coldWallMs` | Times of a timed run. |
+| `medianDraws`, `medianOpaque`, `maxSkinOverflows`, `gpuMeasured` | Draw calls, opaque draws, skinned draws that found no room for their palette, and whether a GPU time was read. |
+
+A test adds keys of its own, for example `median2000Ms` in `T7` or `format1Ms` in `T11`.
+
+`T1` and `T2` compare backends. A Vulkan run looks for the OpenGL report of the same test, and a run on another backend looks for the Vulkan report. When that report is already in the folder, the test fails if the two medians differ by more than 15 %. When that file is missing the check passes and says so.
+
+### Environment variables
+
+These apply to every test that opens a renderer:
+
+| Variable | Effect |
+| --- | --- |
+| `MH_BENCH_AA=taa` | Uses TAA. Any other value uses SMAA. Unset, the bench measures SMAA. |
+| `MH_BENCH_RENDER_SCALE=<0.5 to 1>` | Sets the render scale. Unset, the scene is drawn at full size. |
+| `MH_BENCH_LOD_BIAS=<0.25 to 4>` | Sets the bias of the level of detail (`Lod.h`). |
+| `MH_BENCH_LOD_ANIMATION=<metres>,<metres>` | Turns the level of detail of animation on, with its two distances. |
+| `MH_BENCH_DOF=<pixels>` | Adds depth of field to the camera of the scene, with that widest blur, focused 10 m away with 2 m either side sharp. |
+| `MH_BENCH_DUMP=<folder>` | Tests that capture a picture save it there as raw RGBA. |
+
+These are engine variables, useful to compare runs:
+
+| Variable | Effect |
+| --- | --- |
+| `MH_JOB_THREADS=0` | Runs the whole frame on one thread. Another number sets how many threads the job pool has. |
+| `MH_JOB_SPREAD_ALL=1` | Sends every job to the pool, even small ones. |
+| `MH_PIPELINE_CACHE=off` | Does not read or write the pipeline cache of Vulkan. Another value is the path of the cache file. |
+
+These belong to single tests:
+
+| Variable | Tests | Effect |
+| --- | --- | --- |
+| `MH_BENCH_SWARM_VIEW=x,y,z,pitch,yaw` | `T24`, `T26`, `T27`, `T29`, `T32`, `T36` | Moves the camera. |
+| `MH_BENCH_SWARM_SECONDS=<seconds>` | `T24` | Changes the simulated time. With less than about 25 s the wall check fails, because the agents have had no time to cross. |
+| `MH_BENCH_SWARM_COUNT=<agents>` | `T26` | Fewer agents (64 at least), to look at them one by one. |
+| `MH_BENCH_SWARM_SHADOW=1` | `T26` | Adds a sun that casts shadows and a floor, and reports the shadow draws. `MH_BENCH_SUN_PITCH=<degrees>` tilts that sun (50 by default). |
+| `MH_BENCH_SWARM_NOCAST=1` | `T26` | The swarm casts no shadows. |
+| `MH_BENCH_SWARM_YAW=<degrees>` | `T26` | Turns the model of the agents (90 by default). |
+| `MH_BENCH_SWARM_STILL=<metres>` | `T26` | Agents beyond that distance do not walk. |
+| `MH_BENCH_SWARM_LOOK=<metres>` | `T26` | Puts the camera that far in front of one agent. |
+| `MH_BENCH_LIQUID_SECONDS=<seconds>` | `T27` | Changes how long the test waits for the liquid to settle. |
+| `MH_BENCH_LIQUID_STYLE=toon` | `T27`, `T29` | Draws the liquid in the Toon style. |
+| `MH_BENCH_LIQUID_NOBUOY=1` | `T28` | Turns buoyancy off. |
+| `MH_BENCH_DOLL_COUNT=<agents>` | `T32` | Fewer agents (64 at least). The checks expect the default 3000. |
+| `MH_BENCH_DOLL_LOOK=1`, `MH_BENCH_DOLL_HIGH=1` | `T32` | Print details of moving rag dolls and of rag dolls high in the air. |
+| `MH_BENCH_SAND=liquid` | `T36` | Runs the same scene as a liquid, to compare. The repose angle and carried load checks are then skipped. |
+| `MH_BENCH_SAND_ANGLE=<degrees>`, `MH_BENCH_SAND_COHESION=<value>` | `T36` | Set the friction angle and the cohesion of the sand. |
+
+## Bench tests
+
+"Frame under 16.7 ms" means the median frame time of the measured run. A test marked **CPU** opens no renderer.
+
+Tests that compute on the GPU (`T23` to `T29`, `T32`, `T33`, `T36`) pass with a note on a backend that cannot compute, for example OpenGL below 4.3. `T19` and `T21` pass with a note on WebGPU, which has no shaders for those styles.
+
+### Correctness
+
+| Id | What it checks | Pass bar |
+| --- | --- | --- |
+| `C1` | Image parity between OpenGL and Vulkan. | Not implemented: no backend pair can read back the albedo and the normal, so the test always fails. `all` leaves it out. |
+| `C2` | **CPU.** The two `.mhmesh` vertex formats. | A mesh written in format 1 and in format 2 loads from both files with the same hash of positions, normals and UVs. A file with an index out of range is rejected. |
+| `C3` | **CPU.** Parallel loading of 32 meshes. | Eight threads give the same hash as one thread, mesh by mesh. |
+| `C4` | The skin palette ring. | `kMaxSkinDraws` is at least 1500. With 256 and with 1500 skinned characters, every one is drawn and none finds the ring full. |
+| `C5` | **CPU.** The test character and `poseSkin`. | `poseSkin` builds the bind pose and the pose of the clip. Deformed with `deformSkinnedMesh`, a vertex with weight moves and a vertex with no weight stays. |
+| `C6` | Round trip of a scene file through `Scene::save` and `Scene::load`, without the editor. | The scene kind (`world2d`), physics off, the `uiFile` and an unknown behaviour with its field come back. |
+| `C7` | **CPU.** Shadow slots (`assignShadowCubeSlots`). | One sun that casts takes 1 slot, not 16. A sun that does not cast takes none. With 17 lights that cast, the 17th gets no slot. Video memory is not measured. |
+
+### Rendering
+
+| Id | Scene | Pass bar |
+| --- | --- | --- |
+| `T0` | A camera and one directional light with no shadow. | GPU under 3 ms. CPU record time under 1 ms. |
+| `T1` | One sun with three cascades and 100 different opaque meshes. | Frame under 8 ms. Within 15 % of the other backend. |
+| `T2` | 32 lights, 17 of them asking for a shadow, and 500 meshes. | 16 shadow cubes are given and the 17th light gets none. Frame under 16.7 ms. Within 15 % of the other backend. |
+| `T9` | 1000 different meshes and one sun. | Frame under 16.7 ms. |
+| `T10` | 10 000 copies of one mesh, as 10 000 nodes. | Report only. It is slow, and `all` leaves it out. |
+| `T31` | The 10 000 copies of `T10` in one `MeshInstances`, first still and then with the node moving every frame. | Frame under 16.7 ms in both runs. |
+| `T16` | A sun and 31 small point lights (range 2.5 m) over 500 meshes. | Frame under 16.7 ms. |
+| `T20` | A sun and 511 small point lights over 500 meshes: the limit of 512 lights in a frame. | The scene has 512 lights. Frame under 16.7 ms. |
+| `T21` | A quad lit only by the 40th light of the frame, in the Watercolor comic and Default styles. | The quad is clearly brighter with that light than without it. |
+| `T22` | `Content/LightTest.json` of the repository: a hall with 508 lights and three cameras. | Frame under 16.7 ms from each camera. The test passes with a note when the file is not there. |
+| `T19` | A cutout material on a quad whose texture is half transparent, in the `default`, `toon`, `comic` and `comic_no_normal` styles. | The transparent half shows the background and the opaque half is drawn. |
+| `T35` | Two boxes, one painted red at its vertices, under each of the eight visual styles. | The painted box is drawn red and the plain one is not. |
+| `T18` | A reactive fog box of 16 × 16 m that covers most of the screen, with a sun with shadows and four point lights. | The fog adds less than 1 ms to the frame. |
+
+### Characters and animation
+
+| Id | Scene | Pass bar |
+| --- | --- | --- |
+| `T3` | One character with 128 bones and a sun with shadows. | Frame under 16.7 ms. The GPU time with 128 bones is under twice the time with 64 bones, where GPU times are read. |
+| `T12` | 1500 animated characters of about 4900 triangles and 48 bones, 7.3 million triangles, no shadows. | Every character is posed: 1500 opaque draws or more and no palette left out. Frame under 16.7 ms. The update time of the animators is reported. |
+| `T15` | **CPU.** 1500 skinned meshes of 64 bones: `Scene::update` and `Scene::draw` into a renderer that does nothing. | One frame makes 1500 draws and 1500 × 64 skin matrices. The time is reported. |
+
+### Scene, physics, 2D and UI
+
+| Id | Scene | Pass bar |
+| --- | --- | --- |
+| `T4` | A tilemap of 4096 cells and 50 sprites with an effect. | Fewer than 200 draw calls and at least 8192 triangles, so the tilemap is not a draw per cell. GPU under 3 ms. |
+| `T5` | 200 widgets, 20 of them text labels. | UI update under 1 ms. |
+| `T6` | Ten emitters full of particles, then five of them colliding with a floor. | Without collision, GPU under 4 ms. With collision, `Scene::update` under 2 ms. |
+| `T7` | **CPU.** 500 dynamic boxes and a character capsule on a floor. | Physics step under 2 ms. 2000 boxes are reported only. |
+| `T8` | The second load of `Content/scene.json` of the repository, with shaders warm. | The load takes under 100 ms on the main thread. The cold first frame is reported only. |
+| `T13` | **CPU.** 20 000 mesh nodes, 32 lights and 1000 sprites: `Scene::update` and `Scene::draw` with no GPU. | Report only. |
+| `T14` | **CPU.** 5000 static colliders and 200 dynamic boxes: `Scene::update`. | Report only. |
+| `T17` | **CPU.** A reactive fog box of 12 × 12 m with four bodies moving through it: one simulation step at 96 and at 256 cells. | Report only. |
+| `T30` | A `.mpg` (`Engine/tests/data/flash.mpg`) on a material and in the UI. | The texture is 64 × 48. The picture is white on the first frame, black at half a second and white again after a seek to 1 s, on the mesh and in the UI. |
+
+### Mesh loading
+
+| Id | What it does | Pass bar |
+| --- | --- | --- |
+| `T11` | **CPU.** Writes 3777 different `.mhmesh` files, each in format 1 and format 2, into a temporary folder and loads them. | Every file loads. Format 2 on one thread takes under half the time of format 1. Format 2 on eight threads takes under half the time of one thread. The hashes agree across the three runs. The speed of the first read, in MB/s, is reported only. |
+
+`T11` measures reading and unpacking into memory. The upload to the GPU is not part of it.
+
+### GPU compute, swarm and rag dolls
+
+| Id | Scene | Pass bar |
+| --- | --- | --- |
+| `T23` | The compute layer of a backend: 50 176 points fall, bounce and are drawn as instanced boxes (`compute_test.comp`). | The buffers and the program are created. At least 20 readbacks arrive. Point 0 matches the same sum on the CPU within 1 cm. The atomic counter says every point is at rest. One frame is drawn with the count given by the caller and one with the count in an indirect buffer. More than 20 000 pixels are covered by the boxes in a capture. Frame under 16.7 ms. |
+| `T24` | A `Swarm` of 50 000 agents walks to a goal behind a closed wall 4 m high, with a kinematic capsule of 3 m radius in its way. | After 60 simulated seconds all 50 000 are alive; none is broken, outside the box, under the floor, inside the wall or inside the capsule; at least 2500 have crossed the wall. An explosion throws agents away from its centre and kills some, and three seconds later they have landed. Frame under 16.7 ms. |
+| `T25` | The game side of the swarm: 50 000 agents with all 32 queries and 16 zones in use. | The counts are exact (alive, a zone over the whole map, a zone over half of it holding 40 to 60 %). At least 20 queries find an agent and none finds one outside its radius. An explosion of 6 m kills more than 100 and nobody outside it. A shot kills only the agent it reports, and a shot in the air misses. A cone kills more than 20, all inside it. The places of the dead come back and a spawner fills exactly those. Killing everyone counts 50 000 deaths. Frame under 16.7 ms. |
+| `T26` | The swarm drawn: 50 000 characters with a skeleton (144 triangles, 12 bones), 16 walk poses and 16 death poses. | Each agent is drawn once, split into near and far, in the number of draws the test expects (the draw count is not checked on WebGPU). The levels of detail nest: with shadow, whole mesh, walking, still. The dead are still drawn while they lie. With the camera turned away none is drawn, and with a short draw distance only the near ones. Frame under 16.7 ms. |
+| `T32` | Rag dolls of the swarm: an explosion kills a crowd beside a wall, out of 3000 agents and 2048 rag dolls. | No rag doll is in use before a death. More than 200 die and each dead agent gets a rag doll. In the air none is broken or torn, under the floor or inside the wall, and they are thrown up and away from the explosion. They are drawn in rigid pieces, every piece of every rag doll in view. On the ground they lie still. After the corpse time they are gone. The rag dolls of agents killed beside the wall end neither inside it nor more than 1.5 m above where they died. With a pool of 64 rag dolls, no more than 64 are in use and none is broken. Agents that reach a target play their attack clip and damage it. |
+| `T33` | States of swarm agents defined by the game (cold, fire, tar). | Slowed agents move at 10 to 40 % of their speed and recover after 4 s. Burning agents show particles, die of the fire, and nobody else dies. New agents take the places of the burnt. A tar zone slows those inside it and keeps the state on them. A contagious state spreads and a plain one does not. A state tints the agents it is on. Agents damage a target they reach, and stop to attack it. |
+
+### Liquids and sand
+
+| Id | Scene | Pass bar |
+| --- | --- | --- |
+| `T27` | A liquid dam break: a block of 2.8 × 1.2 × 7.4 m (more than 90 000 particles) in a box of 8 × 6 × 8 m with a low wall, a kinematic capsule, a drain and an emitter. | The particle count is kept. None is under the floor, inside the wall, outside the box or inside the capsule. More than 5 % cross the wall and more than half stay behind it. At 20 s the mean speed is under 0.5 m/s. A drain open for 2 s takes more than 500 particles. An emitter at 600 a second adds 580 to 620 in one second. At 6 s more than 4 % of the picture has the colour of the liquid. Frame under 16.7 ms, simulation and surface included. |
+| `T28` | The liquid read back on the CPU: a pool with walls and two dynamic boxes of 40 cm, one with a third of the density of water and one with three times that. | The report comes back from the GPU. Its volume is within 12 % of the volume of the particles. Its level is within 15 cm of the highest particle. The fill is near 1 at the bottom and 0 in the air, with no liquid outside the box. A box twice as high as the liquid reports a fill of 0.4 to 0.6. The current in the still pool is under 0.3 m/s. The light box floats by the surface (centre from 15 cm below to 30 cm above the level beside it) and the heavy one rests on the bottom. Frame under 16.7 ms. |
+| `T29` | A surface with waves: a lake of 20 × 20 m (cells of 20 cm) with the bottom at 1.5 m, an island, a kinematic capsule that wades 8 m, a light dynamic box and a splash. | Before anything moves the water is flat. The body leaves a wake of more than 2 cm and no wave passes the maximum. The island is dry, there is no water outside the rectangle and the depth read is 1.5 m. More than 10 % of the picture has the colour of the water. Twenty seconds later the wave is under a quarter of what it was. The box floats with its centre near the level. The splash raises a ring of more than 1 cm. Frame under 16.7 ms. |
+| `T36` | Sand (a granular `LiquidVolume`): a column of 1.2 × 1.8 × 1.2 m falls into a heap, a blade pushes the heap, and a bucket scoops part of it and tips it into the bed of a truck. | More than 7000 particles are poured and the count is kept to the end. The heap stands (top above 0.35 m) and is at rest at 6.5 s, and still stands five seconds later. The sand casts a shadow. The blade moves the centre of the heap more than 1 m and leaves almost nothing behind it. The bucket lifts more than 300 particles, and more than half of them end in the bed with none through its floor. A cone of sand has a slope from 12 degrees under to 8 degrees over the friction angle asked for. A load carried 2.5 m in a cart keeps more than nine tenths of its particles. Frame under 16.7 ms. |
+
+### Particles in the picture
+
+These tests draw still particles and tell the pictures apart. They have no time bar.
+
+| Id | Scene | Pass bar |
+| --- | --- | --- |
+| `T37` | One particle card with emission, dissolve with an edge, and the blend between two frames of a sheet. | Emission 4 raises the mean of the covered pixels. A dissolve threshold of 0.5 cuts the card and leaves pixels of the edge colour, and a threshold of 1 leaves none. With everything off the picture is the first one. A sheet of two frames, half way, is symmetric only with the blend on. |
+| `T38` | Soft particles: a card 0.2 m in front of a wall, off the centre, at full and at half resolution. | With a fade distance of 0.1 the card is whole. With 0.4 it is as with a camera fade at half. With 4 a tenth of it is left. With the wall 60 m away, a distance of 4 changes nothing. A camera fade of 4 to 6 at 5 m leaves half, and one of 1 to 2 leaves it whole. |
+| `T39` | A ribbon through three still particles, with their cards off. | A strip is drawn where there was nothing. It passes through the three in the order they were born. With three times the width it covers more than twice as much. With the ends at zero width it covers a quarter to three quarters of that. |
+| `T40` | A second texture over a still card, large (half-resolution pass) and small (full resolution). | The mask leaves half the card, and at half strength leaves that half at half. A negative scale leaves the other half. With scroll the edge moves within a second. Blend paints the right half green. Add brightens, subtract darkens, multiply cuts like the mask, and distortion shifts the picture. Off, the picture is the first one. |
+| `T41` | A ring in place of the card, large (half resolution) and small (full resolution). | The middle pixel is free. With an inner radius of 0.9 it covers less. With an arc of 180 degrees it covers half, all on one side. With a flat texture and the outer edge at zero the hole is still there. The colour of the inner edge shows. Laid flat (Horizontal Billboard), the camera sees it edge on. |
+| `T42` | An emitter tree: an emitter that draws nothing holds two particles, one to each side, and the emitter under it, fed by them, draws a card on each. | Without the link the card is born at the node, in the middle. With the link there are cards on both sides and none in the middle, two sources and two particles. With the inherited colour set to always, the white cards take the green of the emitter above. |

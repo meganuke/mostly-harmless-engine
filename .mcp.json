@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "mostly-harmless-editor": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "tools/mh_editor_mcp",
+        "python",
+        "-m",
+        "mh_editor_mcp"
+      ],
+      "env": { "MH_EDITOR_HOST": "127.0.0.1", "MH_EDITOR_PORT": "1313" }
+    }
+  }
+}

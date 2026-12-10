@@ -1,0 +1,107 @@
+# Lights and camera
+
+This topic covers the MCP tools `set_light` and `set_camera`: the fields of a light, the camera's projection, pixel-art view, depth of field and vignette. It also lists the comic and toon options of `set_scene_settings`.
+
+## Lights
+
+`set_light` changes a node that already has a light.
+
+| Field | Values | Notes |
+| --- | --- | --- |
+| `lightType` | `point`, `directional`, `spot` | Another name answers `bad_light_type`. |
+| `color` | `[r, g, b]` | |
+| `intensity` | number | |
+| `range` | number | |
+| `innerCone`, `outerCone` | number | Spot lights. |
+| `castShadows` | bool | |
+| `shadowType` | `hard`, `soft` | Another name answers `bad_shadow_type`. |
+| `shadowStrength` | 0 to 1 | |
+| `shadowQuality` | `low`, `medium`, `high` | The quality of this light's own shadow filter. Another name answers `bad_shadow_quality`. |
+| `angularDiameter` | degrees, 0 to 20, default 2 | How wide a directional light looks in the sky. Only the sun's shadow at Soft and High reads it. A value that is not a number answers `bad_angular_diameter`. |
+
+A field that is left out does not change.
+
+## Camera
+
+`set_camera` changes a node that already has a camera. Its fields are `fov`, `near`, `far`, `priority`, `enabled`, `cullingMask`, `background`, `makeMain`, `projection`, `orthoSize`, `pixelsPerUnit`, `integerZoom`, `depthOfField` and `vignette`.
+
+A field that is left out does not change. An error answer leaves the camera as it was.
+
+The editor view stays in perspective whatever the camera says. The game uses this camera.
+
+### Projection
+
+| Field | Values | Notes |
+| --- | --- | --- |
+| `projection` | `perspective`, `orthographic`, `ortho` | An empty string does not change the projection. Another string answers `bad_projection`. |
+| `orthoSize` | minimum 0.01, default 5 | Half of the vertical view in world units. The width follows the aspect ratio. |
+
+Perspective is the default and is not written to the scene file.
+
+### Pixel-art view
+
+| Field | Values | Notes |
+| --- | --- | --- |
+| `pixelsPerUnit` | number, default 0 | How many pixels of the art make one world unit. 0 turns it off and the view uses `orthoSize`. A negative value becomes 0. A value between 0 and 1 becomes 1. A value that is not a number answers `bad_pixels_per_unit`. |
+| `integerZoom` | integer, 1 to 16, default 1 | How many screen pixels fit in one pixel of the art. A value that is not an integer answers `bad_integer_zoom`. |
+
+With both active and an orthographic camera, half of the view height is the framebuffer height divided by `2 * pixelsPerUnit * integerZoom`.
+
+The scene JSON omits `pixelsPerUnit` when it is 0 and `integerZoom` when it is 1. The result of `set_camera` carries `pixelsPerUnit` and `integerZoom`.
+
+### Depth of field
+
+`depthOfField` is an object. Passing it adds the pass to the camera and turns it on. It works only with a perspective camera.
+
+| Key | Values | Notes |
+| --- | --- | --- |
+| `enabled` | bool, default true | |
+| `focusDistance` | metres, default 8 | Distance along the view to what is sharp. |
+| `focusRange` | metres, default 2 | Distance on each side of the focus that stays sharp. |
+| `blurRange` | metres, default 8 | Distance past the sharp band over which the blur reaches its maximum. |
+| `maxBlur` | 0 to 12, default 6 | Maximum blur radius in pixels of a picture 1080 lines high. The wider it is, the more the pass costs. |
+| `nearBlurRange` | metres, default 0 | The same as `blurRange` for what is nearer than the sharp band. 0 uses `blurRange`. A short value gives the wide blur of something close to the lens. |
+| `focusNode` | node name or path | A node the focus follows: the focus distance becomes how far that node is along the view. `focusDistance` is used while the node is not found. `""` removes it. |
+
+A wrong type answers `bad_depth_of_field` and changes nothing.
+
+For a dialogue shot, set `focusDistance` to the distance of the character, `focusRange` to 1 and `maxBlur` to 8.
+
+A behaviour moves the focus with `camera->depthOfField().focusDistance`.
+
+### Vignette
+
+`vignette` is an object that darkens the corners of the picture.
+
+| Key | Values | Notes |
+| --- | --- | --- |
+| `enabled` | bool, default true | |
+| `strength` | 0 to 1, default 0.3 | The share of the light that is lost in a corner. |
+
+A wrong type answers `bad_vignette` and changes nothing.
+
+### Requirements of depth of field and vignette
+
+Both need `postProcessEnabled` on the camera and the OpenGL or Vulkan renderer. The result of `set_camera` carries both objects.
+
+## Options of the drawn styles
+
+These options belong to `set_scene_settings`. For the visual styles themselves, see `guide(topic="visual-style")`.
+
+`comic` accepts:
+
+| Key | Values | Notes |
+| --- | --- | --- |
+| `highlightSize` | number, default 1 | Size of the hard highlight. |
+| `inkFadeStart`, `inkFadeEnd` | metres | Distance at which the ink line starts to fade and distance at which it is gone. 0 never fades. Use them so that a distant crowd is not a black blot. |
+| `halftone` | 0 to 1 | A dot screen in the shade, like a print. The dots are large next to the light and disappear in deep shade. |
+| `halftoneSize` | pixels, default 6 | Side of the cell of one dot. |
+
+`toon` accepts:
+
+| Key | Notes |
+| --- | --- |
+| `highlightSize` | Size of the hard highlight. |
+| `rimWidth` | How far the rim reaches in from the silhouette. |
+
+The vertex colours of a model tint the albedo in every style.

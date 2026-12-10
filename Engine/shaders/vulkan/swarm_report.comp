@@ -1,0 +1,101 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Swarm, a round's last pass: how many are alive, how many in each cell of a coarse map
+// of the box, and how many inside each zone.
+
+layout(local_size_x = 64) in;
+
+#include "swarm_common.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Agents
+{
+    SwarmAgent agents[];
+} uAgents;
+
+layout(std430, set = 0, binding = 2) buffer Shapes
+{
+    SwarmShape shapes[];
+} uShapes;
+
+layout(std430, set = 0, binding = 3) buffer Counts
+{
+    uint counts[];
+} uCounts;
+
+// The states (swarm_common.glsl): how much of its damage an agent in one deals.
+layout(std430, set = 0, binding = 4) buffer Status
+{
+    float values[];
+} uStatus;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= uint(uSwarm.sizes.w))
+    {
+        return;
+    }
+    vec3 position = uAgents.agents[index].position.xyz;
+    float alive = uAgents.agents[index].state.x;
+    if (alive < 0.5 || alive > 1.5)
+    {
+        return;
+    }
+    atomicAdd(uCounts.counts[1], 1u);
+    int side = int(uSwarm.game.w);
+    vec2 across = (position.xz - uSwarm.boxMin.xz) / (uSwarm.boxMax.xz - uSwarm.boxMin.xz);
+    ivec2 cell = clamp(ivec2(across * float(side)), ivec2(0), ivec2(side - 1));
+    atomicAdd(uCounts.counts[kSwarmDensity + cell.y * side + cell.x], 1u);
+    int zones = int(uSwarm.game.z);
+    for (int z = 0; z < zones; ++z)
+    {
+        vec3 low = uShapes.shapes[kSwarmMaxShapes + z].a.xyz;
+        vec3 high = uShapes.shapes[kSwarmMaxShapes + z].b.xyz;
+        if (all(greaterThanEqual(position, low)) && all(lessThanEqual(position, high)))
+        {
+            atomicAdd(uCounts.counts[kSwarmZoneCounts + z], 1u);
+        }
+    }
+    // What it attacks: every target it reaches. The states it is in may take from what it
+    // deals (a frozen one deals nothing), one share times the other.
+    int targets = int(uSwarm.camera.w);
+    if (targets > 0)
+    {
+        float radius = uAgents.agents[index].position.w;
+        float share = 1.0;
+        int states = kSwarmStatusAgents + int(index) * kSwarmStatusSlot;
+        for (int t = 0; t < kSwarmStatusTypes; ++t)
+        {
+            if (uStatus.values[states + t] > 0.0)
+            {
+                share *= uStatus.values[t * kSwarmStatusRow + 5];
+            }
+        }
+        int first = kSwarmDensity + side * side;
+        // When an attack takes time, what counts is the blows landed since the last round
+        // (swarm_step.comp), dealt to the first target in reach; when it takes none, being
+        // there is the attack, and every target in reach is hurt all the while.
+        bool blows = uStatus.values[kSwarmStatusGlobals] > 0.0;
+        float landed = blows ? uStatus.values[states + 9] : 1.0;
+        if (blows && landed > 0.0)
+        {
+            uStatus.values[states + 9] = 0.0;
+        }
+        for (int t = 0; t < targets; ++t)
+        {
+            if (swarmInside(uShapes.shapes[kSwarmMaxShapes + kSwarmMaxZones + t], position, radius) >= 0.0)
+            {
+                atomicAdd(uCounts.counts[first + t], 1u);
+                if (landed > 0.0)
+                {
+                    atomicAdd(uCounts.counts[first + kSwarmMaxTargets + t], uint(clamp(share * landed, 0.0, 64.0) * 256.0 + 0.5));
+                }
+                if (blows)
+                {
+                    landed = 0.0;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,1620 @@
+# Mostly Harmless Engine architecture
+
+This document explains how the engine is built inside: the layout of the repository, the frame, the scene graph, assets, the three render backends, and each subsystem. It is for someone who wants to understand or change the engine. To make a game with it, start from the agent guide (`guide()`) and the reference documents under `docs/`.
+
+## Overview
+
+Mostly Harmless Engine is a small C++17 3D engine with a DLL core, a separate game executable, and an editor.
+
+### Repository layout
+
+| Folder | What it is |
+| --- | --- |
+| `Engine/` | The DLL (`MostlyHarmless`). The public API is under `include/MostlyHarmless/`. |
+| `Game/` | The player executable. It starts from `engine.json`, then loads the open project's scenes. |
+| `Editor/` | The editor executable. The same engine, with an ImGui hierarchy and inspector. It always uses OpenGL. |
+
+The engine is a library. The game starts, loads scenes, and ticks behaviours. Content lives in JSON, not in `Game.cpp`.
+
+### Rules that hold across the engine
+
+- `RenderSystem` is abstract. Game and scene code never include a backend header.
+- There are three backends: OpenGL (desktop, 3.3 and up), Vulkan, and WebGPU. The backend is selected at run time, not compiled out.
+- The editor always forces OpenGL, for ImGui.
+- Cooked meshes are `.mhmesh`. Assimp loads source models in the editor only. `RenderSystem` does not link Assimp and never talks to an importer.
+- Images are decoded with `stb_image` at load time. The renderer only receives `Image` / `GpuTexture`; the GPU backends do not know about file formats.
+- Math types are the engine's own (`vector2`, `vector3`, `Matrix4`), without aliases to another library.
+- JSON is the project's resource language.
+- The WebGPU renderer is a separate DLL that uses the release C++ runtime in every configuration, Debug included. No std container crosses the boundary between it and the engine; data crosses as plain bytes (for example `takeReadback(ticket, out, bytes)`).
+
+## Configuration
+
+### Renderer selection
+
+The runtime backend is chosen from `Game/engine.json` (`opengl`, `vulkan`, or `webgpu`), or from `graphics.renderer` in `project.json`. There is one executable for all three.
+
+### Project graphics
+
+A packaged game prefers a `graphics` block in `project.json`. `BaseGame` loads `engine.json` beside the executable first, then overlays the project graphics from `contentDir()/project.json` when that block exists. A project without `graphics`, or a bare `Game.exe`, runs on the `engine.json` values.
+
+| Key | Values | Missing key | Notes |
+| --- | --- | --- | --- |
+| renderer | `opengl`, `vulkan`, `webgpu` | `engine.json` value | |
+| window width, height, title | | `engine.json` value | |
+| `indirectBounces` | 1 to 4 | 2 | The Disney gather count for scenes that name none of their own (`globalLighting.disney.indirectBounces`, set in Scene Settings). Project Settings does not show it; the editor keeps the key when it saves the graphics block. |
+| `antiAliasing` | `smaa`, `taa`, `off` | `smaa` | `taa` is temporal anti-aliasing. With `off` the tonemap writes the picture and no frame is blended with the one before. |
+| `renderScale` | 0.5 to 1 | 1 | Only `taa` uses it. |
+| `shadowQuality` | `low`, `medium`, `high` | `high` | The global shadow quality (`RenderSystem::setShadowQuality`). See Shadow atlas. |
+| `textureCompression` | `none`, `bc7` | `none` | See Compressed textures. |
+
+`debugGBuffer` stays in `engine.json`, not in the project block.
+
+The renderer and the size apply to the Game and to Build output only. The editor forces OpenGL and resets the window width and height in `Editor::configure`, so the project resolution does not drive the editor window.
+
+### Window changes at run time
+
+While the game runs, `Window::setResolution` and `Window::setFullscreen` (borderless, at the desktop's resolution) change the window. A behaviour reaches them through `Session::window`. The new size arrives as the resize event, so the renderer and the camera follow on the next frame. `savePlayerWindow` writes the size and the mode back into `engine.json` when a settings menu asks.
+
+## Frame
+
+`BaseGame` owns the window, renderer, scene, input, and timer.
+
+### Order of a frame
+
+1. SDL events.
+2. `onUpdate` (the game).
+3. `beginFrame`.
+4. `scene.draw`: camera, lights, node submit.
+5. Geometry pass (G-buffer).
+6. Shadow maps, then the first directional light's R8 screen mask.
+7. Lighting pass (HDR), with the optional camera occlusion and, under the Disney style, its extra passes (below).
+8. Motion blur, then the camera's depth of field.
+9. Tonemap, with the camera's vignette and the colour tables.
+10. SMAA and the one-frame temporal resolve, or temporal anti-aliasing (or the optional G-buffer debug view).
+11. `endFrame` / present.
+
+Notes on step 7:
+
+- The optional camera occlusion (ambient occlusion, cavity, contact shadows) runs in the lighting pass when that camera enables it.
+- WebGPU draws both into one RG target before its light pass (`screen_masks_view.frag`, with the same `screen_occlusion.glsl` and `contact_shadow.glsl`). Its lighting shaders read that target at their pixel (`mhScreenMasks`): the ambient is multiplied by red, the sun's cascades by green. A second target holds GTAO's bent normal for Disney's indirect light.
+- Disney adds a half-resolution gather when that style is on. On every renderer, after its light, come the skin scatter, the indirect light and the screen reflection, then the distance fog (on WebGPU in `disneyAfterLight`).
+
+### Pass list
+
+`FramePassList` is the ordered list of those GPU passes. Toggling the G-buffer debug view (F1, or `debugGBuffer` in `engine.json`) rebuilds the list; draw code has no special case for it. The debug view shows albedo, normals, and depth.
+
+### Jobs
+
+`parallelFor` (`Jobs.h`) spreads the work of one frame over the processors, fork and join.
+
+- It calls a body over pieces of a range, on the calling thread and on a pool of one thread per logical processor less one, and returns when every piece is done. Nothing a job reads changes under it and nothing outlives the call.
+- A body gets a worker index no other running body has, for scratch memory kept per worker.
+- One call has the pool at a time. A call from inside a body, from another thread meanwhile, or of a count no larger than its grain runs whole on the caller.
+- The pool wakes only as many sleeping threads as the call has pieces. A thread looks for the next call for a moment before it sleeps, because the jobs of a frame come one after another.
+- `MH_JOB_THREADS` sets the pool's size (0: everything on the caller). A web build has no pool.
+
+`parallelStableSort` (`Render/ParallelSort.h`) is `std::stable_sort` on the pool: runs sorted by the workers, then merged two by two.
+
+The scene has its Animators' poses made on the pool before it submits, and the Vulkan renderer gives it more work at `endFrame` (see The frame on several threads, under Rendering). The scene's update, its traversal, and the recording of OpenGL and WebGPU run on the frame thread.
+
+## Input
+
+### Gamepads
+
+`Input` holds up to four pads (`kMaxGamepads`). Each is a slot it keeps from plugging in to unplugging.
+
+- A pad has fifteen buttons and six axes, in SDL's GameController order and names (`GamepadButton`, `GamepadAxis`, `gamepadButtonName`).
+- Sticks run from -1 to 1 with right and up positive (SDL's Y is flipped on the way in). Triggers run from 0 to 1.
+- A query names a pad or takes any connected one (the axis farthest from rest), so one player plays with any pad.
+- `gamepadDeadzone` takes out 0.2 of a stick and 0.1 of a trigger.
+
+Platform side:
+
+- On the desktop, `SdlGamepads`, which `BaseGame` owns with `SDL_INIT_GAMECONTROLLER`, opens every pad SDL knows (those plugged in at start too, and during the splash), turns its controller events into that state and sends rumble.
+- On the web, `webPollGamepads` samples the browser's Gamepad API once a frame through the standard mapping, and `webApplyRumble` plays a dual rumble on its `vibrationActuator`.
+
+Rumble is a request a behaviour makes on `Input` (`rumble(low, high, seconds, pad)`). The platform takes it after the frame (`takeRumble`), as it takes the relative mouse.
+
+`InputMap` binds pads to actions (`input.json`):
+
+- A button action binds to buttons, to `lefttrigger` and `righttrigger`, or to a stick pushed one way (`leftx+` to `righty-`), held past half, with an edge of its own.
+- An axis action binds to analog axes (`gamepad`; a `-` in front flips one) and to buttons that push it to +1 or -1 (`gamepadPositive`, `gamepadNegative`). An axis is whichever binding is farthest from rest.
+- A gameplay action goes quiet under the UI for the gamepad as for the keys.
+
+Replay records whole `Input` samples, pads included. The debug server's `input` takes a pad on slot 0.
+
+### Menu navigation
+
+`InputRouter` runs `Canvas::processNavigation` on the front modal canvas, after the pointer and the text.
+
+- The d-pad, the left stick and the arrow keys move a selection between the enabled, visible widgets that accept it (`Widget::acceptsNavigation`: buttons, toggles, sliders).
+- The left stick steps when pushed, again after 0.4 s held, and then every 0.12 s.
+- The selection moves to the nearest widget in that direction, with a step to the side costing twice a step ahead. The first move picks the top left.
+- A or Return presses the selection: down while held, and a click on release.
+- Left and right move a selected slider by a tenth.
+- The selection is the widget's hover. A pointer that moves, or its button, takes the selection back; a pointer that stays put does not.
+- Nothing moves while a text field has the keys.
+- A behaviour can place the selection (`setNavigationSelected`).
+
+## Localization
+
+A project's languages are `locale/<code>.json`, one file each:
+
+```json
+{"name": "Español", "strings": {"pause.title": "Juego en pausa"}}
+```
+
+- The code is the file name (`isLanguageCode`: `es`, `en`, `pt-BR`).
+- A key is letters, digits, `.`, `_` and `-`, up to 128 characters (`isLocaleKey`).
+- `project.json` `localization.defaultLanguage` is where a key the current language lacks is looked up next (`Localization.h`).
+
+There is one `Localization` per process (`localization()`). The game loads it before the startup scene (`Game::onStart`) and picks the starting language in this order:
+
+1. `--language <code>` (`?lang=` in the browser), when a file has it.
+2. The first of the player's languages a file has (`systemPreferredLanguages`: `SDL_GetPreferredLocales` on the desktop, `navigator.languages` in the browser; `es-AR` finds `es`, `pt` finds `pt-BR`).
+3. The default language.
+
+A lookup tries the current language, then the default, then the text the widget was authored with, then the key. It logs the first miss of each key and language. Lookups take a shared lock, since a scene loads its document on another thread.
+
+UI widgets name keys: `DocumentWidget::textKey` on a label, `placeholderKey` on a text field, `tooltipKey` on any widget. `Label::setTextKey` looks the text up at once, and `prepareGeometryUpdate` looks again when `Localization::serial` moved, so `setLanguage` reaches every keyed label on the next frame without a list of canvases. `setText` drops the key.
+
+Behaviours call `mh::tr(key)` and `mh::tr(key, {{"name", value}})` for `{name}` placeholders (`formatText`; `{{` and `}}` are literal braces).
+
+A bitmap font draws a gap for a glyph it lacks and logs the first one. The canvas tooltip takes a FreeType face when one is loaded, including one that a prefab appended later brings.
+
+## Video
+
+The engine plays MPEG-1 video with MP2 sound in a `.mpg` (program stream), decoded by pl_mpeg (`Engine/third_party/pl_mpeg`, MIT) on the main thread, on desktop and browser alike. [docs/video.md](docs/video.md) is the guide.
+
+### VideoStream
+
+`VideoStream` (`Video.h`) opens a file, keeps the time, decodes the pictures due and turns the last one into RGBA on the CPU. It owns a texture from `RenderSystem::createDynamicTexture`, which `texture(renderSystem)` brings up to date. It is the same `Texture*` every frame, so a material or a widget keeps it.
+
+With sound, the time is what has been heard. The track goes to a 2D push stream (`audio::createPcmStream`, `pushPcm`, `pcmPlayedSeconds`, `pcmLive`) kept a quarter of a second ahead, and the picture follows. The push stream is an OpenAL buffer queue on the desktop and Web Audio buffers scheduled on the context clock in the browser. Without sound or a live device, the time is the sum of `dt`.
+
+### Dynamic texture
+
+The dynamic texture is part of the `RenderSystem` vtable (`createDynamicTexture`, `updateTexture`): RGBA8 sRGB, one level, `ClampLinear`.
+
+| Backend | How an update is written |
+| --- | --- |
+| OpenGL | The base class writes into the same GPU image (`glTexSubImage2D`). |
+| Vulkan | A mapped staging buffer per frame in flight; the copy is recorded at the start of the next frame's command buffer, so the image, its view, and the descriptor sets that hold it stay. |
+| WebGPU | `WriteTexture` into the same texture. |
+
+### Users
+
+- `VideoPlayer` (`VideoPlayer.h`, a `NodeObject`, saved as `videoPlayer`) puts the texture in the albedo of the GameObject materials on its node before the mesh batch (`Scene::submitRenderables`) and gives back the texture they had. It updates only while the scene runs. `Scene::setVideosHeld`, which the game calls when its world pauses, and an inactive node hold it.
+- `ui::VideoWidget` (`UiVideo.h`, document type `video`) plays by the clock in `prepareGeometryUpdate` and makes its texture there, on the main thread.
+- `CutscenePlayer` (`Cutscene.h`, the game's, `Session::cutscene`) draws the picture on its background with two `drawUi` quads after every canvas, and pauses the world while it plays (`Game::debugWorldPaused`). It is skipped by the `skip` action, Escape, Return, Space, a click, or A, B, Start. `InputMap::silence` hides from the game's actions what was pressed while it played.
+
+## Scene graph
+
+A `Node` is a named transform (position, Euler rotation in degrees, scale) plus children and a list of attachments. It is not a mesh and not a light.
+
+Anything that hangs off a node implements `NodeObject`:
+
+| Type | Role |
+| --- | --- |
+| `GameObject` | Mesh and materials, submitted for drawing. |
+| `Light` | Point, directional or spot; world pose from the node. |
+| `Camera` | View = inverse(node world); projection from fov, aspect and clip. |
+
+The subsystems below add more node objects (`VideoPlayer`, `MeshInstances`, `Navigation`, `NavAgent`, `DungeonBuilder`, `Cloth`, `Rope`, `SpringBones`, `LiquidVolume`, `LiquidEmitter`, `LiquidSurface`, `ExpressionRig`, `Puppet`, `Swarm`, `SwarmSpawner`, and others).
+
+One node can hold several objects, so scene JSON uses an `objects` array, not a single `mesh` or `light` key on the node.
+
+Parenting is how motion is composed. An empty node can rotate while a child light keeps a local offset. Lights are collected from the tree using each node's world matrix, so that rotation moves the light in the world.
+
+The game finds nodes by name (`Node::find`) when it needs to drive them (a camera, a light pivot).
+
+## Assets and instances
+
+There are two kinds of file: cooked meshes and scenes.
+
+### Cooked mesh
+
+A cooked mesh (`.mhmesh`) is geometry only: vertex format, packed vertices, indices, submeshes. It holds no materials. It is runtime data, written by the editor's Assimp import. The format is in `docs/mesh-format.md`.
+
+### Scene
+
+A scene (`scene.json`) is the world:
+
+- Globals: `name` and the `globalLighting` block, plus the physics, visual style, pools, and level script.
+- `assets[]` with stable ids.
+- `nodes[]` that reference those ids.
+
+`globalLighting` holds:
+
+| Key | Content |
+| --- | --- |
+| `ambient` | The flat scene ambient. |
+| `sky` | Optional sky, with its picture. |
+| `fog` | Scene fog. |
+| `lightShafts` | Light shafts. |
+| `softToon`, `watercolor`, `pencil` | Settings of those visual styles. |
+| `disney` | `indirectBounces`, saved only when the scene names its own. |
+| `grade` | `lut`, `strength`, and `blendLut` with `blend` while a second table is named. |
+
+The visual style is the scene's alone. The Game and the editor draw each scene with the style in its file; `project.json` has none. The editor's Scene Settings chooses it, with that style's options under it.
+
+Disney's indirect bounces are the scene's too. `Scene::draw` hands them to the renderer every frame (`RenderSystem::setSceneIndirectBounces`), and a scene that names none draws with `project.json`'s `graphics.indirectBounces`.
+
+Materials are the project's and keep their shader under any scene's style.
+
+### Asset catalog
+
+Asset types in the catalog:
+
+- `mesh`: the path to a cooked mesh file.
+- `material`: a shader name and texture slots. Disney uses `baseColor`, metallic, and roughness. Other styles use `albedo`, and a normal when that style has a normal slot. Cutout, `alphaCutoff`, `doubleSided`, opacity, and an emissive colour live on the material.
+
+A node object binds them:
+
+```json
+{ "type": "mesh", "id": "prop", "material": "rock" }
+```
+
+Without `material` the mesh draws untextured (white, with a flat normal fallback).
+
+There is no `texturedMesh` catalog type. A mesh with a material is a choice of the instance, not a third asset: the same mesh with a different material is another object with a different `material` id, not another catalog entry.
+
+### Shared materials and material instances
+
+`GameObject::materials()` and `sharedMaterial()` hold catalog `Material*` pointers. Changing one affects every user of that asset id.
+
+`GameObject::material()` and `ensureMaterialInstance()` clone into storage the GameObject owns, for runtime effects such as a damage flash. Those clones are ephemeral and are never catalog assets, so saving a scene keeps the original material id and the catalog `albedoColor`.
+
+### Compressed textures
+
+`graphics.textureCompression` in `project.json` is `none` (the default, and what a missing key means) or `bc7`.
+
+What `bc7` writes:
+
+- Build Game and Play in the editor write a BC7 copy next to every texture a material names: `<file>.bc7s.dds` for colour, `<file>.bc7l.dds` for data such as normals and roughness.
+- `Editor.exe --compress-textures <project>` does the same with no window.
+- The copy is a DDS with the DX10 header and holds the whole mip chain.
+- A BC7 texture is 1 byte per texel against 4, mips included on both sides.
+- The encoder is the engine's own and writes mode 6 only (`TextureCodec.h`): one colour line per 4x4 block.
+
+What happens to the original image:
+
+- Once the copy is written the editor deletes the image from the project, so a package does not carry the texture twice.
+- An image that a JSON names outside a material stays: one that a sprite or a UI atlas also uses is not deleted.
+- An original in the project's `Source` folder is not required.
+- An image that `project.json` no longer records, or whose original is gone from `Source`, is deleted too. The report counts those apart, because only the compressed copy is left of them.
+- "Restore images from Source" in Project Settings, or `Editor.exe --restore-textures <project>`, cooks back the missing images that have an original.
+
+Which file a load uses:
+
+- A compressed copy whose image is gone is the texture, whatever the setting says. A renderer that samples BC7 uploads it. Anything else that asks for the image (`loadImage`) gets the copy's top level decoded to pixels. The editor, WebGPU, and the web package read a compressed project this way.
+- While the image is still there, the game uses the copy only when the setting is on and the copy records the size of that image, so a replaced image is not shadowed by an old copy.
+
+Limits:
+
+- Only material textures are compressed. Sprites, tilemaps, particles, and UI atlases are not materials and stay as images.
+- OpenGL and Vulkan sample the blocks. WebGPU and the web package decode them when they load.
+
+## Rendering
+
+### Backends and GPU objects
+
+`RenderSystem` is abstract. `OpenGLRenderSystem`, `VulkanRenderSystem` and `WebGpuRenderSystem` implement it.
+
+`Program` is one shader stage (vertex or fragment). Backends load GLSL (OpenGL), SPIR-V (Vulkan, compiled with `glslangValidator` at build time), or WGSL (WebGPU). Linking a program pair or building a pipeline stays in the backend.
+
+GPU resources follow the same pattern:
+
+- `GpuBuffer`: vertex, index or uniform; immutable or dynamic.
+- `GpuTexture`: sampled, colour target, or depth target.
+
+`Texture` is the engine-facing sampled image used by materials. G-buffer and HDR targets are `GpuTexture`s created as render targets. A window resize recreates the swapchain (Vulkan), the G-buffer, the HDR target, and the camera aspect, so those targets match the drawable size.
+
+### Deferred passes
+
+The frame is deferred:
+
+1. **Geometry.** Writes albedo (sRGB), world normal (`R11G11B10Float`), and depth (`D32FloatS8`).
+2. **Lighting.** A fullscreen pass that reconstructs the world position from depth and the inverse view-projection, and accumulates lights into HDR.
+3. **Tonemap.** GT (`gtTonemap`) to the swapchain, then the engine's fixed colour table and the scene's own (`globalLighting.grade`, crossed to its second table by `blend`).
+
+### Lights
+
+The scene stores every light. Each frame keeps the directional lights, then the point and spot lights whose volume meets the camera frustum, nearest first, and submits at most 512 (`kMaxLights`). The first 16 of those can cast shadows (`kMaxShadowLights`); the rest illuminate without a shadow map.
+
+OpenGL and Vulkan read the lights of a pixel from a clustered grid of 16 by 9 tiles and 24 depth slices (`LightClusters.h`).
+
+### Shadow atlas
+
+On all three renderers every shadow map of a frame is a square tile of one depth image, 8192 by 4096 (`ShadowAtlas.h`). The image is 128 MB whatever the scene holds.
+
+What each light asks for, by the light's own quality:
+
+| Light | High | Medium | Low |
+| --- | --- | --- | --- |
+| Directional, per cascade | 2048 | 2048 | 2048 |
+| Spot, one tile | 2048 | 1024 | 512 |
+| Point, six tiles | 1024 | 512 | 256 |
+
+Those are the sizes at the global shadow quality High (`graphics.shadowQuality`, `RenderSystem::setShadowQuality`, `ShadowAtlasLayout`). The other global qualities:
+
+- Medium halves the image on each side, 4096 by 2048 and 32 MB, and every tile in it, so the atlas packs the same way with a quarter of the texels to draw.
+- Low is Medium with two cascades, 16 m and 64 m. The sun's shadow fades out over the 64 m map's outer ring (`directionalCascadeShadow`) instead of ending at its edge, about 50 m ahead of the camera.
+- The sky occluder keeps its 256 m map at any quality.
+
+When the frame asks for more than the image holds, the largest tile that can still shrink is halved, the later light first. A sun keeps its 2048 while a spot or a point light can give way, then halves its cascades too, down to 512. Only with every tile at its smallest does a light lose its shadow.
+
+A change of quality between frames makes the image again and draws every map anew. OpenGL keeps the image when only the window or the render scale changes.
+
+### Shadow atlas on WebGPU
+
+WebGPU has the same atlas, packing and content keys (`shadowPass`). Its light passes read it through the desktop's shadow includes:
+
+- `scene_light_frame.glsl` holds the matrix and tile of every map in its frame block, as the Vulkan block does, and defines how the includes read the atlas.
+- A compare is at level 0 (`MH_SHADOW_COMPARE`), since WGSL allows an implicit-level compare only in uniform control flow.
+- The PCSS loads the stored depth (`MH_SHADOW_DEPTH`). It is turned on for the sun alone (`MH_SHADOW_PCSS_ON`), the light whose mask carries it on the desktop.
+
+Drawing the tiles:
+
+- A render pass clears a whole image, so a tile is cleared by a triangle through its viewport that writes depth 1 (`shadow_clear_view.frag`).
+- The casters are depth only, with the desktop's raster bias.
+- A point light's fragment writes the distance to the light (`shadow_point_view.frag`).
+- A cutout or a masked face goes through `shadow_clip_view.frag`; a masked face takes two draws, as on the desktop.
+
+### Shadow cache
+
+A tile keeps its place while its light casts at that size. The renderer keeps a key of what the tile was drawn from: its matrix, and for every caster in its frustum the mesh and the version of its vertices, its world matrix, LOD fade, dissolve, and cutout texture. A map whose key has not changed is not drawn.
+
+- A light that does not move, over geometry that does not move, is drawn once.
+- A cascade is drawn again when the camera moves it by a texel or a caster in it changes.
+- A skinned caster adds its pose: a hash of the palette it is drawn with (`shadowPoseKey`). A character that stands still, or an animation held on a frame, leaves the maps it is in as they are; one that moves redraws them.
+- The 256 m cascade lets casters that moved wait up to four frames.
+- On a frame that draws no map, OpenGL does not touch the state of the pass.
+- WebGPU keeps the same keys.
+
+### Directional shadows
+
+A directional light uses three texel-snapped orthographic cascades, 16 m, 64 m, then 256 m, each a tile of the atlas.
+
+- Each cascade is centred ahead of the camera, by 0.6 of its half-extent along the view direction (`shadowFocus`), so less of the map lies behind the view.
+- The part of the view direction that runs along the light is dropped, so the depth window stays centred on the camera.
+
+Every visual style reads the same shadow value. The first directional light writes it to an R8 screen mask.
+
+### Shadow filtering
+
+On all three renderers the depth sampler compares in hardware with a linear filter (`sampler2DShadow` on the atlas). One tap is the weighted compare of the four texels around it and returns a lit amount from 0 to 1. A Vulkan device that cannot filter D32 linearly keeps the compare on the nearest texel.
+
+- A light's shadow is Hard or Soft, and has a quality of Low, Medium or High.
+- Hard is one tap.
+- Soft averages a disk of taps: Low 4, Medium 8, High 16.
+- Each pixel turns its disk by its own angle, from interleaved gradient noise, so the steps a few taps leave across a penumbra come out as a fine grain and not as bands. Under TAA the angle also changes every frame, and the resolve averages the grain away.
+- The disk radius is a length in metres: 1.2 cm, 2.4 cm, and 3.5 cm. The penumbra keeps its width from one cascade to the next.
+- The radius is capped at 1.5, 3, and 4.5 texels so the taps still overlap. The 16 m cascade and a spot sit at the cap. On the 256 m cascade the radius is under one texel and the linear compare is the whole penumbra, about 12 cm.
+- Spots use that disk.
+
+### Sun penumbra (PCSS)
+
+The sun at Soft and High hardens toward its occluder (PCSS, `shadowSunPenumbra`).
+
+- The pass that draws its screen mask reads the atlas a second time as plain depth, looks for occluders in 16 taps around the receiver, and sizes the disk from how far toward the light they are.
+- The light is a disk as wide in the sky as its `angularDiameterDegrees` (2 by default, a radius of one degree; the real sun is 0.53).
+- The penumbra widens by the tangent of half that angle for each metre between occluder and receiver. By default that is 1.75 cm a metre: one texel where a wall meets the floor, 3.5 cm under a head 2 m up, and 12.5 cm, the most at any angle, under a roof 7 m up.
+- The shaders read that tangent from `lightSpot.w` (`lightSunSpread`, `MH_SHADOW_SUN_SPREAD`). 0 leaves the one-texel disk.
+- A texel counts as an occluder only inside the cone that disk opens from the receiver, which keeps the receiver's own slope out of the search.
+- The filter then takes 8, 16, or 32 taps by its radius.
+- The 16 m and 64 m cascades do this. The 256 m cascade, whose texel is 12.5 cm, keeps the plain disk, and so does a directional light other than the one that writes the mask.
+
+### Point light shadows
+
+Point lights use the same sampler on a disk of 4 or 8 taps across the direction to the light (4 at Low and Medium, 8 at High), turned by the pixel as the other disks are.
+
+- A tap picks the face it points into and goes through that face's matrix. The faces are drawn 92 degrees wide, so a tap at the edge of one still reads its own tile.
+- Each tap compares the depth the receiver's own plane has along its direction, less a quarter of its distance from the centre for the face beside it in a valley. On a slope the disk therefore does not take the surface itself for an occluder (`cube_shadow.glsl`).
+
+### Shadow bias
+
+The shadow bias is a length in metres, sized from the texel the map covers at the receiver.
+
+- A cascade or a spot moves the receiver one texel toward the light, and along its normal by the filter radius plus one texel as the surface turns away from the light (`directional_cascade.glsl`). A spot texel widens with the distance along its axis, so that bias follows it.
+- A point light moves the receiver a texel and a half of its face toward the light, and as much along its normal as the surface turns away (`cube_shadow.glsl`). Its map holds the distance its fragment shader writes, with no raster bias, and its soft taps then follow the receiver's plane.
+- The cascade and spot maps keep the slope-scaled raster bias of the shadow pass.
+
+### Occlusion culling
+
+Every opaque mesh in view asks whether its box was hidden (`Occlusion.h`). A mesh that a recent query found behind the scene's depth, with the camera still near where it stood, leaves the G-buffer and its overlay passes and stays a shadow caster.
+
+- OpenGL and Vulkan draw the boxes after the opaque draws inside occlusion queries and read the counts back a frame later.
+- WebGPU does the same in its geometry pass (`occlusion_box_view.vert`, each box from a storage buffer by the instance index). It resolves the counts into a buffer of a ring of three and maps it without waiting after the frame is submitted; the counts are read at the start of a later frame.
+- A mesh whose box the camera is inside, or within a metre of, is not tested and always draws (`occlusionCameraTooClose`): the near plane cuts away the face of the box in front of the camera, and the faces left are behind the mesh itself.
+- The WebGPU boxes carry a few steps of depth bias toward the camera, since a box is often its mesh's own faces and the two vertex stages need not round them alike.
+
+### Frustum culling
+
+- Opaque meshes are tested against the frustum when their draw is planned.
+- Transparent draws are tested in `drawTransparent` (the mesh's box under its world matrix; a posed mesh is kept).
+- `RenderSystem::boxInView` answers the same question for a box in world space before anything is built.
+
+`ParticleEmitter::submit` asks `boxInView` with the box of its particles and trails, grown by the largest thing it draws at one and by where it emits from, and builds nothing when the answer is no. It also remembers the answer (`m_unseen`): `update` returns at once for an emitter that was out of view at its last `submit` and that `holdsUnseen` (it loops, and no prefab, sub-emitter, collision or physics body depends on its particles). Such an emitter waits as it was and goes on when it is seen again. An emitter that is never drawn is never held.
+
+### Disney passes
+
+Disney indirect light is a separate half-resolution gather, 1 to 4 bounces (the scene's `globalLighting.disney.indirectBounces`, or `graphics.indirectBounces` when the scene names none). It does not move the shadow edge.
+
+In the Disney style two passes read a copy of the HDR target after the light pass: the indirect light, once per bounce, and the screen reflection. A wrong pixel from the light pass therefore spreads: a NaN becomes a NaN in every pixel whose ray lands on it, and again on each bounce. Two rules follow:
+
+- A light shader clamps a dot product at both ends before it goes into `pow` or `sqrt`. Two unit vectors that line up can give a hair over 1, and `pow` of a negative base is NaN.
+- The screen reflection (`reflection_trace.glsl`) starts its ray off the face the pixel is on, whose normal it works out from the depth buffer. The G-buffer normal is the shading normal, and a normal map can point its reflection into the face.
+
+### Disney passes on WebGPU
+
+WebGPU runs Disney's passes after its light as the desktop does, in its order (`disneyAfterLight`): the skin scatter, the indirect light, the screen reflection, each over a copy of the lit picture as it stands (`m_sceneGrab`, the heat haze's), then the distance fog.
+
+They are the desktop's shaders (`skin_scatter.glsl`, `indirect_gi.glsl`, `reflection_trace.glsl`) in WebGPU wrappers (`skin_scatter_view.frag`, `indirect_trace_view.frag`, `indirect_apply_view.frag`, `reflection_screen_view.frag`, `distance_fog_view.frag`). Three things differ:
+
+- The G-buffer runs its rows top first and the lit picture the other way. Each include reads the lit picture through `MH_LIT_UV`, and the indirect light reads the bent normal, drawn with the screen masks, through `MH_BENT_UV`. The desktop leaves both at the uv.
+- The G-buffer has no stencil. A `gbuffer_skin` mesh writes 1 into the green of the depth colour, which is RG16F for it (`gbuffer_cube.frag`, style mode 3; every mesh writes 0 elsewhere, so a nearer one clears it), and the skin scatter discards every other pixel.
+- The Disney light pass leaves out the fog that the other WebGPU lighting shaders end with, so the three passes read the picture unfogged and the fog covers what they add.
+
+Each bounce of the indirect light has its own uniform block, since a buffer written twice in one frame holds the last write when the frame runs.
+
+The screen reflection reads the light pass's frame block, cascade array and sky picture through texture and sampler objects of their own, whose bindings the WGSL compile keeps.
+
+### Half-resolution transparent draws
+
+A particle or sprite at least 16 pixels across on screen (`isLowFrequency`, `HalfRes.h`) draws at half resolution on all three renderers when its shader has a half variant (`halfResShaderName`: the plain transparent quad, `particle`, the two heat hazes).
+
+1. Before the transparent pass the renderer writes, at half size, the range of the 2x2 depths under each pixel and, for a heat haze, the lit picture averaged.
+2. The half draws go into a half-size target with no depth test, each fading where it is behind that range (`half_coverage.glsl`).
+3. The transparent pass composites that target first, premultiplied, before its full-resolution draws.
+
+A forward or skinned draw stays at full resolution.
+
+On WebGPU it is `halfResPass`, with `half_view.glsl` for the texture group. The half target runs its rows as the lit picture does, so the depths' range (`half_minmax_view.frag`) turns the G-buffer's rows over. It reads the Depth32Float attachment itself, without a sampler, not the 16-bit depth colour.
+
+### Soft toon style
+
+The visual style `soft_toon` (`SoftToon.h`) is for a drawn look next to a scene that is lit normally: a character in two flat tones with a soft edge between them, on ground and walls lit like any matte surface.
+
+It has no G-buffer shaders of its own. It draws the Toon style's materials, so a material made under one style works under the other. Only the lighting pass differs (`lighting_soft_toon.frag`, `soft_toon.glsl`).
+
+Lighting:
+
+- Each material has a Cel, 0 to 1, the value the Toon style reads as its rim (the roughness slot). At 0 the surface takes a light by the angle it meets it at; at 1 it is either in the light or out of it; between them the two blend.
+- The scene sets the rest (`globalLighting.softToon`): where the tones meet, how wide the edge is, a rim, and a shade colour.
+- Out of a directional light a surface keeps that light times the shade colour. Shade is the albedo tinted and never black, and the side that faces away and what lies in a cast shadow are the same tone.
+- A point light or a spot leaves nothing where it does not reach.
+- A lit surface has the weight of the Toon style's brightest band, so a scene is as bright in one style as in the other.
+
+The style runs on OpenGL, Vulkan and WebGPU. WebGPU has its own copies of the lighting shader and of the line (`lighting_soft_toon_view.frag`, `outline_hull_view.*`) over the same shared functions. The scene's settings ride in its frame block after the sky, and its one G-buffer shader multiplies the albedo by the vertex colour in every style.
+
+#### Ink line
+
+A drawn surface has an ink line (`outline_hull.glsl`). One more pass draws the back faces of the mesh, each vertex pushed out on screen along its normal, in the albedo times the scene's `ink` colour: the line on skin is brown and the line on blue cloth is dark blue. The front faces hide all of it but what sticks out past them: the silhouette, and where one part of the mesh passes in front of another.
+
+- The width is the scene's `line`, in pixels of a picture 1080 lines high, times the material's Cel. A Cel 0 material has no line.
+- A material has its own share of the line (`Material::lineWidth`: 1 the scene's, 0 none, up to 4), which the draw plan multiplies into the width.
+- The push is scaled by how far the normal lies across the view, so a vertex whose normal points at the camera stays where it is.
+- The hull is drawn 0.4 % of its distance further away, so it never wins against the surface it lies on.
+- Past 8 m the line thins with the distance.
+- A cutout, a double-sided material and the terrain have no line.
+
+The pass runs with the transparent draws, unlit and opaque, and writes its depth, so the passes after it find the line at its mesh's distance. The depth of field then keeps a line in focus with its mesh.
+
+- OpenGL and Vulkan copy the camera depth again into the copy those passes sample (`copyDepthForLighting`, `resolveDepthForLighting`) when a line was drawn.
+- WebGPU draws the hull once more into the G-buffer's depth colour (`hullDepthPass`, with vertex stages compiled without the flip of Y).
+
+#### Ink line motion
+
+After the transparent pass, the hull of a mesh that moved or changed its pose is drawn into the motion target (`motion_hull.vert`, `drawHullMotion`). It is pushed in this frame and in the last with the matrix and palette the mesh's own motion used, over the line's depth and pulled 0.2 % nearer to pass it. Temporal anti-aliasing therefore reprojects the line with its mesh and not with what is behind it.
+
+- On Vulkan that pass is `motionLoadPass`: the motion pass loaded instead of cleared, with the same dependencies so the motion framebuffer serves it.
+- On WebGPU it is `hullMotionPass` at the end of the transparent pass, after the line's depth pass (`hullDepthPass`) wrote that depth into the G-buffer's, with the line's own uniform block and palette.
+
+#### Hull normals
+
+The hull is pushed along normals of its own (`computeHullNormals`): at every place of the mesh, the sum of the different normals there. A mesh with hard edges, whose vertices are split one per face, gets a closed line of the asked width instead of one thin and open at the corners. A smooth surface, and a seam of its texture, keeps its normals.
+
+- OpenGL and Vulkan pack them as snorm8 into the three bytes of padding after `bitangentSign` in `GpuVertex` at a static mesh's upload. The line's pipeline reads those four bytes on location 8 (yzw).
+- A mesh refilled every frame, and Vulkan's unpacked `mh::Vertex` layout, leave the vertex's own normal.
+- WebGPU, which uploads `mh::Vertex`, makes a separate snorm8x4 buffer per mesh the first time it draws a line (`mhMeshHullNormals`) and binds it on the slot after the skin's.
+
+#### Vertex colours
+
+A mesh can carry vertex colours, and the Toon surface shaders, which Soft toon and Toon share, read them.
+
+- rgb multiplies the albedo, for painted occlusion or a tint.
+- The ink line takes the same tint and uses alpha as the share of the material's line that vertex has, so a line can thin out and stop.
+- The importer reads the first colour set of a glTF, FBX or OBJ file. A mesh that has any is written with the 64-byte vertex layout, which keeps colour (`docs/mesh-format.md`). Other meshes are white with alpha 1.
+- On Vulkan only the pipelines of those two shaders are given the colour attribute.
+
+### Pencil comic style
+
+The visual style `pencil_comic` (`Pencil.h`) is a pencil drawing filled with opaque paint: a thin dark line, flat tones with a brushed border between them, colour up to the edge of the picture.
+
+- It has no shaders of its own. It draws the Watercolor comic materials with that style's G-buffer shaders and `lighting_watercolor` (`visualStyleIsPainted` is true for both).
+- Its settings (`globalLighting.pencil`) go in the same style block. The first number is its count of tones, which is 0 under Watercolor comic; that is how `watercolor.glsl` knows which of the two it paints.
+- The tones are cut from the light. A noise read at the world position moves the border of a cast shadow, so it stays on the surface as the camera moves.
+- The shade colour is also painted over the picture in the display range, so it shows under a strong ambient light.
+- The pencil runs along depth and normal edges and where the albedo steps.
+- Its sky is painted full, with clouds in two flat tones on a layer far above, read from the direction of the pixel so they stay in place as the camera turns.
+- The last pass of the frame draws no sheet of paper for it.
+
+### Face shade
+
+A Toon material can keep a face out of the shade its own normals would give it (`FaceShade.h`, `face_shade.glsl`): no shadow from the nose or the cheeks, one clean edge between light and shade, or one tone.
+
+The G-buffer has no channel free to tell the light pass which pixels are a face, so nothing new reaches the light pass. Instead the Toon G-buffer shaders (`gbuffer_toon`, `gbuffer_toon_cutout`, and WebGPU's one `gbuffer_cube`) bend the normal they write toward the normal of a simple shape. The light, the highlight, the rim and the reflections all read the bent normal.
+
+A Toon material keeps its shader under every style but Watercolor comic, so it bends its face under them all.
+
+#### Material values
+
+| Value | Meaning |
+| --- | --- |
+| `faceShade` | How much; 0 is off. |
+| `faceFlat` | 0: a sphere round the face, one clean edge that moves with the light. 1: a plane facing forward, the whole face one tone. |
+| `faceMask` | A texture slot whose red channel multiplies `faceShade`, so a texture says which part of a surface is the face. |
+
+The Toon shaders' slot table (`VisualStyle.cpp`) also lists `metallic` (Specular map) and `roughness` (Rim map; the Cel map under Soft toon). The shaders always read those two as textures, and every backend binds the material's map there or a texture of its value, so a map replaces the value texel by texel. An import under a Toon style leaves them empty; it does not fill them with PBR maps.
+
+#### The shape
+
+The shape comes from the mesh, in its bind pose (`meshFaceFrame`, kept per mesh content and index range).
+
+- It is built from the vertices of the drawn range.
+- When the mesh has a skeleton with a head bone (`meshHeadBinding`: a node named Head, `mixamorig:Head`, `J_Bip_C_Head`, and so on; not HeadTop_End, Forehead or Eye) and at least 8 vertices are bound to it by half their weight, only those vertices count. One material for a whole character still gets the head's shape.
+- When the head is not bound, the head is the skeleton node whose name scores best. When too few vertices are on the head itself, those on the head or on nodes under it count.
+- The centre is the middle of their bounding box.
+- Forward is their mean normal where it is clear (a face that is its own part) and +Z otherwise, the way a glTF, FBX or Unity character faces, since a closed head's normals cancel.
+
+The parts of one face share one shape. Every drawn range on the same head of the same skeleton (the head's path and the bind pose of the nodes up to the root) adds its vertices, posed by the skin's bind palette so that parts stored in different spaces meet. Each part draws that shape taken back through its main binding into its own mesh space. A part joins when it is first drawn.
+
+The vertex shader works out the shape's normal from the bind position and turns it with the skin (`mhSkinDirection`) and the model, so a face turns with the head. The fragment shader mixes the normal toward it, after the normal map, by `faceShade` times the mask.
+
+#### Backend bindings
+
+The draw plan (`planMeshDraw`) builds the two vectors (`FaceShadeBlock`) for a Toon shader only.
+
+| Backend | Vectors | Mask |
+| --- | --- | --- |
+| OpenGL | `uFaceShade[2]` | Texture unit 4. |
+| Vulkan | The bytes of `terrain0` and `terrain1` in the geometry push constants, which a Toon shader does not use (a non-terrain draw writes zeros there). | A fifth binding of the material descriptor set (null is filled with the albedo for the sets whose shaders do not read it). |
+| WebGPU | `surface3` and `surface4`, appended to the draw's block. | A fifth texture and sampler pair in the material group. |
+
+#### Face shadows
+
+The face does not shade itself. Where the shape lights it half or more (`faceShade` times the mask's red, 0.5 and up, `faceShadowCast`), it casts into the shadow maps pushed back along each light by `kFaceShadowPush`, 4 cm. Its nose, brow and cheeks, nearer than that to what they would shade, throw no shadow across it. Its chin still shades the neck and the face still shades the ground. Hair and everything else shade the face as any surface.
+
+- The draw plan decides it once (`MeshDrawPlan::faceShadow`: Full, Pushed or Masked).
+- Each backend moves the draw's world matrix for each light (`faceShadowWorld`, `Render/ShadowMaps.cpp`): along a sun's direction, which keeps every point on its own ray, and away from a spot or a point light toward the draw's centre, a few millimetres off each point's ray at a face's size.
+- A masked face is two draws through `shadow_cutout`: with its `faceShade`, the parts under 0.5 (an ear) cast as any surface; with minus it, only the face, pushed. This holds for sun and spot on all three renderers. A point light has no clipped shadow, so there the whole range is pushed.
+- The shadow atlas key takes the face's amount, mask, sign and push.
+
+### Skinned meshes
+
+The draw path takes 128 skin bindings per mesh (`uBones[128]`, `skinning.inc.glsl`). Bindings past that are dropped and their vertices stay in the bind pose.
+
+The model importer builds one binding list for the whole file, one entry per bone per mesh. `compactMeshSkin` keeps the bindings the vertices of one mesh use, in their order, and renumbers the joints, so a character of many meshes and more than 128 bones still fits when each piece uses fewer. The importer runs it on each piece (`takeSkinnedPieces`), and `Mesh::setSkin` runs it on a list longer than 128.
+
+Some files store a skinned mesh's vertices in another space than its drawn bind pose, which the skin's offsets undo (a glTF mesh under a bone; the importer warns "Skin bind pose does not match the static mesh"). The frustum, occlusion and shadow tests use the mesh's box (`Mesh::bounds`), so `Mesh::rebuildBounds` takes the drawn bind pose's box (`poseSkin` with no clip, `deformSkinnedMesh`) when it disagrees with the stored positions' box by more than 1 % of its size. A mesh stored in its bind pose keeps its box exactly.
+
+### Depth of field and vignette
+
+A camera can have two passes in its post-process stack, `depthOfField` and `vignette` (`PostProcess.h`). Both are off unless the scene lists them. They run on OpenGL, Vulkan and WebGPU.
+
+Depth of field is one pass over the lit picture, after the motion blur and before the tonemap (`depth_of_field.glsl`). On WebGPU it runs between bloom and tonemap and reads the depth the G-buffer kept as a colour. It works for a perspective camera only.
+
+| Setting | Meaning |
+| --- | --- |
+| `focusDistance` | What lies this many metres along the view is sharp. |
+| `focusRange` | Metres either side of that distance that are also sharp. |
+| `blurRange` | Past the sharp band, the blur disc grows with the distance and reaches `maxBlur` this many metres further on. |
+| `maxBlur` | The largest disc radius, in pixels of a picture 1080 lines high. It stops at 12. |
+| `nearBlurRange` | When above 0, the blur in front of the band grows over this many metres, so something close to the lens can go soft faster than the background does. |
+
+- The camera may name a node its focus follows (`Camera::setFocusNode`). Each frame `focusedDepthOfField` puts the distance along the view to that node in place of `focusDistance`, which is used while no node has the name.
+- Each pixel looks at a golden-angle spiral of taps over the widest disc and takes a tap only if that tap's own blur reaches it. A blurred thing spreads over its neighbours and a sharp one does not.
+- A tap behind the pixel is held to twice the pixel's own blur, so a soft background does not leak over a sharp figure in front of it.
+- The taps are the cost, a read of the picture and a read of the depth each: 16 at the least, 32 at a radius of 6 pixels, 64 from 8.5 on.
+- The distance of a tap comes from its depth and two numbers the CPU fits each frame (`Render/DepthOfField.h`), not from the matrix that rebuilds a position.
+- The result is a target of its own, which the tonemap then reads.
+
+The vignette is in the tonemap pass. The lit picture is multiplied, before the curve, by one minus `strength` at a corner and by one within 40 % of the way out.
+
+### Colour grade
+
+A scene can name a lookup table of its own (`globalLighting.grade`, `ColorGrade.h`): `lut`, an image of the project, and `strength`, 0 to 1. Every colour of the finished picture goes through it in the tonemap pass, after the GT curve and the engine's fixed 16-step table, and before anti-aliasing and the UI, which it does not touch.
+
+The table image:
+
+- It is a strip of N slices of N by N texels, N * N wide and N high, with red across a slice, green down it and blue picking the slice.
+- 256 by 16 and 1024 by 32 are the usual sizes. Any N from 2 to 64 is read.
+- The pass reads it between its texels by hand, eight texels a pixel, so the strip needs no filtering and no particular sampler.
+- The scene loads the image the first time a frame asks, as plain numbers and not as sRGB colour. A file that is missing or is not a strip is logged once and leaves the picture ungraded.
+
+Mixing:
+
+- `strength` mixes the colour the table gives with the colour that went in, so a game fades a look in and out by moving it.
+- A second table (`grade.blendLut`, `Scene::gradeBlend`, `ColorGradeBlend`) lets the grade cross from one look to another. The first table's colour is mixed toward the second's by `grade.blend`, 0 to 1, and `strength` of that replaces the picture's.
+- With no first table each backend binds a neutral strip in its place, so the cross starts from the picture.
+- `sceneGradeBind` (`Render/SceneGrade.h`) decides what a tonemap binds for the two tables, the same on every backend, and `applySceneGradeBlend` mixes them.
+
+The tables and both mixes work on the colour as the screen shows it. The pass encodes the tonemap's linear colour to sRGB before the lookups and decodes it after, since the target encodes again (`gradeEncodeSrgb`, `gradeDecodeSrgb`). To make a table, grade a capture of the game and the neutral strip together in a paint program; the game then takes the same look. Scene Settings writes the neutral strip.
+
+Backends:
+
+- On Vulkan the table reaches the pass as a material descriptor set, so a table still in use by a frame in flight is kept like any material texture.
+- WebGPU binds the scene's table next to the engine's in its tonemap pass and drops it when its texture is forgotten.
+
+### Sky
+
+A scene can turn on a procedural sky (`globalLighting.sky`, `Sky.h`): a zenith, a horizon, and a ground colour over the vertical, plus the disc and halo of the first directional light. It is off unless the scene asks for it. It runs on OpenGL, Vulkan, and WebGPU.
+
+When it is on it replaces three constants:
+
+- The pixels behind the scene show the sky along the camera ray instead of the camera background.
+- The ambient light is a hemisphere, the sky's mean on a surface that faces up and the ground's mean on one that faces down, instead of the flat scene ambient.
+- The Disney reflection fallback is the sky along the reflected ray, blurred by roughness and weighted by a fitted environment BRDF, instead of a fixed gradient.
+
+`ambientIntensity` scales the light the sky gives without changing the sky the camera sees.
+
+Without a picture (next section) everything is closed form in `sky.glsl`: no cube map and no prefiltered mips, a few instructions per pixel and no memory. Every style takes the background and the ambient. Only Disney has the reflection.
+
+#### Sky occlusion
+
+What stands above a surface blocks the sky from it (`occlusion`, on by default).
+
+- The frame carries a hidden light, the sky occluder: a directional light that points straight down, adds no light, and casts a shadow. Only its 256 m cascade is drawn, which is the scene seen from above.
+- A lighting pass reads that map with a wide filter, 16 taps over 4.5 texels, so the edge of a roof fades over about a metre.
+- Under cover the ambient goes back to the scene's flat ambient and the sky reflection goes.
+- The screen-reflection pass reads the same map, so a traced hit still replaces exactly what the lighting pass added.
+- The occluder takes one of the 16 shadow slots. The clustered grid leaves it out, so no pixel walks it as a light.
+- It knows only what is overhead: sky that enters a room sideways through a window does not light it.
+- On WebGPU the occluder's map is a tile of its shadow atlas too, and its lighting shaders read it through the same `sky_visibility.glsl` (`mhSkyOccluderVisibility` in `scene_light_frame.glsl`).
+
+### Sky picture
+
+The sky can be a picture instead of its three colours (`SkyImage.h`). The keys are `globalLighting.sky.panorama`, or `.faces` keyed `right`, `left`, `up`, `down`, `front`, `back`, and `.rotation` in degrees.
+
+#### Layout
+
+The picture is one equirectangular panorama or six square faces of one size. They are laid out as Unity lays out Skybox/Panoramic and Skybox/6 Sided, so a sky made for Unity goes in slot for slot and looks the same:
+
+- The face slots are +X, -X, +Y, -Y, +Z, -Z in engine axes (Unity's with x negated), each seen from inside and upright. Up has its top edge toward -Z and down toward +Z.
+- The panorama's top row is straight up and its centre column looks toward -X.
+- The rotation turns the picture about +Y with the sign of Unity's Rotation.
+
+`testSkyImage` pins this layout.
+
+Only 8-bit pictures are read (PNG, JPG, TGA, BMP). An HDR file is not read, so a photographed sun is clipped at white and the directional light carries its light.
+
+#### The cube
+
+The scene builds one cube from the files on the CPU the first frame it is asked for (`Scene::applySkyImage`), keeps it while the sky is switched off, and lets it go when another picture is named or `reloadSkyImage` is called. The six faces are built on six threads; the web build makes the cube on one thread.
+
+| Levels | Content |
+| --- | --- |
+| Level 0 | The picture at a power-of-two edge from 128 to 2048. A face of that size is copied texel for texel, mirrored left to right, since the GPU cube table reads a face as seen from outside. A 4096 x 2048 panorama makes a 1024 cube. |
+| Down to 128 texels | Level 0 made smaller in linear colour. |
+| 64, 32, 16, 8 and 4 texels | Blurred for roughness 0.2, 0.4, 0.6, 0.8 and 1 with the Disney GGX lobe by filtered importance sampling, 64 samples a texel, from the 128-texel level and its chain. |
+
+Nine spherical harmonics of the diffuse light come from the 32-texel level, folded with the cosine lobe over pi so they read like the three colours' ambient.
+
+A 2048 cube takes 134 MB of RGBA8 sRGB on the GPU.
+
+#### In the renderer
+
+The renderer makes the cube (`RenderSystem::createSkyCube`, `GpuTexture::allocateCube` with every level given) and gets it each frame with `setSkyImage`.
+
+The sky block is 20 vectors. Slots 9 to 19 carry whether there is a picture, its roughness level, the level the camera's view reads (log2 of face texels per pixel, so a picture larger than the screen is not sampled sparsely), the turn, and the harmonics times intensity.
+
+`sky.glsl` then reads:
+
+- The colour behind the scene from the cube.
+- The ambient light from the harmonics, in every style.
+- The reflection from the level of its roughness (the Disney fallback and the screen-reflection miss): up to 0.2 the picture made smaller, then the blurred levels.
+
+The sky's intensity scales the picture, and `ambientIntensity` how much of it lights the scene. The ground colour is not used. The sun's disc and halo are still drawn over the picture where the first directional light points; `sunSize` 0 hides them, for a picture that has its own sun.
+
+| Backend | Binding |
+| --- | --- |
+| OpenGL | Texture unit 12 (`uSkyCube`). |
+| Vulkan | Binding 11 of the G-buffer set. |
+| WebGPU | `scene_light_frame.glsl` declares the cube as a texture and a sampler of their own (GLSL bindings 8 and 9, which the WGSL compile puts at 12 and 13, after the four texture and sampler pairs it splits). |
+
+Each backend binds a 1 x 1 blank cube when there is no picture, since the shaders declare it either way. On WebGPU the renderer fills the picture's slots of the frame block in `lightPass` and binds the cube or a 1 x 1 black one, which its screen reflection binds too (`reflectionPass`), so the fallback it replaces where a ray hits is the light pass's.
+
+### Light shafts
+
+A scene can have the sun light the air in beams (`LightShafts.h`; `globalLighting.lightShafts`, off by default: `intensity`, `density` per metre, `distance` in metres, `anisotropy`). They come from the shadow maps, not from the sun on screen, so they fall between trees and through windows with the sun behind the camera too.
+
+The half-size pass (`light_shafts.glsl`):
+
+- It walks each pixel's ray from the camera to its surface, or to `distance`, in 24 steps, each started a little later by interleaved gradient noise (turned by the frame under TAA, as the shadow filter is).
+- At each step one hardware compare in the finest of the sun's cascades that holds the point says whether the light reaches it (`mhShaftLit`).
+- What does is scattered toward the camera with a Henyey-Greenstein lobe of `anisotropy`, times `density`, the air's own fading on the way (`e^(-density t)`), and how much the scene's fog leaves seen between the camera and that point (`mhFogOpacity`).
+- Under a height fog the air thickens and thins with the fog's height too.
+- The half-size picture holds the light and, in alpha, each ray's length.
+
+The full-size pass (`light_shafts_upsample.glsl`) brings it up with a tent over the 4 x 4 texels around each pixel, each weighed by how near its ray's length is to the pixel's, so the light of the open air does not run over the edge of what stands in front. It adds the result to the lit picture after the scene's fog and before the transparent draws.
+
+Limits:
+
+- The shafts add light and do not darken what is behind them.
+- Only the sun casts them: the first directional light with shadow maps. A sun with no shadow has none.
+- Past the sun's cascades (256 m; 64 m at the global shadow quality Low) the air is evenly lit.
+
+`RenderSystem::setLightShafts` takes the settings each frame, and each backend builds a `LightShaftBlock` of four vectors with its sun, the sun's slot and the camera (`buildLightShaftBlock`).
+
+| Backend | Shaders | Block |
+| --- | --- | --- |
+| OpenGL | `light_shafts.frag`, `light_shafts_apply.frag` | A uniform array. |
+| Vulkan | The same names under `shaders/vulkan` | Push constants. The half-size target goes through the half pass, as the indirect light's does. |
+| WebGPU | `light_shafts_view.frag`, `light_shafts_apply_view.frag`, over the separate scene frame | A uniform of its own. |
+
+### Scene fog
+
+A scene can fade what is far into a colour (`Fog.h`; `globalLighting.fog`, off by default).
+
+There are four modes:
+
+- `linear`, `exponential` and `exponentialSquared` use Unity's formulas and numbers, so a Unity scene's fog comes in as it is. Like Unity they measure the depth along the view and leave the background clear.
+- `height`, the default, is a density at a world height that thins upward by `e^(-heightFalloff h)`, integrated along each ray from `start` metres in closed form. The horizon goes into it and the sky overhead stays clear.
+
+Colour:
+
+- With `skyColor` and the scene sky on, the colour is the sky's along each direction times `color`: the three colours, or the picture's nine harmonics (the picture blurred to its broad light).
+- Below the horizon it is the sky at the horizon of that heading, because the sky lights the fog and the ground does not.
+- `sunGlow` adds the first directional light's colour in a lobe toward it.
+- `maxOpacity` caps the fog.
+
+`RenderSystem::setFog` takes the settings each frame, and each backend makes a `FogBlock` of 19 vectors once it has the frame's sky, lights and camera (`buildFogBlock`). `fog.glsl` reads it. `fogOpacity` in `Fog.h` is the same arithmetic for the tests.
+
+Where it is applied:
+
+- On OpenGL and Vulkan the lit surfaces and the background get it in one full-screen pass after the light and its reflections and before the transparent draws (`distance_fog.frag`, blended by its alpha with the HDR alpha left alone).
+- On WebGPU, whose light is one pass, it is at the end of each lighting shader (`mhSceneFog` in `scene_light_frame.glsl`). Disney is the exception: its skin scatter, indirect light and screen reflection come after its light, so a pass of its own follows them (`distance_fog_view.frag`).
+- Every transparent shader then fogs its own output by how it blends into what is behind it (`mhFogForward`, `Render/FogBlend.h`): a premultiplied draw takes its share of the fog, an added one only loses light, a multiplying one goes back toward 1, and a distortion, which shows the already fogged picture behind it, is left alone.
+- The reactive fog volumes, the UI and the editor's gizmos are not fogged.
+
+How the fog block travels:
+
+| Backend | Block |
+| --- | --- |
+| OpenGL | A uniform array. |
+| Vulkan | At the end of the frame block. The transparent shaders declare that block through `fog_frame_vulkan.glsl`, and their blend code is a specialization constant of each pipeline. |
+| WebGPU | At the end of the frame block and of each draw's block (`transparent_block.glsl`). |
+
+### Temporal anti-aliasing
+
+`graphics.antiAliasing` `taa` replaces SMAA and its one-frame resolve on all three renderers.
+
+#### Jitter
+
+`setViewProjection` moves the projection by a part of a pixel, one of eight Halton offsets (`TemporalJitter.h`), and the whole frame is drawn with it. The renderer also keeps the view-projection without the offset. Only three passes know the offset is there:
+
+- The resolve reads the history with the matrices that carry no offset.
+- The motion pass puts this frame's offset on the previous position, so the two positions differ by the motion alone.
+- The outline mask is drawn without the offset, because the ring goes on the resolved picture.
+
+#### Resolve
+
+The resolve (`taa_resolve.glsl`) runs after the tonemap, on the display-linear picture, and blends it into a history: two RGBA16F images at the size of the picture, written in turn.
+
+- It reads the history where the pixel's surface was a frame ago: from the motion image for a mesh that moved and from depth for the rest. A still camera reads each history texel in place.
+- A history colour outside the spread of the current 3x3 block is pulled back to it. There is no history depth.
+- The last pass sharpens the history onto the screen. The UI draws after it and never enters the history.
+- Textures are not biased toward a finer mip.
+
+Vulkan keeps the one-frame resolve's history per frame in flight, and the TAA history as a single pair: a frame has to read what the frame before it wrote, whichever slot that was, and the queue runs frames in order. Under `taa` the Vulkan motion pass therefore writes red and green against the last frame presented and not against the slot's own last frame.
+
+#### Render scale
+
+Render scale (`graphics.renderScale`, under `taa` only) is why the renderers keep two sizes.
+
+| Size | What uses it | OpenGL | Vulkan |
+| --- | --- | --- | --- |
+| The scene's (the picture's times the scale) | The G-buffer and every pass up to the tonemap. | `m_width` by `m_height` | `m_renderExtent`, `setRenderViewport` |
+| The picture's | The history, the last pass, the UI, and a capture. | `m_outputWidth` by `m_outputHeight` | The swapchain's extent, `setSwapchainViewport` |
+
+- `framebufferWidth` and `framebufferHeight` return the picture's size.
+- A pass that draws the scene must use the scene's size.
+- The resolve brings the frame up: a pixel of the picture takes the frame's texel nearest to where the jitter put its surface and counts it by how near that sample fell. The jitter cycle is longer the smaller the frame (`taaJitterCount`).
+- A still pixel is built only from samples taken on it. One the camera moves is also refreshed from the frame read between texels. One the motion pass drew is treated as any pixel that moves.
+- The renderers make their targets again when the scale or the mode changes.
+
+#### Motion pass
+
+The motion pass draws a mesh when its world matrix or its pose changed.
+
+- Each renderer keeps the skin palette every instance had in the history's frame (`MotionPoses`, `Render/MotionPose.h`). On Vulkan there is one per in-flight slot and one for the last presented frame, beside the previous worlds.
+- The palette is uploaded as a second palette block: OpenGL `SkinBonesPrev` on uniform binding 3; Vulkan the skin set again as set 1 at that offset.
+- `motion.vert` skins the previous position with it, so a limb that moves while its node stands still has its exact motion.
+
+Motion blur streaks only a mesh whose world matrix changed, though its vector carries the pose's motion too. The blur gathers along each pixel's own motion and stops at the silhouette in a hard edge.
+
+#### On WebGPU
+
+WebGPU runs all of it with the same includes (`motion_view.vert`, `motion_skin_view.vert`, `motion_hull_view.vert`, `temporal_view.frag`, `taa_resolve_view.frag`, `taa_present_view.frag`, `motion_blur_view.frag`).
+
+- It keeps one history, the last frame presented, as Vulkan does under `taa`.
+- Every resolve reads its images with the top row first: the tonemapped frame, the G-buffer's depth colour (its red, 16-bit float) and the velocity.
+- The motion pass draws the velocity over the G-buffer's depth with the G-buffer's own matrix (`screenClip`), and its previous position through the unflipped Vulkan clip. It is tested GreaterEqual with a few steps of bias, not Equal, since its shaders and the G-buffer's are not invariant.
+- Only the motion blur reads the HDR, whose rows run the other way (`MH_BLUR_HDR_UV`).
+- The jitter goes into `m_projection`, which every WebGPU matrix derives from.
+- The render scale goes into the size of the G-buffer and every target up to the tonemap (`fitRenderSize`). The histories, the picture and the UI keep the window's size.
+
+### Automatic instancing
+
+Nothing in a scene or in `drawMesh` changes for instancing: the grouping is automatic on all three renderers.
+
+#### Vulkan
+
+The opaque queue is sorted by bucket, pipeline, material textures, mesh, and then the rest of the draw. Consecutive draws that differ only in their world matrix become one instanced draw, in the depth pre-pass and in the base pass. The shadow pass does the same for the casters each cascade or cube face keeps.
+
+- Each instance is one record in a per-frame vertex buffer on binding 2, at instance rate, 65536 records per frame: the world matrix, and the clip matrix for the camera passes. `instance.inc.glsl` reads them.
+- A single draw uses instance 0 and keeps its push constants.
+- A skinned mesh has its own palette and stays a single draw.
+- When the buffer is full the remaining meshes draw one by one.
+
+Two rules keep depth-equal passes exact:
+
+- The clip matrix in the record is the one the CPU computes for a single draw, copied, not a product the shader makes. A pass that draws a mesh again over the depth its base pass wrote (the highlight and dissolve-edge overlays, motion vectors, the outline mask) sends that same matrix and tests against that depth, and a product made on the GPU differs from it in the last bit.
+- Every vertex shader of those passes declares `invariant gl_Position`, as the base pass does. The qualifier also stops the compiler from fusing a multiply and an add, so with it on one side only the two positions disagree.
+
+A shadow pass has nothing drawn over it, so its batches multiply the light's matrix by the world matrix in the shader.
+
+#### WebGPU
+
+The grouping is made in the passes. An opaque unskinned draw has no uniform block of its own.
+
+- `geometryPass` sorts the frame's draws by block (the material's vectors), material textures, mesh and index range.
+- It writes one `InstanceMatrices` a draw (world and the CPU's clip matrix, for the same reason as on Vulkan) into a per-frame vertex buffer in that order with a single queue write.
+- It draws each group of equal neighbours with one `DrawIndexed` whose first instance is the group's first record (`gbuffer_cube_batched.vert`).
+- Draws that share a block share one uniform buffer, whatever their mesh.
+- Each shadow tile does the same for its casters through the instanced shadow pipelines `drawMeshInstances` made.
+- Skinned meshes, terrain, and cutout or face shadows stay single draws.
+- Under a painted style each object carries its own key in the block, so nothing groups there.
+
+#### OpenGL
+
+`flushOpaque` marks the unskinned, non-terrain draws whose program has a batched form and sorts them next to their equals. The first draw of each run draws the run with `glDrawElementsInstanced`, in the depth pre-pass and in the base pass. Each shadow face does the same for its casters.
+
+- The batched form is the program's name plus `@batched` (`OpenGLProgram::setBatched`): the text of the vertex shader with `uMVP` and `uModel` (`uWorld` in the shadow shaders) read from a buffer texture, one `InstanceMatrices` an instance starting at `uBatchBase`. No mesh's vertex array changes.
+- The G-buffer, depth pre-pass, motion, outline mask and overdraw vertex shaders declare `invariant gl_Position`. The base pass, the motion vectors and the outline mask test their depth for equality against a position another program made, and a batch has to come to the single draw's position to the last bit.
+- Painted styles do not batch.
+
+### Mesh instances
+
+`MeshInstances` (`MeshInstances.h`, a node object, `"type": "meshInstances"` in a scene file) is one library mesh drawn many times. It holds a mesh id, a library material id for each sub-mesh, and a list of copies, each a position, a rotation and a scale in the space of the node (`"instances"`, nine numbers a copy: position, rotation in degrees, scale).
+
+It is the explicit side of instancing. The automatic one still walks, culls and sorts every node; the copies of a `MeshInstances` are not nodes and do not pay that cost per copy.
+
+- `Scene::submitEffects` resolves the ids and calls `submit`.
+- `submit` keeps the copies' world matrices, worked out again on the job pool when a copy or the node moves.
+- It writes them as `InstanceMatrices` into one compute buffer. They are written again when the camera moves too, because a record holds the clip matrix.
+- It makes one `drawMeshInstances` run for each sub-mesh, with a `stillKey` so shadow maps keep static copies.
+- On a renderer with no compute it calls `drawMesh` once a copy, which the automatic instancing then groups.
+- The compute buffer is the renderer's. `Scene::destroyGpu` gives it back (`releaseGpu`) before the renderer goes, and the next `submit` makes it again.
+
+The copies are not nodes. They have no collider, no behaviour, no picking, no culling of their own, no outline, highlight or dissolve, and no level of detail (a node far away draws its coarse mesh; a copy always draws the authored one). Only opaque materials are supported.
+
+### Row order on WebGPU
+
+- The WGSL vertex stage negates clip Y once (`cmake/webgpu_vertex.cmake`).
+- `screenClip`, the Vulkan clip matrix with one more Y flip, draws the G-buffer, so its row 0 is the top of the view.
+- A pass that draws into the G-buffer or reads it rebuilds the world position with `mhWorldFromDepthVk`. The inverse it is given is of `vulkanClip`, not of `screenClip`: row v holds `screenClip` y = 2v - 1, which is `vulkanClip` y = 1 - 2v, the value that function forms.
+- The light pass writes the lit picture on flipped rows and the tonemap flips it back.
+- The final target holds the tonemapped picture before the sRGB encode. In the browser the blit to the canvas encodes it.
+- On the desktop this backend presents nothing to its window. A capture (`readPresentedCapture`) encodes the picture when it is read; `copyFrame`, which the tests read, returns the target as it is.
+
+### Vulkan pipeline cache
+
+`VulkanDevice` owns one `VkPipelineCache`, and every pipeline the renderer creates takes it, so the driver compiles a pipeline once per machine and driver, not once per run.
+
+- It is read at start from a file per GPU in the user's folder (`SDL_GetPrefPath("MostlyHarmless", "cache")`, `vulkan-pipelines-<vendor>-<device>.bin`), after its header is checked against the GPU and the driver build.
+- It is written back when the device is destroyed, and five seconds after the last pipeline was created, on a thread of its own, to a file beside it that is renamed over.
+- `MH_PIPELINE_CACHE` names another file or, with `off`, keeps none.
+
+### The frame on several threads
+
+Two things happen on the job pool before the renderer's own work, in `Scene::submitRenderables`:
+
+- Every `Animator` that poses one skin works out its palette, on every backend.
+- The scene submits its meshes as a batch (`RenderSystem::beginMeshBatch` to `endMeshBatch`: only `drawMesh` in between, and nothing passed changes). The Vulkan renderer keeps the batch, plans it together on the pool (`planMeshDraw`) and commits it in the order of the calls on the frame thread (`commitMesh`), so every list comes out as if each call had been worked out when made.
+
+At `endFrame` the Vulkan renderer hands `parallelFor` what is done once per object or per map:
+
+- The skin palettes of the frame (block, write to the ring, pose hash).
+- The shadow casters' keys.
+- Each shadow map's content key.
+- The recording of each map that is drawn again. A worker records it into a secondary command buffer from its own command pool, and the frame's command buffer runs them in order.
+- The two sorts (opaque draws, shadow casters).
+- The lookups of `collectMotion` in the two motion histories.
+
+Whatever a worker would look up in a cache that is not thread safe (the mesh on the GPU, a descriptor set) is looked up before, on the frame thread.
+
+Each of these has a size under which it stays on the frame thread. A typical scene is below them; a frame with thousands of casters or hundreds of skinned meshes is above.
+
+OpenGL and WebGPU record on one thread.
+
+## GPU compute
+
+`GpuCompute` (`GpuCompute.h`, from `RenderSystem::compute`, null where the backend cannot) is how simulation runs on the GPU.
+
+- Buffers that live on the GPU.
+- Programs: compute shaders, one GLSL source each in `Engine/shaders/vulkan/<name>.comp`, built to SPIR-V and from that to each backend's form.
+- Dispatches with a small parameter block and up to eight buffers.
+- Writes from the CPU, and readbacks that arrive some frames later.
+
+Rules:
+
+- Its limits are WebGPU's defaults, so what is written against it runs on every backend. A new backend implements the interface and nothing else.
+- Calls are queued and the GPU does them at one point of the frame, before anything is drawn.
+- A readback is taken as plain bytes (`takeReadback(ticket, out, bytes)`): the WebGPU renderer is another module, and no container crosses to it.
+
+### Instanced draws from a buffer
+
+`RenderSystem::drawMeshInstances` draws a mesh once for each record of a run a program wrote, lit and styled like any mesh. `InstancedMeshDraw` holds the buffer of `InstanceMatrices`, the run's first record and how many, the indices, and optionally one skin palette, the pose of every copy of the draw.
+
+- The count comes from the caller or from the GPU (an indirect buffer). The indirect buffer's first instance is what `indirectFirstInstance(firstRecord)` answers for the backend: the record on Vulkan, 0 on the others, which reach the run by where they bind the buffer.
+- Record 0 of the buffer is never a copy.
+- OpenGL and WebGPU work the clip position out from the world matrix. Only Vulkan reads the record's `clip`.
+
+A run that asks to (`castShadows`) is drawn into the shadow maps as well, on the three backends. Where each copy is only the GPU knows, so such runs are taken to reach every map and to have moved: while a frame has one, no shadow map keeps what it held. The exception is a run that gives a `stillKey`, a number that stays the same while its copies stand where they stood. It goes into the maps' content key in place of the frame. `MeshInstances` fills its records from the CPU and gives one.
+
+### Vulkan
+
+`VulkanCompute`:
+
+- Buffers are device memory.
+- One descriptor layout serves every program: binding 0 the parameters, 1 to 8 storage buffers.
+- The queue is recorded into the frame's command buffer at the start of `endFrame`, with a full barrier between two operations. The G-buffer pass opens after it (`beginGeometryPass`), so a dispatch queued while the scene submits uses this frame's camera.
+- A readback is a staging buffer read when its frame slot comes round again, three frames later at most.
+- The instances reach the existing geometry pipelines as their instance vertex buffer, so no pipeline is specific to them.
+
+### OpenGL
+
+`OpenGLCompute` needs OpenGL 4.3 and up; below it `compute()` is null.
+
+- A program is the same `.comp` source read as text, with its version line changed to 430 and the `set = 0` of its layouts taken out. `shaders/vulkan/*.comp` therefore ships with an OpenGL game too (`GameBuild.cpp` copies them).
+- The queue runs at the start of `endFrame` with a memory barrier after each operation.
+- A readback is copied to a small buffer and read when its fence signals.
+- A G-buffer program has an instanced variant made from the same file (`<name>@instanced` in `OpenGLProgramCache`, `OpenGLProgram::setInstanced`): `uModel` becomes an attribute read once an instance at location 9, and `uMVP` that matrix under `uInstanceViewProj`.
+
+### WebGPU
+
+`WebGpuCompute.h`, desktop and browser:
+
+- A program is the WGSL tint makes of the SPIR-V (`shaders/webgpu/<name>.comp.wgsl`, atomics included).
+- Its bind group holds exactly the bindings the WGSL declares, found by reading the text, so every buffer a program declares has to be given.
+- Each dispatch is a compute pass of its own on the frame's encoder.
+- A write goes through a staging buffer and a copy on that encoder, to keep its place among the dispatches.
+- A readback is mapped after the frame is submitted, so it arrives when the device says, some milliseconds later (tens of frames when frames take half a millisecond).
+- Instances have their own pipeline (`gbuffer_cube_instanced.vert`: the cube vertex shader with the world matrix as four instance attributes, and the same fragment shader).
+
+## Navigation
+
+### Grid
+
+`NavGrid` (`Navigation.h`) is the walkable floor as square cells on the XZ plane. Each cell is walkable or not and keeps the height of its floor. Two neighbours are joined when their floors are within `stepHeight` of each other. The grid knows nothing of the scene.
+
+`findPath` is A* over eight neighbours, never across a corner between two closed cells. The cells it finds are then pulled straight (`lineClear`), so a path is the few points to walk through, the goal last. A start or a goal on a closed cell is moved to the nearest open one.
+
+### Navigation node object
+
+`Navigation`, a node object, fills a grid from the physics world (`bake`):
+
+- For each cell, a ray from `probeUp` above the node down to `probeDown` below it finds the floor.
+- Two spheres, at the agent's feet (clear of the floor by the step) and at its head, say whether it fits. They are wider than the agent by half a cell's diagonal, since a path crosses a cell anywhere and not only through its middle.
+- Only static colliders are floor and obstacle. A body that moves, a character and a trigger are looked through.
+- The node is the middle of the area and the height of its floor. The area does not turn with the node.
+
+The grid is not saved with the scene. `Scene::updateEffects` bakes it one update after the scene starts (the colliders enter the world at the first step) and one update after `requestBake`.
+
+`Scene::navigation` and `Scene::findPath` are what a behaviour uses on its own.
+
+### NavAgent
+
+`NavAgent`, a node object, is given a destination by a behaviour and is moved by the scene while it runs.
+
+- It asks the scene's Navigation for a path, and asks again when the `revision` changes.
+- It walks toward the next point at its speed and turns to face the way.
+- A node with a `CharacterController` is moved through `setDesiredVelocity`. Since a character moves at the physics step, a point of the path counts as reached from as far as it can go in a thirtieth of a second.
+- A node without one is moved directly and eased onto the floor of the cell it is over.
+
+`Scene::navigationFor(radius)` picks, for each agent, the Navigation made for the narrowest agent at least as wide. A mesh is worn back by one radius, so different sizes need separate meshes.
+
+### Navigation mesh
+
+On the XZ plane a `Navigation` holds the floor as a `NavMesh` unless its method is the grid (`NavMethod`). The XY plane always uses the grid. A scene file without `"method"` is a mesh.
+
+`NavMesh` (`Navigation.h`, `Engine/src/NavMesh.cpp`) is Recast and Detour behind a class that knows nothing of the scene: `build` takes triangles and a box. Recast and Detour have the zlib licence; CMake fetches them as sources only and builds them into the static target `MHRecast`. The browser build compiles the same sources with the engine's (`Web/engine.cmake`).
+
+Input:
+
+- The triangles come from `PhysicsWorld::staticTriangles`, which asks Jolt for the triangles of every static body that is not a trigger inside the box, whatever its shape. The mesh is made of what the colliders are and not of what is drawn.
+- The box is the Navigation's area, from `probeDown` below the node to `probeUp` plus the agent's height above it.
+
+The build is tiled:
+
+- The area is cut into tiles of 64 cells a side. Each is rasterized with a border as wide as the agent's radius and three cells, so its floor is worn back from the next tile's walls too. Each is its own Detour tile.
+- No tile runs into Detour's limit of points, and a large level costs many small builds and not one great one.
+- A cell is never wider than half the agent's radius, or the wearing back would round the radius up to a whole cell.
+- The tiles are worked out on the job threads (`parallelFor`, a tile a job, each with its own Recast context) and put into the Detour mesh on the caller, one after another. The call still waits for all of them.
+
+Queries:
+
+- `Navigation` answers the questions a `NavAgent` asks (`findPath`, `lineClear`, `floorAt`, `findPathRound`, `revision`) from the mesh or from the grid, so the agent and its steering are the same for both.
+- DetourCrowd is not used. The agent's own steering also minds characters and moving bodies, which a Detour crowd does not see.
+- Detour cannot close a part of a polygon for one search. `findPathRound` on a mesh therefore goes round a thing that stands still by a point to either side of it, the shorter of the two ways that work.
+
+Baking:
+
+- The mesh is not saved: it is baked when the scene starts and on `requestBake`.
+- With `setBakeInBackground` a running scene builds it on a thread of its own. The triangles, links and areas are gathered on the thread that owns the scene, the build fills a second `NavMesh`, and `update` swaps it in when the thread says it is done. When asked again meanwhile, another bake follows.
+- A partial bake, a direct `bake` and the browser build are done at once, not in the background.
+- `requestBake(boxMin, boxMax)` builds again only the tiles a box touches (`NavMesh::rebuild`), from the triangles round them. Several boxes asked in one update are joined.
+
+Links and areas are not node objects. At each bake `Navigation` walks the scene for nodes by name:
+
+| Node name | Requirement | Effect |
+| --- | --- | --- |
+| `NavLink ...` | A child node | A Detour off-mesh connection from the node to the child. |
+| `NavArea <cost> ...` | A box collider | A Recast area marked inside the box's outline, with an id for each distinct cost and the cost set on the query filter. Cost 0 is the null area: no floor. |
+
+`findPath` gives, with the points, which of them end a link. A `NavAgent` walks such a stretch straight in three dimensions, without steering or floor.
+
+### Avoidance
+
+A path is found once. What moves is walked round by steering, each update.
+
+1. `Scene::updateEffects` lists every agent as a circle (`NavObstacle`), where it stood before any moved, and hands the list to each `NavAgent::update`.
+2. An agent adds what else moves near it: characters and non-static box, sphere and capsule bodies, as circles. It asks `PhysicsWorld::overlapMovers` ten times a second and carries the circles along at their own speed in between.
+3. `steer` scores a fixed set of velocities (the wanted one turned and slowed, and standing still) by how far each is from the wanted one, by the time to the first collision with a circle moving as it does now, and by whether the floor ahead is walkable (`lineClear`). It takes the cheapest.
+
+A path cannot be followed to the letter in a crowd, so a point counts as reached from three quarters of a cell, and is skipped when the one after it is in sight.
+
+Progress is measured once a second:
+
+- An agent that made less than a quarter of its way asks for a path with the cells under the still circles closed (`NavGrid::findPath` with obstacles; the closing lasts one search, kept as a stamp a cell). It is `blocked` when there is none.
+- After two seconds it leaves out of its steering the agents whose nodes come before its own by address, an order every agent agrees on. Of two agents that block each other, exactly one pushes on.
+
+With `NavPlane::XY` all of this runs unchanged on the grid, and the world's y and z change places on the way in and out (`Navigation::toGrid`). The bake has no floor to find and tests one circle a cell.
+
+## Dungeon builder
+
+A level is made in steps: a plan, an optional mission over the plan, the building, and populating. More than one generation model can share everything after the plan.
+
+### The plan
+
+The plan (`DungeonPlan`, `DungeonBuilder.h`) is rooms on a grid of cells. For each room it holds its shape, its corner cell, its quarter turns, the rooms its doors lead to, its steps from the start and its role. It also holds the doors left to close.
+
+The generator is the engine's own, so a seed gives the same level on every machine.
+
+### The builder
+
+`DungeonBuilder`, a node object, turns room prefabs into shapes by reading their files (`Scene::prefabJson`): every node under the root whose name starts with the door prefix is a door, on the edge of the room nearest to it.
+
+`generate` plans and then builds under a child node called `Generated`, which it replaces:
+
+- `Scene::instantiate` for each room, at the middle of its cells and turned.
+- The cap prefab at each closed door, its +Z out of the room.
+
+What it builds are ordinary nodes. The plan is saved with the builder, so a game that does not generate again can still ask `roomAt`, `roomCenter` and `roomNode`.
+
+With `generateOnStart`, `Scene::update` generates before the first update of a running scene, and the builder asks the scene's Navigation to bake.
+
+### Prefabs model
+
+`planDungeon` works on rooms the user made. A shape is a count of cells and a list of doors, each a cell of the room and a side.
+
+1. From the seed it places the start.
+2. It repeatedly takes an open door at random and puts behind it the first shape, turn and door, in a weighted random order, whose cells are free.
+3. A new room's door that faces another room's open door joins the two. One that faces a wall is left to close.
+4. An end shape of its own goes last, behind the open door farthest from the start.
+
+Every room is reachable by construction. A seed that falls short of the room count is followed by the next seed.
+
+### Tiles model
+
+`DungeonModel::Tiles` draws the level instead of assembling it.
+
+- `planTileDungeon` places rectangles of tiles two tiles apart, joins them with one-bend corridors along a minimum spanning tree of their middles plus a few more for loops, and walls every empty tile beside a floor. The plan it returns has the same form, a room's cell being a tile.
+- `generateTiles` writes the tiles to a `Tilemap` (on the builder's node or a child) and covers the walls with box colliders, merged by runs of a row and then by rows, under a `Generated` child of the tilemap's node.
+- Since the tilemap is on XY, `roomAt` and `roomCenter` switch to that plane with the model.
+
+### Caves model
+
+`DungeonModel::Caves` grows the level. `planCaveDungeon`:
+
+1. Fills the grid with rock at random.
+2. Smooths it as a cellular automaton: a tile turns to rock with five or more of its eight neighbours rock and stays rock with four.
+3. Joins the parts that came out apart to the largest with one-bend tunnels, filling those under nine tiles.
+4. Walls it like the tiles model.
+
+A cave has no rooms, and everything after the plan needs them, so the plan's rooms are its chambers (`planChambers`):
+
+- Tiles are sorted by how wide the cave is round them (the half side of the largest square of floor with the tile in its middle) and taken widest first where their squares do not overlap.
+- A flood from all the chambers at once gives every floor tile to the chamber nearest by walking. Chambers whose tiles touch are linked. Since the floor is one piece, so is the graph.
+- The flood runs twice, the second time with a chamber at one end of the graph first, so the start is at an end.
+
+The builder draws a cave with the code of the tiles model (`DungeonBuilder::onTilemap` is true for both).
+
+### Pieces model
+
+`DungeonModel::Pieces` is wave function collapse over pieces a cell each. `planPieceDungeon`:
+
+- Numbers the names of the pieces' sides and makes a variant of each piece for each quarter turn that looks different.
+- Keeps for every cell what it can still be. The cell with the fewest left is given one by weight, and a worklist takes from each neighbour the variants that show, on the side towards it, a name the cell can no longer show.
+- Starts the rim of the grid the same way, as a constraint on the outward sides.
+- Ends the try when a cell has nothing left and takes the next seed. There is no backtracking, which holds for the small sets a game has.
+
+Where a side's name is neither blank nor `wall...` it is a way through. That gives this model the plan the rest of the builder needs:
+
+- The largest group of cells joined by ways through are the rooms, a room a cell, in the order a walk from the start reaches them.
+- Each way through is a `DungeonDoorway`, so the code for doorways, locks and spawn points of the Prefabs model serves unchanged.
+- Pieces outside that group are built but are no room.
+
+The sides are read from the piece prefab's file like doors: a node named with the edge prefix names the side it is nearest.
+
+### Learned model
+
+`DungeonModel::Learned` is the same collapse over what an example shows instead of what pieces say. Both go through one solver (`solveWfc`, with `WfcRules`: a weight for each thing a cell can be, a row of bits for each thing and side saying what may stand there, and what may have the rim on each side).
+
+`planLearnedDungeon` takes every three by three block of the example tilemap as a pattern. A level cell holds a pattern, two patterns one tile apart must agree on the six tiles they share, and the tile drawn is the pattern's first.
+
+A level made this way has floor and walls but no rooms, so its plan comes from `planChambers`, the second half of the cave model, run over the largest piece of walkable floor.
+
+### Free model
+
+`DungeonModel::Free` keeps to no grid. `planFreeDungeon` takes shapes that are a footprint (half its sides) and doors with a place and a way out in degrees.
+
+- A room is turned so one of its doors looks back at an open door and moved so the two are one.
+- It is kept when its footprint, a turned box, overlaps no other's (separating axes, each box drawn in five centimetres so rooms that share a wall do not count).
+- A room's other doors that land face to face with an open door are joined, which is where loops come from.
+
+Since nothing of it is a cell, a room of such a plan is `free` and carries its place, its turn and its footprint, and so do its caps and doorways. `DungeonBuilder::roomPlace` gives a room's matrix for either kind of plan; through that one function the building, the spawn points, `roomCenter` and `roomAt` serve both. The scene file keeps those places beside the rows of the plan (`"places"`).
+
+### Options
+
+Four options sit on top of the models.
+
+**Floors** (`setFloors`, room prefabs). Each floor is its own `planDungeon`, moved so its first room's corner is over the corner of the end room of the floor below, appended to one plan with the room numbers shifted and one link between the two rooms. `floor` on rooms, caps and doorways lifts them by `floorHeight`, and `roomAt` reads the floor from the height.
+
+**Shared walls** (`setShareWalls`). After the rooms are instanced, every node named with the wall prefix is put on the edge of a cell it is nearest to, and a second room's wall on an edge that has one is destroyed.
+
+**Copies** (`setInstanced`). `instanceRepeats` walks what was built and groups the `GameObject`s by the ids of their mesh and materials (`Scene::meshObjectIds`) and their layer. For a group of two or more it makes a `MeshInstances` node with one copy for each (`meshInstanceFrom` of the node's matrix in the container's space) and removes the `GameObject`s. The nodes stay, since they carry colliders, doors and spawn points.
+
+**Tiles on the floor** (`setTiles3d`). The Tilemap's node is turned a quarter about x so the map's plane is the floor, nothing is drawn on the map, and what is placed on it is turned back to stand (`standUp`). Every piece of the tile models (rooms, doors, locks, spawns, `roomAt`) works as on XY.
+
+- Not drawing on the map frees the grid from the 4096 tiles a Tilemap holds.
+- With copies asked for, a tile prefab that is nothing but meshes is not instanced a tile at all (`tileCopies`): one of it is made to see what it holds, each of its meshes becomes a `MeshInstances` with a copy for every tile, and it is destroyed. A tile prefab with a collider or a light in it keeps a node a tile.
+
+### Doors
+
+Doors have kinds. A door node's name may carry one in square brackets after the prefix (`Door[wide] N`).
+
+- The builder numbers the kinds it meets (`DungeonBuilder::doorKinds`).
+- The planner only puts a room behind a door through a door of the same kind and only joins two facing doors of one kind, capping them otherwise.
+- A kind needs no setting: the cap, the doorway and a lock's door are looked up as `<prefab> <kind>` first.
+
+What goes on a shared door is decided in one place, `DungeonBuilder::placeLocks`: the lock's door where the mission locked it, the doorway prefab elsewhere.
+
+In the tiles model:
+
+- A door is where a corridor steps out of a room or into one (`DungeonTiles::doors`: the corridor tile outside the room, the way the corridor runs and its width). The builder can draw a tile across the corridor there and put a prefab on it.
+- Corridors may merge before a room, so these mark entrances and are not what a mission could lock.
+- The Tiles model's locks shut rooms and not ways. `placeTileLocks` reads every run of floor along the outside of a room's rim from the tiles (not from the list of corridor doors, which misses where two corridors meet at a wall) and puts the lock of the room's zone on each.
+- Walls picked by their neighbours are a 4-bit mask of which of the four tiles beside a wall are walls, added to the wall tile's index.
+
+### Mission
+
+A mission is a step between the plan and populating. It works on the plan alone, so on any model's. `planDungeonMission`:
+
+1. Cuts the rooms into zones by bands of their steps (the end room always in the last).
+2. Locks every link between rooms of two zones with the farther zone's key.
+3. Picks for key n a room of zone n - 1: the one farthest, through the rooms reached so far, from the ways the key opens, with a dead end preferred and the start room avoided.
+
+Every link that crosses two zones is locked, not only the links of a spanning tree. There is therefore no way round a lock, loops included, and since a key is always in an earlier zone the keys can be found in order.
+
+Where the doors go:
+
+- The Prefabs plan records the doors rooms share (`DungeonPlan::doorways`), which is where the builder puts the locked-door prefab.
+- A level of tiles has corridors that may run into each other and a cave has open borders between chambers, so those get the zones and the keys but no doors.
+
+The builder places keys before the spawn rules run and tells `populateDungeon` which points they took (`DungeonPopulateOptions::taken`), where the rules also get the room budget. A group's size comes from the same random number as its chance, so these options do not change what a seed gives.
+
+### Populating
+
+Populating is a step every model shares.
+
+`DungeonBuilder::populate` first lists the level's spawn points (`DungeonPoint`: room, name, place and facing in the space of the node the level hangs from):
+
+- With prefabs they are read from the room prefab's file, like the doors: every node whose name starts with a prefix some rule asks for, carried into the level by the room's cell and quarter turns.
+- With tiles they are tiles of each room picked at random, one for every `spawnEvery`.
+
+`populateDungeon` then shares them out among the rules (`DungeonSpawnRule`) and knows nothing of nodes:
+
+- It takes the points in a shuffled order. For each, it finds the rules that may take it (name, role, steps, limits), picks one by weight, then applies its chance, which may run from one value beside the start to another at the farthest room.
+- Two numbers are drawn for every point whether or not a rule wants it, so removing a rule leaves the other points as they were.
+
+The builder instantiates each result under `Generated`.
+
+## Cloth, rope and spring bones
+
+### Cloth and rope
+
+`Cloth` and `Rope` are node objects simulated as Jolt soft bodies in the scene's `PhysicsWorld` (`SoftBody.h`: `createSoftBody` from points, inverse masses and triangles or edges; `setSoftBodyPins`, `setSoftBodyWind`, `softBodyPoints`).
+
+- The body's points collide with the scene's colliders on the layers its own layer collides with. It pushes nothing back, and soft bodies do not collide with each other.
+- A `SoftBody` is a solid on the same soft bodies: a grid of points that fills the mesh of its node (`buildSoftLattice`), held by lengths along the sides and the diagonals of its cells. After each step `PhysicsWorld` pulls every tetrahedron of the grid back towards its volume at rest (`holdSoftVolumes`). Jolt's own volume constraint is not used: it takes the size of a volume and not its sign, so a tetrahedron that a heavy body turns inside out is pushed further out at every iteration and the points end up kilometres away. Every frame the `SoftBody` puts its node where the body is (the best rigid fit of the rest shape to the points) and hands the node's `GameObject` a deformed copy of the mesh's vertices (`GameObject::setDeformedVertices`).
+- A `Cloth` builds a rest shape in its node's space (`buildClothShape`: a sheet that hangs from the node, or a tube around it) and pins the top row, its two corners, the left column or nothing (`clothPinned`).
+- A `Rope` is a line of points from its node, its far end free, pinned to a point beside the node or to another node (`Scene::ropeEndWorld`).
+- Both measure in metres: the node's world matrix is used without its scale (`softBodyFrame`), because bones are often scaled.
+
+Simulation:
+
+- `Scene::updateEffects` calls their `update` while the world steps, before the physics step. It makes the body when there is none and hands the pins' world positions and the wind to the world.
+- `PhysicsWorld` writes them into the body before every tick (`driveSoftBodies`), so it does not matter who clocks the ticks.
+- Pins that jump more than a metre in a tick take the whole body with them.
+- A physical setter drops the body and the next update starts it again from rest.
+- Nothing simulates in the editor, where the scene's physics stepping is off: it draws the rest shapes.
+
+Drawing (`Scene::submitEffects`):
+
+- The points are read back, and the pinned ones are put where the node is this frame, so the cloth does not come off a character between ticks.
+- A `Mesh` owned by the object is rewritten (a grid with smooth normals, or a tube around the rope's line, `buildRopeTube`) and drawn through `drawMesh` in world space with the library material the object names. It takes the scene's style, light and shadows on the three backends.
+- `drawMesh` reads a `GameObject` behind its object pointer, so each keeps one of its own for that.
+
+Character clothing is the same two objects on nodes under bones, with kinematic capsule colliders on the bones.
+
+### Spring bones
+
+`SpringBones` is a node object for secondary motion of bones a character already has (hair, tails, skirts, sleeves). It draws nothing; it turns bones. No physics world is involved.
+
+Finding the bones:
+
+- It sits on a node of the character and finds the character as the nearest node, from itself up, that has an `Animator` on it or on a child.
+- The bones, and the bones that carry collider balls, are found by name under that node, again whenever the scene's structure version changes.
+
+Each update:
+
+- `Scene::updateEffects` calls `update` after `updateAnimation`, so each bone has this frame's animated rotation. That is the one found on the node, unless it is still the one this object wrote last frame (a bone with no track), in which case the animated rotation it had is kept.
+- Each bone with a child is a pendulum. Its tip (where the child is) is carried by Verlet steps of 1/60 s with a drag, a pull toward where the animated pose puts the tip (`stiffness`) and a world force, then put back at the bone's length and pushed out of the balls (`radius` + ball radius).
+- The bone is then turned by the shortest arc from the animated direction to the tip, part of the way between the last two tips when the frame falls between ticks, blended by `weight`.
+- Parents are done before children.
+- A character that jumps more than a metre between updates takes its tips along.
+
+The skin is not posed from the scene's nodes but from the clip (`Animator::skinPalette`), so the rotations are also handed to the Animator (`setBoneRotations`), which puts them in the place of the clip's for the joints of that name in every palette. They are kept in a table beside the Animator, by its address, so the size of the `Animator` class does not change.
+
+Nothing swings in the editor, where the scene does not step.
+
+## Liquids
+
+### Liquid volume
+
+`LiquidVolume` (`LiquidVolume.h`, a node object, `"type": "liquidVolume"` in a scene file) is a liquid simulated on the GPU through `GpuCompute`: particles that pour, splash, run downhill and fill what holds them.
+
+It runs only while the scene runs, needs a renderer that computes, and is not deterministic.
+
+#### Simulation
+
+The method is MLS-MPM. The particles carry mass and velocity, and how the velocity changes around them (the affine matrix of APIC). A grid over the box is where they push on each other, so there is no search for neighbours.
+
+A step is five programs (`liquid_common.glsl` holds what they share):
+
+| Program | What it does |
+| --- | --- |
+| `liquid_clear` | Empties the grid. |
+| `liquid_p2g` | Each particle adds its mass and momentum to the 27 cells around it, with atomic sums of fixed-point integers, which is what WebGPU allows. |
+| `liquid_force` | Reads the density back from the grid and adds the push of the pressure and of the viscosity. The pressure only pushes: a liquid thinner than at rest is not pulled together. |
+| `liquid_grid` | Turns momentum into velocity, adds gravity and meets what is solid. |
+| `liquid_g2p` | Gives each particle its new velocity and moves it. |
+
+- Positions are in cells and velocities in cells a unit of the simulation's own time. The CPU turns metres and seconds into those.
+- The simulation runs at 120 steps a second whatever the frame rate, four a frame at most.
+- It lives in a box around its node, in world space (the node's rotation and scale are not read), and never leaves it.
+
+#### Ground and movers
+
+- The ground is a height for each column of the box, baked on the CPU by `bakeGroundHeights` (`Physics/GroundBake.h`, which the swarm shares, with `moverCapsule`): what a ray from the top finds first among the static colliders. There is no liquid under a bridge.
+- What moves (characters, bodies that are not static) is gathered each update as capsules with their velocity, 32 at most. The grid takes their velocity inside them and the particles are put out of them.
+
+#### Sources and drains
+
+- Liquid comes in through `fill` (a block at rest; the scene's `fill` list at the start) and `emit`, and leaves through `drain`.
+- `LiquidEmitter` (`"type": "liquidEmitter"`, a node under the volume's) is a tap or a drain.
+- The CPU never counts free slots: `liquid_emit` hands every free slot a ticket with an atomic counter and the first tickets become the new particles.
+- `requestParticles` / `takeParticles` read the particles back some frames later.
+
+#### Drawing
+
+The liquid is drawn as a surface by `RenderSystem::drawLiquidSurface` (`LiquidSurfaceDraw`): one full-screen pass over the lit picture, after the light and before the reactive fog and the transparent draws, that sends a ray through the liquid's grid for each pixel. The shaders are `liquid_surface.glsl` and `liquid_surface_body.glsl`, shared by `liquid_surface.frag`, `vulkan/liquid_surface.frag` and `vulkan/liquid_surface_view.frag`.
+
+- The grid is the buffer the last step left, a vec4 a cell whose w is the mass the particles gave it, read from the fragment shader as a storage buffer. Nothing else is computed for the picture.
+- The ray steps a cell at a time through empty cells and half a cell near liquid, finds where the density passes a part of the density at rest (`surfaceLevel`), takes the normal from the slope of the density, and goes on to measure how much liquid is behind.
+- What is behind is the lit picture, copied first (the copy the distortion draws use), read where the ray bent by the surface would come out.
+- The liquid's colour hides it by the thickness (`opacity`), the surface mirrors the ambient light at a glancing angle and carries the sun's highlight, and the scene's fog is applied to it.
+- The ray ends at the scene's depth, so the liquid is hidden by what stands in front of it.
+- Under the styles of flat tones the look is flat: two tones, a hard highlight and no bending.
+- The block of parameters is filled the same way for the three renderers (`Render/LiquidSurfacePass.h`). Vulkan has `VulkanLiquidSurface`, a pipeline inside the transparent pass.
+
+Limits:
+
+- The detail is that of the grid, so a sheet or a drop thinner than about half a cell fades out.
+- The liquid casts no shadow and takes none.
+
+`setDrawParticles` draws each particle as a small instanced octahedron instead (`liquid_present`, `drawMeshInstances`), to look at the simulation.
+
+#### Report for the game
+
+The game reads the liquid through a report. `liquid_report` writes a coarse grid (32 blocks a side at most, each a block of cells) of how full of liquid each block is and how that liquid moves, the cells under the ground left out of the count. It is read back as soon as the last one has arrived, two or three frames late.
+
+`fillAt`, `velocityAt`, `surfaceHeight`, `fillIn` and `volume` answer from the last report on the CPU, for behaviours: a level that rises, a current, a basin that has filled.
+
+#### Buoyancy
+
+At each update, a dynamic body in the box has the liquid's level read at four points round it (round it, not in it: the liquid is pushed out of where the body is). Its velocity is changed through `PhysicsWorld::setBodyVelocity`:
+
+- By the weight of the liquid it displaces over its own mass: the liquid's `density` over the body's, which is its mass override over its collider's volume, or water's with none.
+- Toward the liquid's velocity (`drag`).
+
+The body is its upright capsule for this, so nothing rights a boat that leans. The liquid takes no push back from the body beyond being moved aside. The shared code is `floatBody` (`Physics/Buoyancy.h`).
+
+### Sand
+
+A `LiquidVolume` with `granular` on is a granular material (sand, gravel, loose earth) and not a liquid, in the same simulation.
+
+#### Simulation
+
+- `liquid_force.comp` gives each particle, besides its pressure, the stress it keeps while its shape is held. That is six numbers: the `w` of the three columns of its affine matrix and a sixth `vec4`, `shear`.
+- The stress grows each step by how the material around it shears, turns with it, and is cut to what the pressure lets it hold: `grain.y` times the pressure plus `grain.z`, the cohesion. Under that it is a solid and stands in a heap; over it, it flows.
+- The angle of repose comes out of `frictionAngle` without anything measuring slopes.
+- A small cohesion is always there (`kSkinCohesion`): the skin of a heap is under no pressure and would run off it like water.
+- `liquid_grid.comp` makes it rub on the ground and on what moves by how hard it is pressed on them (Coulomb, `grain.w`).
+
+What moves, for sand, is the box colliders that are not static, as boxes turned any way (`LiquidShape` kind 2: centre, half sizes, a quaternion, a velocity and a spin; `LiquidVolume::gatherBoxes`). Each is at least a cell and a half thick so the grid sees it: a blade, the plates of a bucket, a truck's bed. Nothing floats in sand.
+
+#### Drawing
+
+Sand is drawn by the liquid's own pass (`liquid_surface_body.glsl`, `liquidSolid`) as an opaque surface lit by the sun and the sky, shaded by its own heap along the way to the sun through the grid, with a grain made of noise in the world. In the styles of flat tones it has three tones and a darker contour.
+
+- It takes the shadow the sun casts from everything else. The pass reads the sun's three shadow maps from the atlas (`sunShadow` and `sunTile` in the surface's block, filled by each renderer from where it keeps them; `directional_cascade.glsl`, eight taps), with the heap's own smooth normal.
+- It takes no shadow from the other lights and writes no depth.
+
+#### Shadows cast by sand
+
+With `castShadows` (an option of the volume, off by default, granular only) the sand casts a shadow.
+
+- Each renderer's shadow pass, after the meshes of a map of the sun or of a spot light, draws a triangle through the pixels of the tile the volume's box covers (`fillLiquidShadowBlock` in `Render/LiquidSurfacePass.h`: the block and that rectangle).
+- `liquid_shadow.frag` sends a ray of the light through the grid for each pixel (`liquid_shadow_body.glsl`, the same march as the surface over `liquid_density.glsl`) and writes the depth where it meets the heap, a cell and a pixel of the map behind the surface so the lit side does not shade itself.
+- The ground, the machines and the heap itself take that shadow as they take any other, in every style, and the light shafts with them.
+- A map the box reaches is drawn again every frame: a heap is never taken to stand still.
+- Point lights are left out: their maps hold a distance, not a depth.
+
+### Liquid surface
+
+`LiquidSurface` (`LiquidSurface.h`, a node object, `"type": "liquidSurface"`) is a sheet of water with waves: a lake, a pond, a puddle. The water does not pour or fill. It is a rectangle of the world at its node's height with a field of heights on it, 512 cells a side at most. A volume and a surface do not know of each other.
+
+Two compute programs run over `surface_common.glsl`:
+
+- `surface_step` pulls each cell toward the mean of its four neighbours (the wave equation, at 60 steps a second, the speed held to what the cell allows) and adds what moves through the water, read from two buffers in turn.
+- `surface_report` writes the coarse grid the CPU reads back (64 blocks a side at most), as the volume's does.
+
+Shore and movers:
+
+- The shore is where the ground comes over the level: `bakeGroundHeights` from two metres over the water. Those cells are dry, send the waves back, and are not drawn as water because the ground stands in front.
+- What moves is gathered as for the volume. A body that crosses the surface piles water up ahead of it and leaves a hollow behind, which is its wake. `splash` throws a ring.
+- Dynamic bodies float in it through the same `floatBody` (`Physics/Buoyancy.h`) the volume uses.
+
+It is drawn by the same pass as the volume (`LiquidSurfaceDraw::kind` 1). The ray meets the field of heights between the top and the bottom of the waves, the normal is the slope of the heights, and the thickness is all the water down to what the depth buffer has under it, so the shallows are clear and the deep takes the colour.
+
+`surfaceHeight` and `depthAt` answer for behaviours.
+
+## Expressions
+
+Expressions move a character by parameters: a name and a value between two ends.
+
+### ExpressionRig
+
+`ExpressionRig` (`ExpressionRig.h`, a node object, `"type": "expressionRig"`) holds a character's parameters and the expressions made of them, and sits on the character's root node.
+
+- An expression is a name and what it does to some parameters (set, add or multiply). It comes on and goes off over a fade, and several stack in the order they were put on.
+- Each frame a parameter's value is its base (what the game, the inspector or MCP set) with the expressions that are on over it, held to its ends.
+- What a parameter does is not the rig's business: in 3D it moves blend shapes, in 2D a puppet.
+- The rig runs in the editor too.
+
+### Blend shapes (3D)
+
+- `Mesh` keeps `MeshMorph` records: a name, the vertices a shape moves, and what it adds to their positions and normals.
+- The model importer reads them from the file's animation meshes when it cooks a skinned character, and `.mhmesh` stores them in a blob of their own (`docs/mesh-format.md`).
+- `blendMeshMorphs` mixes them on the CPU.
+- `GameObject::setMorphWeights` gives an object a copy of its mesh with the shapes mixed in, made again only when a weight changes, which it draws in place of the shared mesh. The skin is the same, so the Animator's palette poses the copy as it poses the mesh.
+
+The rig walks the meshes on its node and under it every update and hands each the weights of its shapes, by name. One parameter moves every shape of that name, so a face split into brows, eyes and mouth moves as one. A shape with no parameter gets one from 0 to 1 by itself.
+
+### Puppet asset (2D)
+
+`PuppetAsset` (`PuppetAsset.h`) is a drawing cut in pieces, read from a `.mhpuppet` (JSON) with an atlas beside it. Everything is in the pixels of the drawing's canvas.
+
+- A piece is a region of the atlas with a mesh over it. It keeps the rectangle of the canvas its picture covers (`region`), so its mesh can be made again.
+- A deformer moves what hangs from it, pieces or other deformers. A rotation deformer turns and scales about a pivot. A warp deformer bends a rectangle with a grid of points.
+- Pieces and deformers have key forms at some values of one or two parameters, blended in between (along one, or across the four corners of two) and held past the ends.
+
+`evaluate` works a pose out on the CPU, in this order: each deformer's form, each piece's form, the piece through the deformers above it from the nearest out, the pieces in their order, and a piece with clips cut triangle by triangle to the meshes of the pieces it names (to their meshes, not to their pictures' transparency).
+
+The pose is one list of triangles in drawing order with each piece's opacity in its vertices' alpha, so a puppet is one draw whatever its pieces.
+
+### Puppet node object
+
+`Puppet` (`Puppet.h`, a node object, `"type": "puppet"`) draws a `PuppetAsset`.
+
+- It gives the `ExpressionRig` on its node the file's parameters and expressions, reads the rig's values each update, and makes its mesh again when one changed.
+- It follows the rig on its own node or, with none there, the nearest on a node over it. One rig on the character's root therefore moves its blend shapes and its drawn face. `Scene::createPuppetNode` gives no rig to a puppet made under one.
+- Unlit, it draws through `drawTransparent` as a sprite is drawn, with no light, in the node's XY plane with the file's origin (the feet) at the node. It needs nothing specific in a renderer.
+
+Lit (`Puppet::setLit`), it goes through `drawMesh` with a material of its own, the atlas cut out with the cutout shader of the scene's style. It takes the scene's light, style, fog and shadows and casts a shadow.
+
+- The pose carries each piece's place in the drawing order in its z. Lit, the pieces stand 0.3 mm apart by it so the depth buffer keeps their order.
+- The triangles are turned to face +Z when the canvas's y is turned up, or a renderer that turns the normal of a back face would light the sheet from behind.
+
+A face of sprites on a 3D character is a `Puppet` under the head's bone: the Animator poses the bones' nodes, so the puppet's node goes with the head.
+
+`Puppet::setWrap` wraps the sheet over an ellipsoid of the head's half sizes that touches the node's origin from behind (`wrapPuppetPoint`). A distance along the sheet becomes that distance round the surface, up to a quarter of the way; each vertex takes the ellipsoid's normal; and lit, each piece stands 0.3 mm further off the surface than the one before. It is worked out on the CPU when a parameter changes, with no extra pass.
+
+### Puppet in the UI
+
+`ui::PuppetWidget` (`UiPuppet.h`, a document widget of type `puppet`) has its own texture for the atlas and its own `ExpressionRig`, worked out with `advance` by the clock. It fills the panel's quads with the pose fitted into its rectangle, a triangle as a quad with its last corner twice.
+
+### Life
+
+What a character does by itself is the rig's too (`ExpressionLife`, `setLife`, or the same as JSON through `setLifeJson`, which a scene's rig and a puppet's file both carry as `life`). It is worked out after the expressions each frame and never written to a parameter's base.
+
+- **Blink.** It shuts its targets toward a closed value each (so a parameter where 1 is open and a blend shape where 1 is shut both work) in 70 ms, holds 40 ms and opens in 130 ms, every 0.4 to 1.6 of its interval.
+- **Breath.** It adds a raised cosine to a parameter.
+- **Look.** Two numbers from -1 to 1 go toward where they were told (`setLook`, or `lookAt` a point of the world, measured each update from the node) by an exponential, and add to their targets by an amount each.
+- **Springs.** They come last and read the others. Each follows the sum of its inputs (parameters by weights, and the node's place along its own right by `move`) as a mass on a damped spring, in steps of a 120th of a second so it swings the same at any frame rate, and adds how far behind it is, by its scale, to its output. That gives hair and cloth with no bones: a parameter that swings.
+- **Lip sync** (`lipSync`). The mouth follows a voice. Each audio backend keeps, for every clip it loads, the RMS of each hundredth of a second (`Audio/AudioLevel.h`). `audio::sourceLevel` reads it where the source is playing (OpenAL's offset on desktop, the clock since it started on the web) and `Sound::level` gives it to the rig, which opens the mouth by `(level - floor) * gain`, fast, and shuts it a little slower. It is the clip's loudness, not what is heard, so a quiet or muted voice still moves the mouth. It goes by loudness, not by vowels.
+
+### Parameters in animation clips
+
+`AnimationClip::parameters` are tracks of numbers by parameter name. In a `.mhclip` they are a `"parameters"` array of objects with a `"name"` and a `"keys"` array, each key an object with `"t"` and `"v"`. Values run in straight lines between keys.
+
+- The `Animator` gives them each update to the rig on its node, on a node over it or on one right under it (`ExpressionRig::beginClip`, `setClipValue`), as a layer between the base and the expressions.
+- In a blend between two clips, a parameter both have goes from one number to the other, and one only the old clip has lets go.
+- The importer writes those tracks from a model's blend shape animation, by the shapes' names.
+
+### Puppet editing
+
+A puppet is made in the editor.
+
+- `PuppetImport` makes a puppet of a layered drawing: a reader of Photoshop layers, an atlas, and a mesh of cells over what each layer shows.
+- `Editor/src/PuppetEdit.h` has the changes to a `.mhpuppet`: parameters, a piece's mesh made again from its picture or from vertices given, its keys, its forms. It also adds and removes deformers (kept in an order where each comes after the one it hangs from), hangs pieces and deformers, gives a deformer its keys and forms, cuts a piece to others, and sets the expressions and the life.
+- Each change is made on the file's JSON, so what the editor does not know of a file is kept, and is tried on a `PuppetAsset` before it is taken.
+- The MCP tool `puppet_edit` exposes those changes, and the puppet editor window (`EditorPuppet.cpp`) does them by hand on a canvas.
+- `PuppetAsset::shapePiece`, `deformPoint` and `poseDeformer` give an editor one piece as it is drawn, a point through the deformers and a deformer's own form.
+- The window draws a rotation as a hinge with a handle for its angle and a warp as its grid, taking a drag back through the deformers above. Its Play runs an `ExpressionRig` of the file's parameters, expressions and life on the canvas.
+
+## Swarm
+
+`Swarm` (`Swarm.h`, a node object, `"type": "swarm"` in a scene file) is a crowd simulated on the GPU through `GpuCompute`: tens of thousands of agents, each a sphere, that walk to a goal, do not overlap, and pile up against a wall until they are over it.
+
+- It lives in a box around its node, in world space (the node's rotation and scale are not read).
+- It runs only while the scene runs (`physicsStepping`), needs a renderer that computes, and is not deterministic.
+- In the editor a swarm is its box, its goal and its first batches (`drawSwarmGizmo`), set from Create, the inspector or MCP (`set_swarm`, `set_swarm_spawner`).
+- `SwarmSpawner` is a node object under the swarm's node that puts agents in at a rate, up to a limit.
+
+### The map
+
+The CPU works out a map of the box and the GPU reads it. For each cell it holds:
+
+- **The height of the ground.** The tallest of four rays cast down through the static colliders. A wall is a tall cell, a wall thinner than a cell is still found, and nothing is under a bridge.
+- **The way.** The cheapest path to the goal, by Dijkstra out from the goal (`buildFlow`). A step taller than `stepHeight` is not closed but costs `climbCost` metres for each metre of it: the crowd goes round a wall when there is a way round and to its foot when there is none. The cost of a cell is multiplied by the scene's `NavArea` boxes (`navigationNodes`, the same reading a `Navigation` bakes with), so the crowd and the navigation mesh agree on mud and roads without the swarm needing a mesh.
+- **How high the pile may stand.** The wall the way goes up, less `pileSlope` for each metre back from it. This keeps the crowd on the ground: a jam in open field does not stack.
+
+`rebake()` makes the map again after colliders change.
+
+### Simulation step
+
+Steps run at 60 a second, three a frame at most. Each is three programs:
+
+1. `swarm_clear` empties a hash table of cells.
+2. `swarm_grid` has each agent put itself at the head of its cell's list with one atomic exchange (no sorting).
+3. `swarm_step` reads the agents as they were and writes them as they will be, into a second buffer.
+
+`swarm_step` applies, in order: steering toward the way; gravity; half of each overlap with the neighbours in the 27 cells around, undone; a climb when those ahead stop the agent and the pile may stand higher here; movers (characters and moving bodies, as capsules), which push the agent out of them whole; walls, one axis at a time; the ground; and the velocity taken from what it really moved.
+
+### Drawing
+
+Agents are drawn as a skinned mesh of the scene's library with a walk clip and a death clip (`setModel`), or as a capsule when there is none. More models can be added: every agent is drawn as one of them, always the same one, in equal shares. Each model is drawn with one material.
+
+A draw has one pose for all its copies, so the existing skinned and instanced pipelines of every style draw the agents with no shader of their own (on WebGPU, `gbuffer_skin_instanced.vert`). The clips are sampled once on the CPU into `poseCount` palettes each (`poseSkin`), and the agents are sorted into bins by pose. Each bin is a run of the instance buffer with a place known beforehand: nothing is counted first and nothing compacted after.
+
+How poses are given out:
+
+- The living walk. Agent i is always in walk bin i mod K, and the CPU turns the palette each bin is drawn with as the clock runs. Every agent walks, no two neighbours are in step, and a bin can never hold more than its share. An agent's legs do not slow when it does.
+- The dead go by how long they have lain: one small bin for each step of the death clip and a last one, the lying pose, that holds everyone. A dead agent that finds its bin full goes straight to the last.
+- Every bin is there twice, near and far. The far one draws the mesh's coarse indices (the ones the engine draws a distant mesh with).
+
+`swarm_draw`, once a frame, puts each agent the camera sees (a sphere against the view-projection, and a draw distance) into its bin by adding one to the bin's count, which is the second word of its record in the indirect buffer, and writes its matrix there, with a size of its own. The CPU then issues two draws a pose, each with its palette.
+
+- The near bins cast shadows (`setCastShadows`).
+- `requestDrawn` reads the counts back.
+
+Everything the GPU is asked happens in `Swarm::submit`, from `Scene::draw`, which hands it the model's mesh and the camera's eye. `Swarm::update` only bakes, gathers the movers and counts time, so nothing shows before play and the editor shows no agents.
+
+`requestAgents` asks for the whole agent buffer and `takeAgents` has it some frames later. `Scene::destroyGpu` gives the buffers back before the renderer goes.
+
+### Rounds: damage, shots and queries
+
+The game's side is a round for each frame that simulated, after its steps. What a behaviour asked since the last one goes up with it as a list of at most 64 shapes:
+
+- Damage over a sphere, a capsule or a cone (`damageSphere`, `damageCapsule`, `damageCone`), applied once.
+- A shot that hurts only the first agent it meets (`shoot`).
+- The standing questions "who is nearest to this point" (`addQuery`, up to 32).
+
+A shot and a query are the same thing, a probe. In `swarm_probe` every agent inside it races for an atomic minimum over one word that packs its distance (14 bits) above its own number (18 bits). In `swarm_hit` the one whose number is left takes the damage and writes where it is.
+
+`swarm_hit` also takes the area damage and, when an agent's health is gone, writes a death record and turns it into a corpse. A round holds 1024 deaths. An agent that finds it full stays alive with no health and dies in the next, so none is lost (50 000 at once take about fifty rounds).
+
+`swarm_report` counts who is alive, who is in each of up to 16 boxes (`addZone`) and who is in each cell of a 64 x 64 map of the box (`densityAt`, `densest`).
+
+The counts and the records are read back and arrive some frames later, in order:
+
+- `queryResult`, `zoneCount`, `aliveCount` answer with the last round that arrived.
+- `takeEvents` hands over the deaths and each shot's hit or miss with the tag it was fired with.
+- At most 8 rounds are on their way at once. A frame beyond that keeps its shapes for the next.
+
+### Corpses and spawning
+
+A corpse lies `corpseSeconds` and its slot is then free on the GPU. The CPU learns of the death from the event, waits the same time and half a second more, and gives the slot out again. New agents therefore go to scattered slots, so they travel as a list (`swarm_spawn`: one write and one pass, 4096 a frame).
+
+### Rag dolls
+
+With `ragdolls` above 0 a dead agent of a humanoid model takes a rag doll instead of the death clip (`SwarmRagdoll.h`, `swarm_ragdoll.glsl`): 15 points held by sticks, given out by `swarm_doll_start`, moved against the height map by `swarm_doll_step`, and drawn by `swarm_doll_draw` as 11 rigid pieces of a mesh cut for it, a matrix a piece.
+
+### States
+
+A state is something the game defines, not the engine: a `SwarmStatusType` (a name, a share of the walking speed, damage a second, how long it lingers after a zone, and the child emitter that shows it). A swarm has eight at most (`kMaxStatusTypes`), so fire, ice, tar and poison are four rows of one list and none of them is code.
+
+Storage:
+
+- An agent's three vec4 are full, so the states live beside the agents in a buffer of floats (`swarm_common.glsl`): first a table of what each state does, written when the list changes, then eight floats a slot, the seconds the agent is still in each.
+
+How a state is applied and runs:
+
+- Being put in a state is asked for like damage, as a shape of a round (kind 4, the state's number and the seconds in it). `swarm_hit.comp` writes the longer of the time the agent had and the new one.
+- `swarm_step.comp`, which has the time of a step, counts every state down, multiplies the shares of the speed of those that are on, adds their damages and takes them from the health, to zero and no lower. It walks the agent at that share of its pace without changing the pace it keeps.
+- `swarm_hit.comp` is what sees an agent with no health and makes it die, with its record and its event, as for any damage.
+- `swarm_spawn.comp` clears the states of a slot it gives out, so a new agent is not born in the state of whoever died there.
+
+Two things a state may also do are options of its row, off unless set:
+
+- **Spreading.** In the loop where `swarm_step.comp` meets the neighbours an agent overlaps, it reads their seconds in the states that spread and, by a chance a second from a hash of the pair and the moment, takes the state itself.
+- **A tint.** The agents are drawn in bins by model, level and pose, each a draw with one material, so a colour for some agents cannot be a value of the instance. Instead the models are there once more for each tinted state, `swarm_draw.comp` puts an agent in a tinted state into that set, and `Swarm::submit` draws the set with a copy of the model's material moved towards the tint. No renderer and no material shader knows of it. When an agent is in several tinted states, the first of the list shows. Rag dolls, which have their own draws, are not tinted.
+
+### State zones
+
+A zone is the same shape asked for again every round, with the state's `linger` for seconds. Whoever stands in it stays in the state and whoever leaves is out of it soon after.
+
+Zones come from a behaviour (`addStatusZone`) or from the scene with no code: nodes named `SwarmStatus <state>` with a collider, which `Swarm::update` looks for four times a second.
+
+### Showing a state
+
+What shows a state is not drawn by the swarm. While any state may be on, `update` asks the GPU ten times a second for the agents and their seconds (two readbacks, used when both are back), keeps where the agents in each state are (`inStatus`), and has the particle emitter of the child the state names put particles out there (`ParticleEmitter::emitAt`). The look of a state is an emitter the user makes like any other.
+
+### Targets and attacks
+
+The agents hurt what the game calls a target (`Swarm::addTarget`): capsules that go after the zones in a round's shapes.
+
+- `swarm_report.comp`, which goes over every living agent to count it, adds one to the target's count when the agent reaches it, and adds to another count the share of its damage its states leave it (their `attack`, a sum in 256ths).
+- `finishRound` turns that into damage: the sum times `agentDamage` and the seconds of the game since the round before. It keeps the damage for the game to take: a target's health is not the swarm's.
+
+When an attack takes time (`attackSeconds` above 0):
+
+- The step itself reads the targets, which the shapes' buffer still holds from the last round.
+- An agent in reach has nowhere it wants to go, so it stops, turns to the nearest point of the target, and runs a clock in its slot of the states' buffer.
+- When the clock passes the moment of the blow it adds one to a count beside it, which `swarm_report.comp` then deals to the target instead of the plain "it is there", and clears.
+- `swarm_draw.comp` reads the same clock to put the agent in one of the attack's pose bins, which sit between the walk's and the death's and are baked from the attack clip as those are from theirs. A full attack bin sends the agent back to the walk bin it always fits in.

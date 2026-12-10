@@ -1,0 +1,2 @@
+// First icon in the executable. SDL uses it for the window.
+1 ICON "app.ico"

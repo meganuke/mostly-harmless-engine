@@ -1,0 +1,290 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Swarm, rag dolls, once a step: each doll's points fall, are held together by its sticks
+// and stop at the ground and the walls of the map. One invocation does a whole doll, so its
+// sticks are worked through one after the other and nothing is shared with another doll.
+
+layout(local_size_x = 64) in;
+
+#include "swarm_ragdoll.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Agents
+{
+    SwarmDollAgent agents[];
+} uAgents;
+
+layout(std430, set = 0, binding = 2) buffer Dolls
+{
+    vec4 words[];
+} uDolls;
+
+// x: the height of the ground (world), as swarm_step.comp reads it.
+layout(std430, set = 0, binding = 3) buffer Map
+{
+    vec4 cells[];
+} uMap;
+
+layout(std430, set = 0, binding = 4) buffer Rigs
+{
+    vec4 words[];
+} uRigs;
+
+// swarm_doll_start.comp, two words a model: how many asked for a doll, and the doll of its
+// ring the next takes.
+layout(std430, set = 0, binding = 5) buffer Counter
+{
+    uint given[];
+} uCounter;
+
+float groundAt(vec2 xz)
+{
+    ivec2 cell = ivec2(floor((xz - uDoll.boxMin.xz) / uDoll.boxMin.w));
+    cell = clamp(cell, ivec2(0), uDoll.sizes.xy - ivec2(1));
+    return uMap.cells[cell.y * uDoll.sizes.x + cell.x].x;
+}
+
+// What stopped a point in a part of a step.
+const int kHitX = 1;
+const int kHitZ = 2;
+const int kHitGround = 4;
+
+void main()
+{
+    uint doll = gl_GlobalInvocationID.x;
+    if (doll >= uint(uDoll.sizes.z))
+    {
+        return;
+    }
+    uint per = uint(max(uDoll.poses.w, 1));
+    if (doll % per == 0u)
+    {
+        // The first doll of a model: its ring moves on past the dolls given out since the
+        // last step.
+        uint ring = (doll / per) * 2u;
+        uint taken = min(uCounter.given[ring], per);
+        uCounter.given[ring + 1u] = (uCounter.given[ring + 1u] + taken) % per;
+        uCounter.given[ring] = 0u;
+    }
+    int base = int(doll) * kSwarmDollWords;
+    vec4 header = uDolls.words[base];
+    if (header.x < 0.5)
+    {
+        return;
+    }
+    uint owner = uint(header.x) - 1u;
+    SwarmDollAgent agent = uAgents.agents[owner];
+    if (agent.state.x < 2.5 || int(agent.state.w) != int(doll))
+    {
+        // Its agent is gone, or has lost it to another: free.
+        uDolls.words[base].x = 0.0;
+        return;
+    }
+    int rig = int(header.y) * kSwarmDollRigWords;
+    float size = header.z;
+    float radius = uRigs.words[rig].x * size;
+    int sticks = int(uRigs.words[rig].y) + int(uRigs.words[rig].z);
+
+    vec3 now[kSwarmDollPoints];
+    vec3 was[kSwarmDollPoints];
+    for (int i = 0; i < kSwarmDollPoints; ++i)
+    {
+        now[i] = uDolls.words[base + 1 + i].xyz;
+        was[i] = uDolls.words[base + kSwarmDollWas + i].xyz;
+    }
+    float part = uDoll.step.x / float(kSwarmDollParts);
+    // A blast since the last step (swarm_hit.comp adds it to the agent): every point takes
+    // it, each a little differently, so the doll turns.
+    vec3 kick = agent.velocity.xyz;
+    if (dot(kick, kick) > 1.0e-6)
+    {
+        for (int i = 0; i < kSwarmDollPoints; ++i)
+        {
+            was[i] -= kick * part * (0.7 + 0.6 * fract(float(i) * 0.61803398875 + float(doll) * 0.37));
+        }
+    }
+    float keep = pow(uDoll.step.w, 1.0 / float(kSwarmDollParts));
+    float rise = uDoll.step.z;
+    float slide = max(0.0, 1.0 - uDoll.tune.x * part);
+    // What gravity gives a point at rest in a part: slower than this it does not bounce.
+    float resting = -2.0 * uDoll.step.y * part * part;
+    vec2 low = uDoll.boxMin.xz + vec2(radius);
+    vec2 high = uDoll.boxMax.xz - vec2(radius);
+    for (int p = 0; p < kSwarmDollParts; ++p)
+    {
+        vec3 from[kSwarmDollPoints];
+        vec3 flown[kSwarmDollPoints];
+        int hit[kSwarmDollPoints];
+        // How far a point was let up a wall in this part, which is no speed of its own, and
+        // how far it was put out of a wall it was inside of, which is none either.
+        float lifted[kSwarmDollPoints];
+        vec2 shoved[kSwarmDollPoints];
+        // The fastest any point of the doll goes into this part.
+        float fastest = 0.0;
+        for (int i = 0; i < kSwarmDollPoints; ++i)
+        {
+            vec3 going = (now[i] - was[i]) * keep;
+            going.y += uDoll.step.y * part * part;
+            // Never more than a cell of the map in a part of a step: nothing goes through a wall.
+            float far = length(going);
+            float most = max(uDoll.boxMin.w * 0.9, radius);
+            if (far > most)
+            {
+                going *= most / far;
+            }
+            from[i] = now[i];
+            flown[i] = going;
+            fastest = max(fastest, length(going));
+            hit[i] = 0;
+            lifted[i] = 0.0;
+            shoved[i] = vec2(0.0);
+            now[i] += going;
+        }
+        // The sticks and what is in the way, in turns: a point a wall stops holds back the
+        // rest of the doll, where sticks alone would pull the doll through and leave it
+        // stretched across the wall.
+        for (int pass = 0; pass < 6; ++pass)
+        {
+            for (int s = 0; s < sticks; ++s)
+            {
+                vec4 stick = uRigs.words[rig + 1 + s];
+                int a = int(stick.x);
+                int b = int(stick.y);
+                float want = stick.z * size;
+                vec3 d = now[b] - now[a];
+                float have = length(d);
+                if (have < 1.0e-6 || (stick.w > 0.5 && have >= want))
+                {
+                    continue;
+                }
+                vec3 fix = d * (0.5 * (have - want) / have);
+                now[a] += fix;
+                now[b] -= fix;
+            }
+            for (int i = 0; i < kSwarmDollPoints; ++i)
+            {
+                vec3 at = now[i];
+                vec3 old = from[i];
+                // A wall: the ground there stands taller than a rise above the point's foot,
+                // and than where it was (a point that falls fast sinks into flat ground
+                // deeper than a rise before it is stopped, and that is no wall). One axis at
+                // a time, so it slides along it. At a low wall (its top within reach above
+                // the point) what it could not go forward it goes up: a point its sticks keep
+                // pulling at the wall climbs it, and a doll that fell across a low wall comes
+                // to lie over it instead of stretched through it. No farther up in a part
+                // than the point meant to go along the ground, however often the sticks pull
+                // it back at the wall, and never up a wall taller than that: a doll that
+                // touches a wall is stopped by it, not sent up it.
+                float foot = at.y - radius + rise;
+                float under = groundAt(old.xz) + rise;
+                float allowed = length(flown[i].xz);
+                float reach = at.y + 0.5 * size;
+                float ahead = groundAt(vec2(at.x, old.z));
+                if (at.x != old.x && ahead > foot && ahead > under)
+                {
+                    float up = ahead < reach ? min(abs(at.x - old.x), max(0.0, allowed - lifted[i])) : 0.0;
+                    at.y += up;
+                    lifted[i] += up;
+                    at.x = old.x;
+                    hit[i] |= kHitX;
+                }
+                ahead = groundAt(at.xz);
+                if (at.z != old.z && ahead > foot && ahead > under)
+                {
+                    float up = ahead < reach ? min(abs(at.z - old.z), max(0.0, allowed - lifted[i])) : 0.0;
+                    at.y += up;
+                    lifted[i] += up;
+                    at.z = old.z;
+                    hit[i] |= kHitZ;
+                }
+                at.xz = clamp(at.xz, low, high);
+                at.y = min(at.y, uDoll.boxMax.y);
+                // Inside a wall: the ground here stands taller than a rise above the point's
+                // foot, and beside it, a cell away, there is ground lower by more than a
+                // rise. An arm of one that died leaning on a wall starts so, and the sticks
+                // can push a point so. It is put out to the side, into the nearest such cell,
+                // and not on top of the wall: that would take the whole doll up with it.
+                float here = groundAt(at.xz);
+                if (here > at.y - radius + rise)
+                {
+                    float cell = uDoll.boxMin.w;
+                    vec2 inCell = (at.xz - uDoll.boxMin.xz) / cell;
+                    vec2 part01 = inCell - floor(inCell);
+                    // To each side: how far the edge of the cell is, and a hair beyond it.
+                    vec2 toLow = -(part01 * cell + vec2(0.01));
+                    vec2 toHigh = (vec2(1.0) - part01) * cell + vec2(0.01);
+                    vec2 best = vec2(0.0);
+                    float bestFar = 1.0e9;
+                    vec2 tries[8] = vec2[8](
+                        vec2(toLow.x, 0.0), vec2(toHigh.x, 0.0), vec2(0.0, toLow.y), vec2(0.0, toHigh.y),
+                        vec2(toLow.x, toLow.y), vec2(toHigh.x, toLow.y), vec2(toLow.x, toHigh.y), vec2(toHigh.x, toHigh.y));
+                    for (int t = 0; t < 8; ++t)
+                    {
+                        vec2 there = at.xz + tries[t];
+                        float far = length(tries[t]);
+                        if (far < bestFar && there.x >= low.x && there.y >= low.y && there.x <= high.x && there.y <= high.y &&
+                            groundAt(there) < here - rise)
+                        {
+                            bestFar = far;
+                            best = tries[t];
+                        }
+                    }
+                    if (bestFar < 1.0e8)
+                    {
+                        at.xz += best;
+                        shoved[i] += best;
+                    }
+                }
+                float ground = groundAt(at.xz) + radius;
+                if (at.y < ground)
+                {
+                    at.y = ground;
+                    hit[i] |= kHitGround;
+                }
+                now[i] = at;
+            }
+        }
+        // How it goes on is how it really moved; what it hit gives back a part of the speed
+        // it came with, and the ground takes speed along it.
+        for (int i = 0; i < kSwarmDollPoints; ++i)
+        {
+            vec3 going = now[i] - from[i];
+            // What it was let up a wall it does not keep as speed upwards.
+            going.y -= lifted[i];
+            going.xz -= shoved[i];
+            if ((hit[i] & kHitX) != 0)
+            {
+                going.x = -flown[i].x * uDoll.tune.y;
+            }
+            if ((hit[i] & kHitZ) != 0)
+            {
+                going.z = -flown[i].z * uDoll.tune.y;
+            }
+            if ((hit[i] & kHitGround) != 0)
+            {
+                going.y = flown[i].y < -resting ? -flown[i].y * uDoll.tune.y : 0.0;
+                going.xz *= slide;
+            }
+            // No point leaves a part faster than the fastest went into it. Where a point is
+            // moved and not by its own speed (set on a step, put out of a wall, held by a
+            // wall) its sticks drag the others after it, and that drag kept as speed would throw
+            // the doll: up a wall it only touched, off a step. Sticks still pass speed from
+            // one point to another, as when a doll tumbles; they make none.
+            float gone = length(going);
+            if (gone > fastest)
+            {
+                going *= fastest / gone;
+            }
+            was[i] = now[i] - going;
+        }
+    }
+    for (int i = 0; i < kSwarmDollPoints; ++i)
+    {
+        uDolls.words[base + 1 + i] = vec4(now[i], 0.0);
+        uDolls.words[base + kSwarmDollWas + i] = vec4(was[i], 0.0);
+    }
+    // The agent is where its doll's hips are: what a blast reaches and the camera culls.
+    agent.position.xyz = now[0];
+    agent.velocity.xyz = vec3(0.0);
+    uAgents.agents[owner] = agent;
+}

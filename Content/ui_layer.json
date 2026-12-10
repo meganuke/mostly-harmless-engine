@@ -1,0 +1,5 @@
+{
+  "name": "pause_layer",
+  "kind": "ui",
+  "document": "ui/pause.json"
+}

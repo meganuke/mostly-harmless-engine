@@ -1,0 +1,1048 @@
+#pragma once
+
+#include "MostlyHarmless/BaseGame.h"
+#include "MostlyHarmless/BehaviourSystem.h"
+#include "MostlyHarmless/ColorGrade.h"
+#include "MostlyHarmless/Localization.h"
+#include "MostlyHarmless/Lod.h"
+#include "MostlyHarmless/SkyImage.h"
+#include "MostlyHarmless/Image.h"
+#include "MostlyHarmless/Matrix4.h"
+#include "MostlyHarmless/Vector3.h"
+#include "BehaviourModule.h"
+#include "McpHost.h"
+#include "PrimitiveMesh.h"
+#include "ProjectLibrary.h"
+#include "VideoImport.h"
+
+#include "MostlyHarmless/UiCanvas.h"
+#include "MostlyHarmless/UiDocument.h"
+
+#include <imgui.h>
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <nlohmann/json.hpp>
+#include <optional>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace mh
+{
+class Animator;
+class Camera;
+class CharacterController;
+class Collider;
+class GameObject;
+class Light;
+class LineRenderer;
+class Material;
+class Node;
+class ParticleEmitter;
+class ReactiveFog;
+class Cloth;
+class Rope;
+class Joint;
+class Vehicle;
+class SoftBody;
+class Ragdoll;
+class SpringBones;
+class ExpressionRig;
+class Puppet;
+class LiquidEmitter;
+class LiquidSurface;
+class LiquidVolume;
+class Swarm;
+class MeshInstances;
+class Navigation;
+class NavAgent;
+class DungeonBuilder;
+class CityBuilder;
+class SwarmSpawner;
+class Sound;
+class VideoPlayer;
+class Sprite;
+class Terrain;
+class Tilemap;
+}
+
+enum class UiPreviewDragMode
+{
+    None,
+    Pending,
+    Move,
+    Resize
+};
+
+enum class UiPreviewHandle
+{
+    None = -1,
+    Left = 0,
+    Right,
+    Bottom,
+    Top,
+    BottomLeft,
+    BottomRight,
+    TopLeft,
+    TopRight
+};
+
+// What the puppet editor has open (EditorPuppet.cpp).
+struct PuppetEditorState;
+
+class Editor : public mh::BaseGame
+{
+public:
+    Editor() = default;
+    // This process only. Not written to the project, so two editors can listen at once.
+    void setMcpPort(unsigned short port);
+
+protected:
+    bool onStart() override;
+    bool onUpdate() override;
+    void onDraw() override;
+    void drawScene() override;
+    void onOverlay() override;
+    void onShutDown() override;
+    void onEvent(const void* nativeEvent) override;
+    bool captureRelativeMouse() const override { return false; }
+    // The editor's window keeps the editor's icon, whatever the open project's is.
+    bool wantsProjectWindowIcon() const override { return false; }
+    bool wantsTextInput() const override;
+    void configure(mh::EngineConfig& config) override;
+
+private:
+    void startMcpListen();
+    void stopMcpListen();
+    void flushMcp();
+    nlohmann::json handleMcpRequest(const nlohmann::json& request);
+
+    void drawDockspace();
+    void drawHierarchy();
+    void drawHierarchyNode(mh::Node& node);
+    void drawInspector();
+    void drawLibraryAssetInspector();
+    mh::Node* createParent();
+    void queueCreateEmpty();
+    void queueCreateLight();
+    void queueCreateParticles();
+    void queueCreateLine();
+    void queueCreateReactiveFog();
+    void queueCreateCloth();
+    void queueCreateRope();
+    void queueCreateSpringBones();
+    void queueCreateExpressionRig();
+    void queueCreateVideoPlayer();
+    void queueCreatePuppet();
+    void queueCreateLiquidVolume();
+    void queueCreateLiquidEmitter();
+    void queueCreateLiquidSurface();
+    void queueCreateSwarm();
+    void queueCreateMeshInstances();
+    void queueCreateNavigation();
+    void queueCreateNavAgent();
+    void queueCreateDungeonBuilder();
+    void queueCreateCityBuilder();
+    void queueCreateSwarmSpawner();
+    void queueCreateSound();
+    void queueCreateAnimator();
+    void queueCreateSprite();
+    void queueCreateTilemap();
+    void queueCreateCollider();
+    void queueCreateJoint();
+    void queueCreateVehicle();
+    void queueCreateSoftBody();
+    void queueCreateRagdoll();
+    void queueCreateCharacter();
+    void queueCreateTerrain();
+    void queueCreateBehaviour(const char* typeId);
+    void queueCreatePrimitive(PrimitiveKind kind);
+    void drawCreateMenuItems();
+    void drawGameObjectsComponentsMenu();
+    void drawProjectSettingsModal();
+    void drawProjectSettingsGeneralTab();
+    void drawProjectSettingsGraphicsTab();
+    void drawProjectSettingsSplashTab();
+    void drawProjectSettingsPhysicsTab();
+    void drawProjectSettingsInputTab();
+    void loadSplashSettingsEditModel();
+    bool saveSplashSettingsEditModel();
+    void loadPhysicsSettingsEditModel();
+    bool savePhysicsSettingsEditModel();
+    void loadGeneralSettingsEditModel();
+    bool saveGeneralSettingsEditModel();
+    void loadInputSettingsEditModel();
+    bool saveInputSettingsEditModel();
+    void loadGraphicsSettingsEditModel();
+    bool saveGraphicsSettingsEditModel();
+    // Project Settings > Localization: locale/<code>.json and project.json localization.
+    void drawProjectSettingsLocalizationTab();
+    void loadLocalizationEditModel();
+    bool saveLocalizationEditModel();
+    // Reads the saved language files into the strings the UI view shows. The preview keeps its
+    // language when that language is still there.
+    void reloadEditorLocalization();
+    void drawInputDiscardConfirmPopup();
+    void drawSceneSettingsModal();
+    // The scene's visual style and, under it, the options of the style chosen.
+    void drawSceneVisualStyleSection();
+    void saveActiveDocuments();
+    bool isSceneBoundUiDocument();
+    void queueDeleteSelected();
+    void queueReparent(mh::Node* source, mh::Node* target);
+    void flushHierarchyEdits();
+    bool canDelete(const mh::Node* node) const;
+    void drawUiHierarchy();
+    void drawUiInspector();
+    void newUiDocument();
+    void openUiDocument();
+    void requestNewUiDocument();
+    void requestOpenUiDocument();
+    bool saveUiDocument();
+    void drawUiDiscardConfirmPopup();
+    void clearUiSelection();
+    void selectUiWidget(int index);
+    void ensureDefaultUiAtlas();
+    void requestCreateUiAtlas(bool focusAndClearSelection = true);
+    void requestCreateBlankSheetForSelectedAtlas();
+    bool createUiAtlas(int width, int height, bool focusAndClearSelection = true);
+    bool createBlankSheetForAtlas(mh::ui::DocumentAtlas& atlas, int width, int height);
+    void drawNewUiAtlasPopup();
+    bool addUiSpritePacked(mh::ui::DocumentAtlas& atlas);
+    std::filesystem::path uiDocumentDirectory();
+    std::filesystem::path uiAtlasSheetAbsolutePath(const mh::ui::DocumentAtlas& atlas);
+    std::string uniqueUiWidgetId(const std::string& stem) const;
+    std::string uniqueUiAtlasId(const std::string& stem) const;
+    std::string uniqueUiSpriteName(const mh::ui::DocumentAtlas& atlas, const std::string& stem) const;
+    void remapWidgetsAtlasId(const std::string& oldId, const std::string& newId);
+    void remapWidgetsSpriteName(
+        const std::string& atlasId, const std::string& oldName, const std::string& newName);
+    // Rewrite inbound parentId + ScrollView content entries when a widget id is renamed.
+    void remapWidgetsWidgetId(const std::string& oldId, const std::string& newId);
+    // Clear dangling parentId / scrollContent refs to a deleted widget id (before erase).
+    // Orphans: convert local->canvas via composeDocumentCanvasPose before clearing parentId.
+    void scrubDeletedUiWidgetRefs(const std::string& deletedId);
+    // scrollContent = direct children of ScrollView (document order).
+    // preserveIfNoChildren (load only): leave existing content when Hierarchy has no kids.
+    // Returns true if scrollContent changed.
+    bool syncScrollContentFromChildren(const std::string& scrollViewId, bool preserveIfNoChildren = false);
+    bool syncAllScrollContentFromChildren(bool preserveIfNoChildren = false);
+    // Compose document-space canvas pose by summing x,y along parentId chain.
+    bool composeDocumentCanvasPose(const std::string& widgetId, float& outX, float& outY) const;
+    // Before applying parentId change: convert x,y so visual canvas pose stays put.
+    // Returns false if compose failed - caller must abort reparent (do not assign parentId alone).
+    bool convertUiWidgetPoseForReparent(mh::ui::DocumentWidget& w, const std::string& newParentId);
+    void drawUiAtlasAuthoring();
+    void drawUiAtlasPanel();
+    mh::ui::DocumentWidget makeUiTemplate(const std::string& type) const;
+    void queueUiCreate(const std::string& type);
+    void queueUiDelete();
+    void queueUiReparent(int sourceIndex, int targetIndex);
+    bool canReparentUiWidget(int sourceIndex, int targetIndex, const char** reasonOut = nullptr) const;
+    void flushUiEdits();
+    void markUiPreviewDirty();
+    void rebuildUiPreview();
+    void teardownUiPreview();
+    void forgetUiPreviewTextures();
+    void drawUiPreviewWindow();
+    void pickUiPreview(const ImVec2& contentMin, const ImVec2& avail);
+    void updateUiPreviewDrag(const ImVec2& contentMin, const ImVec2& avail);
+    void applyUiPreviewRect(float x, float y, float w, float h);
+    void endUiPreviewDrag();
+    int mapRuntimeWidgetToDocumentIndex(const mh::ui::Widget* widget) const;
+    bool uiSelectionActive() const;
+    void drawViewport();
+    void drawPhysicsWireframes(const ImVec2& origin, const ImVec2& size);
+    void drawHelperIcons(const ImVec2& origin, const ImVec2& size);
+    void drawLightGizmo(const ImVec2& origin, const ImVec2& size);
+    void drawSoundGizmo(const ImVec2& origin, const ImVec2& size);
+    void drawCameraGizmo(const ImVec2& origin, const ImVec2& size);
+    void drawColliderFacingGizmo(const ImVec2& origin, const ImVec2& size);
+    void updateColliderHandles(const ImVec2& origin, const ImVec2& size);
+    void drawColliderHandles(const ImVec2& origin, const ImVec2& size);
+    void drawParticleEmitterGizmo(const ImVec2& origin, const ImVec2& size);
+    void drawLineRendererGizmo(const ImVec2& origin, const ImVec2& size);
+    void drawReactiveFogGizmo(const ImVec2& origin, const ImVec2& size);
+    // The box of a selected swarm, its goal and where its first agents appear; the box of a
+    // selected spawner.
+    void drawSwarmGizmo(const ImVec2& origin, const ImVec2& size);
+    // The box of a selected liquid volume and the blocks it starts filled with; the box or
+    // the reach of a selected emitter and where its stream goes; the rectangle of a
+    // selected liquid surface.
+    void drawLiquidGizmo(const ImVec2& origin, const ImVec2& size);
+    void drawAssetLibrary();
+    void drawPrefabsPanel();
+    void drawBehaviourLibrary();
+    std::filesystem::path engineRepoRoot();
+    bool compileBehavioursForOpenProject(std::string& error);
+    // Same compile as Behaviours → Reload, then load the new DLL. Blocks until cmake exits.
+    bool reloadBehavioursNow(std::string& error);
+    std::filesystem::path behaviourSourceFile(const char* typeId, const char* extension);
+    void openBehaviourSource(const char* typeId, const char* extension, bool fallbackOther);
+    void revealBehaviourSource(const char* typeId);
+    bool scaffoldBehaviourClass(const std::string& typeId, std::string& error);
+    void pollBehaviourReload();
+    bool adoptCompiledBehaviours(std::string& error);
+    void syncViewportSize();
+    void initEditorCamera();
+    void updateEditorCamera();
+    mh::vector3 editorEye() const;
+    enum class BuildGameConfig
+    {
+        Development,
+        Optimized
+    };
+
+    bool saveScene();
+    void buildGame();
+    void loadBuildGameForm();
+    bool saveBuildGameForm();
+    bool normalizeBuildIcon(const std::string& raw, std::string& out, std::string& error) const;
+    void drawBuildGameWindow();
+    void beginBuildGame(BuildGameConfig config);
+    void beginBuildWeb(BuildGameConfig config);
+    void tickBuildGame();
+    void finishBuildGame(const std::string& text, bool ok, const std::filesystem::path& reveal = {});
+    static void notePackageProgress(void* user, float fraction, const char* label);
+    void openSceneDialog();
+    void saveSceneAsDialog();
+    bool projectSwitchBlocked();
+    bool switchToProject(const std::filesystem::path& root);
+    bool createProjectFromDialog();
+    void applyProjectWindowTitle();
+    // world2d uses the orthographic camera template. The default stays Camera + Sun.
+    bool createNewWorld3dScene(const std::string& name, bool world2d = false);
+    // After scene tree replaced (New/Open): drop dangling MH_NODE + pending hierarchy ops.
+    void clearHierarchyInteractionAfterSceneReplace();
+    void adoptSceneUi();
+    bool saveSceneUiFile();
+    bool loadWorld3dScene(const std::filesystem::path& path);
+    void setStatus(std::string text, double seconds);
+    void importModel();
+    void importTexture();
+    void importAudio();
+    void importVideo();
+    // Same cook as the Import Asset / Import Texture menus. No file dialog.
+    // On failure, error is a short code or the cooker's message.
+    // scale is baked into positions. fitOversized replaces it when the mesh exceeds 1000 units.
+    // reuseMaterialId, when set, must already be a library material. The mesh records
+    // that id and the cook does not extract maps or create a material.
+    bool importModelFromPath(
+        const std::filesystem::path& modelPath,
+        nlohmann::json& out,
+        std::string& error,
+        float scale = 1.f,
+        bool fitOversized = true,
+        const std::string* reuseMaterialId = nullptr);
+    bool importTextureFromPath(
+        const std::filesystem::path& imagePath,
+        mh::ColorSpace colorSpace,
+        bool convertDirectXNormal,
+        nlohmann::json& out,
+        std::string& error);
+    void importEffekseer();
+    // An effect made with Effekseer (.efkefc, .efkproj) built out of our own emitters
+    // (MostlyHarmless/EffekseerImport.h): an empty node named after the file, with a
+    // particle node for each node of the effect, put in the scene and selected, and saved
+    // as a prefab. Its textures are imported as Import Texture does. scale is what one unit
+    // of the effect is in metres. out has name, prefabId, emitters, toolVersion and notes,
+    // the list of what our emitters do not have and was left out.
+    bool importEffekseerFromPath(
+        const std::filesystem::path& effectPath, nlohmann::json& out, std::string& error, float scale = 1.f);
+    // Copies .wav or .ogg into <project>/audio and archives the original in Source/audio.
+    bool importAudioFromPath(
+        const std::filesystem::path& audioPath, nlohmann::json& out, std::string& error);
+    // A .mpg is copied into <project>/videos as it is. Another video (.mp4, .mov, .webm...) is
+    // converted to one with ffmpeg (VideoImport.h), its original archived in Source/videos;
+    // without ffmpeg it is refused with "ffmpeg_not_found". Waits for the conversion.
+    bool importVideoFromPath(
+        const std::filesystem::path& videoPath,
+        nlohmann::json& out,
+        std::string& error,
+        const VideoConvertOptions& options = {});
+    void reimportSelectedLibraryAsset();
+    // scale null keeps the stored import scale. Textures and audio reject a scale.
+    // restoreMaterials writes cooked shading back onto materials that already exist.
+    bool reimportLibraryAsset(
+        const std::string& id,
+        const float* scale,
+        nlohmann::json& out,
+        std::string& error,
+        bool restoreMaterials = false);
+    // Removes mesh, texture, audio, or prefab from the library. Files stay on disk.
+    // A mesh that is in the open scene is unassigned first.
+    bool deleteLibraryAssetById(const std::string& id, nlohmann::json& out, std::string& error);
+    // albedoTexture is a texture library id or a project-relative image path.
+    // An empty shader uses the open scene style's first shader. The color map is
+    // stored on that shader's color slot (baseColor on Disney, albedo otherwise).
+    // normalTexture is optional. emissionRgb is optional (3 floats); intensity is
+    // used only when writeEmission is set. Emission is a color, not a texture.
+    // transparent and opacity are optional. Null leaves the defaults (off, 1).
+    bool createLibraryMaterial(
+        const std::string& id,
+        const std::string& shader,
+        const std::string& albedoTexture,
+        const std::string& normalTexture,
+        const float* emissionRgb,
+        bool writeEmission,
+        float emissionIntensity,
+        nlohmann::json& out,
+        std::string& error,
+        const bool* transparent = nullptr,
+        const float* opacity = nullptr,
+        const bool* cutout = nullptr,
+        const float* alphaCutoff = nullptr,
+        const bool* doubleSided = nullptr);
+    // textureId empty clears the slot. A library id or a project-relative image.
+    bool setLibraryMaterialTexture(
+        const std::string& id,
+        const std::string& slot,
+        const std::string& textureId,
+        nlohmann::json& out,
+        std::string& error);
+    // Null leaves that field. At least one must be set. Writes project.json and,
+    // when the id is already in the open scene, the catalog material. Does not
+    // touch per-node copies.
+    bool setLibraryMaterial(
+        const std::string& id,
+        const bool* transparent,
+        const float* opacity,
+        nlohmann::json& out,
+        std::string& error,
+        const bool* cutout = nullptr,
+        const float* alphaCutoff = nullptr,
+        const bool* doubleSided = nullptr);
+    // shader is a shader id, or a style id (the style's base shader, not fresnel).
+    // Moves the color texture onto that shader's color slot. Leaves normal,
+    // scalars, and per-node copies. Writes project.json.
+    bool setLibraryMaterialShader(
+        const std::string& id,
+        const std::string& shader,
+        nlohmann::json& out,
+        std::string& error);
+    // path is a .png. Relative paths stay inside the project. Absolute paths are kept.
+    bool captureViewport(const std::string& pathText, nlohmann::json& out, std::string& error);
+    bool resolveLibraryTexture(
+        const std::string& textureIdOrPath, std::string& fileOut, std::string& error);
+    mh::Node* placeModelNodes(
+        const std::vector<LibraryPart>& parts,
+        const std::string& forcedMaterial,
+        mh::Node* parent,
+        std::vector<mh::Node*>* placed,
+        std::string& error);
+    void addLibraryAssetToScene();
+    std::optional<bool> peekLibraryPrefabIsUi(const LibraryAsset& asset);
+    bool prefabDropKindMatches(const ImGuiPayload* hovering, bool wantUi);
+    bool instantiateLibraryPrefab(
+        const LibraryAsset& asset,
+        mh::Node* worldParent,
+        const mh::vector3* worldPosition,
+        int uiParentWidgetIndex);
+    bool tryDropPrefab(
+        const char* prefabId,
+        bool targetIsUi,
+        mh::Node* worldParent,
+        const mh::vector3* worldPosition,
+        int uiParentWidgetIndex);
+    // Returns false on export/write/library failure. On success, optionally writes the new prefab id.
+    bool saveSelectedAsPrefab(std::string* outPrefabId = nullptr);
+    bool saveSelectedUiPrefab(std::string* outPrefabId = nullptr);
+    // Replaces the file of a library prefab and keeps its id. asUi writes the selected widget.
+    bool overwriteSelectedPrefab(const std::string& prefabId, bool asUi, std::string& error);
+    void beginPrefabEdit();
+    void enterPrefabEdit(const std::string& prefabId);
+    void savePrefabEdit();
+    void requestClosePrefabEdit();
+    void closePrefabEdit(bool discard);
+    bool prefabEditIsDirty();
+    bool openSceneIsDirty();
+    void captureSceneBaseline();
+
+    // One committed editor document. Playback fields stay in the snapshot and are
+    // ignored by the compare, so a playing clip does not push a step per frame.
+    struct EditorHistoryState
+    {
+        nlohmann::json nodes = nlohmann::json::array();
+        bool physicsEnabled = true;
+        mh::vector3 ambient{0.08f, 0.08f, 0.08f};
+        mh::SkySettings sky;
+        mh::SkyImageSettings skyImage;
+        mh::SoftToonSettings softToon;
+        mh::WatercolorSettings watercolor;
+        mh::PencilSettings pencil;
+        mh::ComicSettings comic;
+        mh::ToonSettings toon;
+        mh::FogSettings fog;
+        mh::LightShaftSettings lightShafts;
+        mh::ColorGradeSettings grade;
+        mh::ColorGradeBlend gradeBlend;
+        mh::VisualStyleId visualStyle = mh::VisualStyleId::Default;
+        // Scene::indirectBounces: 0 while the scene names none.
+        int indirectBounces = 0;
+        std::string levelScript;
+        nlohmann::json levelScriptFields = nlohmann::json::object();
+        nlohmann::json scenePools = nlohmann::json::array();
+        bool uiOpen = false;
+        std::filesystem::path uiPath;
+        bool uiDiskDirty = false;
+        std::string uiName;
+        std::string uiKind;
+        int uiReferenceHeight = 720;
+        bool uiModal = false;
+        float uiDragThreshold = 8.f;
+        float uiTooltipDelay = 0.5f;
+        std::string uiTooltipAtlas;
+        std::string uiTooltipSprite;
+        bool uiClipping = false;
+        bool uiClipOcclude = false;
+        mh::vector2 uiClipCenter{};
+        mh::vector2 uiClipSize{};
+        mh::vector2 uiClipOffset{};
+        std::vector<mh::ui::DocumentAtlas> uiAtlases;
+        std::vector<mh::ui::DocumentWidget> uiWidgets;
+        std::string selectedPath;
+        int selectedUiWidget = -1;
+        int selectedUiAtlas = -1;
+        int selectedUiSprite = -1;
+    };
+
+    EditorHistoryState captureEditorState();
+    void resetEditorHistory();
+    void rebaseEditorHistory();
+    void commitEditorHistory();
+    void undoEditorHistory();
+    void redoEditorHistory();
+    void applyEditorState(const EditorHistoryState& state);
+    void restoreHistoryNodes(const EditorHistoryState& state);
+    void restoreHistoryUi(const EditorHistoryState& state);
+    void restoreHistorySelection(const EditorHistoryState& state);
+    void pushEditorHistory(std::vector<EditorHistoryState>& stack, const EditorHistoryState& state);
+    void notePlaybackHistory(const EditorHistoryState& now);
+    bool historyGestureActive() const;
+    bool historyDocumentSame(const EditorHistoryState& a, const EditorHistoryState& b) const;
+    bool historyUiContentSame(const EditorHistoryState& a, const EditorHistoryState& b) const;
+    void copyEditorSelection();
+    void pasteEditorClipboard();
+    bool canCopyEditorSelection() const;
+    bool canPasteEditorClipboard() const;
+    bool uiWidgetIsUnder(const std::string& id, const std::string& ancestorId) const;
+    mh::Node* nodeFromPath(const std::string& path);
+    std::string selectedNodePath() const;
+
+    mh::Node* prefabEditExportRoot();
+    void drawPrefabEditBanner();
+    void drawPrefabEditDiscardPopup();
+    void drawPrefabEditScenePromptPopup();
+    void clearPrefabEditUiDocument();
+    // Disposable untitled path for prefab-edit shell - never the real return scene.
+    std::filesystem::path disposablePrefabEditShellPath() const;
+    bool loadEmptyPrefabEditShell();
+    void clearPrefabEditState();
+    void focusSelectedNode();
+    void deleteSelectedLibraryAsset();
+    void beginRenameSelectedLibraryAsset();
+    bool renameSelectedLibraryAsset();
+    bool remapOpenSceneAssetId(const std::string& oldId, const std::string& newId);
+    void drawGizmo(const ImVec2& origin, const ImVec2& size);
+    void pickViewport(const ImVec2& origin, const ImVec2& size);
+    void applyWorldMatrix(mh::Node& node, const mh::Matrix4& world);
+    const LibraryAsset* libraryAsset(const std::string& id, const char* type = nullptr) const;
+    bool ensureMeshInScene(const std::string& id);
+    bool ensureMaterialInScene(const std::string& id);
+    bool ensurePrefabDependencies(const nlohmann::json& nodeJson, std::string& missing);
+    void drawMeshObjectInspector(mh::GameObject& gameObject);
+    void drawGameObjectMaterial(mh::GameObject& gameObject);
+    void drawGameObjectEffects(mh::GameObject& gameObject);
+    void drawLightInspector(mh::Light& light);
+    void drawCameraInspector(mh::Camera& camera);
+    void drawParticleInspector(mh::ParticleEmitter& emitter);
+    void drawLineInspector(mh::LineRenderer& line);
+    void drawReactiveFogInspector(mh::ReactiveFog& fog);
+    void drawClothInspector(mh::Cloth& cloth);
+    void drawRopeInspector(mh::Rope& rope);
+    void drawJointInspector(mh::Joint& joint);
+    void drawVehicleInspector(mh::Vehicle& vehicle);
+    void drawSoftBodyInspector(mh::SoftBody& soft);
+    void drawRagdollInspector(mh::Ragdoll& ragdoll);
+    void drawSpringBonesInspector(mh::SpringBones& springs);
+    void drawExpressionRigInspector(mh::ExpressionRig& rig);
+    void drawPuppetInspector(mh::Puppet& puppet);
+    // The puppet editor (EditorPuppet.cpp): a window to make a puppet's meshes, parameters
+    // and forms. open reads the file (from the project's folder); the window draws while one is open.
+    void openPuppetEditor(const std::string& file);
+    void drawPuppetEditor();
+    // True while the puppet editor is open on that file.
+    bool puppetEditorHas(const std::string& file) const;
+    // Every puppet of the scene that draws that file reads it again.
+    void reloadPuppetFile(const std::string& file);
+    // A picture for ImGui to draw, and letting it go.
+    std::uint64_t uploadEditorTexture(const std::uint8_t* rgba, int width, int height);
+    void releaseEditorTexture(std::uint64_t texture);
+    std::shared_ptr<PuppetEditorState> m_puppetEditor;
+    // The name typed for a new expression or parameter in that inspector.
+    char m_expressionNameEdit[64] = {};
+    char m_parameterNameEdit[64] = {};
+    void drawLiquidVolumeInspector(mh::LiquidVolume& liquid);
+    void drawLiquidEmitterInspector(mh::LiquidEmitter& emitter);
+    void drawLiquidSurfaceInspector(mh::LiquidSurface& water);
+    void drawSwarmInspector(mh::Swarm& swarm);
+    void drawMeshInstancesInspector(mh::MeshInstances& copies);
+    void drawNavigationInspector(mh::Navigation& navigation);
+    void drawNavAgentInspector(mh::NavAgent& agent);
+    void drawDungeonBuilderInspector(mh::DungeonBuilder& builder);
+    void drawCityBuilderInspector(mh::CityBuilder& builder);
+    void drawDungeonPrefabRooms(mh::DungeonBuilder& builder);
+    void drawDungeonSpawns(mh::DungeonBuilder& builder);
+    // A combo of the project's prefabs with (none) first. True when another was chosen.
+    bool drawPrefabIdCombo(const char* label, std::string& prefabId);
+    void drawSwarmSpawnerInspector(mh::SwarmSpawner& spawner);
+    // The library materials, with (untextured) first. True when another was chosen.
+    bool drawSoftBodyMaterialCombo(std::string& materialId);
+    void drawSoundInspector(mh::Sound& sound);
+    void drawVideoPlayerInspector(mh::VideoPlayer& player);
+    void drawAnimatorInspector(mh::Animator& animator);
+    float previewClipDuration(const mh::Animator& animator);
+    void renderAnimatorPreview();
+    void drawSpriteInspector(mh::Sprite& sprite);
+    void drawTilemapInspector(mh::Tilemap& map);
+    void drawColliderInspector(mh::Collider& collider);
+    void drawTerrainInspector(mh::Terrain& terrain);
+    void drawTerrainMaterial(mh::Terrain& terrain);
+    void drawCharacterInspector(mh::CharacterController& character);
+    void drawBehavioursInspector(mh::Node& node);
+    bool tryAddBehaviour(mh::Node* node, const char* typeId);
+    void drawLayerCombo(const char* label, std::uint32_t& mask, bool singleBit);
+    void drawMaterialSlots(mh::Material& material, bool editTextures = true);
+    void drawNewMaterialPopup(mh::GameObject& gameObject);
+    std::string uniqueMaterialId(std::string stem);
+    bool importTextureToContent(
+        std::filesystem::path& cookedRelative,
+        std::string& sourceRelative,
+        mh::ColorSpace colorSpace,
+        bool convertDirectXNormal);
+    // Library id, or empty when project.json could not be updated.
+    std::string registerCookedTexture(
+        const std::filesystem::path& cookedRelative,
+        const std::string& sourceRelative,
+        mh::ColorSpace colorSpace,
+        bool convertDirectXNormal);
+    // restoreMaterials writes cooked shading back onto materials that already exist.
+    bool refreshImportedMesh(
+        const std::string& meshId, std::string* error = nullptr, bool restoreMaterials = false);
+    bool refreshImportedTexture(const std::string& textureId, std::string* error = nullptr);
+    bool refreshImportedAudio(const std::string& audioId, std::string* error = nullptr);
+    void drawLibrarySelectionPreview();
+    void renderLibraryMeshPreview();
+    void reimportMaterialSlot(mh::Material& material, const char* slot);
+    // Drop the file-texture cache and reattach every catalog slot and terrain layer that names this file.
+    void rebindFileTexture(const std::string& relativeFile);
+    void syncLibraryMaterial(const mh::Material& material);
+
+    bool m_imgui = false;
+    mh::BehaviourSystem m_behaviours;
+    McpHost m_mcp;
+    bool m_mcpEnabled = true;
+    unsigned short m_mcpPort = 1313;
+    int m_mcpPortField = 1313;
+    BehaviourModule m_behaviourModule;
+    mh::Node* m_selected = nullptr;
+    mh::Node* m_nameEditNode = nullptr;
+    char m_nameEdit[128]{};
+    char m_newMaterialId[128]{};
+    bool m_importDirectXNormal = true;
+    float m_viewportWidth = 1.f;
+    float m_viewportHeight = 1.f;
+    int m_frameWidth = 0;
+    int m_frameHeight = 0;
+    bool m_viewportHovered = false;
+    bool m_orbiting = false;
+    bool m_panning = false;
+    // Inspector transport. The viewport holds the current frame.
+    bool m_clipPreview = false;
+    mh::Animator* m_clipPreviewAnimator = nullptr;
+    std::string m_clipPreviewPath;
+    float m_clipPreviewDuration = 0.f;
+    bool m_animPreview = false;
+    float m_animPreviewYaw = 35.f;
+    float m_animPreviewPitch = 18.f;
+
+    mh::vector3 m_target{0.f, 0.f, 0.f};
+    float m_distance = 4.2f;
+    float m_yaw = 0.f;
+    float m_pitch = 17.f;
+    float m_fovY = 60.f;
+    float m_near = 0.1f;
+    float m_far = 100.f;
+    std::string m_saveStatus;
+    double m_saveStatusUntil = 0.0;
+    std::filesystem::path m_scenePath{"scene.json"};
+
+    bool m_openNewScenePopup = false;
+    char m_newSceneName[128]{"Untitled"};
+    bool m_openNewProjectPopup = false;
+    bool m_openBuildGamePopup = false;
+    bool m_openBuildGameChoice = false;
+    // Chosen on the build window. Applied to m_buildGameConfig when Windows build starts.
+    int m_buildPlatform = 0;
+    bool m_buildForWeb = false;
+    BuildGameConfig m_buildGameDraft = BuildGameConfig::Development;
+    BuildGameConfig m_buildGameConfig = BuildGameConfig::Development;
+    char m_buildExecutable[128]{};
+    char m_buildTitle[256]{};
+    char m_buildWindowsVersion[64]{};
+    char m_buildWebTitle[256]{};
+    char m_buildWebVersion[64]{};
+    bool m_buildPackPerScene = false;
+    std::string m_buildWindowsIcon;
+    std::string m_buildWebIcon;
+    std::string m_buildFormStatus;
+    bool m_focusAssetLibrary = false;
+    enum class BuildGamePhase
+    {
+        Idle,
+        Saving,
+        Compiling,
+        CompilingGame,
+        Packaging
+    };
+    struct BuildGamePackageState
+    {
+        std::mutex mutex;
+        float fraction = 0.78f;
+        std::string label;
+        bool done = false;
+        bool ok = false;
+        std::string error;
+        std::filesystem::path gameExe;
+        std::thread thread;
+    };
+    BuildGamePhase m_buildGamePhase = BuildGamePhase::Idle;
+    float m_buildGameProgress = 0.f;
+    double m_buildGamePhaseStart = 0.0;
+    std::string m_buildGameLabel;
+    std::unique_ptr<BuildGamePackageState> m_buildGamePackage;
+    bool m_buildGameOk = false;
+    std::string m_buildGameMessage;
+    char m_newProjectName[128]{"NewProject"};
+    char m_newProjectParent[2048]{};
+    bool m_recentMenuOpen = false;
+    std::vector<std::filesystem::path> m_recentProjects;
+    bool m_openNewBehaviourPopup = false;
+    char m_newBehaviourName[64]{};
+    bool m_openProjectSettings = false;
+    bool m_reloadInputSettingsOnOpen = true;
+    bool m_projectSettingsModalWasOpen = false;
+    bool m_openSceneSettings = false;
+    // Project Settings → Input tab edit model (independent of scene Save).
+    std::vector<mh::InputActionDesc> m_inputEditActions;
+    int m_inputSelected = -1;
+    bool m_inputSettingsDirty = false;
+    bool m_inputSettingsLoaded = false;
+    bool m_openInputDiscardConfirm = false;
+    bool m_closeProjectSettingsAfterDiscard = false;
+    std::string m_inputStatus;
+    char m_inputFreeKey[64]{};
+    // Project Settings → General tab (packaged exe stem, scenes, startupScene).
+    struct GeneralSceneEntry
+    {
+        std::string relative;
+        bool included = false;
+        bool missing = false;
+    };
+    bool m_generalSettingsDirty = false;
+    bool m_generalSettingsLoaded = false;
+    std::vector<GeneralSceneEntry> m_generalScenes;
+    std::string m_generalStartup;
+    std::string m_generalStatus;
+    char m_generalExecutable[128]{"game"};
+    // build.windows.icon and build.web.icon, the same two the Build Game window edits.
+    std::string m_generalIcon;
+    std::string m_generalWebIcon;
+    // Project Settings → Graphics tab (project.json graphics → Game/Build).
+    bool m_graphicsSettingsDirty = false;
+    bool m_graphicsSettingsLoaded = false;
+    int m_graphicsRendererIndex = 0; // 0=opengl, 1=vulkan
+    int m_graphicsWidth = 1280;
+    bool m_graphicsFullscreen = false;
+    int m_graphicsHeight = 720;
+    char m_graphicsTitle[256]{"Mostly Harmless"};
+    int m_graphicsIndirectBounces = 2;
+    // 0 none, 1 bc7.
+    int m_graphicsTextureCompression = 0;
+    // 0 smaa, 1 taa.
+    int m_graphicsAntiAliasing = 0;
+    float m_graphicsRenderScale = 1.f;
+    // graphics.shadowQuality: 0 low, 1 medium, 2 high.
+    int m_graphicsShadowQuality = 2;
+    // The project's level of detail as the panel edits it (Lod.h).
+    mh::LodSettings m_graphicsLod;
+    // The editor draws with the project's bias and poses every character: a far one that
+    // stood still while being edited would only confuse.
+    void applyEditorLod(const mh::LodSettings& project);
+    std::string m_textureCompressStatus;
+    std::string m_graphicsStatus;
+    // Project Settings → Splash Screen (project.json splash → Game/Build).
+    bool m_splashSettingsDirty = false;
+    bool m_splashSettingsLoaded = false;
+    std::string m_splashImage;
+    int m_splashSeconds = 2;
+    float m_splashSize = 0.f;
+    int m_splashIntro = 0;
+    float m_splashIntroSeconds = 0.5f;
+    int m_splashOutro = 0;
+    float m_splashOutroSeconds = 0.5f;
+    std::string m_splashStatus;
+    // Project Settings → Physics (project.json physics).
+    bool m_physicsSettingsDirty = false;
+    bool m_physicsSettingsLoaded = false;
+    mh::CollisionLayerTable m_physicsEdit = mh::defaultCollisionLayers();
+    char m_physicsNewName[32]{};
+    std::string m_physicsStatus;
+    // Project Settings > Localization. Save writes every language file, deletes the removed
+    // ones, and writes the default language to project.json.
+    bool m_localizationSettingsDirty = false;
+    bool m_localizationSettingsLoaded = false;
+    std::vector<mh::LocaleFile> m_locEditFiles;
+    std::vector<std::string> m_locRemovedCodes;
+    std::string m_locEditDefault;
+    std::string m_locStatus;
+    std::string m_locSelectedKey;
+    char m_locFilter[128]{};
+    char m_locNewCode[16]{};
+    char m_locNewName[64]{};
+    char m_locNewKey[129]{};
+    char m_locNewKeyText[1024]{};
+    char m_locRenameKey[129]{};
+    char m_componentsFilter[128]{};
+    bool m_behavioursDockPlaced = false;
+    bool m_prefabsDockPlaced = false;
+    bool m_uiAtlasDockPlaced = false;
+    int m_newSceneKind = 0; // 0=world3d, 1=world2d, 2=ui
+    // Inspector brush for the open tilemap. Not saved.
+    int m_tilemapBrush = 0;
+    // Draft name for a new sprite clip. Not saved.
+    char m_spriteClipName[65]{};
+    int m_spriteClipStart = 0;
+    int m_spriteClipCount = 1;
+
+    enum class HierarchyOp
+    {
+        None,
+        CreateEmpty,
+        CreateLight,
+        CreateParticles,
+        CreateLine,
+        CreateReactiveFog,
+        CreateCloth,
+        CreateRope,
+        CreateSpringBones,
+        CreateExpressionRig,
+        CreateVideoPlayer,
+        CreatePuppet,
+        CreateLiquidVolume,
+        CreateLiquidEmitter,
+        CreateLiquidSurface,
+        CreateSwarm,
+        CreateMeshInstances,
+        CreateNavigation,
+        CreateNavAgent,
+        CreateDungeonBuilder,
+        CreateCityBuilder,
+        CreateSwarmSpawner,
+        CreateSound,
+        CreateAnimator,
+        CreateSprite,
+        CreateTilemap,
+        CreateCollider,
+        CreateJoint,
+        CreateVehicle,
+        CreateSoftBody,
+        CreateRagdoll,
+        CreateCharacter,
+        CreateTerrain,
+        CreateBehaviour,
+        CreatePrimitive,
+        Delete,
+        Reparent
+    };
+    HierarchyOp m_pendingOp = HierarchyOp::None;
+    mh::Node* m_pendingOpNode = nullptr;
+    mh::Node* m_pendingReparentTarget = nullptr;
+    std::string m_pendingBehaviourTypeId;
+    PrimitiveKind m_pendingPrimitive = PrimitiveKind::Cube;
+
+    ProjectLibrary m_library;
+    int m_selectedLibrary = -1;
+    // Sticky: Asset Library selection keeps the inspector on that asset until a node or UI widget is chosen.
+    bool m_inspectAsset = false;
+    // In-progress mesh Scale field. The library value stays the last baked scale until the edit commits.
+    std::string m_importScaleEditId;
+    float m_importScaleEdit = 1.f;
+    char m_prefabFilter[128]{};
+    // Asset Library display. The stored vector stays in project.json order.
+    char m_libraryNameFilter[128]{};
+    int m_libraryTypeFilter = 0; // 0 all, 1 mesh, 2 texture, 3 audio
+    std::string m_libraryPreviewMeshId;
+    float m_libraryPreviewYaw = 35.f;
+    float m_libraryPreviewPitch = 18.f;
+    mutable std::unordered_map<std::string, bool> m_prefabIsUiCache;
+    bool m_openDeleteAssetPopup = false;
+    bool m_openRenameAssetPopup = false;
+    char m_renameAssetId[128]{};
+
+    // Unload open scene, edit prefab alone, reload scene on Close.
+    bool m_prefabEdit = false;
+    bool m_prefabEditIsUi = false;
+    std::string m_prefabEditId;
+    std::filesystem::path m_prefabEditFile;
+    std::filesystem::path m_prefabEditReturnScenePath;
+    // True if return scene was disk-synced when edit began (safe to reload on Close).
+    bool m_prefabEditReturnSceneSynced = false;
+    nlohmann::json m_prefabEditBaseline;
+    bool m_openPrefabEditDiscardPopup = false;
+    bool m_openPrefabEditScenePrompt = false;
+    std::string m_prefabEditPendingId;
+    nlohmann::json m_sceneBaselineNodes = nlohmann::json::array();
+    // Scene Settings fields not covered by node export (physics, ambient, level script).
+    bool m_sceneBaselinePhysicsEnabled = true;
+    mh::vector3 m_sceneBaselineAmbient{0.08f, 0.08f, 0.08f};
+    mh::SkySettings m_sceneBaselineSky;
+    mh::SkyImageSettings m_sceneBaselineSkyImage;
+    mh::SoftToonSettings m_sceneBaselineSoftToon;
+    mh::WatercolorSettings m_sceneBaselineWatercolor;
+    mh::PencilSettings m_sceneBaselinePencil;
+    mh::ComicSettings m_sceneBaselineComic;
+    mh::ToonSettings m_sceneBaselineToon;
+    mh::FogSettings m_sceneBaselineFog;
+    mh::LightShaftSettings m_sceneBaselineLightShafts;
+    mh::ColorGradeSettings m_sceneBaselineGrade;
+    mh::ColorGradeBlend m_sceneBaselineGradeBlend;
+    mh::VisualStyleId m_sceneBaselineVisualStyle = mh::VisualStyleId::Default;
+    int m_sceneBaselineIndirectBounces = 0;
+    std::string m_sceneBaselineLevelScript;
+    nlohmann::json m_sceneBaselineLevelScriptFields = nlohmann::json::object();
+    nlohmann::json m_sceneBaselinePools = nlohmann::json::array();
+    // False after New Scene / disposable shell until a successful Save or Open.
+    bool m_sceneDiskSynced = true;
+
+    EditorHistoryState m_historyCurrent;
+    std::vector<EditorHistoryState> m_historyUndo;
+    std::vector<EditorHistoryState> m_historyRedo;
+    EditorHistoryState m_historyGestureBefore;
+    bool m_historyReady = false;
+    bool m_historyGesture = false;
+    // A gizmo, collider handle, or inspector transform drag. Playback is not folded in.
+    bool m_historyGestureTransform = false;
+    bool m_applyingHistory = false;
+    // Set when this frame's inspector writes an animator pose (preview, scrub, stop).
+    bool m_historyPoseWrite = false;
+    // Node JSON around scene playback, so a text edit does not swallow the clip pose.
+    nlohmann::json m_historyFrameStartNodes = nlohmann::json::array();
+    nlohmann::json m_historyFrameEndNodes = nlohmann::json::array();
+    bool m_historyFrameEndValid = false;
+    enum class EditorClipboardKind
+    {
+        None,
+        Node,
+        UiWidgets
+    };
+    EditorClipboardKind m_clipboardKind = EditorClipboardKind::None;
+    nlohmann::json m_clipboardNode;
+    std::vector<mh::ui::DocumentWidget> m_clipboardWidgets;
+
+    enum class GizmoOp
+    {
+        Translate,
+        Rotate,
+        Scale
+    };
+    GizmoOp m_gizmoOp = GizmoOp::Translate;
+    bool m_gizmoLocal = false;
+    // The joint whose anchor the viewport gizmo moves in place of the node, or null. Only used
+    // while it is still an object of the selected node.
+    mh::Joint* m_jointAnchorEdit = nullptr;
+    bool m_showPhysicsWires = false;
+    bool m_showHelperIcons = true;
+
+    mh::ui::Document m_uiDocument;
+    bool m_uiDocumentOpen = false;
+    std::filesystem::path m_uiDocumentPath;
+    int m_selectedUiWidget = -1;
+    int m_uiEditWidgetIndex = -1;
+    char m_uiIdEdit[128]{};
+    char m_uiOnClickEdit[128]{};
+    char m_uiOnChangedEdit[128]{};
+    char m_uiGroupEdit[128]{};
+    char m_uiTextEdit[256]{};
+    char m_uiFontEdit[256]{};
+    char m_uiPlaceholderEdit[256]{};
+    char m_uiOnSubmitEdit[128]{};
+    char m_uiDocNameEdit[128]{};
+    char m_uiTooltipEdit[256]{};
+    char m_uiTextKeyEdit[129]{};
+    char m_uiPlaceholderKeyEdit[129]{};
+    char m_uiTooltipKeyEdit[129]{};
+
+    int m_selectedUiAtlas = -1;
+    int m_selectedUiSprite = -1;
+    int m_uiEditAtlasIndex = -1;
+    int m_uiEditSpriteIndex = -1;
+    char m_uiAtlasIdEdit[128]{};
+    char m_uiSpriteNameEdit[128]{};
+
+    bool m_openNewUiAtlasPopup = false;
+    bool m_newUiAtlasFocus = true;
+    bool m_newUiAtlasBlankForSelected = false;
+    int m_newUiAtlasWidth = 2048;
+    int m_newUiAtlasHeight = 2048;
+
+    // PNG written (Maker pack/blank sheet) but UI JSON not confirmed on disk.
+    bool m_uiDocumentDiskDirty = false;
+    bool m_openUiDiscardConfirmPopup = false;
+    enum class UiDiscardPending
+    {
+        None,
+        New,
+        Open
+    };
+    UiDiscardPending m_uiDiscardPending = UiDiscardPending::None;
+
+    enum class UiOp
+    {
+        None,
+        Create,
+        Delete,
+        Reparent
+    };
+    UiOp m_pendingUiOp = UiOp::None;
+    std::string m_pendingUiCreateType;
+    int m_pendingUiDeleteIndex = -1;
+    int m_pendingUiReparentSource = -1;
+    int m_pendingUiReparentTarget = -1;
+
+    mh::ui::Canvas m_uiPreviewCanvas;
+    bool m_uiPreviewReady = false;
+    bool m_uiPreviewDirty = false;
+    // When true, UI Preview feeds Canvas::processPointerAt/processText (type/scroll);
+    // authoring move/resize is disabled for that session.
+    bool m_uiPreviewInteract = false;
+    std::string m_uiPreviewError;
+    int m_uiPreviewFbW = 0;
+    int m_uiPreviewFbH = 0;
+
+    // Preview body-drag move + 8 resize knobs (select-first).
+    UiPreviewDragMode m_uiPreviewDrag = UiPreviewDragMode::None;
+    UiPreviewHandle m_uiPreviewHandle = UiPreviewHandle::None;
+    ImVec2 m_uiPreviewDragPressScreen{0.f, 0.f};
+    float m_uiPreviewDragPressCanvasX = 0.f;
+    float m_uiPreviewDragPressCanvasY = 0.f;
+    float m_uiPreviewDragStartX = 0.f;
+    float m_uiPreviewDragStartY = 0.f;
+    float m_uiPreviewDragStartW = 0.f;
+    float m_uiPreviewDragStartH = 0.f;
+};

@@ -1,0 +1,103 @@
+{
+  "children": [
+    {
+      "name": "Particles",
+      "objects": [
+        {
+          "alphaStart": 1,
+          "billboard": true,
+          "boxExtents": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "color": [
+            0.3499999940395355,
+            0.8500000238418579,
+            1
+          ],
+          "coneAngleDeg": 25,
+          "coneLength": 1,
+          "coneRadius": 0,
+          "emissionShape": "cone",
+          "gravity": 0.800000011920929,
+          "gravityEnabled": false,
+          "lifetime": 4,
+          "lifetimeMax": 4,
+          "lifetimeMin": 2,
+          "localSpace": false,
+          "maxParticles": 128,
+          "playing": true,
+          "rate": 50,
+          "shader": "particle",
+          "shading": "additive",
+          "size": 0.5,
+          "sizeMax": 0.5,
+          "sizeMin": 0.20000000298023224,
+          "speedMax": 0.30000001192092896,
+          "speedMin": 0.10000000149011612,
+          "sphereRadius": 0,
+          "spread": 0.30000001192092896,
+          "type": "particles",
+          "velocity": [
+            0,
+            1,
+            0
+          ],
+          "sizeOverLifetime": {
+            "enabled": true,
+            "mode": "curve",
+            "constant": 1.0,
+            "keys": [
+              {
+                "t": 0.0,
+                "v": 1.0
+              },
+              {
+                "t": 1.0,
+                "v": 0.2
+              }
+            ]
+          },
+          "alphaOverLifetime": {
+            "enabled": true,
+            "mode": "curve",
+            "constant": 1.0,
+            "keys": [
+              {
+                "t": 0.0,
+                "v": 1.0
+              },
+              {
+                "t": 1.0,
+                "v": 0.0
+              }
+            ]
+          }
+        }
+      ],
+      "position": [
+        -1.4066696166992188e-05,
+        0.4505222737789154,
+        0
+      ]
+    }
+  ],
+  "name": "pyramid",
+  "objects": [
+    {
+      "id": "pyramid",
+      "type": "mesh"
+    }
+  ],
+  "position": [
+    -2.8227667808532715,
+    -0.9764868021011353,
+    2.403416156768799
+  ],
+  "scale": [
+    3,
+    3,
+    3
+  ]
+}

@@ -1,0 +1,636 @@
+#pragma once
+
+#include "MostlyHarmless/Api.h"
+#include "MostlyHarmless/ColorGrade.h"
+#include "MostlyHarmless/Fog.h"
+#include "MostlyHarmless/LightShafts.h"
+#include "MostlyHarmless/Sky.h"
+#include "MostlyHarmless/SkyImage.h"
+#include "MostlyHarmless/SoftToon.h"
+#include "MostlyHarmless/Comic.h"
+#include "MostlyHarmless/Pencil.h"
+#include "MostlyHarmless/Watercolor.h"
+#include "MostlyHarmless/BehaviourRegistry.h"
+#include "MostlyHarmless/EventBus.h"
+#include "MostlyHarmless/Light.h"
+#include "MostlyHarmless/Matrix4.h"
+#include "MostlyHarmless/Navigation.h"
+#include "MostlyHarmless/Node.h"
+#include "MostlyHarmless/PhysicsWorld.h"
+#include "MostlyHarmless/Quaternion.h"
+#include "MostlyHarmless/Texture.h"
+#include "MostlyHarmless/UiCanvas.h"
+#include "MostlyHarmless/UiDocument.h"
+#include "MostlyHarmless/Vector2.h"
+#include "MostlyHarmless/Vector3.h"
+#include "MostlyHarmless/VisualStyle.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+namespace mh
+{
+
+class Animator;
+class Asset;
+class BehaviourSystem;
+class Camera;
+class GameObject;
+class Light;
+class NodeObject;
+class CharacterController;
+class Collider;
+class Sound;
+class VideoPlayer;
+class Rope;
+class Joint;
+class Vehicle;
+class SoftBody;
+class Ragdoll;
+class Terrain;
+class Material;
+class Mesh;
+class RenderSystem;
+class ExpressionRig;
+class Puppet;
+struct LightData;
+
+enum class SceneKind
+{
+    World3d,
+    Ui,
+    World2d,
+};
+
+// Missing kind string is not handled here — callers treat absent kind as World3d.
+// Unknown value ⇒ false (+ optional error).
+MH_API bool parseSceneKindString(const std::string& value, SceneKind& out, std::string* error = nullptr);
+MH_API const char* sceneKindToString(SceneKind kind);
+
+struct SceneLighting
+{
+    vector3 ambient{0.08f, 0.08f, 0.08f};
+    // Off by default: the camera background and the ambient above stay as they are.
+    SkySettings sky;
+    // A picture for that sky in place of its three colours (SkyImage.h). None by default.
+    SkyImageSettings skyImage;
+    // Read by the Soft toon style only.
+    SoftToonSettings softToon;
+    // The colour grade of this scene. No table by default.
+    ColorGradeSettings grade;
+    // Read by the Watercolor comic style only.
+    WatercolorSettings watercolor;
+    // Read by the Pencil comic style only.
+    PencilSettings pencil;
+    // Read by the Comic and Comic (no normal) styles only.
+    ComicSettings comic;
+    // Read by the Toon style only.
+    ToonSettings toon;
+    // The scene's fog (Fog.h). Off by default.
+    FogSettings fog;
+    // The sun's light shafts (LightShafts.h). Off by default.
+    LightShaftSettings lightShafts;
+};
+
+// Authored scene pool. Applied on load, before startLoadedWorld. Limit 0 has no cap.
+struct ScenePoolDesc
+{
+    std::string prefab;
+    int warm = 0;
+    int limit = 0;
+};
+
+class MH_API Scene
+{
+public:
+    Scene();
+    ~Scene();
+
+    Scene(const Scene&) = delete;
+    Scene& operator=(const Scene&) = delete;
+
+    const std::string& name() const { return m_name; }
+    void setName(std::string name) { m_name = std::move(name); }
+    SceneKind kind() const { return m_kind; }
+    void setKind(SceneKind kind) { m_kind = kind; }
+    SceneLighting& lighting() { return m_lighting; }
+    const SceneLighting& lighting() const { return m_lighting; }
+
+    Node& root() { return *m_root; }
+    const Node& root() const { return *m_root; }
+
+    Camera* camera() const;
+    std::vector<Camera*> cameras() const;
+    void setMainCamera(Camera* camera);
+    Camera* mainCamera() const { return m_mainCamera; }
+
+    void setPostProcessEnabled(bool enabled) { m_postProcessEnabled = enabled; }
+    // Every particle emitter of the scene at once, for looking at the scene in the editor:
+    // paused holds them as they are (still drawn), hidden draws none. Not saved.
+    void setParticlesPaused(bool paused) { m_particlesPaused = paused; }
+    bool particlesPaused() const { return m_particlesPaused; }
+    void setParticlesHidden(bool hidden) { m_particlesHidden = hidden; }
+    bool particlesHidden() const { return m_particlesHidden; }
+    bool postProcessEnabled() const { return m_postProcessEnabled; }
+
+    // Joined scenes return the shared world. A scene on its own returns localPhysics().
+    PhysicsWorld& physics() { return m_sharedPhysics ? *m_sharedPhysics : *m_physics; }
+    const PhysicsWorld& physics() const { return m_sharedPhysics ? *m_sharedPhysics : *m_physics; }
+    PhysicsWorld& localPhysics() { return *m_physics; }
+    const PhysicsWorld& localPhysics() const { return *m_physics; }
+    // The startup scene passes its own world and only stops Scene::update from stepping.
+    // A guest leaves its private world. When this scene simulates, its bodies are in
+    // `shared` before this returns. The joined step is not moved.
+    void attachToSharedPhysics(PhysicsWorld& shared);
+    // Drops this scene's bodies. The startup scene keeps the world alive for the others.
+    void detachFromSharedPhysics();
+    // Bodies leave the joined world. The scene stays joined, so physics() is unchanged.
+    // The next step that includes this root binds them again.
+    void dropJoinedBodies();
+    EventBus& events() { return m_events; }
+    const EventBus& events() const { return m_events; }
+    void setPhysicsEnabled(bool enabled) { m_physicsEnabled = enabled; }
+    bool physicsEnabled() const { return m_physicsEnabled; }
+    // Runtime only, not saved. The editor turns this off so editing does not integrate.
+    void setPhysicsStepping(bool stepping) { m_physicsStepping = stepping; }
+    bool physicsStepping() const { return m_physicsStepping; }
+
+    // Session behaviour created by the game after this scene loads. Empty means none.
+    void setLevelScript(std::string typeId) { m_levelScript = std::move(typeId); }
+    const std::string& levelScript() const { return m_levelScript; }
+    void setLevelScriptFields(nlohmann::json fields)
+    {
+        m_levelScriptFields = fields.is_object() ? std::move(fields) : nlohmann::json::object();
+    }
+    const nlohmann::json& levelScriptFields() const { return m_levelScriptFields; }
+
+    // Stays false until a behaviour calls markWorldReady. Node onStart runs after the
+    // load commits, so a mark there sticks. Listeners already alive get onWorldReady
+    // immediately; ones added later get it after onStart.
+    void markWorldReady();
+    bool worldReady() const { return m_worldReady; }
+
+    void setBehaviourSystem(BehaviourSystem* system) { m_behaviourSystem = system; }
+    BehaviourSystem* behaviourSystem() const { return m_behaviourSystem; }
+    void setBehaviourCreateContext(BehaviourCreateContext ctx) { m_behaviourCreateContext = std::move(ctx); }
+    const BehaviourCreateContext& behaviourCreateContext() const { return m_behaviourCreateContext; }
+
+
+    void setVisualStyle(VisualStyleId style) { m_visualStyle = style; }
+    VisualStyleId visualStyle() const { return m_visualStyle; }
+    // The Disney style's indirect gathers in this scene (globalLighting.disney.indirectBounces),
+    // kIndirectBounceMin..kIndirectBounceMax. 0: the scene names none, and the renderer keeps
+    // the project's graphics.indirectBounces.
+    void setIndirectBounces(int bounces) { m_indirectBounces = bounces > 0 ? clampIndirectBounces(bounces) : 0; }
+    int indirectBounces() const { return m_indirectBounces; }
+
+    Node* createEmptyNode(Node* parent, std::string name);
+    Node* createMeshNode(Node* parent, std::string name);
+    Node* createMeshNode(Node* parent, std::string name, const std::string& meshId, const std::string& materialId);
+    nlohmann::json exportNode(const Node& node) const;
+    // Each pose pointer is optional. A null pointer keeps that part of the file pose.
+    // Local scale from the file is kept only when the world pose solves. A singular parent keeps the file pose.
+    Node* instantiatePrefab(
+        Node* parent,
+        const nlohmann::json& nodeJson,
+        float aspect,
+        const vector3* worldPosition = nullptr,
+        const vector3* worldEulerDegrees = nullptr);
+    // True when json is a UI prefab (kind==ui or widgets without objects).
+    bool prefabIsUi(const nlohmann::json& json) const;
+    Node* createLightNode(Node* parent, std::string name);
+    Node* createCameraNode(Node* parent, std::string name);
+    Node* createParticleNode(Node* parent, std::string name);
+    Node* createLineNode(Node* parent, std::string name);
+    // A node with a ReactiveFog box (default 8 x 2 x 8 m, fog 0.6 m deep).
+    Node* createReactiveFogNode(Node* parent, std::string name);
+    // A node with a Cloth (a 2 x 2 m sheet pinned along its top) or a Rope (3 m, free end).
+    Node* createClothNode(Node* parent, std::string name);
+    Node* createRopeNode(Node* parent, std::string name);
+    // A node with a SpringBones and no bones listed yet. Its parent is the character.
+    Node* createSpringBonesNode(Node* parent, std::string name);
+    // A node with a Ragdoll whose bones are filled from the character's names when it is a
+    // humanoid named the usual way. Its parent is the character.
+    Node* createRagdollNode(Node* parent, std::string name);
+    // A node with a Navigation (Navigation.h): a 40 x 40 m area around it, baked when the
+    // scene starts.
+    Node* createNavigationNode(Node* parent, std::string name);
+    // A NavAgent on a node, or the one it already has. Null without a node.
+    NavAgent* addNavAgent(Node* node);
+    // The first active Navigation of the scene, or null.
+    Navigation* navigation();
+    // The Navigation an agent that wide walks on: of the active ones, the one made for the
+    // narrowest agent at least as wide; when all are for narrower agents, the widest. Null
+    // with none.
+    Navigation* navigationFor(float agentRadius);
+    // Asks every active Navigation to bake again (Navigation::requestBake). False with none.
+    bool requestNavigationBake();
+    // A path across that Navigation (NavGrid::findPath). False without one, or with no way.
+    bool findPath(const vector3& from, const vector3& to, std::vector<vector3>& out);
+    // A node with a DungeonBuilder (DungeonBuilder.h): no rooms listed yet.
+    Node* createDungeonBuilderNode(Node* parent, std::string name);
+    // A node with a CityBuilder (CityBuilder.h): no buildings listed yet.
+    Node* createCityBuilderNode(Node* parent, std::string name);
+    // The file of a prefab of the project, as instantiate reads it. Null when there is
+    // none of that id.
+    const nlohmann::json* prefabJson(const std::string& prefabId);
+    // A node with a MeshInstances (MeshInstances.h): no mesh and no copies yet.
+    Node* createMeshInstancesNode(Node* parent, std::string name);
+    // A node with a Swarm: a 100 x 20 x 100 m box, no agents, its goal at the node.
+    Node* createSwarmNode(Node* parent, std::string name);
+    // A node with a SwarmSpawner. It feeds the swarm on a node above it, so parent is
+    // that node or one under it.
+    Node* createSwarmSpawnerNode(Node* parent, std::string name);
+    // Puts an ExpressionRig on a node, the root of a character: the meshes on it and under
+    // it that have blend shapes follow its parameters. The one already there, if any.
+    ExpressionRig* addExpressionRig(Node* node);
+    // A node with a Puppet and the ExpressionRig that moves it. Give the puppet its file.
+    // Under a node that has a rig (a character's) it gets none: it follows that one.
+    Node* createPuppetNode(Node* parent, std::string name);
+    // A node with a LiquidSurface: a 20 x 20 m sheet of water at the node's height.
+    Node* createLiquidSurfaceNode(Node* parent, std::string name);
+    // A node with a LiquidVolume: an 8 x 6 x 8 m box, empty.
+    Node* createLiquidVolumeNode(Node* parent, std::string name);
+    // A node with a LiquidEmitter. It pours into the volume on a node above it, so parent
+    // is that node or one under it.
+    Node* createLiquidEmitterNode(Node* parent, std::string name);
+    // Where a rope's far end is pinned now, in the world. False when it is free, or names a
+    // node the scene does not have.
+    bool ropeEndWorld(const Rope& rope, const Matrix4& world, vector3& out) const;
+    Node* createSoundNode(Node* parent, std::string name);
+    Sound* addSound(Node* node);
+    // A VideoPlayer on the node (VideoPlayer.h), or the one it has.
+    VideoPlayer* addVideoPlayer(Node* node);
+    // Holds every VideoPlayer (picture and sound) while the world is paused, and lets them
+    // go on after. The game calls it when its pause changes.
+    void setVideosHeld(bool held);
+    bool videosHeld() const { return m_videosHeld; }
+    Node* createAnimatorNode(Node* parent, std::string name);
+    Animator* addAnimator(Node* node);
+    Node* createSpriteNode(Node* parent, std::string name);
+    Node* createTilemapNode(Node* parent, std::string name);
+    Node* createTerrainNode(Node* parent, std::string name);
+    Collider* addCollider(Node* node);
+    // A hinge on the node, tied to the world until its other node is named. The node needs a
+    // collider for the joint to be made; a node may carry several joints.
+    Joint* addJoint(Node* node);
+    // The node's vehicle, made with four wheels at the corners of its box collider when it
+    // has none yet. The node needs a dynamic Collider for it to work.
+    Vehicle* addVehicle(Node* node);
+    // The node's soft body, made when it has none: it simulates the mesh the node draws.
+    SoftBody* addSoftBody(Node* node);
+    Node* createCharacterNode(Node* parent, std::string name);
+    CharacterController* addCharacter(Node* node);
+    bool destroyNode(Node* node);
+    // Queued. The object stays alive until flushDestroyed, after behaviours and UI.
+    void destroy(Node* node);
+    void destroy(ui::Widget* widget);
+    void flushDestroyed();
+    bool isLive(const Node* node, std::uint32_t generation) const;
+
+    // Prefab id from project.json. Null parent is the scene root or the scene UI root.
+    Node* instantiate(const std::string& prefabId, Node* parent, const vector3& position, bool active = true);
+    ui::Widget* instantiate(
+        const std::string& prefabId,
+        ui::Widget* parent,
+        const vector2& position,
+        bool active = true);
+
+    ui::Document& uiDocument();
+    ui::Canvas& uiCanvas();
+    ui::ActionMap& uiActions() { return m_uiActions; }
+    const std::string& uiFile() const { return m_uiFile; }
+    void setUiFile(std::string file) { m_uiFile = std::move(file); }
+
+    void rememberNode(Node* node);
+    void forgetNode(Node* node);
+    void syncSubtreeActivity(Node* node);
+
+    // Node reports tree changes here so the per-frame object lists know to rebuild.
+    // Structure: an object attached, a child added, a node (de)activated.
+    void noteStructureChanged() { ++m_structureVersion; }
+    std::uint64_t structureVersion() const { return m_structureVersion; }
+    // Removal: an object or subtree left the scene and may be freed. Loops that run
+    // gameplay-facing updates re-check what is still live after one of these.
+    void noteObjectsRemoved()
+    {
+        ++m_structureVersion;
+        ++m_removalVersion;
+    }
+
+    bool removeObject(NodeObject* object);
+    // The ids a GameObject's mesh and materials have in this scene's library, as a
+    // MeshInstances takes them. False when the mesh or one of the materials has none (a
+    // material instance, a mesh made in code).
+    bool meshObjectIds(const GameObject& object, std::string& meshId, std::vector<std::string>& materialIds) const;
+    void update(float dt);
+    // Advances playing Animators. Game::update uses this. The editor scrubs from the inspector.
+    void updateAnimation(float dt);
+    Mesh* defaultParticleQuad(RenderSystem& renderSystem);
+    Texture* defaultParticleTexture(RenderSystem& renderSystem);
+    Texture* defaultWhiteTexture(RenderSystem& renderSystem);
+    Texture* ensureFileTexture(const std::string& file, RenderSystem& renderSystem);
+    // ClampNearest keeps a second copy so a crisp sprite does not retarget a mipmapped world material.
+    Texture* ensureFileTexture(const std::string& file, RenderSystem& renderSystem, GpuSamplerMode sampler);
+    // Drops the cached GPU image so the next lookup reads the file again. The old texture stays alive.
+    void invalidateFileTexture(const std::string& file);
+    // The table of lighting().grade, loaded the first time it is asked for. Null when the
+    // scene names none, or when the file is missing or is not a strip (ColorGrade.h): the
+    // reason is logged once for each file.
+    Texture* gradeTexture(RenderSystem& renderSystem);
+    // The second table the grade crosses to (ColorGrade.h), globalLighting.grade.blendLut
+    // and .blend. A behaviour moves amount to cross from one look to the other.
+    ColorGradeBlend& gradeBlend() { return m_gradeBlend; }
+    const ColorGradeBlend& gradeBlend() const { return m_gradeBlend; }
+    // Its table, read as gradeTexture reads the first. Null when it names none or fails.
+    Texture* gradeBlendTexture(RenderSystem& renderSystem);
+    // Forgets which tables were read, so the next frame reads the files again: after one
+    // was edited or put in place. The textures already made stay until the scene unloads.
+    void reloadGradeTextures() { m_gradeTextures.clear(); }
+    // Hands the renderer this frame's sky picture: the cube of lighting().skyImage, built
+    // the first time a picture is asked for, with its rotation. None while the sky is off,
+    // names no picture, or the renderer draws none; a picture that fails is logged once and
+    // the sky keeps its three colours. One cube is kept: naming another picture lets the
+    // old one go.
+    void applySkyImage(RenderSystem& renderSystem);
+    // Lets the cube go, so the next frame reads the files again: after one was painted over.
+    void reloadSkyImage(RenderSystem& renderSystem);
+    // Edge of the cube's faces in texels, 0 when there is none.
+    int skyImageSize() const { return m_skyCube ? m_skyCubeInfo.size : 0; }
+    // Drop the latched prefab list so the next instantiate reads the current content directory.
+    void clearPrefabCatalog();
+    // Particle prefabs and sub-emitters. Save and the hierarchy skip these nodes.
+    void noteRuntimeNode(Node* node);
+    bool isRuntimeNode(const Node* node) const;
+
+    // Prefab pool. Call warm during loading, before markWorldReady.
+    // onWorldReady is the frame the player sees; warming there hitches.
+    Node* acquire(
+        const std::string& prefabId,
+        Node* parent,
+        const vector3& position,
+        const vector3* worldEulerDegrees = nullptr);
+    void release(Node* node);
+    void warm(const std::string& prefabId, int count);
+    void setPoolLimit(const std::string& prefabId, int limit);
+    int poolFree(const std::string& prefabId) const;
+    int poolLive(const std::string& prefabId) const;
+    int poolLimit(const std::string& prefabId) const;
+
+    // Declaration saved as scene "pools". Editing it does not warm the open scene.
+    const std::vector<ScenePoolDesc>& scenePools() const { return m_scenePools; }
+    nlohmann::json scenePoolsJson() const;
+    void setScenePools(std::vector<ScenePoolDesc> pools);
+    void setScenePool(const std::string& prefabId, int warm, int limit);
+    void clearScenePools();
+
+    bool hasAsset(const std::string& id) const;
+    std::vector<std::string> meshAssetIds() const;
+    std::vector<std::string> materialAssetIds() const;
+    std::string idOf(const Mesh* mesh) const;
+    std::string idOf(const Material* material) const;
+    Mesh* mesh(const std::string& id) const;
+    Material* material(const std::string& id) const;
+    Material* untexturedMaterial() const;
+    /// Catalog material terrain_layered + the project's terrain/* albedos (gbuffer_terrain).
+    Material* ensureTerrainLayeredMaterial();
+    void resolveTerrainLayerTextures(class Terrain& terrain);
+    bool addMeshAsset(const std::string& id, const std::filesystem::path& file);
+    bool addMaterialAsset(
+        const std::string& id,
+        const std::string& shader,
+        const std::map<std::string, std::string>& textures,
+        RenderSystem& renderSystem,
+        float metallic = 0.f,
+        float roughness = 0.5f,
+        const vector3& albedoColor = vector3{1.f, 1.f, 1.f},
+        const vector3& emissiveColor = vector3{0.f, 0.f, 0.f},
+        float emissiveIntensity = 0.f);
+    bool createMaterialAsset(const std::string& id, const std::string& shader);
+    bool setMaterialTexture(
+        Material* material,
+        const std::string& slot,
+        const std::filesystem::path& file,
+        RenderSystem& renderSystem);
+    bool clearMaterialTexture(Material* material, const std::string& slot, RenderSystem& renderSystem);
+    std::string materialTextureFile(const Material* material, const std::string& slot) const;
+    bool removeAsset(const std::string& id, RenderSystem& renderSystem);
+    bool renameAsset(const std::string& oldId, const std::string& newId);
+    // Reads a catalog entry that was stored without its file. An id that is already live succeeds.
+    bool realizeAsset(const std::string& id, RenderSystem* renderSystem);
+    // Editor scene loads keep every assets entry and read a file only when a node or
+    // levelScriptFields names that id. The game leaves this off.
+    void setLoadReferencedAssetsOnly(bool enabled) { m_loadReferencedAssetsOnly = enabled; }
+    bool loadReferencedAssetsOnly() const { return m_loadReferencedAssetsOnly; }
+
+    bool load(const std::filesystem::path& path, RenderSystem& renderSystem, float aspect);
+    // Already-parsed JSON (no second disk read). sourcePath is the resolved manifest path.
+    bool load(const nlohmann::json& json, const std::filesystem::path& sourcePath, RenderSystem& renderSystem, float aspect);
+    bool save() const;
+    bool save(const std::filesystem::path& path) const;
+    const std::filesystem::path& sourcePath() const { return m_sourcePath; }
+    void setSourcePath(std::filesystem::path path) { m_sourcePath = std::move(path); }
+    void destroyGpu(RenderSystem& renderSystem);
+    void setRenderSystem(RenderSystem* renderSystem) { m_renderSystem = renderSystem; }
+    void draw(RenderSystem& renderSystem);
+    void draw(
+        RenderSystem& renderSystem,
+        const Matrix4& view,
+        const Matrix4& projection,
+        const vector3& cameraPosition);
+    // Lights only. Does not select, clear, or call setLights.
+    void appendLights(std::vector<LightData>& lights) const;
+    // Same, plus one stable key per light for selectFrameLights.
+    void appendLights(std::vector<LightData>& lights, std::vector<std::uint64_t>& keys) const;
+    // Nodes and particles with a camera already set on the renderer.
+    void submitGeometry(RenderSystem& renderSystem, const Matrix4& view, const vector3& cameraPosition);
+
+private:
+    // Flat per-type lists of the objects a frame touches, in tree (depth-first) order.
+    // Rebuilt in one walk, only when the tree changed.
+    // Everything but cameras is limited to active subtrees; cameras keep every one.
+    struct FrameLists
+    {
+        std::uint64_t version = ~0ull;
+        const Node* root = nullptr;
+        std::vector<GameObject*> renderables;
+        std::vector<Light*> lights;
+        std::vector<Camera*> cameras;
+        std::vector<Animator*> animators;
+        // Particle emitters, sprites, sounds, tilemaps, line renderers.
+        std::vector<NodeObject*> effects;
+    };
+    void ensureFrameLists() const;
+    void updateEffects(float dt);
+    void submitEffects(RenderSystem& renderSystem);
+    void submitRenderables(RenderSystem& renderSystem);
+
+    mutable FrameLists m_lists;
+    std::uint64_t m_structureVersion = 0;
+    // The structure the dungeon builders were last looked over at (Scene::update).
+    std::uint64_t m_dungeonsSeen = ~0ull;
+    // The nav agents of this update as circles (updateEffects), for each to walk round the others.
+    std::vector<NavObstacle> m_navAgents;
+    std::uint64_t m_removalVersion = 0;
+    // Reused copies for update loops that may change the tree while they run.
+    std::vector<Animator*> m_animatorScratch;
+    std::vector<NodeObject*> m_effectScratch;
+
+    struct SaveCatalog
+    {
+        struct Asset
+        {
+            std::string id;
+            std::string type;
+            std::string file;
+            std::string shader;
+            std::string name;
+            std::vector<std::pair<std::string, std::string>> textures;
+            // False keeps source and does not own a mesh or material. Save writes source back.
+            bool resident = true;
+            nlohmann::json source;
+        };
+
+        std::vector<Asset> assets;
+        std::unordered_map<const Mesh*, std::string> meshIds;
+        std::unordered_map<const Material*, std::string> materialIds;
+    };
+
+    void invalidateInstantiateLookup();
+    void ensureInstantiateLookup();
+    const nlohmann::json& cachedPrefabJson(const std::string& file);
+
+    SaveCatalog::Asset* materialRecord(Material* material);
+    const SaveCatalog::Asset* materialRecord(const Material* material) const;
+    void dropUnusedTexture(Texture* texture, RenderSystem& renderSystem);
+
+    std::string m_name;
+    SceneKind m_kind = SceneKind::World3d;
+    SceneLighting m_lighting;
+    std::unique_ptr<PhysicsWorld> m_physics;
+    EventBus m_events;
+    std::unique_ptr<Node> m_root;
+    bool m_physicsEnabled = true;
+    bool m_physicsStepping = true;
+    bool m_worldReady = false;
+    std::string m_levelScript;
+    nlohmann::json m_levelScriptFields = nlohmann::json::object();
+    BehaviourSystem* m_behaviourSystem = nullptr;
+    BehaviourCreateContext m_behaviourCreateContext;
+    std::vector<std::unique_ptr<Asset>> m_meshAssets;
+    std::vector<std::unique_ptr<Material>> m_materials;
+    std::vector<std::unique_ptr<Texture>> m_textures;
+    std::unique_ptr<Material> m_untexturedMaterial;
+    std::unique_ptr<SaveCatalog> m_catalog;
+    // id -> asset, filled by mesh() and material(). Every hit is checked against the catalog
+    // (pointer still there with the same id), so an erase or rename never returns a stale one.
+    mutable std::unordered_map<std::string, const Mesh*> m_meshById;
+    mutable std::unordered_map<std::string, const Material*> m_materialById;
+    std::filesystem::path m_sourcePath;
+    Camera* m_mainCamera = nullptr;
+    bool m_postProcessEnabled = true;
+    bool m_particlesPaused = false;
+    bool m_particlesHidden = false;
+    VisualStyleId m_visualStyle = VisualStyleId::Default;
+    Matrix4 m_drawView = Matrix4::identity();
+    vector3 m_drawCameraPos;
+    // Reused by submitFrame every frame.
+    std::vector<LightData> m_frameLights;
+    std::vector<std::uint64_t> m_frameLightKeys;
+    LightSelectionState m_lightSelection;
+    std::unique_ptr<Texture> m_particleSprite;
+    std::unique_ptr<Texture> m_whiteTexture;
+    std::unique_ptr<Mesh> m_particleQuad;
+    std::unordered_map<std::string, Texture*> m_fileTextures;
+    std::unordered_map<std::string, Texture*> m_crispFileTextures;
+    // Colour grade tables by file. They are read as plain numbers, not as sRGB colour, so
+    // they have a cache of their own. A null entry is a file that failed.
+    std::unordered_map<std::string, Texture*> m_gradeTextures;
+    // The sky picture's cube and the files it was made from (SkyImageSettings::key). A key
+    // with no cube is a picture that failed.
+    std::unique_ptr<Texture> m_skyCube;
+    std::string m_skyCubeKey;
+    SkyImageInfo m_skyCubeInfo;
+    std::unordered_map<Node*, std::uint32_t> m_liveNodes;
+    std::vector<Node*> m_destroyNodes;
+    std::vector<ui::Widget*> m_destroyWidgets;
+    struct PrefabRecord
+    {
+        std::string id;
+        std::string file;
+    };
+    std::vector<PrefabRecord> m_prefabs;
+    bool m_prefabsLoaded = false;
+    std::unordered_map<std::string, nlohmann::json> m_prefabJson;
+    std::unordered_map<std::string, Mesh*> m_prefabMeshes;
+    std::unordered_map<std::string, Material*> m_prefabMaterials;
+    bool m_prefabLookupReady = false;
+    std::unique_ptr<ui::Document> m_uiDocument;
+    std::unique_ptr<ui::Canvas> m_uiCanvas;
+    ui::ActionMap m_uiActions;
+    std::string m_uiFile;
+    RenderSystem* m_renderSystem = nullptr;
+    // Non-owning. Set while this scene's colliders live in the startup scene's world.
+    PhysicsWorld* m_sharedPhysics = nullptr;
+    // The game sets this so Scene::update does not step. The editor leaves it false.
+    bool m_externalPhysicsStep = false;
+    bool m_loadReferencedAssetsOnly = false;
+    std::unordered_set<Node*> m_runtimeNodes;
+
+    struct PoolEntry
+    {
+        std::string prefabId;
+        bool free = true;
+        std::uint32_t generation = 0;
+        vector3 fileScale{1.f, 1.f, 1.f};
+        quaternion fileRotation{};
+    };
+    struct PrefabPool
+    {
+        int limit = 0;
+        std::vector<Node*> nodes;
+    };
+    std::vector<ScenePoolDesc> m_scenePools;
+    std::unordered_map<std::string, PrefabPool> m_pools;
+    std::unordered_map<Node*, PoolEntry> m_poolEntries;
+    Node* m_poolRoot = nullptr;
+    // Appended, so the members a behaviour built on an older header reads stay where they were.
+    int m_indirectBounces = 0;
+    // Appended for the same reason (ColorGrade.h).
+    ColorGradeBlend m_gradeBlend;
+
+    PhysicsWorld* boundPhysics() { return m_sharedPhysics ? m_sharedPhysics : m_physics.get(); }
+    // A grade strip by its file, read once (gradeTexture, gradeBlendTexture).
+    Texture* gradeTableTexture(const std::string& file, RenderSystem& renderSystem);
+    Node* ensurePoolRoot();
+    void clearPools();
+    void applyScenePools();
+    void sweepPool(PrefabPool& pool);
+    Node* createPooled(const std::string& prefabId);
+
+    // projection is null when this scene has no camera. A null frustum keeps every
+    // local light and still submits at most kMaxLights.
+    void submitFrame(RenderSystem& renderSystem, const Matrix4* projection);
+    void ensurePrefabsLoaded();
+    const PrefabRecord* findPrefab(const std::string& prefabId) const;
+    // Appended, so earlier members keep their place for behaviours built before it.
+    bool m_videosHeld = false;
+    // Appended. The camera of the last frame drawn, for the animation's level of detail
+    // (updateAnimation, Lod.h), and a count of the updates.
+    Matrix4 m_poseViewProj = Matrix4::identity();
+    bool m_poseViewValid = false;
+    std::uint32_t m_poseFrame = 0;
+    // False when the project's level of detail says this Animator is not posed this update.
+    bool posedThisUpdate(const Animator& animator) const;
+};
+
+} // namespace mh

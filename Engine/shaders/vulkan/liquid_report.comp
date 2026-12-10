@@ -1,0 +1,66 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// LiquidVolume, once a frame: the liquid as the CPU reads it, a coarse grid of it. Each
+// coarse cell is a block of draw.y cells a side and says how full of liquid it is and how
+// that liquid moves. The cells under the ground do not count: a block half in the floor
+// and full above it is full.
+
+layout(local_size_x = 64) in;
+
+#include "liquid_common.glsl"
+
+// xyz: the velocity. w: the mass.
+layout(std430, set = 0, binding = 1) buffer Moved
+{
+    vec4 cells[];
+} uMoved;
+
+layout(std430, set = 0, binding = 2) buffer Ground
+{
+    float heights[];
+} uGround;
+
+// xyz: the velocity of the liquid in the block. w: how full it is, 1 at rest.
+layout(std430, set = 0, binding = 3) buffer Report
+{
+    vec4 blocks[];
+} uReport;
+
+void main()
+{
+    int side = int(uLiquid.draw.y);
+    ivec3 size = uLiquid.grid.xyz;
+    ivec3 coarse = (size + ivec3(side - 1)) / side;
+    uint index = gl_GlobalInvocationID.x;
+    if (side < 1 || index >= uint(coarse.x * coarse.y * coarse.z))
+    {
+        return;
+    }
+    ivec3 block = ivec3(int(index) % coarse.x, (int(index) / coarse.x) % coarse.y, int(index) / (coarse.x * coarse.y));
+    ivec3 first = block * side;
+    float mass = 0.0;
+    vec3 momentum = vec3(0.0);
+    int open = 0;
+    for (int z = first.z; z < min(first.z + side, size.z); ++z)
+    {
+        for (int x = first.x; x < min(first.x + side, size.x); ++x)
+        {
+            float ground = uGround.heights[z * size.x + x];
+            for (int y = first.y; y < min(first.y + side, size.y); ++y)
+            {
+                if (float(y) + 0.5 < ground)
+                {
+                    continue;
+                }
+                vec4 cell = uMoved.cells[liquidCellIndex(ivec3(x, y, z))];
+                mass += cell.w;
+                momentum += cell.xyz * cell.w;
+                ++open;
+            }
+        }
+    }
+    vec3 velocity = mass > 1.0e-5 ? momentum / mass : vec3(0.0);
+    float full = open > 0 ? mass / (float(open) * uLiquid.step.w) : 0.0;
+    uReport.blocks[index] = vec4(velocity, full);
+}

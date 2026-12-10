@@ -1,0 +1,26 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// LiquidVolume, first pass of a step: the grid is empty.
+
+layout(local_size_x = 64) in;
+
+#include "liquid_common.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Grid
+{
+    LiquidCell cells[];
+} uGrid;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= uint(uLiquid.grid.x * uLiquid.grid.y * uLiquid.grid.z))
+    {
+        return;
+    }
+    uGrid.cells[index].vx = 0;
+    uGrid.cells[index].vy = 0;
+    uGrid.cells[index].vz = 0;
+    uGrid.cells[index].mass = 0;
+}

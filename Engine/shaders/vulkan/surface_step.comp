@@ -1,0 +1,101 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// LiquidSurface, a step: each cell is pulled toward the mean of its neighbours, which is
+// what makes a wave travel, and pushed by what moves through the water. The shore (a cell
+// whose ground is over the level) and the sides of the rectangle send the waves back.
+
+layout(local_size_x = 64) in;
+
+#include "surface_common.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Before
+{
+    vec4 cells[];
+} uBefore;
+
+layout(std430, set = 0, binding = 2) buffer After
+{
+    vec4 cells[];
+} uAfter;
+
+// The ground over the level, in metres: above 0 the cell is dry.
+layout(std430, set = 0, binding = 3) buffer Ground
+{
+    float over[];
+} uGround;
+
+layout(std430, set = 0, binding = 4) buffer Shapes
+{
+    SurfaceShape shapes[];
+} uShapes;
+
+// A neighbour's height, or this cell's own where the neighbour is the shore or outside.
+float heightAt(ivec2 cell, float own)
+{
+    ivec2 size = uSurfaceSim.grid.xy;
+    if (cell.x < 0 || cell.y < 0 || cell.x >= size.x || cell.y >= size.y)
+    {
+        return own;
+    }
+    int index = surfaceIndex(cell);
+    return uGround.over[index] > 0.0 ? own : uBefore.cells[index].w;
+}
+
+void main()
+{
+    ivec2 size = uSurfaceSim.grid.xy;
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= uint(size.x * size.y))
+    {
+        return;
+    }
+    if (uGround.over[index] > 0.0)
+    {
+        uAfter.cells[index] = vec4(0.0);
+        return;
+    }
+    ivec2 cell = ivec2(int(index) % size.x, int(index) / size.x);
+    float side = uSurfaceSim.origin.w;
+    float dt = uSurfaceSim.wave.x;
+    float height = uBefore.cells[index].w;
+    float rate = uBefore.cells[index].x;
+    float around = heightAt(cell + ivec2(1, 0), height) + heightAt(cell - ivec2(1, 0), height) +
+                   heightAt(cell + ivec2(0, 1), height) + heightAt(cell - ivec2(0, 1), height);
+    rate += uSurfaceSim.wave.y * uSurfaceSim.wave.y * (around - 4.0 * height) / (side * side) * dt;
+
+    vec2 at = uSurfaceSim.origin.xz + (vec2(cell) + 0.5) * side;
+    float surface = uSurfaceSim.origin.y + height;
+    int shapes = uSurfaceSim.grid.w;
+    for (int s = 0; s < shapes; ++s)
+    {
+        vec4 a = uShapes.shapes[s].a;
+        vec4 b = uShapes.shapes[s].b;
+        vec2 from = at - a.xz;
+        float far = length(from);
+        if (b.w > 0.5)
+        {
+            // A splash: the water under it is thrown down, and comes back as a ring.
+            if (far < a.w)
+            {
+                float fall = 1.0 - far / a.w;
+                rate -= uShapes.shapes[s].velocity.w * fall * fall;
+            }
+            continue;
+        }
+        // A body counts while it crosses the surface.
+        float reach = a.w * 1.6 + side;
+        if (far >= reach || surface < a.y - a.w || surface > b.y + a.w)
+        {
+            continue;
+        }
+        float fall = 1.0 - far / reach;
+        vec2 outward = far > 1.0e-4 ? from / far : vec2(0.0);
+        vec3 moving = uShapes.shapes[s].velocity.xyz;
+        // Water piles up ahead of it and sinks behind; going down it pushes the water down.
+        rate += uSurfaceSim.push.x * dt * fall * (dot(outward, moving.xz) + 0.5 * moving.y);
+    }
+    rate *= max(0.0, 1.0 - uSurfaceSim.wave.z * dt);
+    height = clamp(height + rate * dt, -uSurfaceSim.wave.w, uSurfaceSim.wave.w);
+    uAfter.cells[index] = vec4(rate, 0.0, 0.0, height);
+}

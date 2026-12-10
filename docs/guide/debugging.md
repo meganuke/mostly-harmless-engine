@@ -1,0 +1,206 @@
+# Debugging
+
+This file covers the game's log and crash files, running the game from MCP, the Remote debugger panel, and the commands of the game's debug port (`input`, `screenshot` and the others).
+
+## Game log
+
+The game opens `game.log` next to the executable, in append mode. Each start adds a start line. The file receives the same lines as the console.
+
+The editor, the tests and the bench do not open it.
+
+The game also keeps the last 256 log lines in memory, in a ring that the debug port reads.
+
+### Crashes
+
+If the process closes because of an unhandled exception and no debugger is attached, it leaves `crash.txt` and `game.dmp` in that folder and shows a dialog with those names. A new crash replaces those two files.
+
+`crash.txt` holds:
+
+- the exception code and its address,
+- whether it was a read or a write, and the pointer,
+- the registers Rip, Rsp, Rcx, Rdx, R8 and R9,
+- 32 stack addresses with module and offset.
+
+`game.dmp` is a small dump.
+
+### GPU hangs
+
+If the graphics card stops answering, or a wait on the GPU goes past 5 s, the process shows a dialog and closes. The dialog and `game.log` name the call and the code.
+
+## Run the game from MCP
+
+| Tool | What it does |
+| --- | --- |
+| `play_game` | Does what the Play button does: starts `Game.exe` with `--debug-port` on the open project and connects the editor to it. |
+| `get_game_state` | Says whether the game is `connected`. `status` is the text of the panel and says why a start failed. |
+| `game_command(command)` | Sends the game one command of the debug port over the editor's connection and returns its answer in `response`. |
+| `stop_game` | Closes the game the editor started. |
+
+`play_game` runs the project as it is on disk, so save first with `save_scene`. Starting takes a few seconds: call `get_game_state` until `connected` is true.
+
+Examples of `game_command`:
+
+- `{"type": "screenshot", "path": "shots/a.png"}`
+- `{"type": "log", "after": 0}`
+- `{"type": "input", ...}`
+- `pause`, `step`, `set_field`
+
+The command types are `ping`, `stats`, `log`, `frame`, `set_frame`, `list_nodes`, `behaviours`, `set_node`, `set_field`, `pause`, `resume`, `step`, `input`, `screenshot`, `language`, `cutscene`, `video`, `ragdoll`, `replay` and `reload_behaviours`.
+
+`game_command` waits for the answer up to `timeoutMs` (3000 by default; from 100 to 30000). The editor is stopped while it waits. A timeout drops the connection (`debug_timeout`). With no game connected it answers `game_not_connected`.
+
+## The debug port
+
+### Ports
+
+- The editor listens on `127.0.0.1` on its MCP port (1313 by default).
+- The game listens on another port, and only if it started with `--debug-port`. The panel uses 1314.
+
+The gate is the flag. A Release build with `--debug-port` also listens. A Debug build without the flag does not listen.
+
+### One client
+
+The game takes a single client. The Remote debugger panel holds the connection. An agent talks through it with `game_command`, or connects on its own when the panel lets go of it.
+
+### Commands on the same socket
+
+Besides the commands of the panel, the socket accepts `input`, `screenshot`, `language` (see `guide(topic="localization")`), and `cutscene` and `video` (see `guide(topic="video")`).
+
+The debug port does not run code.
+
+## Remote debugger panel
+
+View → Remote debugger connects to the game's port.
+
+### Play and Stop
+
+- The Play button of the toolbar starts the `Game.exe` of the same build configuration as the editor, with `--debug-port` and the folder of the open project. The panel connects by itself.
+- If the game already listens, Play only connects.
+- Stop closes the game that the button started.
+
+### What the panel does
+
+- Pause the game and advance one frame.
+- Read the log ring and the F12 block.
+
+The Frame section lists the GPU passes in order, the Vulkan time bars (geometry plus transparents, shadows, lighting, bloom and post) and the draw counts. In OpenGL the times stay at 0.
+
+G-buffer and Overdraw change the game's view, the same as F1 and F2.
+
+### Hierarchy and inspector
+
+While connected, the hierarchy and the inspector show the scene that is running: the tree, active, position, rotation in degrees, scale, the type of each object of the node, and the `FieldDesc` fields.
+
+The viewport keeps drawing the open scene. Saving writes that scene, not the game's.
+
+### Reload behaviours
+
+Reload behaviours in the panel loads into the game a private copy of the project's `GameBehaviours.dll`, from `Behaviours/build/bin/<Config>`. If that one is not there, it uses the one next to the executable. It does not compile and does not accept a path.
+
+Behaviours → Reload in the editor compiles the project's solution first.
+
+The command destroys the behaviours and creates them again: `onDestroy` runs, `onStart` runs, and the runtime state starts over.
+
+### Replay
+
+The Replay section records the device tape in memory: keys, mouse, wheel and text, one frame at a time, up to 3600 frames.
+
+- Record and Play reload the startup scene and use a step of 1/60 s per frame.
+- Play ignores the real device.
+- During the tape, physics runs on a single thread.
+- It is not a snapshot of memory. Particles, audio, GPU times, and a behaviour that uses the wall clock or its own randomness may not match.
+- The first frame does not release a key that was already held.
+- It does not write a file and does not accept a path.
+
+## The `input` command
+
+`input` replaces the device for the next sample, at the same point as the replay. The answer comes back at once and carries `applied` set to `next_frame`.
+
+```json
+{"type":"input","down":["W","Left Shift"],"mouse":{"x":12,"y":40,"dx":1.5,"dy":-0.25,"buttons":["left"],"wheel":1,"wheelX":0},"text":"a"}
+```
+
+### Fields
+
+| Field | Meaning |
+| --- | --- |
+| `down` | Keys held in that frame. SDL scancode names, the same as in `input.json`. |
+| `mouse.x`, `mouse.y` | Window pixels, origin at the top left. If missing, the cursor stays where it was. |
+| `mouse.dx`, `mouse.dy` | The delta of that frame. 0 if missing. |
+| `mouse.buttons` | `left`, `right`, `middle`. |
+| `mouse.wheel` | The Y axis, positive away from the user. |
+| `mouse.wheelX` | The sideways axis. |
+| `text` | The UTF-8 text of that frame, up to 1024 bytes. |
+| `gamepad` | A gamepad in slot 0. |
+
+What is not in the lists is released in that frame: the real keyboard and mouse do not come in. Without `down`, `mouse` and `text`, the frame arrives empty.
+
+### Gamepad
+
+```json
+{"gamepad":{"buttons":["a","dpdown"],"axes":{"leftx":0.6,"righttrigger":1}}}
+```
+
+The names are those of `input.json` (see `guide(topic="input")`). Sticks go from -1 to 1 with up positive. Triggers go from 0 to 1. Unknown names answer `bad_gamepad_button` and `bad_gamepad_axis`.
+
+### Errors
+
+| Error | Cause |
+| --- | --- |
+| `bad_key` | Unknown key name. |
+| `bad_button` | Unknown mouse button. |
+| `bad_value` | A field of another type. |
+| `replay_playing` | The replay is in Play. |
+
+With `bad_key`, `bad_button` and `bad_value` the sample is not built.
+
+### When the sample runs
+
+- If several `input` commands arrive before the sample, the last one stays.
+- The sample runs in the next `beforeInputEvaluate`, also with the debugger's pause on.
+- The game's pause and a modal canvas follow their own rules: an injected W with the menu open does not move the camera.
+- The command leaves relative mouse capture as the behaviour left it.
+
+### Pressed edges
+
+The edges `wasPressed` and `wasMousePressed` are computed against the previous `input` when that sample was also an `input`.
+
+The first command, and any command that does not fall on the sample right after the previous one, treats every key or button in `down` as an edge.
+
+Holding W means repeating the command on consecutive frames: the first one presses, and the following ones only stay down.
+
+## The `screenshot` command
+
+`screenshot` writes a PNG of the frame that is about to be presented, UI included, and answers after that present with `path`, `width` and `height`.
+
+### Path
+
+- `path` ends in `.png`.
+- A relative path is resolved inside the project. If it leaves the project the answer is `path_outside_project`.
+- An absolute path is used as given.
+
+### How each renderer captures
+
+- OpenGL reads the back buffer before the swap.
+- Vulkan copies the swapchain image after drawing the UI.
+- WebGPU on desktop reads its final target and encodes it to sRGB, as the browser shows it.
+
+### Errors
+
+| Error | Cause |
+| --- | --- |
+| `path_required` | No path. The capture is not armed. |
+| `path_not_png` | The path does not end in `.png`. The capture is not armed. |
+| `path_outside_project` | A relative path leaves the project. |
+| `screenshot_unsupported` | The renderer cannot capture. |
+| `screenshot_pending` | A second request while the first is still open. |
+| `screenshot_failed` | The read came back empty. |
+| `write_failed` | The file cannot be written. |
+
+### See the effect of an input
+
+1. Send the `input`.
+2. Wait for the ok.
+3. Send `screenshot`. That PNG has already sampled that `input`.
+
+`capture_viewport` is a different thing: it captures the editor's 3D view.

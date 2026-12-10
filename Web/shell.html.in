@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>@MH_PAGE_TITLE_HTML@</title>
+@MH_FAVICON_HTML@
+<style>
+/* The game is a frame of the project's resolution (graphics.window), under a strip that names
+   the engine. A browser window smaller than the frame shrinks it and keeps its shape: the
+   canvas keeps its pixels, only the size it is shown at changes. */
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+body { display: flex; flex-direction: column; align-items: center; justify-content: center; }
+#mh-made { flex: 0 0 56px; display: flex; align-items: center; gap: 10px; color: #b8b8b8;
+  font: 15px sans-serif; letter-spacing: 0.04em; user-select: none; }
+#mh-made img { display: block; height: 48px; width: auto; }
+#mh-frame { position: relative; line-height: 0; }
+#canvas { display: block; max-width: 100vw; max-height: calc(100vh - 56px); outline: none;
+  background: #111; }
+#mh-status { position: absolute; left: 12px; top: 12px; color: #ddd; font: 14px sans-serif;
+  line-height: normal; }
+</style>
+</head>
+<body>
+<div id="mh-made"><span>made with</span><img src="made-with.png" alt="Mostly Harmless Engine"></div>
+<div id="mh-frame">
+<canvas id="canvas" tabindex="0" width="@MH_PAGE_WIDTH@" height="@MH_PAGE_HEIGHT@"></canvas>
+<div id="mh-status">Loading</div>
+</div>
+{{{ SCRIPT }}}
+</body>
+</html>

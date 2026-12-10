@@ -1,0 +1,42 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Swarm, second pass of a step: each live agent puts itself at the head of the list of its
+// cell, with one atomic exchange, and keeps who was there as its next. No sorting.
+
+layout(local_size_x = 64) in;
+
+#include "swarm_common.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Agents
+{
+    SwarmAgent agents[];
+} uAgents;
+
+layout(std430, set = 0, binding = 3) buffer Heads
+{
+    uint heads[];
+} uHeads;
+
+layout(std430, set = 0, binding = 4) buffer Next
+{
+    uint next[];
+} uNext;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= uint(uSwarm.sizes.w))
+    {
+        return;
+    }
+    // The dead are in nobody's way.
+    float alive = uAgents.agents[index].state.x;
+    if (alive < 0.5 || alive > 1.5)
+    {
+        uNext.next[index] = kSwarmNone;
+        return;
+    }
+    uint bucket = swarmBucket(swarmCell(uAgents.agents[index].position.xyz));
+    uNext.next[index] = atomicExchange(uHeads.heads[bucket], index);
+}

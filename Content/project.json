@@ -1,0 +1,329 @@
+{
+  "assets": [
+    {
+      "albedoColor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "emissiveIntensity": 0.0,
+      "id": "rock_disney",
+      "metallic": 0.0,
+      "name": "rock_disney",
+      "roughness": 0.5,
+      "shader": "gbuffer_disney",
+      "type": "material"
+    },
+    {
+      "albedoColor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "emissiveIntensity": 0.0,
+      "id": "rock_toon",
+      "metallic": 0.0,
+      "name": "rock_toon",
+      "roughness": 0.5,
+      "shader": "gbuffer_toon",
+      "type": "material"
+    },
+    {
+      "albedoColor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "emissiveIntensity": 0.0,
+      "id": "rock_comic",
+      "metallic": 0.0,
+      "name": "rock_comic",
+      "roughness": 0.5,
+      "shader": "gbuffer_comic",
+      "type": "material"
+    },
+    {
+      "albedoColor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "emissiveIntensity": 0.0,
+      "id": "rock_comic_no_normal",
+      "metallic": 0.0,
+      "name": "rock_comic_no_normal",
+      "roughness": 0.5,
+      "shader": "gbuffer_comic_nonormal",
+      "type": "material"
+    },
+    {
+      "albedoColor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "emissiveIntensity": 0.0,
+      "id": "rock_watercolor",
+      "metallic": 0.0,
+      "name": "rock_watercolor",
+      "roughness": 0.5,
+      "shader": "gbuffer_watercolor",
+      "type": "material"
+    },
+    {
+      "file": "prefabs/pyramid_2.json",
+      "id": "pyramid_2",
+      "name": "pyramid",
+      "type": "prefab"
+    },
+    {
+      "file": "input.json",
+      "id": "game_input",
+      "name": "Input",
+      "type": "input"
+    },
+    {
+      "file": "ui/pause.json",
+      "id": "pause",
+      "name": "Pause",
+      "type": "prefab"
+    },
+    {
+      "colorSpace": "srgb",
+      "file": "Content/lt_white.png",
+      "id": "lt_white",
+      "name": "lt_white",
+      "source": "Source/lt_white.png",
+      "type": "texture"
+    },
+    {
+      "albedoColor": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "emissiveIntensity": 0.0,
+      "id": "lt_floor",
+      "metallic": 0.0,
+      "name": "lt_floor",
+      "roughness": 0.6000000238418579,
+      "shader": "gbuffer_disney",
+      "textures": {
+        "baseColor": "Content/lt_white.png"
+      },
+      "type": "material"
+    },
+    {
+      "albedoColor": [
+        0.699999988079071,
+        0.699999988079071,
+        0.699999988079071
+      ],
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "emissiveIntensity": 0.0,
+      "id": "lt_wall",
+      "metallic": 0.0,
+      "name": "lt_wall",
+      "roughness": 0.6000000238418579,
+      "shader": "gbuffer_disney",
+      "textures": {
+        "baseColor": "Content/lt_white.png"
+      },
+      "type": "material"
+    },
+    {
+      "albedoColor": [
+        0.30000001192092896,
+        0.30000001192092896,
+        0.30000001192092896
+      ],
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "emissiveIntensity": 0.0,
+      "id": "lt_ceiling",
+      "metallic": 0.0,
+      "name": "lt_ceiling",
+      "roughness": 0.6000000238418579,
+      "shader": "gbuffer_disney",
+      "textures": {
+        "baseColor": "Content/lt_white.png"
+      },
+      "type": "material"
+    },
+    {
+      "albedoColor": [
+        0.800000011920929,
+        0.800000011920929,
+        0.75
+      ],
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "emissiveIntensity": 0.0,
+      "id": "lt_column",
+      "metallic": 0.0,
+      "name": "lt_column",
+      "roughness": 0.6000000238418579,
+      "shader": "gbuffer_disney",
+      "textures": {
+        "baseColor": "Content/lt_white.png"
+      },
+      "type": "material"
+    },
+    {
+      "albedoColor": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "emissiveIntensity": 0.0,
+      "id": "lt_box_red",
+      "metallic": 0.0,
+      "name": "lt_box_red",
+      "roughness": 0.5,
+      "shader": "gbuffer_disney",
+      "textures": {
+        "baseColor": "Content/lt_white.png"
+      },
+      "type": "material"
+    },
+    {
+      "albedoColor": [
+        0.0,
+        0.10000000149011612,
+        1.0
+      ],
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "emissiveIntensity": 0.0,
+      "id": "lt_box_blue",
+      "metallic": 0.0,
+      "name": "lt_box_blue",
+      "roughness": 0.5,
+      "shader": "gbuffer_disney",
+      "textures": {
+        "baseColor": "Content/lt_white.png"
+      },
+      "type": "material"
+    },
+    {
+      "albedoColor": [
+        1.0,
+        0.8999999761581421,
+        0.0
+      ],
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "emissiveIntensity": 0.0,
+      "id": "lt_box_yellow",
+      "metallic": 0.0,
+      "name": "lt_box_yellow",
+      "roughness": 0.5,
+      "shader": "gbuffer_disney",
+      "textures": {
+        "baseColor": "Content/lt_white.png"
+      },
+      "type": "material"
+    },
+    {
+      "albedoColor": [
+        0.949999988079071,
+        0.949999988079071,
+        0.949999988079071
+      ],
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "emissiveIntensity": 0.0,
+      "id": "lt_sphere_metal",
+      "metallic": 1.0,
+      "name": "lt_sphere_metal",
+      "roughness": 0.30000001192092896,
+      "shader": "gbuffer_disney",
+      "textures": {
+        "baseColor": "Content/lt_white.png"
+      },
+      "type": "material"
+    },
+    {
+      "axis": "yup",
+      "file": "Content/lt_ceiling_quad.mhmesh",
+      "id": "lt_ceiling_quad",
+      "materialId": "lt_ceiling",
+      "name": "lt_ceiling_quad",
+      "sharedMaterial": true,
+      "source": "Source/lt_ceiling_quad.obj",
+      "type": "mesh"
+    }
+  ],
+  "executable": "game",
+  "graphics": {
+    "indirectBounces": 4,
+    "renderer": "opengl",
+    "textureCompression": "bc7",
+    "window": {
+      "height": 1080,
+      "title": "Content",
+      "width": 1920
+    }
+  },
+  "scenes": [
+    "LightTest.json",
+    "Untitled.json",
+    "scene.json"
+  ],
+  "startupScene": "LightTest.json",
+  "visualStyle": "disney"
+}

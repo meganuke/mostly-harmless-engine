@@ -1,0 +1,49 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// LiquidVolume, once a frame: each particle becomes the instance matrix of a small mesh,
+// in the world. A free slot becomes nothing.
+
+layout(local_size_x = 64) in;
+
+#include "liquid_common.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Particles
+{
+    LiquidParticle particles[];
+} uParticles;
+
+struct Instance
+{
+    mat4 world;
+    mat4 clip;
+};
+
+// Record 0 is not drawn (RenderSystem::drawMeshInstances): particle i is record i + 1.
+layout(std430, set = 0, binding = 2) buffer Instances
+{
+    Instance instances[];
+} uInstances;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= uint(uLiquid.grid.w))
+    {
+        return;
+    }
+    vec4 placed = uParticles.particles[index].position;
+    mat4 world = mat4(0.0);
+    if (placed.w > 0.5)
+    {
+        float size = uLiquid.draw.x;
+        vec3 at = uLiquid.boxMin.xyz + placed.xyz * uLiquid.boxMin.w;
+        world = mat4(
+            vec4(size, 0.0, 0.0, 0.0),
+            vec4(0.0, size, 0.0, 0.0),
+            vec4(0.0, 0.0, size, 0.0),
+            vec4(at, 1.0));
+    }
+    uInstances.instances[index + 1u].world = world;
+    uInstances.instances[index + 1u].clip = uLiquid.viewProj * world;
+}

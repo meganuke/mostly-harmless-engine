@@ -1,0 +1,26 @@
+/build/
+# Player package from File > Build Game when the open project is Content.
+Content/Build/
+# Sample project's behaviour solution, generated when that project is compiled.
+Content/Behaviours/build/
+# Object files the compiler left at the root.
+/*.obj
+/out/
+/.vs/
+/CMakeUserPresets.json
+*.user
+*.suo
+*.sdf
+*.opensdf
+*.VC.db
+*.VC.opendb
+.cache/
+tools/mh_editor_mcp/.venv/
+__pycache__/
+*.egg-info/
+# The editor's window layout, written where the editor runs.
+editor.ini
+# BC7 copies of material textures. The editor rewrites them on Build Game and Play
+# when graphics.textureCompression is bc7.
+*.bc7s.dds
+*.bc7l.dds

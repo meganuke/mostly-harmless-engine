@@ -1,0 +1,59 @@
+#version 330 core
+// Two screen pixels outside the mask. The object's own pixels stay untouched.
+// uMask stores the color the user picked. The framebuffer is sRGB, so this converts it.
+
+uniform sampler2D uMask;
+
+in vec2 vUv;
+out vec4 fragColor;
+
+vec3 mhDisplayToLinear(vec3 value)
+{
+    vec3 low = value / 12.92;
+    vec3 high = pow((value + 0.055) / 1.055, vec3(2.4));
+    return mix(low, high, step(vec3(0.04045), value));
+}
+
+void main()
+{
+    ivec2 size = textureSize(uMask, 0);
+    ivec2 pixel = ivec2(vUv * vec2(size));
+    if (pixel.x < 0 || pixel.y < 0 || pixel.x >= size.x || pixel.y >= size.y)
+    {
+        fragColor = vec4(0.0);
+        return;
+    }
+    if (texelFetch(uMask, pixel, 0).a > 0.5)
+    {
+        fragColor = vec4(0.0);
+        return;
+    }
+
+    vec3 found = vec3(0.0);
+    int best = 99;
+    for (int y = -2; y <= 2; ++y)
+    {
+        for (int x = -2; x <= 2; ++x)
+        {
+            int dist2 = x * x + y * y;
+            if (dist2 == 0 || dist2 > 4 || dist2 >= best)
+            {
+                continue;
+            }
+            ivec2 samplePixel = pixel + ivec2(x, y);
+            if (samplePixel.x < 0 || samplePixel.y < 0 || samplePixel.x >= size.x || samplePixel.y >= size.y)
+            {
+                continue;
+            }
+            vec4 sampleColor = texelFetch(uMask, samplePixel, 0);
+            if (sampleColor.a > 0.5)
+            {
+                best = dist2;
+                found = sampleColor.rgb;
+            }
+        }
+    }
+    float hit = best < 99 ? 1.0 : 0.0;
+    vec3 linear = mhDisplayToLinear(found);
+    fragColor = vec4(linear * hit, hit);
+}

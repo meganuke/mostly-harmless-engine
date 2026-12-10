@@ -1,0 +1,135 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// LiquidVolume, last pass of a step: each particle takes its velocity, and how it changes
+// around it, from the 27 cells, and moves. Then it is kept out of what is solid, and a
+// drain takes it.
+
+layout(local_size_x = 64) in;
+
+#include "liquid_common.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Particles
+{
+    LiquidParticle particles[];
+} uParticles;
+
+layout(std430, set = 0, binding = 2) buffer Moved
+{
+    vec4 cells[];
+} uMoved;
+
+layout(std430, set = 0, binding = 3) buffer Ground
+{
+    float heights[];
+} uGround;
+
+layout(std430, set = 0, binding = 4) buffer Shapes
+{
+    LiquidShape shapes[];
+} uShapes;
+
+float groundAt(vec2 xz)
+{
+    ivec2 cell = clamp(ivec2(floor(xz)), ivec2(0), uLiquid.grid.xz - ivec2(1));
+    return uGround.heights[cell.y * uLiquid.grid.x + cell.x];
+}
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= uint(uLiquid.grid.w))
+    {
+        return;
+    }
+    vec4 placed = uParticles.particles[index].position;
+    if (placed.w < 0.5)
+    {
+        return;
+    }
+    vec3 position = placed.xyz;
+    ivec3 base;
+    vec3 weights[3];
+    liquidWeights(position, base, weights);
+    vec3 velocity = vec3(0.0);
+    mat3 around = mat3(0.0);
+    for (int gx = 0; gx < 3; ++gx)
+    {
+        for (int gy = 0; gy < 3; ++gy)
+        {
+            for (int gz = 0; gz < 3; ++gz)
+            {
+                float weight = weights[gx].x * weights[gy].y * weights[gz].z;
+                ivec3 cell = base + ivec3(gx - 1, gy - 1, gz - 1);
+                vec3 away = (vec3(cell) + 0.5) - position;
+                vec3 carried = uMoved.cells[liquidCellIndex(cell)].xyz * weight;
+                around += mat3(carried * away.x, carried * away.y, carried * away.z);
+                velocity += carried;
+            }
+        }
+    }
+    around *= 4.0;
+
+    float dt = uLiquid.step.x;
+    float speed = length(velocity);
+    if (speed > uLiquid.fluid.y)
+    {
+        velocity *= uLiquid.fluid.y / speed;
+    }
+    vec3 limit = vec3(uLiquid.grid.xyz);
+    vec3 moved = position + velocity * dt;
+
+    // The sides of the box push back before they are reached, so the liquid does not
+    // gather in a sheet against them.
+    vec3 ahead = moved + velocity * dt * 3.0;
+    vec3 low = vec3(3.0);
+    vec3 high = limit - vec3(4.0);
+    velocity += 0.3 * (max(low - ahead, vec3(0.0)) - max(ahead - high, vec3(0.0)));
+    moved = clamp(moved, vec3(1.0), limit - vec3(2.001));
+
+    // What moves pushes it out, before the ground: the ground has the last word.
+    float alive = 1.0;
+    int shapes = int(uLiquid.fluid.z);
+    for (int s = 0; s < shapes; ++s)
+    {
+        vec3 outward;
+        float inside = liquidInside(uShapes.shapes[s], moved, outward);
+        if (inside <= 0.0)
+        {
+            continue;
+        }
+        if (abs(uShapes.shapes[s].b.w - 1.0) < 0.5)
+        {
+            alive = 0.0;
+        }
+        else
+        {
+            moved += outward * inside;
+        }
+    }
+    moved = clamp(moved, vec3(1.0), limit - vec3(2.001));
+
+    // The ground. A particle that went sideways into a wall goes back to where it was.
+    float ground = groundAt(moved.xz);
+    if (moved.y < ground)
+    {
+        if (groundAt(position.xz) <= moved.y)
+        {
+            moved.xz = position.xz;
+            velocity.xz = vec2(0.0);
+            ground = groundAt(moved.xz);
+        }
+        if (moved.y < ground + 0.05)
+        {
+            moved.y = min(ground + 0.05, limit.y - 2.001);
+            velocity.y = max(velocity.y, 0.0);
+        }
+    }
+
+    uParticles.particles[index].position = vec4(moved, alive);
+    uParticles.particles[index].velocity = vec4(velocity, 0.0);
+    // The w of each is the stress a grain keeps (liquid_force.comp): it stays.
+    uParticles.particles[index].c0.xyz = around[0];
+    uParticles.particles[index].c1.xyz = around[1];
+    uParticles.particles[index].c2.xyz = around[2];
+}

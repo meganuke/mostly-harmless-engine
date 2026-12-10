@@ -1,0 +1,92 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// LiquidVolume, before the steps of a frame that puts liquid in: every free slot takes a
+// ticket, and the first tickets become the new particles. Which slots are free is only
+// known here, so the CPU never has to keep count of them: it says how many it wants and
+// where. Tickets past what was asked leave their slot free; with no free slot left the
+// rest is not put in.
+
+layout(local_size_x = 64) in;
+
+#include "liquid_common.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Particles
+{
+    LiquidParticle particles[];
+} uParticles;
+
+// [0]: the tickets given out.
+layout(std430, set = 0, binding = 2) buffer Tickets
+{
+    uint counts[];
+} uTickets;
+
+struct LiquidEmit
+{
+    vec4 centre;   // xyz: in cells. w: 0 a block filled in rows, 1 scattered anywhere in the box
+    vec4 halfSize; // xyz: in cells. w: the first ticket that is this command's
+    vec4 velocity; // xyz: as a particle's. w: how many
+};
+
+layout(std430, set = 0, binding = 3) buffer Commands
+{
+    LiquidEmit commands[];
+} uCommands;
+
+float hash(uint n)
+{
+    n = (n << 13u) ^ n;
+    n = n * (n * n * 15731u + 789221u) + 1376312589u;
+    return float(n & 0x00FFFFFFu) / 16777215.0;
+}
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= uint(uLiquid.grid.w) || uParticles.particles[index].position.w > 0.5)
+    {
+        return;
+    }
+    uint ticket = atomicAdd(uTickets.counts[0], 1u);
+    if (ticket >= uint(uLiquid.emit.y))
+    {
+        return;
+    }
+    for (int c = 0; c < uLiquid.emit.x; ++c)
+    {
+        uint first = uint(uCommands.commands[c].halfSize.w);
+        uint count = uint(uCommands.commands[c].velocity.w);
+        if (ticket < first || ticket >= first + count)
+        {
+            continue;
+        }
+        uint local = ticket - first;
+        vec3 centre = uCommands.commands[c].centre.xyz;
+        vec3 halfSize = uCommands.commands[c].halfSize.xyz;
+        uint seed = local * 3u + uint(uLiquid.emit.z) * 7919u;
+        vec3 jitter = vec3(hash(seed), hash(seed + 1u), hash(seed + 2u));
+        vec3 position;
+        if (uCommands.commands[c].centre.w < 0.5)
+        {
+            // Rows, columns and layers a spacing apart, from the lowest corner up.
+            float spacing = uLiquid.fluid.w;
+            ivec3 across = max(ivec3(floor(2.0 * halfSize / spacing)), ivec3(1));
+            int i = int(local);
+            ivec3 slot = ivec3(i % across.x, (i / (across.x * across.z)), (i / across.x) % across.z);
+            position = centre - halfSize + (vec3(slot) + 0.5 + (jitter - 0.5) * 0.2) * spacing;
+        }
+        else
+        {
+            position = centre + (jitter * 2.0 - 1.0) * halfSize;
+        }
+        position = clamp(position, vec3(1.5), vec3(uLiquid.grid.xyz) - vec3(2.5));
+        uParticles.particles[index].position = vec4(position, 1.0);
+        uParticles.particles[index].velocity = vec4(uCommands.commands[c].velocity.xyz, 0.0);
+        uParticles.particles[index].c0 = vec4(0.0);
+        uParticles.particles[index].c1 = vec4(0.0);
+        uParticles.particles[index].c2 = vec4(0.0);
+        uParticles.particles[index].shear = vec4(0.0);
+        return;
+    }
+}

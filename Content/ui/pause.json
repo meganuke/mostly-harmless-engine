@@ -1,0 +1,224 @@
+{
+  "atlases": [
+    {
+      "id": "ui",
+      "image": "ui_atlas.png",
+      "sprites": [
+        {
+          "borderB": 0,
+          "borderL": 0,
+          "borderR": 0,
+          "borderT": 0,
+          "h": 32,
+          "name": "a",
+          "w": 32,
+          "x": 0,
+          "y": 0
+        },
+        {
+          "borderB": 0,
+          "borderL": 0,
+          "borderR": 0,
+          "borderT": 0,
+          "h": 32,
+          "name": "b",
+          "w": 32,
+          "x": 32,
+          "y": 0
+        }
+      ]
+    }
+  ],
+  "dragThreshold": 8,
+  "tooltipDelay": 0.25,
+  "modal": true,
+  "name": "pause",
+  "referenceHeight": 720,
+  "widgets": [
+    {
+      "alpha": 0.550000011920929,
+      "anchor": "fill",
+      "anchorOffsetX": 0,
+      "anchorOffsetY": 0,
+      "atlas": "ui",
+      "color": [
+        0.05000000074505806,
+        0.05000000074505806,
+        0.07999999821186066
+      ],
+      "depth": 100,
+      "h": 720,
+      "id": "backdrop",
+      "raycastTarget": true,
+      "sprite": "a",
+      "spriteType": "simple",
+      "type": "sprite",
+      "visible": true,
+      "w": 1280,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "align": "center",
+      "alpha": 1,
+      "anchor": "center",
+      "anchorOffsetX": 0,
+      "anchorOffsetY": 140,
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "depth": 120,
+      "font": "ui/fonts/DejaVuSans.ttf",
+      "fontSize": 32,
+      "h": 40,
+      "id": "title",
+      "raycastTarget": false,
+      "text": "Paused",
+      "type": "label",
+      "visible": true,
+      "w": 300,
+      "x": 490,
+      "y": 480
+    },
+    {
+      "alpha": 1,
+      "anchor": "center",
+      "anchorOffsetX": 0,
+      "anchorOffsetY": 64,
+      "atlas": "ui",
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "depth": 110,
+      "disabledColor": [
+        0.44999998807907104,
+        0.44999998807907104,
+        0.5
+      ],
+      "h": 48,
+      "hoverColor": [
+        0.44999998807907104,
+        0.8500000238418579,
+        0.5
+      ],
+      "id": "resume",
+      "normalColor": [
+        0.3499999940395355,
+        0.699999988079071,
+        0.4000000059604645
+      ],
+      "onClick": "resume",
+      "pressedColor": [
+        0.25,
+        0.5,
+        0.30000001192092896
+      ],
+      "raycastTarget": true,
+      "sprite": "b",
+      "spriteType": "simple",
+      "type": "button",
+      "visible": true,
+      "w": 220,
+      "x": 530,
+      "y": 400,
+      "tooltip": "Continue the game"
+    },
+    {
+      "align": "center",
+      "alpha": 1,
+      "anchor": "center",
+      "anchorOffsetX": 0,
+      "anchorOffsetY": 64,
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "depth": 120,
+      "font": "ui/fonts/DejaVuSans.ttf",
+      "fontSize": 28,
+      "h": 48,
+      "id": "resume_label",
+      "raycastTarget": false,
+      "text": "Resume",
+      "type": "label",
+      "visible": true,
+      "w": 220,
+      "x": 530,
+      "y": 400
+    },
+    {
+      "alpha": 1,
+      "anchor": "center",
+      "anchorOffsetX": 0,
+      "anchorOffsetY": -6,
+      "atlas": "ui",
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "depth": 110,
+      "disabledColor": [
+        0.44999998807907104,
+        0.44999998807907104,
+        0.5
+      ],
+      "h": 48,
+      "hoverColor": [
+        0.8999999761581421,
+        0.4000000059604645,
+        0.4000000059604645
+      ],
+      "id": "quit",
+      "normalColor": [
+        0.699999988079071,
+        0.30000001192092896,
+        0.30000001192092896
+      ],
+      "onClick": "quit",
+      "pressedColor": [
+        0.5,
+        0.20000000298023224,
+        0.20000000298023224
+      ],
+      "raycastTarget": true,
+      "sprite": "a",
+      "spriteType": "simple",
+      "type": "button",
+      "visible": true,
+      "w": 220,
+      "x": 530,
+      "y": 330,
+      "tooltip": "Quit to desktop"
+    },
+    {
+      "align": "center",
+      "alpha": 1,
+      "anchor": "center",
+      "anchorOffsetX": 0,
+      "anchorOffsetY": -6,
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "depth": 120,
+      "font": "ui/fonts/DejaVuSans.ttf",
+      "fontSize": 28,
+      "h": 48,
+      "id": "quit_label",
+      "raycastTarget": false,
+      "text": "Quit",
+      "type": "label",
+      "visible": true,
+      "w": 220,
+      "x": 530,
+      "y": 330
+    }
+  ]
+}

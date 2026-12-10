@@ -1,0 +1,55 @@
+# Read by a game project's Behaviours solution. That solution does not configure this engine.
+#
+# Every path is told from where this file is (the engine's build folder), not written out
+# whole: the engine's folder can be copied to another place or another machine, as a
+# distribution to testers is, and a project's behaviours still compile against it.
+get_filename_component(_mh_host_build "${CMAKE_CURRENT_LIST_DIR}" ABSOLUTE)
+get_filename_component(_mh_host_engine "${_mh_host_build}/@MH_HOST_ENGINE_REL@" ABSOLUTE)
+get_filename_component(_mh_host_json "${_mh_host_build}/@MH_HOST_JSON_REL@" ABSOLUTE)
+get_filename_component(_mh_host_sdl "${_mh_host_build}/@MH_HOST_SDL_REL@" ABSOLUTE)
+add_library(MostlyHarmless SHARED IMPORTED)
+if (WIN32)
+    set_target_properties(MostlyHarmless PROPERTIES
+        IMPORTED_CONFIGURATIONS "DEBUG;RELEASE"
+        IMPORTED_IMPLIB_DEBUG "${_mh_host_build}/lib/Debug/MostlyHarmless.lib"
+        IMPORTED_LOCATION_DEBUG "${_mh_host_build}/bin/Debug/MostlyHarmless.dll"
+        IMPORTED_IMPLIB_RELEASE "${_mh_host_build}/lib/Release/MostlyHarmless.lib"
+        IMPORTED_LOCATION_RELEASE "${_mh_host_build}/bin/Release/MostlyHarmless.dll"
+        MAP_IMPORTED_CONFIG_MINSIZEREL Release
+        MAP_IMPORTED_CONFIG_RELWITHDEBINFO Release
+        INTERFACE_INCLUDE_DIRECTORIES "${_mh_host_engine}/Engine/include;${_mh_host_json};${_mh_host_sdl}"
+    )
+elseif (APPLE)
+    # macOS: the engine is one shared library, linked by its file and asked for as @rpath/<file>.
+    set_target_properties(MostlyHarmless PROPERTIES
+        IMPORTED_CONFIGURATIONS "DEBUG;RELEASE"
+        IMPORTED_LOCATION_DEBUG "${_mh_host_build}/bin/Debug/libMostlyHarmless.dylib"
+        IMPORTED_SONAME_DEBUG "@rpath/libMostlyHarmless.dylib"
+        IMPORTED_LOCATION_RELEASE "${_mh_host_build}/bin/Release/libMostlyHarmless.dylib"
+        IMPORTED_SONAME_RELEASE "@rpath/libMostlyHarmless.dylib"
+        # SDL beside it, for the player's own sources (Game/Standalone links them into the game).
+        INTERFACE_LINK_LIBRARIES "$<IF:$<CONFIG:Debug>,${_mh_host_build}/bin/Debug/libSDL2-2.0d.0.dylib,${_mh_host_build}/bin/Release/libSDL2-2.0.0.dylib>"
+        MAP_IMPORTED_CONFIG_MINSIZEREL Release
+        MAP_IMPORTED_CONFIG_RELWITHDEBINFO Release
+        INTERFACE_INCLUDE_DIRECTORIES "${_mh_host_engine}/Engine/include;${_mh_host_json};${_mh_host_sdl}"
+    )
+else()
+    # Linux: the engine is one shared library, linked by its file and asked for by its SONAME.
+    set_target_properties(MostlyHarmless PROPERTIES
+        IMPORTED_CONFIGURATIONS "DEBUG;RELEASE"
+        IMPORTED_LOCATION_DEBUG "${_mh_host_build}/bin/Debug/libMostlyHarmless.so"
+        IMPORTED_SONAME_DEBUG "libMostlyHarmless.so"
+        IMPORTED_LOCATION_RELEASE "${_mh_host_build}/bin/Release/libMostlyHarmless.so"
+        IMPORTED_SONAME_RELEASE "libMostlyHarmless.so"
+        # SDL beside it: the player's own sources call SDL (Game/Standalone links them into the
+        # game), and the linker here does not take SDL from the engine library's own needs.
+        INTERFACE_LINK_LIBRARIES "$<IF:$<CONFIG:Debug>,${_mh_host_build}/bin/Debug/libSDL2-2.0d.so.0,${_mh_host_build}/bin/Release/libSDL2-2.0.so.0>"
+        MAP_IMPORTED_CONFIG_MINSIZEREL Release
+        MAP_IMPORTED_CONFIG_RELWITHDEBINFO Release
+        INTERFACE_INCLUDE_DIRECTORIES "${_mh_host_engine}/Engine/include;${_mh_host_json};${_mh_host_sdl}"
+    )
+endif()
+set(MH_BEHAVIOUR_INCLUDES
+    "${_mh_host_json}"
+    "${_mh_host_sdl}"
+)

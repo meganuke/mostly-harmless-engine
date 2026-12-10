@@ -1,0 +1,67 @@
+# Mostly Harmless Engine
+
+> A C++17 game engine with an editor, a player for Windows, Linux, macOS and the browser, and an MCP server that lets an agent drive the editor. Three render backends (OpenGL, Vulkan, WebGPU), deferred rendering with several visual styles, Jolt physics, a JSON UI, GPU swarms and liquids. Gameplay is written in C++ classes called behaviours.
+
+Paths are relative to the engine's folder. An agent making a game works through the editor's MCP tools and reads the guide first; the `guide` tool serves it one topic at a time.
+
+## Guide for agents
+
+- [Index](guide/index.md): how to work with the editor through MCP, and the list of topics
+- [Engine](guide/engine.md): the binaries, the project folder, axes and units, nodes and objects, startup scene
+- [Rendering](guide/rendering.md): the deferred frame, light limits, shadows, indirect light, fog, texture compression
+- [Project](guide/project.md): scenes, creating and moving nodes, several scenes at once
+- [Build](guide/build.md): packaging a game for Windows and the web
+- [Scene editing](guide/scene-editing.md): importing assets, placing them, materials
+- [Prefabs](guide/prefabs.md): listing, instantiating, saving and editing prefabs
+- [Visual style](guide/visual-style.md): the visual styles and their options, colour grade, sky
+- [Lights and camera](guide/lights-camera.md): lights, projection, depth of field, vignette
+- [Particles](guide/particles.md): the particle emitter and the Effekseer importer
+- [Terrain, sprites and lines](guide/terrain-sprites-lines.md): terrain, sprites, tilemaps, lines
+- [Sound](guide/sound.md): sound nodes, and reading project files from game code
+- [Video](guide/video.md): video on a mesh, in the UI and as a cutscene
+- [UI](guide/ui.md): building a game UI
+- [Localization](guide/localization.md): languages and text keys
+- [Physics](guide/physics.md): colliders, character controller, layers, joints, vehicles, rag dolls, soft bodies, cloth, rope
+- [Navigation](guide/navigation.md): the walkable floor and its agents
+- [Swarm](guide/swarm.md): crowds simulated on the GPU
+- [Liquids](guide/liquids.md): liquid volumes, sand, liquid surfaces
+- [Characters](guide/characters.md): expression rigs and 2D puppets
+- [Dungeon](guide/dungeon.md): the dungeon builder, the city builder, stamp mode
+- [Behaviours](guide/behaviours.md): attaching and reloading gameplay code, level and session scripts
+- [Input](guide/input.md): input actions and binding names
+- [Game window](guide/game-window.md): resolution and full screen from game code
+- [Debugging](guide/debugging.md): the game's log, running the game, the debug port
+- [Level of detail](guide/lod.md): the level of detail setting
+- [Unity](guide/unity.md): converting coordinates of pieces placed in Unity
+- [Limits](guide/limits.md): what has no MCP tool
+- [Tools](guide/tools.md): every MCP tool, grouped by subject
+
+## Reference
+
+- [Editor MCP](editor-mcp.md): every MCP tool with its arguments, results and errors
+- [Game behaviours](game-behaviours.md): callbacks, tick order, input ownership, fields, the registry
+- [Examples](examples.md): short examples of game code
+- [Scene management](scene-management.md): scene kinds, several worlds, loading and unloading
+- [Messaging](messaging.md): the node mailbox, the scene bus, animation keys
+- [Physics](physics.md): stepping, colliders, the character controller, queries, joints, vehicles, soft bodies, cloth, rope
+- [UI](ui.md): the UI document format, widgets, atlases, fonts, tweens
+- [Audio](audio.md): the audio API, buses, 3D sound, music, reverb, the Sound node
+- [Video](video.md): the video format, players, cutscenes
+- [Terrain](terrain.md): the terrain API and its layered texturing
+- [Watercolor textures](watercolor-textures.md): textures for the watercolor comic style
+- [Mesh format](mesh-format.md): the `.mhmesh` file, byte by byte
+
+## Engine internals
+
+- [Architecture](../ARCHITECTURE.md): how the engine is built inside, subsystem by subsystem
+- [Testing](testing.md): `EngineTests` and `Bench`
+- [Distribution](release.md): what a distribution of the engine carries and how it is made
+- [README](../README.md): overview, how to build, and the roadmap of what is not built yet
+- [Third-party software](../THIRD_PARTY.md): the libraries the engine uses and their licenses
+- [Contributing](../CONTRIBUTING.md): how to report a bug and send a change
+- [AGENTS.md](../AGENTS.md): build, test and rules for an agent changing the engine
+
+## Optional
+
+- [MCP server README](../tools/mh_editor_mcp/README.md): installing and running the MCP server
+- [OpenAL Soft licence](../licenses/OpenAL-Soft.txt)
