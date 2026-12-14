@@ -641,6 +641,7 @@ void BaseGame::runFrame()
 #endif
             m_renderSystem->noteCpuUpdateMs(updateMs);
         }
+        drawCaptureFrame();
         m_renderSystem->beginFrame();
         drawScene();
         onDraw();
@@ -648,6 +649,7 @@ void BaseGame::runFrame()
         onOverlay();
         m_renderSystem->present();
         afterPresent();
+        collectCapture();
         m_renderSystem->finishFrameStats();
 }
 
@@ -937,6 +939,48 @@ bool BaseGame::shouldIgnoreMouseLook()
     }
     --m_suppressMouseLookFrames;
     return true;
+}
+
+void BaseGame::drawCaptureFrame()
+{
+    Scene* scene = captureScene();
+    if (!scene || !m_renderSystem || !scene->beginCaptureDraw())
+    {
+        return;
+    }
+    if (!m_renderSystem->requestHiddenCapture())
+    {
+        scene->finishCapture(Image{});
+        return;
+    }
+    // A whole frame from the capture's camera, with no UI over it, that is not presented.
+    m_renderSystem->beginFrame();
+    drawScene();
+    m_renderSystem->endFrame();
+    m_renderSystem->present();
+    scene->endCaptureDraw();
+    m_captureWait = 0;
+    collectCapture();
+}
+
+void BaseGame::collectCapture()
+{
+    Scene* scene = captureScene();
+    if (!scene || !m_renderSystem || !scene->captureAwaited())
+    {
+        return;
+    }
+    Image image;
+    if (m_renderSystem->takePresentedCapture(image) && !image.empty())
+    {
+        scene->finishCapture(std::move(image));
+        return;
+    }
+    // A renderer that reads the picture back later has a few frames to do it.
+    if (++m_captureWait > 120)
+    {
+        scene->finishCapture(Image{});
+    }
 }
 
 void BaseGame::drawScene()

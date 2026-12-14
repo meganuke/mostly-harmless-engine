@@ -130,6 +130,34 @@ public:
 
     Camera* camera() const;
     std::vector<Camera*> cameras() const;
+
+    // A picture of the scene from one of its cameras, which need not be the active one: a
+    // portrait, a photo. The game draws one frame more from that camera, with every pass
+    // of a frame and no UI, which is not shown on the window, and keeps its picture. It
+    // is as large as the window; the camera takes the window's shape for it. One at a
+    // time: false while another is on its way, and for a camera that is not this scene's.
+    // The scene has to be the one the game shows.
+    bool requestCapture(Camera* camera);
+    enum class CaptureState
+    {
+        None,
+        // Asked for and not ready yet: the same frame on the desktop, a few later in a browser.
+        Pending,
+        Ready,
+        // The renderer could not: takeCapture clears it.
+        Failed
+    };
+    CaptureState captureState() const;
+    // The picture once it is Ready (sRGB, top row first, as saveImage and
+    // RenderSystem::createTexture take it), and the state back to None. False until then.
+    bool takeCapture(Image& out);
+    // The game's side (BaseGame): the frame of a capture asked for is drawn between
+    // beginCaptureDraw, false when there is none to draw, and endCaptureDraw, and its
+    // picture comes with finishCapture, an empty one when it could not be made.
+    bool beginCaptureDraw();
+    void endCaptureDraw();
+    bool captureAwaited() const { return m_captureStage == CaptureStage::Awaited; }
+    void finishCapture(Image&& image);
     void setMainCamera(Camera* camera);
     Camera* mainCamera() const { return m_mainCamera; }
 
@@ -537,6 +565,18 @@ private:
     mutable std::unordered_map<std::string, const Material*> m_materialById;
     std::filesystem::path m_sourcePath;
     Camera* m_mainCamera = nullptr;
+    enum class CaptureStage
+    {
+        None,
+        Asked,
+        Drawing,
+        Awaited,
+        Ready,
+        Failed
+    };
+    CaptureStage m_captureStage = CaptureStage::None;
+    Camera* m_captureCamera = nullptr;
+    Image m_captureImage;
     bool m_postProcessEnabled = true;
     bool m_particlesPaused = false;
     bool m_particlesHidden = false;

@@ -177,6 +177,8 @@ What is not built yet. Nothing here is scheduled.
 - Shaders: `UI/unlit/transparent`, `UI/lit/text`, `UI/lit/transparent`, `UI/lit/bumped`,
   `UI/lit/refraction`.
 - A G-buffer per world for additive scenes.
+- Pictures from a camera (`Scene::requestCapture`): a size other than the window's, a
+  transparent background, and a camera that draws into a texture every frame.
 
 ### Gameplay
 

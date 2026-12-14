@@ -484,6 +484,11 @@ public:
         (void)texture;
         (void)how;
     }
+    // Appended. The frame begun next is drawn whole but not shown: the window keeps the
+    // picture it has, and what would have been presented is kept for takePresentedCapture,
+    // as after requestPresentedCapture. The caller still ends that frame with endFrame and
+    // present. False when the renderer cannot: nothing is armed and the frame would show.
+    virtual bool requestHiddenCapture() { return false; }
     const vector3& clearColor() const { return m_clearColor; }
     void setCullingMask(std::uint32_t mask) { m_cullingMask = mask; }
     std::uint32_t cullingMask() const { return m_cullingMask; }

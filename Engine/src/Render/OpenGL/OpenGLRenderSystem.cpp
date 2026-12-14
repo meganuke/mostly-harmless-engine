@@ -6464,6 +6464,17 @@ bool OpenGLRenderSystem::requestPresentedCapture()
     return true;
 }
 
+bool OpenGLRenderSystem::requestHiddenCapture()
+{
+    // With the picture going to a texture (the editor) the back buffer does not hold it.
+    if (m_compositeToTexture || !requestPresentedCapture())
+    {
+        return false;
+    }
+    m_hiddenFrame = true;
+    return true;
+}
+
 bool OpenGLRenderSystem::takePresentedCapture(Image& out)
 {
     out = Image{};
@@ -6551,6 +6562,12 @@ void OpenGLRenderSystem::present()
         {
             m_presentCapture = Image{};
         }
+    }
+    if (m_hiddenFrame)
+    {
+        // Read from the back buffer and left there: the next frame is drawn over it.
+        m_hiddenFrame = false;
+        return;
     }
     if (m_window && m_window->native())
     {

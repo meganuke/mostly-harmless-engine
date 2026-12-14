@@ -6485,6 +6485,58 @@ void testSpriteClips()
     std::filesystem::remove(path, ec);
 }
 
+void testSceneCaptureRequest()
+{
+    // The scene's side of a picture from a camera: what the game's loop is told to draw
+    // and what the behaviour gets back. (The frame itself needs a window.)
+    mh::Scene scene;
+    mh::Scene other;
+    mh::Node* mainNode = scene.createCameraNode(&scene.root(), "Main");
+    mh::Node* photoNode = scene.createCameraNode(&scene.root(), "Photo");
+    mh::Node* foreignNode = other.createCameraNode(&other.root(), "Foreign");
+    auto cameraOf = [](mh::Node* node) {
+        mh::Camera* camera = nullptr;
+        for (const auto& object : node->objects())
+        {
+            camera = object && object->asCamera() ? object->asCamera() : camera;
+        }
+        return camera;
+    };
+    mh::Camera* main = cameraOf(mainNode);
+    mh::Camera* photo = cameraOf(photoNode);
+    CHECK(main != nullptr && photo != nullptr);
+    scene.setMainCamera(main);
+    CHECK(scene.camera() == main);
+    mh::Image image;
+    CHECK(scene.captureState() == mh::Scene::CaptureState::None && !scene.takeCapture(image));
+    CHECK(!scene.beginCaptureDraw());
+    CHECK(!scene.requestCapture(nullptr) && !scene.requestCapture(cameraOf(foreignNode)));
+
+    CHECK(scene.requestCapture(photo));
+    CHECK(scene.captureState() == mh::Scene::CaptureState::Pending);
+    // One at a time, and the active camera is still the main one until the frame is drawn.
+    CHECK(!scene.requestCapture(main) && scene.camera() == main);
+    CHECK(scene.beginCaptureDraw());
+    CHECK(scene.camera() == photo);
+    scene.endCaptureDraw();
+    CHECK(scene.camera() == main && scene.captureAwaited() && !scene.takeCapture(image));
+    mh::Image made;
+    made.width = 2;
+    made.height = 1;
+    made.pixels.assign(8, 200);
+    scene.finishCapture(std::move(made));
+    CHECK(scene.captureState() == mh::Scene::CaptureState::Ready);
+    CHECK(scene.takeCapture(image) && image.width == 2 && image.pixels.size() == 8);
+    CHECK(scene.captureState() == mh::Scene::CaptureState::None);
+
+    // A renderer that cannot: the request fails and the next one is taken.
+    CHECK(scene.requestCapture(photo) && scene.beginCaptureDraw());
+    scene.finishCapture(mh::Image{});
+    CHECK(scene.captureState() == mh::Scene::CaptureState::Failed && scene.camera() == main);
+    CHECK(!scene.takeCapture(image) && scene.captureState() == mh::Scene::CaptureState::None);
+    CHECK(scene.requestCapture(main));
+}
+
 void testPixelPresentation()
 {
     mh::Camera camera;
@@ -30501,6 +30553,7 @@ int main()
     testPlanarBodies();
     testSpriteClips();
     testPixelPresentation();
+    testSceneCaptureRequest();
     testSpriteFx();
     testUiColorFx();
     testWebGpuClear();

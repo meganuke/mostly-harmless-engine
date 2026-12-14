@@ -151,6 +151,7 @@ public:
     void setVsync(bool enabled) override;
     void noteScreenOcclusion(int aoMode, bool cavity, bool contact) override;
     bool requestPresentedCapture() override;
+    bool requestHiddenCapture() override;
     bool takePresentedCapture(Image& out) override;
 
 private:
@@ -654,6 +655,8 @@ private:
     bool m_skinBoneOverflow = false;
     bool readPresentedImage(Image& out);
     bool m_presentCaptureArmed = false;
+    // The frame being drawn is captured and not swapped in (requestHiddenCapture).
+    bool m_hiddenFrame = false;
     bool m_presentCaptureReady = false;
     Image m_presentCapture;
     int m_screenAoMode = 0;

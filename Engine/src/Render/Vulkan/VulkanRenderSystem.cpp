@@ -491,6 +491,8 @@ bool VulkanRenderSystem::recreateSwapchain(int width, int height)
     {
         return false;
     }
+    // An image kept from a frame that was not presented goes with the old swapchain.
+    m_imageHeld = false;
 
     SDL_Vulkan_GetDrawableSize(m_window->native(), &width, &height);
     if (width <= 0 || height <= 0)
@@ -655,15 +657,23 @@ void VulkanRenderSystem::beginFrame()
         return;
     }
 
-    noteCpuPresentBegin();
-    const VkResult acquired = vkAcquireNextImageKHR(
-        m_device.device(),
-        m_swapchain.handle(),
-        kGpuWaitNs,
-        frame.imageAvailable,
-        VK_NULL_HANDLE,
-        &m_imageIndex);
-    noteCpuPresentEnd();
+    // The frame before this one was drawn and not presented: its image is still this
+    // renderer's, and this frame is drawn into it.
+    m_imageWasHeld = m_imageHeld;
+    m_imageHeld = false;
+    VkResult acquired = VK_SUCCESS;
+    if (!m_imageWasHeld)
+    {
+        noteCpuPresentBegin();
+        acquired = vkAcquireNextImageKHR(
+            m_device.device(),
+            m_swapchain.handle(),
+            kGpuWaitNs,
+            frame.imageAvailable,
+            VK_NULL_HANDLE,
+            &m_imageIndex);
+        noteCpuPresentEnd();
+    }
     if (acquired == VK_ERROR_DEVICE_LOST || acquired == VK_TIMEOUT)
     {
         gpuLost("vkAcquireNextImageKHR", static_cast<int>(acquired));
@@ -6839,6 +6849,8 @@ void VulkanRenderSystem::endFrame()
 {
     if (!m_frameOpen)
     {
+        // No frame to hide: the next one is shown.
+        m_hiddenFrame = false;
         return;
     }
 
@@ -6948,12 +6960,16 @@ void VulkanRenderSystem::endFrame()
     const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo submit{};
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    submit.waitSemaphoreCount = 1;
+    // A frame drawn into an image kept from the one before acquired nothing to wait for,
+    // and one that is not presented has nobody waiting for it.
+    const bool hidden = m_hiddenFrame;
+    m_hiddenFrame = false;
+    submit.waitSemaphoreCount = m_imageWasHeld ? 0 : 1;
     submit.pWaitSemaphores = &frame.imageAvailable;
     submit.pWaitDstStageMask = &waitStage;
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &frame.commandBuffer;
-    submit.signalSemaphoreCount = 1;
+    submit.signalSemaphoreCount = hidden ? 0 : 1;
     submit.pSignalSemaphores = &frame.renderFinished;
     const VkResult submitted = m_device.submitGraphics(submit, frame.inFlight);
     noteCpuRecordEnd();
@@ -6994,6 +7010,16 @@ void VulkanRenderSystem::endFrame()
         }
     }
     m_presentCopyRecorded = false;
+    if (hidden)
+    {
+        // Not shown: the image stays acquired for the next frame.
+        noteCpuPresentEnd();
+        m_imageHeld = submitted == VK_SUCCESS;
+        m_frameIndex = (m_frameIndex + 1) % kMaxFrames;
+        m_frameOpen = false;
+        ++m_taaFrame;
+        return;
+    }
     const VkResult presented = m_device.queuePresent(present);
     noteCpuPresentEnd();
     if (presented == VK_ERROR_DEVICE_LOST)
@@ -7027,6 +7053,16 @@ bool VulkanRenderSystem::requestPresentedCapture()
         return false;
     }
     m_presentCaptureArmed = true;
+    return true;
+}
+
+bool VulkanRenderSystem::requestHiddenCapture()
+{
+    if (!requestPresentedCapture())
+    {
+        return false;
+    }
+    m_hiddenFrame = true;
     return true;
 }
 

@@ -73,6 +73,14 @@ While the game runs, `Window::setResolution` and `Window::setFullscreen` (border
 10. SMAA and the one-frame temporal resolve, or temporal anti-aliasing (or the optional G-buffer debug view).
 11. `endFrame` / present.
 
+### A frame that is not shown
+
+`Scene::requestCapture` asks for a picture from one of the scene's cameras. `BaseGame::drawCaptureFrame` then runs one more frame before the ordinary one: `RenderSystem::requestHiddenCapture`, `beginFrame`, `drawScene` (while it is drawn, `Scene::camera()` answers the capture's camera), `endFrame` and `present`, with no UI. The renderer keeps what it would have presented for `takePresentedCapture` and leaves the window as it was:
+
+- OpenGL reads the back buffer and does not swap it.
+- Vulkan copies the swapchain image and does not present it; the next frame acquires no image and draws into the one kept (`m_imageHeld`).
+- WebGPU reads its final target and skips the blit to the canvas. In a browser the copy is mapped some frames later (`collectCaptureAsync`), so `BaseGame::collectCapture` asks again each frame.
+
 Notes on step 7:
 
 - The optional camera occlusion (ambient occlusion, cavity, contact shadows) runs in the lighting pass when that camera enables it.

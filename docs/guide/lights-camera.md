@@ -29,6 +29,34 @@ A field that is left out does not change. An error answer leaves the camera as i
 
 The editor view stays in perspective whatever the camera says. The game uses this camera.
 
+### A picture from a camera
+
+A behaviour takes a picture of the scene from any of its cameras, the active one or another, with `Scene::requestCapture`. The game draws one frame more from that camera, with every pass of a frame and no UI, which is not shown on the window, and keeps its picture.
+
+```cpp
+// Ask once. camera is the mh::Camera on a node of this scene.
+m_scene.requestCapture(camera);
+
+// Then, each update, until it comes:
+mh::Image picture;
+if (m_scene.takeCapture(picture))
+{
+    mh::saveImage("portrait.png", picture);   // ImageImporter.h
+}
+else if (m_scene.captureState() == mh::Scene::CaptureState::None)
+{
+    // The renderer could not make it.
+}
+```
+
+- The picture is ready at the next update on the desktop and a few frames later in a browser.
+- It is as large as the window, and the camera takes the window's shape for it. Cut or shrink the `Image` (RGBA, top row first) for a smaller one.
+- It has no transparent background: it holds the camera's `background` colour or the sky where nothing is drawn.
+- `RenderSystem::createTexture(picture)` makes a texture of it.
+- One picture at a time: `requestCapture` returns false while another is on its way, and for a camera that is not in the scene.
+- The scene has to be the one the game shows.
+- The editor does not take pictures: there the request fails.
+
 ### Projection
 
 | Field | Values | Notes |

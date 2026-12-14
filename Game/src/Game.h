@@ -35,6 +35,7 @@ protected:
     void onAfterSceneUpdate(float dt) override;
     void onDraw() override;
     void drawScene() override;
+    mh::Scene* captureScene() override;
     void onShutDown() override;
     bool simulationPaused() const override { return debugWorldPaused(); }
     bool simulatePrimaryScene() const override;

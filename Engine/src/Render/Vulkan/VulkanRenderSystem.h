@@ -147,6 +147,7 @@ public:
     void setVsync(bool enabled) override;
     void noteScreenOcclusion(int aoMode, bool cavity, bool contact) override;
     bool requestPresentedCapture() override;
+    bool requestHiddenCapture() override;
     bool takePresentedCapture(Image& out) override;
 
 private:
@@ -896,6 +897,11 @@ private:
     void destroyPresentReadback();
 
     bool m_presentCaptureArmed = false;
+    // The frame being drawn is captured and not presented (requestHiddenCapture), and the
+    // swapchain image it was drawn into is kept for the frame after it, which acquires none.
+    bool m_hiddenFrame = false;
+    bool m_imageHeld = false;
+    bool m_imageWasHeld = false;
     bool m_presentCaptureReady = false;
     bool m_presentCopyRecorded = false;
     bool m_swapchainColorReady = false;

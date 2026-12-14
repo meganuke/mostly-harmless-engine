@@ -1410,6 +1410,11 @@ mh::Scene& Game::shownScene()
     return m_scenes ? m_scenes->viewScene() : scene();
 }
 
+mh::Scene* Game::captureScene()
+{
+    return &shownScene();
+}
+
 void Game::drawScene()
 {
     if (m_scenes)

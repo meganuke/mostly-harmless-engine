@@ -7318,10 +7318,111 @@ Scene::~Scene()
     m_root.reset();
 }
 
+bool Scene::requestCapture(Camera* camera)
+{
+    if (!camera || m_captureStage != CaptureStage::None)
+    {
+        return false;
+    }
+    ensureFrameLists();
+    const std::vector<Camera*>& all = m_lists.cameras;
+    if (std::find(all.begin(), all.end(), camera) == all.end())
+    {
+        return false;
+    }
+    m_captureCamera = camera;
+    m_captureStage = CaptureStage::Asked;
+    return true;
+}
+
+Scene::CaptureState Scene::captureState() const
+{
+    switch (m_captureStage)
+    {
+    case CaptureStage::None:
+        return CaptureState::None;
+    case CaptureStage::Ready:
+        return CaptureState::Ready;
+    case CaptureStage::Failed:
+        return CaptureState::Failed;
+    default:
+        return CaptureState::Pending;
+    }
+}
+
+bool Scene::takeCapture(Image& out)
+{
+    out = Image{};
+    if (m_captureStage == CaptureStage::Failed)
+    {
+        m_captureStage = CaptureStage::None;
+        return false;
+    }
+    if (m_captureStage != CaptureStage::Ready)
+    {
+        return false;
+    }
+    out = std::move(m_captureImage);
+    m_captureImage = Image{};
+    m_captureStage = CaptureStage::None;
+    return !out.empty();
+}
+
+bool Scene::beginCaptureDraw()
+{
+    if (m_captureStage != CaptureStage::Asked)
+    {
+        return false;
+    }
+    // The camera may have gone with its node since it was asked for.
+    ensureFrameLists();
+    const std::vector<Camera*>& all = m_lists.cameras;
+    if (std::find(all.begin(), all.end(), m_captureCamera) == all.end())
+    {
+        m_captureCamera = nullptr;
+        m_captureStage = CaptureStage::Failed;
+        return false;
+    }
+    m_captureStage = CaptureStage::Drawing;
+    return true;
+}
+
+void Scene::endCaptureDraw()
+{
+    if (m_captureStage == CaptureStage::Drawing)
+    {
+        m_captureStage = CaptureStage::Awaited;
+    }
+    m_captureCamera = nullptr;
+}
+
+void Scene::finishCapture(Image&& image)
+{
+    if (m_captureStage != CaptureStage::Awaited && m_captureStage != CaptureStage::Drawing &&
+        m_captureStage != CaptureStage::Asked)
+    {
+        return;
+    }
+    m_captureCamera = nullptr;
+    if (image.empty())
+    {
+        m_captureImage = Image{};
+        m_captureStage = CaptureStage::Failed;
+        return;
+    }
+    m_captureImage = std::move(image);
+    m_captureStage = CaptureStage::Ready;
+}
+
 Camera* Scene::camera() const
 {
     ensureFrameLists();
     const std::vector<Camera*>& all = m_lists.cameras;
+    // The frame of a capture is drawn from the camera it asked for.
+    if (m_captureStage == CaptureStage::Drawing && m_captureCamera)
+    {
+        return m_captureCamera;
+    }
     if (m_mainCamera)
     {
         for (Camera* camera : all)

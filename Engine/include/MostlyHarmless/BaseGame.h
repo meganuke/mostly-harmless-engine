@@ -73,6 +73,10 @@ protected:
     // Appended after beforeInputEvaluate.
     virtual void afterPresent() {}
 
+    // The scene whose captures (Scene::requestCapture) the game draws: the one it shows.
+    // Appended after afterPresent.
+    virtual Scene* captureScene() { return m_scene.get(); }
+
     Window& window() { return *m_window; }
     RenderSystem& renderer() { return *m_renderSystem; }
     Scene& scene() { return *m_scene; }
@@ -116,6 +120,10 @@ private:
     // Accumulator for onFixedUpdate (kStepDt). The game drives physics ticks from it.
     float m_fixedRemainder = 0.f;
     bool m_showDebugStats = false;
+    // Frames a capture has been awaited from the renderer.
+    int m_captureWait = 0;
+    void drawCaptureFrame();
+    void collectCapture();
 #if !defined(__EMSCRIPTEN__)
     // The desktop's gamepads (SdlGamepads.h). The web player polls the browser's instead.
     std::unique_ptr<SdlGamepads> m_gamepads;

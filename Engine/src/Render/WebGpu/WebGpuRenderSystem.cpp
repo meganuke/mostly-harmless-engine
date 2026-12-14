@@ -799,6 +799,7 @@ public:
     // Reads every frame back to the CPU (the tests). Off by default: it stalls the GPU.
     void setFrameReadback(bool enabled) { m_readbackEveryFrame = enabled; }
     bool requestPresentedCapture() override;
+    bool requestHiddenCapture() override;
     bool readPresentedCapture(int& width, int& height, const std::uint8_t*& rgba) override;
 
 private:
@@ -1988,6 +1989,26 @@ private:
     bool m_captureReady = false;
     // That frame as the canvas shows it: see readPresentedCapture.
     std::vector<std::uint8_t> m_capturePixels;
+    // The frame being drawn is captured and not put on the canvas (requestHiddenCapture).
+    bool m_hiddenFrame = false;
+#if defined(__EMSCRIPTEN__)
+    // The browser cannot wait for the GPU: the frame is copied to a buffer that is mapped
+    // some frames later, and readPresentedCapture takes it from there.
+    struct CaptureReadback
+    {
+        wgpu::Buffer buffer;
+        std::uint64_t size = 0;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::uint32_t bytesPerRow = 0;
+        bool mapped = false;
+        bool failed = false;
+    };
+    std::shared_ptr<CaptureReadback> m_captureReadback;
+    void copyCaptureAsync(wgpu::CommandEncoder& encoder);
+    void requestCaptureMap();
+    void collectCaptureAsync();
+#endif
 };
 
 std::vector<WebGpuRenderSystem*> g_live;
@@ -3449,12 +3470,22 @@ void WebGpuRenderSystem::endFrame()
 #if defined(__EMSCRIPTEN__)
         // The Windows tests map this target on the CPU. Doing that from the
         // browser frame callback yields before the canvas can show the image.
+        const bool captured = m_captureArmed;
+        if (captured)
+        {
+            m_captureArmed = false;
+            copyCaptureAsync(readback);
+        }
         wgpu::CommandBuffer commands = readback.Finish();
         if (commands)
         {
             m_queue.Submit(1, &commands);
         }
         m_pixelsReady = false;
+        if (captured)
+        {
+            requestCaptureMap();
+        }
 #else
         // Reading the frame back waits for the GPU, so it happens only when asked for: every
         // frame for the tests, or once for a screenshot.
@@ -3506,6 +3537,16 @@ void WebGpuRenderSystem::endFrame()
 
 void WebGpuRenderSystem::present()
 {
+    if (m_hiddenFrame)
+    {
+        // Captured and not shown: the canvas keeps the frame before it.
+        m_hiddenFrame = false;
+#if !defined(__EMSCRIPTEN__)
+        m_frameOpen = false;
+        m_haveFrame = false;
+#endif
+        return;
+    }
 #if defined(__EMSCRIPTEN__)
     noteCpuPresentBegin();
     presentToCanvas();
@@ -4167,8 +4208,126 @@ bool WebGpuRenderSystem::requestPresentedCapture()
 #endif
 }
 
+bool WebGpuRenderSystem::requestHiddenCapture()
+{
+#if defined(__EMSCRIPTEN__)
+    if (!m_ready || !m_offscreen || m_width <= 0 || m_height <= 0)
+    {
+        return false;
+    }
+    m_captureReadback.reset();
+    m_captureReady = false;
+    m_captureArmed = true;
+#else
+    if (!requestPresentedCapture())
+    {
+        return false;
+    }
+#endif
+    m_hiddenFrame = true;
+    return true;
+}
+
+#if defined(__EMSCRIPTEN__)
+void WebGpuRenderSystem::copyCaptureAsync(wgpu::CommandEncoder& encoder)
+{
+    const auto width = static_cast<std::uint32_t>(m_width);
+    const auto height = static_cast<std::uint32_t>(m_height);
+    auto capture = std::make_shared<CaptureReadback>();
+    capture->width = width;
+    capture->height = height;
+    capture->bytesPerRow = (width * 4u + 255u) & ~255u;
+    capture->size = static_cast<std::uint64_t>(capture->bytesPerRow) * height;
+    wgpu::BufferDescriptor bufferDesc;
+    bufferDesc.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead;
+    bufferDesc.size = capture->size;
+    capture->buffer = m_device.CreateBuffer(&bufferDesc);
+    if (!capture->buffer)
+    {
+        capture->failed = true;
+        m_captureReadback = capture;
+        return;
+    }
+    wgpu::TexelCopyTextureInfo source;
+    source.texture = m_offscreen;
+    source.aspect = wgpu::TextureAspect::All;
+    wgpu::TexelCopyBufferInfo destination;
+    destination.buffer = capture->buffer;
+    destination.layout.bytesPerRow = capture->bytesPerRow;
+    destination.layout.rowsPerImage = height;
+    const wgpu::Extent3D extent = {width, height, 1};
+    encoder.CopyTextureToBuffer(&source, &destination, &extent);
+    m_captureReadback = capture;
+}
+
+void WebGpuRenderSystem::requestCaptureMap()
+{
+    std::shared_ptr<CaptureReadback> held = m_captureReadback;
+    if (!held || held->failed || !held->buffer)
+    {
+        return;
+    }
+    held->buffer.MapAsync(
+        wgpu::MapMode::Read,
+        0,
+        static_cast<std::size_t>(held->size),
+        wgpu::CallbackMode::AllowSpontaneous,
+        [held](wgpu::MapAsyncStatus status, wgpu::StringView) {
+            if (status == wgpu::MapAsyncStatus::Success)
+            {
+                held->mapped = true;
+            }
+            else
+            {
+                held->failed = true;
+            }
+        });
+}
+
+void WebGpuRenderSystem::collectCaptureAsync()
+{
+    std::shared_ptr<CaptureReadback> capture = m_captureReadback;
+    if (!capture || (!capture->mapped && !capture->failed))
+    {
+        return;
+    }
+    m_captureReadback.reset();
+    // The window may have changed its size since: the picture would not be this frame's.
+    if (capture->failed || capture->width != static_cast<std::uint32_t>(m_width) ||
+        capture->height != static_cast<std::uint32_t>(m_height))
+    {
+        if (capture->mapped)
+        {
+            capture->buffer.Unmap();
+        }
+        return;
+    }
+    const auto* bytes =
+        static_cast<const std::uint8_t*>(capture->buffer.GetConstMappedRange(0, static_cast<std::size_t>(capture->size)));
+    if (!bytes)
+    {
+        capture->buffer.Unmap();
+        return;
+    }
+    m_pixels.resize(static_cast<std::size_t>(capture->width) * capture->height * 4u);
+    for (std::uint32_t y = 0; y < capture->height; ++y)
+    {
+        std::memcpy(
+            m_pixels.data() + static_cast<std::size_t>(y) * capture->width * 4u,
+            bytes + static_cast<std::size_t>(y) * capture->bytesPerRow,
+            static_cast<std::size_t>(capture->width) * 4u);
+    }
+    capture->buffer.Unmap();
+    m_pixelsReady = true;
+    m_captureReady = true;
+}
+#endif
+
 bool WebGpuRenderSystem::readPresentedCapture(int& width, int& height, const std::uint8_t*& rgba)
 {
+#if defined(__EMSCRIPTEN__)
+    collectCaptureAsync();
+#endif
     m_captureArmed = false;
     if (!m_captureReady || !m_pixelsReady || m_width <= 0 || m_height <= 0 ||
         m_pixels.size() < static_cast<std::size_t>(m_width) * static_cast<std::size_t>(m_height) * 4u)
