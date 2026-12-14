@@ -2644,6 +2644,7 @@ void Editor::drawInspector()
     if (m_nameEditNode != m_selected)
     {
         m_nameEditNode = m_selected;
+        ++m_nameEditSerial;
         const std::string& name = m_selected->name();
         const std::size_t n = name.size() < sizeof(m_nameEdit) - 1 ? name.size() : sizeof(m_nameEdit) - 1;
         name.copy(m_nameEdit, n);
@@ -2658,10 +2659,12 @@ void Editor::drawInspector()
 
     if (nodeBar.open)
     {
+        ImGui::PushID(m_nameEditSerial);
         if (ImGui::InputText("Name", m_nameEdit, sizeof(m_nameEdit)))
         {
             m_selected->setName(m_nameEdit);
         }
+        ImGui::PopID();
         bool nodeActive = m_selected->active();
         if (ImGui::Checkbox("Active", &nodeActive))
         {

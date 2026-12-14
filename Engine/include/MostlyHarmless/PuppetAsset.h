@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace mh
@@ -126,8 +127,8 @@ struct PuppetDeformer
 };
 
 // A puppet as drawn for some values: triangles in the order they are drawn, in canvas
-// pixels, with the atlas's texture coordinates and each piece's opacity in the vertices'
-// alpha. position.z is the piece's place in that order, 0 for the first drawn: what draws
+// pixels, with the atlas's texture coordinates, each piece's opacity in the vertices'
+// alpha and its colour (PuppetPieceColors, white without one) in the vertices' colour. position.z is the piece's place in that order, 0 for the first drawn: what draws
 // with a depth buffer spreads the pieces by it, what does not ignores it.
 // A run of the pose's indices drawn the same way. The runs are in order and cover all of
 // them; a puppet with no multiply pieces has one.
@@ -178,6 +179,11 @@ public:
     // The puppet for these values, one for each of parameters() in their order (missing
     // ones are at rest).
     void evaluate(const float* values, std::size_t count, PuppetPose& out) const;
+    // The same, each piece with a colour its picture is multiplied by: red, green and blue
+    // for each of pieces() in their order, pieceCount of them (missing ones are white).
+    void evaluate(const float* values, std::size_t count, const float* colors, std::size_t pieceCount, PuppetPose& out) const;
+    // The piece of that name, -1 when there is none.
+    int findPiece(const std::string& name) const;
     // One piece alone for those values, for an editor: x, y of each of its vertices where
     // evaluate draws them (its form, then the deformers above it), not cut to anything.
     // False for a piece that is not there.
@@ -201,6 +207,27 @@ private:
     std::string m_life;
     std::vector<PuppetPiece> m_pieces;
     std::vector<PuppetDeformer> m_deformers;
+};
+
+// Colours for some pieces of a puppet, by the pieces' names: what a Puppet or a puppet
+// widget multiplies each of those pieces by, the others staying as drawn. The iris of an
+// eye in any colour, the white of the eye left white.
+class MH_API PuppetPieceColors
+{
+public:
+    // White takes the piece's colour away. True when something changed.
+    bool set(const std::string& piece, const vector3& color);
+    // White for a piece with none.
+    vector3 get(const std::string& piece) const;
+    bool clear();
+    bool empty() const { return m_colors.empty(); }
+    const std::vector<std::pair<std::string, vector3>>& all() const { return m_colors; }
+    // Red, green and blue for each piece of the asset, as PuppetAsset::evaluate takes them.
+    // Left empty when no piece of the asset has a colour.
+    void resolve(const PuppetAsset& asset, std::vector<float>& out) const;
+
+private:
+    std::vector<std::pair<std::string, vector3>> m_colors;
 };
 
 } // namespace mh

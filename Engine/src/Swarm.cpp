@@ -18,6 +18,7 @@
 #include "Physics/GroundBake.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -33,6 +34,8 @@ namespace
 constexpr float kStepDt = 1.f / 60.f;
 constexpr int kMaxStepsPerFrame = 3;
 constexpr int kMaxMapSide = 512;
+// What a way worked out over several updates may take of each one, in milliseconds.
+constexpr double kFlowSliceMs = 2.;
 constexpr int kMaxMovers = 64;
 constexpr float kGravity = -9.81f;
 constexpr float kTurnRate = 8.f;
@@ -1560,10 +1563,67 @@ int Swarm::bake(PhysicsWorld* physics)
 
 void Swarm::buildFlow()
 {
+    startFlow();
+    stepFlow(-1.);
+}
+
+void Swarm::bakePatch(PhysicsWorld& physics)
+{
+    const std::size_t cells = static_cast<std::size_t>(m_mapWidth) * static_cast<std::size_t>(m_mapDepth);
+    if (cells == 0 || m_heights.size() != cells)
+    {
+        return;
+    }
+    const vector3 low = boxMin();
+    // A cell more each side: the rays of a cell beside the box may have found what stood in it.
+    const int x0 = std::max(0, static_cast<int>(std::floor((m_patch[0] - low.x) / m_mapCell)) - 1);
+    const int z0 = std::max(0, static_cast<int>(std::floor((m_patch[1] - low.z) / m_mapCell)) - 1);
+    const int x1 = std::min(m_mapWidth - 1, static_cast<int>(std::floor((m_patch[2] - low.x) / m_mapCell)) + 1);
+    const int z1 = std::min(m_mapDepth - 1, static_cast<int>(std::floor((m_patch[3] - low.z) / m_mapCell)) + 1);
+    if (x0 > x1 || z0 > z1)
+    {
+        return;
+    }
+    bakeGroundHeightsRegion(physics, low, boxMax(), m_mapCell, m_mapWidth, m_mapDepth, x0, z0, x1, z1, m_heights);
+    // The agents stand on the new ground at once; its way comes when it is worked out.
+    if (m_map.size() == cells * 4)
+    {
+        for (int z = z0; z <= z1; ++z)
+        {
+            for (int x = x0; x <= x1; ++x)
+            {
+                const std::size_t cell = static_cast<std::size_t>(z) * static_cast<std::size_t>(m_mapWidth) + static_cast<std::size_t>(x);
+                m_map[cell * 4] = m_heights[cell];
+            }
+        }
+        m_mapDirty = true;
+    }
+}
+
+void Swarm::rebake(const vector3& boxMin, const vector3& boxMax)
+{
+    const float box[4] = {std::min(boxMin.x, boxMax.x), std::min(boxMin.z, boxMax.z),
+                          std::max(boxMin.x, boxMax.x), std::max(boxMin.z, boxMax.z)};
+    if (!m_patchNeeded)
+    {
+        m_patchNeeded = true;
+        std::copy(box, box + 4, m_patch);
+        return;
+    }
+    m_patch[0] = std::min(m_patch[0], box[0]);
+    m_patch[1] = std::min(m_patch[1], box[1]);
+    m_patch[2] = std::max(m_patch[2], box[2]);
+    m_patch[3] = std::max(m_patch[3], box[3]);
+}
+
+void Swarm::startFlow()
+{
     const int width = m_mapWidth;
     const int depth = m_mapDepth;
     const std::size_t cells = static_cast<std::size_t>(width) * static_cast<std::size_t>(depth);
-    m_map.assign(cells * 4, 0.f);
+    m_flow.phase = 0;
+    m_flow.pass = 0;
+    m_flow.row = 0;
     if (cells == 0)
     {
         return;
@@ -1576,7 +1636,8 @@ void Swarm::buildFlow()
     // What a cell costs to cross, next to plain ground: the scene's "NavArea <cost> ..."
     // boxes (Navigation.h), read here each time. No floor at all (cost 0) is not closed, or
     // whoever stands in it would have no way out: it costs a thousand times more.
-    std::vector<float> areaCost(cells, 1.f);
+    std::vector<float>& areaCost = m_flow.areaCost;
+    areaCost.assign(cells, 1.f);
     if (m_navAreas && node())
     {
         const Node* top = node();
@@ -1632,121 +1693,175 @@ void Swarm::buildFlow()
             }
         }
     }
-    // The cheapest way from every cell to the goal, spreading out from the goal. A step up
-    // taller than the agents walk is not closed: each metre of it costs climbCost metres.
-    std::vector<float> cost(cells, 1.0e30f);
-    std::vector<std::int32_t> toward(cells, -1);
-    using Entry = std::pair<float, std::uint32_t>;
-    std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> open;
-    cost[at(goalX, goalZ)] = 0.f;
-    open.push({0.f, static_cast<std::uint32_t>(at(goalX, goalZ))});
-    const int stepX[8] = {1, -1, 0, 0, 1, 1, -1, -1};
-    const int stepZ[8] = {0, 0, 1, -1, 1, -1, 1, -1};
-    // The cells in the order they were settled, and how high the pile may stand on each:
-    // the wall its way goes up, less the slope of the pile for every metre back from it.
-    std::vector<std::uint32_t> settled;
-    settled.reserve(cells);
-    std::vector<float> pile(cells, 0.f);
-    std::vector<std::uint8_t> done(cells, 0);
-    while (!open.empty())
+    m_flow.cost.assign(cells, 1.0e30f);
+    m_flow.toward.assign(cells, -1);
+    m_flow.open.clear();
+    m_flow.settled.clear();
+    m_flow.settled.reserve(cells);
+    m_flow.done.assign(cells, 0);
+    m_flow.cost[at(goalX, goalZ)] = 0.f;
+    m_flow.open.push_back({0.f, static_cast<std::uint32_t>(at(goalX, goalZ))});
+}
+
+bool Swarm::stepFlow(double budgetMs)
+{
+    const int width = m_mapWidth;
+    const int depth = m_mapDepth;
+    const std::size_t cells = static_cast<std::size_t>(width) * static_cast<std::size_t>(depth);
+    if (cells == 0)
     {
-        const Entry entry = open.top();
-        open.pop();
-        const std::size_t cell = entry.second;
-        if (entry.first > cost[cell] || done[cell])
+        m_map.clear();
+        return true;
+    }
+    const auto started = std::chrono::steady_clock::now();
+    auto spent = [&started, budgetMs]() {
+        return budgetMs >= 0. &&
+               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count() >= budgetMs;
+    };
+    auto at = [width](int x, int z) { return static_cast<std::size_t>(z) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x); };
+    using Entry = std::pair<float, std::uint32_t>;
+    std::vector<float>& areaCost = m_flow.areaCost;
+    std::vector<float>& cost = m_flow.cost;
+    std::vector<std::int32_t>& toward = m_flow.toward;
+    std::vector<Entry>& open = m_flow.open;
+    std::vector<std::uint32_t>& settled = m_flow.settled;
+    std::vector<std::uint8_t>& done = m_flow.done;
+    std::vector<float>& pile = m_flow.pile;
+    std::vector<float>& way = m_flow.way;
+    std::vector<float>& smooth = m_flow.smooth;
+
+    if (m_flow.phase == 0)
+    {
+        // The cheapest way from every cell to the goal, spreading out from the goal. A step up
+        // taller than the agents walk is not closed: each metre of it costs climbCost metres.
+        const int stepX[8] = {1, -1, 0, 0, 1, 1, -1, -1};
+        const int stepZ[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+        int sinceClock = 0;
+        while (!open.empty())
         {
-            continue;
-        }
-        done[cell] = 1;
-        settled.push_back(static_cast<std::uint32_t>(cell));
-        const int x = static_cast<int>(cell % static_cast<std::size_t>(width));
-        const int z = static_cast<int>(cell / static_cast<std::size_t>(width));
-        const float here = m_heights[cell];
-        for (int k = 0; k < 8; ++k)
-        {
-            const int nx = x + stepX[k];
-            const int nz = z + stepZ[k];
-            if (nx < 0 || nz < 0 || nx >= width || nz >= depth)
+            if (++sinceClock >= 2048)
+            {
+                sinceClock = 0;
+                if (spent())
+                {
+                    return false;
+                }
+            }
+            std::pop_heap(open.begin(), open.end(), std::greater<Entry>());
+            const Entry entry = open.back();
+            open.pop_back();
+            const std::size_t cell = entry.second;
+            if (entry.first > cost[cell] || done[cell])
             {
                 continue;
             }
-            const std::size_t from = at(nx, nz);
-            const float there = m_heights[from];
-            if (k >= 4)
+            done[cell] = 1;
+            // The cells in the order they were settled.
+            settled.push_back(static_cast<std::uint32_t>(cell));
+            const int x = static_cast<int>(cell % static_cast<std::size_t>(width));
+            const int z = static_cast<int>(cell / static_cast<std::size_t>(width));
+            const float here = m_heights[cell];
+            for (int k = 0; k < 8; ++k)
             {
-                // No cutting the corner of a wall.
-                const float sideA = m_heights[at(nx, z)];
-                const float sideB = m_heights[at(x, nz)];
-                if (std::fabs(sideA - there) > m_stepHeight || std::fabs(sideB - there) > m_stepHeight)
+                const int nx = x + stepX[k];
+                const int nz = z + stepZ[k];
+                if (nx < 0 || nz < 0 || nx >= width || nz >= depth)
                 {
                     continue;
                 }
-            }
-            // An agent walks from the neighbour to here.
-            const float up = here - there;
-            float length = (k >= 4 ? 1.41421356f : 1.f) * m_mapCell;
-            if (up > m_stepHeight)
-            {
-                length += (up - m_stepHeight) * m_climbCost;
-            }
-            // The two cells it crosses half of each.
-            length *= 0.5f * (areaCost[from] + areaCost[cell]);
-            const float total = entry.first + length;
-            if (total < cost[from])
-            {
-                cost[from] = total;
-                toward[from] = static_cast<std::int32_t>(cell);
-                open.push({total, static_cast<std::uint32_t>(from)});
+                const std::size_t from = at(nx, nz);
+                const float there = m_heights[from];
+                if (k >= 4)
+                {
+                    // No cutting the corner of a wall.
+                    const float sideA = m_heights[at(nx, z)];
+                    const float sideB = m_heights[at(x, nz)];
+                    if (std::fabs(sideA - there) > m_stepHeight || std::fabs(sideB - there) > m_stepHeight)
+                    {
+                        continue;
+                    }
+                }
+                // An agent walks from the neighbour to here.
+                const float up = here - there;
+                float length = (k >= 4 ? 1.41421356f : 1.f) * m_mapCell;
+                if (up > m_stepHeight)
+                {
+                    length += (up - m_stepHeight) * m_climbCost;
+                }
+                // The two cells it crosses half of each.
+                length *= 0.5f * (areaCost[from] + areaCost[cell]);
+                const float total = entry.first + length;
+                if (total < cost[from])
+                {
+                    cost[from] = total;
+                    toward[from] = static_cast<std::int32_t>(cell);
+                    open.push_back({total, static_cast<std::uint32_t>(from)});
+                    std::push_heap(open.begin(), open.end(), std::greater<Entry>());
+                }
             }
         }
+
+        // How high the pile may stand on each cell: the wall its way goes up, less the slope
+        // of the pile for every metre back from it.
+        pile.assign(cells, 0.f);
+        for (const std::uint32_t cell : settled)
+        {
+            if (toward[cell] < 0)
+            {
+                continue;
+            }
+            // Settled before this one, so its own pile is known.
+            const std::size_t to = static_cast<std::size_t>(toward[cell]);
+            const float dx = static_cast<float>(static_cast<int>(to % static_cast<std::size_t>(width)) -
+                                                static_cast<int>(cell % static_cast<std::size_t>(width)));
+            const float dz = static_cast<float>(static_cast<int>(to / static_cast<std::size_t>(width)) -
+                                                static_cast<int>(cell / static_cast<std::size_t>(width)));
+            const float length = std::sqrt(dx * dx + dz * dz) * m_mapCell;
+            const float up = m_heights[to] - m_heights[cell];
+            const float wall = up > m_stepHeight ? up : 0.f;
+            pile[cell] = wall > 0.f ? std::max(wall, pile[to] + wall) : std::max(0.f, pile[to] - m_pileSlope * length);
+        }
+
+        // The way of a cell points at the one it came from; then twice the mean of the ways
+        // around it at the same level, so the crowd does not walk in eight directions only.
+        way.assign(cells * 2, 0.f);
+        for (std::size_t cell = 0; cell < cells; ++cell)
+        {
+            if (toward[cell] < 0)
+            {
+                continue;
+            }
+            const std::size_t to = static_cast<std::size_t>(toward[cell]);
+            const float dx = static_cast<float>(static_cast<int>(to % static_cast<std::size_t>(width)) -
+                                                static_cast<int>(cell % static_cast<std::size_t>(width)));
+            const float dz = static_cast<float>(static_cast<int>(to / static_cast<std::size_t>(width)) -
+                                                static_cast<int>(cell / static_cast<std::size_t>(width)));
+            const float length = std::sqrt(dx * dx + dz * dz);
+            way[cell * 2] = dx / length;
+            way[cell * 2 + 1] = dz / length;
+        }
+        smooth.assign(cells * 2, 0.f);
+        m_flow.phase = 1;
+        m_flow.pass = 0;
+        m_flow.row = 0;
     }
 
-    for (const std::uint32_t cell : settled)
+    for (; m_flow.pass < 2; ++m_flow.pass)
     {
-        if (toward[cell] < 0)
+        for (; m_flow.row < depth; ++m_flow.row)
         {
-            continue;
-        }
-        // Settled before this one, so its own pile is known.
-        const std::size_t to = static_cast<std::size_t>(toward[cell]);
-        const float dx = static_cast<float>(static_cast<int>(to % static_cast<std::size_t>(width)) -
-                                            static_cast<int>(cell % static_cast<std::size_t>(width)));
-        const float dz = static_cast<float>(static_cast<int>(to / static_cast<std::size_t>(width)) -
-                                            static_cast<int>(cell / static_cast<std::size_t>(width)));
-        const float length = std::sqrt(dx * dx + dz * dz) * m_mapCell;
-        const float up = m_heights[to] - m_heights[cell];
-        const float wall = up > m_stepHeight ? up : 0.f;
-        pile[cell] = wall > 0.f ? std::max(wall, pile[to] + wall) : std::max(0.f, pile[to] - m_pileSlope * length);
-    }
-
-    // The way of a cell points at the one it came from; then twice the mean of the ways
-    // around it at the same level, so the crowd does not walk in eight directions only.
-    std::vector<float> way(cells * 2, 0.f);
-    for (std::size_t cell = 0; cell < cells; ++cell)
-    {
-        if (toward[cell] < 0)
-        {
-            continue;
-        }
-        const std::size_t to = static_cast<std::size_t>(toward[cell]);
-        const float dx = static_cast<float>(static_cast<int>(to % static_cast<std::size_t>(width)) -
-                                            static_cast<int>(cell % static_cast<std::size_t>(width)));
-        const float dz = static_cast<float>(static_cast<int>(to / static_cast<std::size_t>(width)) -
-                                            static_cast<int>(cell / static_cast<std::size_t>(width)));
-        const float length = std::sqrt(dx * dx + dz * dz);
-        way[cell * 2] = dx / length;
-        way[cell * 2 + 1] = dz / length;
-    }
-    std::vector<float> smooth(cells * 2, 0.f);
-    for (int pass = 0; pass < 2; ++pass)
-    {
-        for (int z = 0; z < depth; ++z)
-        {
+            if ((m_flow.row & 15) == 15 && spent())
+            {
+                return false;
+            }
+            const int z = m_flow.row;
             for (int x = 0; x < width; ++x)
             {
                 const std::size_t cell = at(x, z);
                 if (toward[cell] < 0)
                 {
+                    smooth[cell * 2] = 0.f;
+                    smooth[cell * 2 + 1] = 0.f;
                     continue;
                 }
                 float sumX = 0.f;
@@ -1783,8 +1898,10 @@ void Swarm::buildFlow()
                 }
             }
         }
+        m_flow.row = 0;
         way.swap(smooth);
     }
+    m_map.resize(cells * 4);
     for (std::size_t cell = 0; cell < cells; ++cell)
     {
         m_map[cell * 4] = m_heights[cell];
@@ -1792,6 +1909,7 @@ void Swarm::buildFlow()
         m_map[cell * 4 + 2] = way[cell * 2 + 1];
         m_map[cell * 4 + 3] = pile[cell];
     }
+    return true;
 }
 
 void Swarm::gatherMovers(PhysicsWorld& physics)
@@ -1841,6 +1959,9 @@ void Swarm::update(float dt, const Matrix4& world, PhysicsWorld* physics)
     }
     if (m_bakeNeeded)
     {
+        // The whole map covers what a part asked for, and a way half worked out is of the old map.
+        m_patchNeeded = false;
+        m_flowRunning = false;
         // The colliders reach the physics world at its first step, which may come after
         // this: a bake that finds nothing is tried again for a while before it is believed.
         const int hits = bake(physics);
@@ -1853,10 +1974,26 @@ void Swarm::update(float dt, const Matrix4& world, PhysicsWorld* physics)
         m_bakeNeeded = false;
         m_flowNeeded = true;
     }
+    else if (m_patchNeeded && physics)
+    {
+        m_patchNeeded = false;
+        bakePatch(*physics);
+        if (!m_flowNeeded)
+        {
+            startFlow();
+            m_flowRunning = true;
+        }
+    }
     if (m_flowNeeded)
     {
         buildFlow();
         m_flowNeeded = false;
+        m_flowRunning = false;
+        m_mapDirty = true;
+    }
+    else if (m_flowRunning && stepFlow(kFlowSliceMs))
+    {
+        m_flowRunning = false;
         m_mapDirty = true;
     }
     if (!m_started)

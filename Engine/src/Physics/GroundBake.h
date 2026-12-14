@@ -31,4 +31,19 @@ int bakeGroundHeights(
     int depth,
     std::vector<float>& heights);
 
+// The same for the cells from (x0, z0) to (x1, z1) only, both included: the other heights
+// are left as they are. The map has to be width x depth already.
+int bakeGroundHeightsRegion(
+    PhysicsWorld& physics,
+    const vector3& low,
+    const vector3& high,
+    float cell,
+    int width,
+    int depth,
+    int x0,
+    int z0,
+    int x1,
+    int z1,
+    std::vector<float>& heights);
+
 } // namespace mh

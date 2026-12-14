@@ -807,6 +807,24 @@ void PuppetAsset::deformPoint(int deformer, const float* values, std::size_t cou
 
 void PuppetAsset::evaluate(const float* values, std::size_t count, PuppetPose& out) const
 {
+    evaluate(values, count, nullptr, 0, out);
+}
+
+int PuppetAsset::findPiece(const std::string& name) const
+{
+    for (std::size_t p = 0; p < m_pieces.size(); ++p)
+    {
+        if (m_pieces[p].name == name)
+        {
+            return static_cast<int>(p);
+        }
+    }
+    return -1;
+}
+
+void PuppetAsset::evaluate(
+    const float* values, std::size_t count, const float* colors, std::size_t pieceCount, PuppetPose& out) const
+{
     out.vertices.clear();
     out.indices.clear();
     out.runs.clear();
@@ -898,12 +916,14 @@ void PuppetAsset::evaluate(const float* values, std::size_t count, PuppetPose& o
     // The boxes of the meshes pieces are cut to, made when first needed.
     std::vector<std::vector<float>> maskBoxes(m_pieces.size());
     float layer = 0.f;
+    vector3 pieceColor{1.f, 1.f, 1.f};
     const auto corner = [&](float x, float y, float u, float v, float opacity) {
         Vertex vertex{};
         vertex.position = {x, y, layer};
         vertex.texCoord = {u, v};
         vertex.normal = {0.f, 0.f, 1.f};
         vertex.tangent = {1.f, 0.f, 0.f};
+        vertex.color = pieceColor;
         vertex.alpha = opacity;
         out.vertices.push_back(vertex);
     };
@@ -917,6 +937,12 @@ void PuppetAsset::evaluate(const float* values, std::size_t count, PuppetPose& o
             continue;
         }
         layer += 1.f;
+        pieceColor = {1.f, 1.f, 1.f};
+        if (colors && static_cast<std::size_t>(index) < pieceCount)
+        {
+            const float* color = colors + static_cast<std::size_t>(index) * 3;
+            pieceColor = {color[0], color[1], color[2]};
+        }
         // A new run where the way it is laid over changes.
         if (out.runs.empty() || out.runs.back().blend != piece.blend)
         {
@@ -1036,6 +1062,75 @@ void PuppetAsset::evaluate(const float* values, std::size_t count, PuppetPose& o
     if (!out.runs.empty())
     {
         out.runs.back().indexCount = static_cast<std::uint32_t>(out.indices.size()) - out.runs.back().indexOffset;
+    }
+}
+
+bool PuppetPieceColors::set(const std::string& piece, const vector3& color)
+{
+    const bool white = color.x == 1.f && color.y == 1.f && color.z == 1.f;
+    for (std::size_t i = 0; i < m_colors.size(); ++i)
+    {
+        if (m_colors[i].first != piece)
+        {
+            continue;
+        }
+        if (white)
+        {
+            m_colors.erase(m_colors.begin() + static_cast<std::ptrdiff_t>(i));
+            return true;
+        }
+        const vector3& held = m_colors[i].second;
+        if (held.x == color.x && held.y == color.y && held.z == color.z)
+        {
+            return false;
+        }
+        m_colors[i].second = color;
+        return true;
+    }
+    if (white || piece.empty())
+    {
+        return false;
+    }
+    m_colors.push_back({piece, color});
+    return true;
+}
+
+vector3 PuppetPieceColors::get(const std::string& piece) const
+{
+    for (const auto& entry : m_colors)
+    {
+        if (entry.first == piece)
+        {
+            return entry.second;
+        }
+    }
+    return {1.f, 1.f, 1.f};
+}
+
+bool PuppetPieceColors::clear()
+{
+    const bool had = !m_colors.empty();
+    m_colors.clear();
+    return had;
+}
+
+void PuppetPieceColors::resolve(const PuppetAsset& asset, std::vector<float>& out) const
+{
+    out.clear();
+    for (const auto& entry : m_colors)
+    {
+        const int piece = asset.findPiece(entry.first);
+        if (piece < 0)
+        {
+            continue;
+        }
+        if (out.empty())
+        {
+            out.assign(asset.pieces().size() * 3, 1.f);
+        }
+        out[static_cast<std::size_t>(piece) * 3] = entry.second.x;
+        out[static_cast<std::size_t>(piece) * 3 + 1] = entry.second.y;
+        out[static_cast<std::size_t>(piece) * 3 + 2] = entry.second.z;
     }
 }
 

@@ -141,6 +141,9 @@ foreach(program Editor Game)
     file(COPY "${MH_BUILD}/bin/${program}/${config}" DESTINATION "${MH_DEST}/build/bin/${program}"
          PATTERN "behaviour-hot" EXCLUDE
          PATTERN "*.log" EXCLUDE
+         PATTERN "crash.txt" EXCLUDE
+         PATTERN "*.dmp" EXCLUDE
+         PATTERN "*.bak" EXCLUDE
          PATTERN "*.pdb" EXCLUDE
          PATTERN "*.ilk" EXCLUDE
          PATTERN "*.exp" EXCLUDE)

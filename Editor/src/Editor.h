@@ -653,6 +653,9 @@ private:
     mh::Node* m_selected = nullptr;
     mh::Node* m_nameEditNode = nullptr;
     char m_nameEdit[128]{};
+    // Changes with each node the Name field shows, so the field of one node is another widget
+    // than the field of the next and text being typed does not pass from one to the other.
+    int m_nameEditSerial = 0;
     char m_newMaterialId[128]{};
     bool m_importDirectXNormal = true;
     float m_viewportWidth = 1.f;

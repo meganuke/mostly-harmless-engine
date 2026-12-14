@@ -25,7 +25,8 @@ The floor and the walls are the static colliders inside the box.
 - Without a collider on a wall they go through it.
 - Anything taller than `stepHeight` is a wall.
 - There is nothing under a bridge: the map is a height map.
-- If the colliders change while the game runs, a behaviour calls `Swarm::rebake()`.
+- If the colliders change while the game runs, a behaviour calls `Swarm::rebake()`. It makes the whole map again in that frame, which stops the game for a moment on a large box.
+- For a barrier or a door, the behaviour calls `Swarm::rebake(boxMin, boxMax)` with the part of the world that changed. Only the ground under that box is looked at again, in the next update. The way is then worked out a little each frame, and the agents follow the old way until the new one is ready. `Swarm::rebaking()` is true until then.
 
 ### Goal and climbing
 

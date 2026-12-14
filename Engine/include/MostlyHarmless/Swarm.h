@@ -10,6 +10,7 @@
 #include <deque>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Defined when a Swarm has states for its agents (ignite, slow, burning, the fire emitter):
@@ -151,7 +152,7 @@ struct SwarmFind
 // finds first among the static colliders, so a wall is a tall cell and nothing is under a
 // bridge), and the way, as a direction for each cell (the cheapest path to the goal, where
 // a wall is not closed but dear: agents go round it when there is a way round and to its
-// foot when there is none). Both are made again by rebake, after a wall is built or falls.
+// foot when there is none). Both are made again by rebake, after a wall is built or falls: whole, or only where it stands.
 //
 // Characters and moving bodies push the agents aside; agents push no body.
 //
@@ -467,6 +468,14 @@ public:
     // The ground and the way are worked out again at the next update: after the colliders
     // of the scene changed.
     void rebake() { m_bakeNeeded = true; }
+    // The same for what stands between boxMin and boxMax of the world only (their heights
+    // are not read), as a barrier put up or taken away: the ground is looked at again there
+    // at the next update, and the way is then worked out a little each frame, the agents
+    // following the one they had until it is ready. Boxes asked for before an update are
+    // done as one.
+    void rebake(const vector3& boxMin, const vector3& boxMax);
+    // Whether a way asked for with rebake(boxMin, boxMax) is still being worked out.
+    bool rebaking() const { return m_patchNeeded || m_flowRunning; }
     // The ground under a point of the world as the swarm has it (the bottom of the box
     // before the first bake and outside it).
     float groundHeight(float x, float z) const;
@@ -612,7 +621,12 @@ private:
     void queueRound(const void* params, std::size_t paramBytes, std::uint32_t agentGroups);
     // How many rays found ground.
     int bake(PhysicsWorld* physics);
+    void bakePatch(PhysicsWorld& physics);
     void buildFlow();
+    void startFlow();
+    // Goes on with the way for budgetMs milliseconds (to its end when negative). True
+    // once the map holds it.
+    bool stepFlow(double budgetMs);
     void gatherMovers(PhysicsWorld& physics);
     bool ensureGpu(RenderSystem& renderSystem);
     void rebuildMesh();
@@ -668,6 +682,27 @@ private:
     bool m_bakeNeeded = true;
     int m_emptyBakes = 0;
     bool m_flowNeeded = true;
+    // The part of the world rebake(boxMin, boxMax) asked for: low x, low z, high x, high z.
+    bool m_patchNeeded = false;
+    float m_patch[4] = {0.f, 0.f, 0.f, 0.f};
+    // The way being worked out over several updates.
+    struct FlowJob
+    {
+        int phase = 0;
+        int pass = 0;
+        int row = 0;
+        std::vector<float> areaCost;
+        std::vector<float> cost;
+        std::vector<std::int32_t> toward;
+        std::vector<std::pair<float, std::uint32_t>> open;
+        std::vector<std::uint32_t> settled;
+        std::vector<std::uint8_t> done;
+        std::vector<float> pile;
+        std::vector<float> way;
+        std::vector<float> smooth;
+    };
+    FlowJob m_flow;
+    bool m_flowRunning = false;
     bool m_mapDirty = false;
     int m_mapWidth = 0;
     int m_mapDepth = 0;

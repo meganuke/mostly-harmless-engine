@@ -67,6 +67,22 @@ void Puppet::setWrap(const vector3& radii)
     }
 }
 
+void Puppet::setPieceColor(const std::string& piece, const vector3& color)
+{
+    if (m_pieceColors.set(piece, color))
+    {
+        m_built = false;
+    }
+}
+
+void Puppet::clearPieceColors()
+{
+    if (m_pieceColors.clear())
+    {
+        m_built = false;
+    }
+}
+
 const std::string& Puppet::textureFile() const
 {
     static const std::string none;
@@ -144,7 +160,9 @@ void Puppet::update(float /*dt*/, Node& node)
     m_built = true;
 
     PuppetPose pose;
-    m_asset->evaluate(values.data(), values.size(), pose);
+    std::vector<float> pieceColors;
+    m_pieceColors.resolve(*m_asset, pieceColors);
+    m_asset->evaluate(values.data(), values.size(), pieceColors.empty() ? nullptr : pieceColors.data(), pieceColors.size() / 3, pose);
     // From the canvas (pixels, y down, its origin where the file says) to the node's plane
     // (metres, y up).
     const float scale = 1.f / (m_pixelsPerUnit > 0.f ? m_pixelsPerUnit : m_asset->pixelsPerUnit());

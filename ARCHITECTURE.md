@@ -1445,7 +1445,7 @@ The rig walks the meshes on its node and under it every update and hands each th
 
 `evaluate` works a pose out on the CPU, in this order: each deformer's form, each piece's form, the piece through the deformers above it from the nearest out, the pieces in their order, and a piece with clips cut triangle by triangle to the meshes of the pieces it names (to their meshes, not to their pictures' transparency).
 
-The pose is one list of triangles in drawing order with each piece's opacity in its vertices' alpha, so a puppet is one draw whatever its pieces.
+The pose is one list of triangles in drawing order with each piece's opacity in its vertices' alpha, so a puppet is one draw whatever its pieces. `evaluate` also takes a colour for each piece and writes it in that piece's vertices' colour, which the sprite, cutout and UI shaders multiply the atlas by; `PuppetPieceColors` keeps those colours by piece name for `Puppet::setPieceColor` and `PuppetWidget::setPieceColor`.
 
 ### Puppet node object
 
@@ -1514,7 +1514,7 @@ The CPU works out a map of the box and the GPU reads it. For each cell it holds:
 - **The way.** The cheapest path to the goal, by Dijkstra out from the goal (`buildFlow`). A step taller than `stepHeight` is not closed but costs `climbCost` metres for each metre of it: the crowd goes round a wall when there is a way round and to its foot when there is none. The cost of a cell is multiplied by the scene's `NavArea` boxes (`navigationNodes`, the same reading a `Navigation` bakes with), so the crowd and the navigation mesh agree on mud and roads without the swarm needing a mesh.
 - **How high the pile may stand.** The wall the way goes up, less `pileSlope` for each metre back from it. This keeps the crowd on the ground: a jam in open field does not stack.
 
-`rebake()` makes the map again after colliders change.
+`rebake()` makes the map again after colliders change, all of it in one update. `rebake(boxMin, boxMax)` casts the rays again only for the cells under that box (`bakePatch`), writes their heights into the map at once, and works the way out again as a job that `stepFlow` advances for `kFlowSliceMs` milliseconds each update (`m_flow`); the map takes the new way and pile when the job ends. A whole rebake or a changed goal, cost or slope ends a running job by building the way in that update.
 
 ### Simulation step
 

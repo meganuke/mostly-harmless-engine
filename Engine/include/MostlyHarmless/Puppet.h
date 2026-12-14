@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MostlyHarmless/PuppetAsset.h"
 #include "MostlyHarmless/Api.h"
 #include "MostlyHarmless/Material.h"
 #include "MostlyHarmless/Matrix4.h"
@@ -62,6 +63,12 @@ public:
     float pixelsPerUnit() const { return m_pixelsPerUnit; }
     void setColor(const vector3& color) { m_color = color; }
     const vector3& color() const { return m_color; }
+    // A colour for one piece of the file, by its name, on top of the puppet's: the piece's
+    // picture is multiplied by it and the other pieces stay as they are. White takes it
+    // away. Not saved with the scene: a behaviour sets it.
+    void setPieceColor(const std::string& piece, const vector3& color);
+    vector3 pieceColor(const std::string& piece) const { return m_pieceColors.get(piece); }
+    void clearPieceColors();
     void setOpacity(float opacity) { m_opacity = opacity < 0.f ? 0.f : (opacity > 1.f ? 1.f : opacity); }
     float opacity() const { return m_opacity; }
     void setFlipX(bool flip) { m_flipX = flip; }
@@ -101,6 +108,7 @@ private:
     std::string m_file;
     float m_pixelsPerUnit = 0.f;
     vector3 m_color{1.f, 1.f, 1.f};
+    PuppetPieceColors m_pieceColors;
     float m_opacity = 1.f;
     bool m_flipX = false;
     int m_sortingOrder = 0;

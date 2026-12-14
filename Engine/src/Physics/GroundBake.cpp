@@ -63,13 +63,38 @@ int bakeGroundHeights(
     std::vector<float>& heights)
 {
     heights.assign(static_cast<std::size_t>(std::max(width, 0)) * static_cast<std::size_t>(std::max(depth, 0)), low.y);
+    return bakeGroundHeightsRegion(physics, low, high, cell, width, depth, 0, 0, width - 1, depth - 1, heights);
+}
+
+int bakeGroundHeightsRegion(
+    PhysicsWorld& physics,
+    const vector3& low,
+    const vector3& high,
+    float cell,
+    int width,
+    int depth,
+    int x0,
+    int z0,
+    int x1,
+    int z1,
+    std::vector<float>& heights)
+{
+    if (width <= 0 || depth <= 0 ||
+        heights.size() != static_cast<std::size_t>(width) * static_cast<std::size_t>(depth))
+    {
+        return 0;
+    }
+    x0 = std::max(x0, 0);
+    z0 = std::max(z0, 0);
+    x1 = std::min(x1, width - 1);
+    z1 = std::min(z1, depth - 1);
     int hits = 0;
     const float reach = high.y - low.y;
     const vector3 down{0.f, -1.f, 0.f};
     const float quarter[2] = {0.25f, 0.75f};
-    for (int z = 0; z < depth; ++z)
+    for (int z = z0; z <= z1; ++z)
     {
-        for (int x = 0; x < width; ++x)
+        for (int x = x0; x <= x1; ++x)
         {
             float tallest = low.y;
             for (int sample = 0; sample < 4; ++sample)

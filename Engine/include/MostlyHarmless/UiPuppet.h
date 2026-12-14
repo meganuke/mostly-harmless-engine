@@ -2,6 +2,7 @@
 
 #include "MostlyHarmless/Api.h"
 #include "MostlyHarmless/ExpressionRig.h"
+#include "MostlyHarmless/PuppetAsset.h"
 #include "MostlyHarmless/UiWidget.h"
 
 #include <chrono>
@@ -40,6 +41,11 @@ public:
     ExpressionRig& rig() { return m_rig; }
     const ExpressionRig& rig() const { return m_rig; }
 
+    // A colour for one piece of the file, by its name: Puppet::setPieceColor.
+    void setPieceColor(const std::string& piece, const vector3& color);
+    vector3 pieceColor(const std::string& piece) const { return m_pieceColors.get(piece); }
+    void clearPieceColors();
+
     void onFill(Geometry& g) override;
     void prepareGeometryUpdate() override;
 
@@ -49,6 +55,7 @@ private:
     std::unique_ptr<Texture> m_atlas;
     RenderSystem* m_renderSystem = nullptr;
     ExpressionRig m_rig;
+    PuppetPieceColors m_pieceColors;
     // The values the geometry was last made for.
     std::vector<float> m_drawn;
     bool m_filled = false;

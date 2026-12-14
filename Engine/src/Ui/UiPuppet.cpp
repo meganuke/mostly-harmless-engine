@@ -103,6 +103,22 @@ void PuppetWidget::prepareGeometryUpdate()
     }
 }
 
+void PuppetWidget::setPieceColor(const std::string& piece, const vector3& pieceColor)
+{
+    if (m_pieceColors.set(piece, pieceColor))
+    {
+        markContentDirty();
+    }
+}
+
+void PuppetWidget::clearPieceColors()
+{
+    if (m_pieceColors.clear())
+    {
+        markContentDirty();
+    }
+}
+
 void PuppetWidget::onFill(Geometry& g)
 {
     m_filled = true;
@@ -111,7 +127,9 @@ void PuppetWidget::onFill(Geometry& g)
         return;
     }
     PuppetPose pose;
-    m_asset->evaluate(m_drawn.data(), m_drawn.size(), pose);
+    std::vector<float> pieceColors;
+    m_pieceColors.resolve(*m_asset, pieceColors);
+    m_asset->evaluate(m_drawn.data(), m_drawn.size(), pieceColors.empty() ? nullptr : pieceColors.data(), pieceColors.size() / 3, pose);
     // The canvas fitted into the widget, whole, in its middle. The UI's y goes up.
     const float fit = std::min(w / m_asset->width(), h / m_asset->height());
     const float left = (w - m_asset->width() * fit) * 0.5f;
@@ -138,7 +156,7 @@ void PuppetWidget::onFill(Geometry& g)
             const Vertex& vertex = pose.vertices[corner];
             g.verts.push_back({left + vertex.position.x * fit, bottom + (m_asset->height() - vertex.position.y) * fit, 0.f});
             g.uvs.push_back(vertex.texCoord);
-            g.cols.push_back(color);
+            g.cols.push_back({color.x * vertex.color.x, color.y * vertex.color.y, color.z * vertex.color.z});
             g.alphas.push_back(alpha * vertex.alpha);
         }
     }

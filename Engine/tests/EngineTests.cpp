@@ -19349,6 +19349,73 @@ void testExpressionClipAndVoice()
     std::filesystem::remove_all(dir, ec);
 }
 
+void testPuppetPieceColors()
+{
+    // An eye: its white, and an iris cut to the white that reaches past it. The iris takes a
+    // colour of its own.
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "mh-puppet-colors";
+    std::filesystem::create_directories(dir);
+    const std::filesystem::path atlasFile = dir / "atlas.png";
+    mh::Image atlas;
+    atlas.width = 4;
+    atlas.height = 4;
+    atlas.format = mh::PixelFormat::RGBA8Srgb;
+    atlas.pixels.assign(4 * 4 * 4, 255);
+    CHECK(mh::saveImage(atlasFile, atlas));
+    const std::filesystem::path file = dir / "eye.mhpuppet";
+    {
+        std::ofstream out(file, std::ios::trunc);
+        out << R"json({"width": 100, "height": 100, "pixelsPerUnit": 100, "origin": [50, 50], "texture": ")json"
+            << atlasFile.generic_string() << R"json(",
+          "pieces": [{"name": "white", "vertices": [20, 20, 80, 20, 80, 80, 20, 80], "uvs": [0, 0, 1, 0, 1, 1, 0, 1],
+                      "indices": [0, 1, 2, 0, 2, 3]},
+                     {"name": "iris", "vertices": [50, 40, 110, 40, 110, 60, 50, 60], "uvs": [0, 0, 1, 0, 1, 1, 0, 1],
+                      "indices": [0, 1, 2, 0, 2, 3], "clip": ["white"]}]
+        })json";
+    }
+    mh::PuppetAsset::forget(file);
+    mh::Node node;
+    auto owned = std::make_unique<mh::Puppet>();
+    mh::Puppet* puppet = owned.get();
+    node.attach(std::move(owned));
+    puppet->setFile(file.string());
+    puppet->update(0.f, node);
+    CHECK(puppet->asset() != nullptr);
+    if (!puppet->asset())
+    {
+        return;
+    }
+    CHECK(puppet->asset()->findPiece("iris") == 1 && puppet->asset()->findPiece("nose") == -1);
+    auto count = [puppet](bool red) {
+        int found = 0;
+        for (std::uint32_t v = 0; v < puppet->mesh().vertexCount(); ++v)
+        {
+            const mh::vector3& color = puppet->mesh().vertices()[v].color;
+            const bool isRed = color.x == 1.f && color.y == 0.f && color.z == 0.f;
+            const bool isWhite = color.x == 1.f && color.y == 1.f && color.z == 1.f;
+            found += (red ? isRed : isWhite) ? 1 : 0;
+        }
+        return found;
+    };
+    const int all = static_cast<int>(puppet->mesh().vertexCount());
+    CHECK(all > 4 && count(false) == all);
+    // Only the iris takes the colour: the white keeps its four white corners.
+    puppet->setPieceColor("iris", {1.f, 0.f, 0.f});
+    puppet->setPieceColor("nose", {0.f, 1.f, 0.f});
+    puppet->update(0.f, node);
+    CHECK(count(false) == 4 && count(true) == all - 4);
+    CHECK(near3(puppet->pieceColor("iris"), {1.f, 0.f, 0.f}) && near3(puppet->pieceColor("white"), {1.f, 1.f, 1.f}));
+
+    // White takes the colour away.
+    puppet->setPieceColor("iris", {1.f, 1.f, 1.f});
+    puppet->update(0.f, node);
+    CHECK(count(false) == all);
+    puppet->setPieceColor("iris", {0.f, 0.f, 1.f});
+    puppet->clearPieceColors();
+    puppet->update(0.f, node);
+    CHECK(count(false) == all);
+}
+
 void testPuppetWrap()
 {
     // A sheet wrapped over an ellipsoid: the origin stays, a distance along the sheet is
@@ -19891,6 +19958,111 @@ void testLiquidSurfaceShore()
     water->gridSize(gx, gz);
     CHECK(gx == 512 && gz == 256);
     CHECK(near(water->gridCell(), 400.f / 512.f, 0.001f));
+}
+
+void testSwarmPartialRebake()
+{
+    // A barrier put up while the game runs: the ground is looked at again under it only and
+    // the way is worked out over several updates, and both end as a whole rebake makes them.
+    mh::Scene scene;
+    scene.physics().setSingleThreaded(true);
+    auto addBox = [&scene](const char* name, const mh::vector3& at, const mh::vector3& half) {
+        mh::Node* node = scene.createEmptyNode(&scene.root(), name);
+        node->setPosition(at);
+        mh::Collider* collider = scene.addCollider(node);
+        collider->setShape(mh::ColliderShape::Box);
+        collider->setHalfExtents(half);
+    };
+    addBox("ground", {0.f, -0.5f, 0.f}, {130.f, 0.5f, 130.f});
+    addBox("wallA", {20.f, 1.5f, -60.f}, {0.5f, 1.5f, 55.f});
+    addBox("wallB", {20.f, 1.5f, 60.f}, {0.5f, 1.5f, 55.f});
+    mh::Node* node = scene.createSwarmNode(&scene.root(), "Horde");
+    mh::Swarm* swarm = nullptr;
+    for (const auto& object : node->objects())
+    {
+        swarm = object && object->asSwarm() ? object->asSwarm() : swarm;
+    }
+    CHECK(swarm != nullptr);
+    node->setPosition({0.f, 4.f, 0.f});
+    swarm->setExtents({120.f, 5.f, 120.f});
+    swarm->setCapacity(100);
+    swarm->setGoal({100.f, 0.f, 0.f});
+    swarm->setClimbCost(1000.f);
+    const float stepDt = mh::PhysicsWorld::kStepDt;
+    for (int i = 0; i < 30; ++i)
+    {
+        scene.update(stepDt);
+    }
+    CHECK(!swarm->rebaking());
+    mh::vector3 way;
+    float pile = 0.f;
+    // The gap between the walls is open: the way goes straight through it.
+    CHECK(swarm->wayAt(10.f, 0.f, way, pile) && way.x > 0.9f);
+
+    // The gap is closed with a barrier.
+    addBox("barrier", {20.f, 1.5f, 0.f}, {0.5f, 1.5f, 5.f});
+    scene.update(stepDt);
+    CHECK(near(swarm->groundHeight(20.f, 0.f), 0.f, 0.01f));
+    swarm->rebake({19.5f, 0.f, -5.f}, {20.5f, 3.f, 5.f});
+    CHECK(swarm->rebaking());
+    scene.update(stepDt);
+    // The ground is known at once.
+    CHECK(near(swarm->groundHeight(20.f, 0.f), 3.f, 0.01f));
+    CHECK(near(swarm->groundHeight(20.f, -30.f), 3.f, 0.01f));
+    CHECK(near(swarm->groundHeight(10.f, 0.f), 0.f, 0.01f));
+    int updates = 1;
+    while (swarm->rebaking() && updates < 5000)
+    {
+        scene.update(stepDt);
+        ++updates;
+    }
+    CHECK(!swarm->rebaking());
+    struct Sample
+    {
+        float ground;
+        mh::vector3 way;
+        float pile;
+    };
+    auto sampleMap = [swarm]() {
+        std::vector<Sample> samples;
+        for (float z = -118.f; z < 120.f; z += 3.7f)
+        {
+            for (float x = -118.f; x < 120.f; x += 3.7f)
+            {
+                Sample sample{};
+                sample.ground = swarm->groundHeight(x, z);
+                swarm->wayAt(x, z, sample.way, sample.pile);
+                samples.push_back(sample);
+            }
+        }
+        return samples;
+    };
+    const std::vector<Sample> partial = sampleMap();
+    swarm->rebake();
+    scene.update(stepDt);
+    CHECK(!swarm->rebaking());
+    const std::vector<Sample> whole = sampleMap();
+    bool same = partial.size() == whole.size();
+    for (std::size_t i = 0; same && i < partial.size(); ++i)
+    {
+        same = partial[i].ground == whole[i].ground && partial[i].way.x == whole[i].way.x &&
+               partial[i].way.z == whole[i].way.z && partial[i].pile == whole[i].pile;
+    }
+    CHECK(same);
+
+    // A whole rebake asked for while a way is being worked out ends it at that update.
+    swarm->rebake({19.5f, 0.f, -5.f}, {20.5f, 3.f, 5.f});
+    scene.update(stepDt);
+    swarm->rebake();
+    scene.update(stepDt);
+    CHECK(!swarm->rebaking());
+    const std::vector<Sample> again = sampleMap();
+    same = again.size() == whole.size();
+    for (std::size_t i = 0; same && i < again.size(); ++i)
+    {
+        same = again[i].ground == whole[i].ground && again[i].way.x == whole[i].way.x && again[i].way.z == whole[i].way.z;
+    }
+    CHECK(same);
 }
 
 void testSwarmMap()
@@ -30156,6 +30328,7 @@ int main()
     testJobs();
     testClothAndRope();
     testSwarmMap();
+    testSwarmPartialRebake();
     testLiquidGround();
     testLiquidSurfaceShore();
     testExpressionRig();
@@ -30164,6 +30337,7 @@ int main()
     testExpressionLife();
     testExpressionClipAndVoice();
     testPuppetWrap();
+    testPuppetPieceColors();
     testSpringBones();
     testFrustumAndShadowSlots();
     testSelectFrameLights();

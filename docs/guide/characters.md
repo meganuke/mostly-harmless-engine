@@ -207,6 +207,15 @@ By default it is drawn unlit, like a sprite.
 
 With `set_puppet(name, lit=true)` it receives the light, the visual style, the fog and the shadows of the scene and casts its own shadow. This is what you want for a character standing in a 3D set. With light, soft edges become hard.
 
+### A colour for one piece
+
+From a behaviour, `Puppet::setPieceColor("iris", {0.2f, 0.5f, 0.9f})` multiplies the picture of the piece of that name by a colour. The other pieces stay as they are, and the piece is still cut to the pieces it names in `clip`. This is how one drawing serves any eye, hair or skin colour: draw the piece in white or grey and give it its colour in the game.
+
+- `Puppet::setColor` still multiplies the whole puppet, on top of the pieces' colours.
+- White takes a piece's colour away. `clearPieceColors()` takes all of them away.
+- A name that no piece has does nothing.
+- The colours are not saved with the scene: the behaviour sets them when the scene starts.
+
 ### Size
 
 `pixelsPerUnit` is the number of pixels of the drawing that make one metre (1000 by default on import).
@@ -217,7 +226,7 @@ A widget of type `puppet` shows a puppet in the UI: `ui_create` with `kind="pupp
 
 The drawing is fitted whole into the rectangle of the widget.
 
-From a behaviour, `PuppetWidget::rig()` gives its rig, to change parameters and expressions.
+From a behaviour, `PuppetWidget::rig()` gives its rig, to change parameters and expressions, and `PuppetWidget::setPieceColor` gives one piece a colour, as `Puppet::setPieceColor` does.
 
 ### A UI file of its own for the scene
 
