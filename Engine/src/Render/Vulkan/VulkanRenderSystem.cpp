@@ -3566,7 +3566,7 @@ bool VulkanRenderSystem::ensureIndirectTargets()
 
 void VulkanRenderSystem::drawIndirect(VkCommandBuffer commandBuffer)
 {
-    if (!visualStyleHasIndirect(visualStyle()))
+    if (!visualStyleHasIndirect(visualStyle()) || indirectBounces() <= 0)
     {
         return;
     }

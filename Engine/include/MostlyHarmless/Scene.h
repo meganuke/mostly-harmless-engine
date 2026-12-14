@@ -216,9 +216,10 @@ public:
     void setVisualStyle(VisualStyleId style) { m_visualStyle = style; }
     VisualStyleId visualStyle() const { return m_visualStyle; }
     // The Disney style's indirect gathers in this scene (globalLighting.disney.indirectBounces),
-    // kIndirectBounceMin..kIndirectBounceMax. 0: the scene names none, and the renderer keeps
-    // the project's graphics.indirectBounces.
-    void setIndirectBounces(int bounces) { m_indirectBounces = bounces > 0 ? clampIndirectBounces(bounces) : 0; }
+    // kIndirectBounceMin..kIndirectBounceMax; 0 draws no indirect light. -1: the scene names
+    // none, and the renderer keeps the project's graphics.indirectBounces. A negative number
+    // sets that.
+    void setIndirectBounces(int bounces) { m_indirectBounces = bounces >= 0 ? clampIndirectBounces(bounces) : -1; }
     int indirectBounces() const { return m_indirectBounces; }
 
     Node* createEmptyNode(Node* parent, std::string name);
@@ -644,7 +645,7 @@ private:
     std::unordered_map<Node*, PoolEntry> m_poolEntries;
     Node* m_poolRoot = nullptr;
     // Appended, so the members a behaviour built on an older header reads stay where they were.
-    int m_indirectBounces = 0;
+    int m_indirectBounces = -1;
     // Appended for the same reason (ColorGrade.h).
     ColorGradeBlend m_gradeBlend;
 

@@ -6341,7 +6341,7 @@ void Editor::drawSceneVisualStyleSection()
     {
         // A scene that names none draws with the project's value (an older project.json key).
         const int projectBounces = mh::clampIndirectBounces(m_library.graphics().indirectBounces);
-        int bounces = scene().indirectBounces() > 0 ? scene().indirectBounces() : projectBounces;
+        int bounces = scene().indirectBounces() >= 0 ? scene().indirectBounces() : projectBounces;
         if (ImGui::SliderInt("Indirect bounces##Disney", &bounces, mh::kIndirectBounceMin, mh::kIndirectBounceMax))
         {
             // The scene hands its value to the renderer every frame.
@@ -6350,10 +6350,11 @@ void Editor::drawSceneVisualStyleSection()
         if (ImGui::IsItemHovered())
         {
             ImGui::SetTooltip(
-                "Indirect light gathers in one frame. 1 is the direct light only; each extra pass\n"
-                "bounces the last one again. Saved in this scene; the Game uses each scene's own.");
+                "Indirect light gathers in one frame. 0 adds none; 1 gathers the direct light once;\n"
+                "each extra pass bounces the last one again. Saved in this scene; the Game uses\n"
+                "each scene's own.");
         }
-        if (scene().indirectBounces() == 0)
+        if (scene().indirectBounces() < 0)
         {
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
             ImGui::TextWrapped(
@@ -13466,7 +13467,7 @@ bool Editor::loadEmptyPrefabEditShell()
     json["nodes"] = nlohmann::json::array();
     // The prefab is shown in the style of the scene it was opened from, with its bounces.
     json["visualStyle"] = mh::visualStyleJsonId(scene().visualStyle());
-    if (scene().indirectBounces() > 0)
+    if (scene().indirectBounces() >= 0)
     {
         json["globalLighting"] = {{"disney", {{"indirectBounces", scene().indirectBounces()}}}};
     }
@@ -16615,7 +16616,7 @@ bool Editor::createNewWorld3dScene(const std::string& name, bool world2d)
     // A new scene starts in the style of the scene that was open, and with its Disney
     // bounces when it named its own; Scene Settings changes them.
     json["visualStyle"] = mh::visualStyleJsonId(scene().visualStyle());
-    if (scene().indirectBounces() > 0)
+    if (scene().indirectBounces() >= 0)
     {
         if (!json.contains("globalLighting") || !json["globalLighting"].is_object())
         {

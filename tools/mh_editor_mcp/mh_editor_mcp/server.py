@@ -3325,13 +3325,14 @@ def set_scene_settings(
     defaults are the look the style had before. A wrong type is bad_toon and writes nothing.
 
     disney is what the disney visual style reads from the scene: an object with
-    indirectBounces, the indirect light gathers in one frame, 1 to 4 (more is 4; 1 is the
-    direct light only, each extra pass bounces the last one again). 0 or null clears it, and
+    indirectBounces, the indirect light gathers in one frame, 0 to 4 (more is 4; 0 adds no
+    indirect light, 1 gathers the direct light once, each extra pass bounces the last one
+    again). null clears it, and
     the scene then draws with project.json's graphics.indirectBounces (2 when that is
     missing too), which is how an older scene keeps its look. Saved in the scene as
     globalLighting.disney.indirectBounces, only while the scene names its own. A wrong type
     or a negative number is bad_disney and writes nothing. The reply's disney holds
-    indirectBounces (the scene's, 0 for none), projectIndirectBounces and drawnBounces.
+    indirectBounces (the scene's, null for none), projectIndirectBounces and drawnBounces.
     Other styles ignore it. OpenGL, Vulkan and WebGPU (the web build too) draw it.
 
     grade is the scene's colour grade, for any visual style: an object with any of lut (an

@@ -494,16 +494,16 @@ public:
     std::uint32_t cullingMask() const { return m_cullingMask; }
     void setVisualStyle(VisualStyleId style) { noteVisualStyle(style); }
     VisualStyleId visualStyle() const { return m_visualStyle; }
-    // Disney screen-space gathers in one frame. Clamped to 1..4. This is the project's
+    // Disney screen-space gathers in one frame. Clamped to 0..4; 0 draws no indirect light. This is the project's
     // value (graphics.indirectBounces): the drawn scene's own wins over it.
     void setIndirectBounces(int bounces) { m_indirectBounces = clampIndirectBounces(bounces); }
-    // The drawn scene's own (Scene::indirectBounces), set every frame. 0: the scene names
+    // The drawn scene's own (Scene::indirectBounces), set every frame. Negative: the scene names
     // none, and the project's value applies.
     void setSceneIndirectBounces(int bounces)
     {
-        m_sceneIndirectBounces = bounces > 0 ? clampIndirectBounces(bounces) : 0;
+        m_sceneIndirectBounces = bounces >= 0 ? clampIndirectBounces(bounces) : -1;
     }
-    int indirectBounces() const { return m_sceneIndirectBounces > 0 ? m_sceneIndirectBounces : m_indirectBounces; }
+    int indirectBounces() const { return m_sceneIndirectBounces >= 0 ? m_sceneIndirectBounces : m_indirectBounces; }
     // Smaa or Taa (Types.h). A renderer with no temporal resolve ignores Taa. It can change
     // between frames: the renderer drops its history.
     void setAntiAliasing(AntiAliasing mode) { m_antiAliasing = static_cast<int>(mode); }
@@ -691,8 +691,8 @@ protected:
     SkyImageInfo m_skyImage{};
     // Appended. Plain data: see Internals above.
     FogSettings m_sceneFog{};
-    // Appended. 0: the drawn scene names no indirect bounces.
-    int m_sceneIndirectBounces = 0;
+    // Appended. -1: the drawn scene names no indirect bounces.
+    int m_sceneIndirectBounces = -1;
     // Appended. The grade's second table (setColorGradeBlend). Not owned.
     Texture* m_colorGradeBlendLut = nullptr;
     float m_colorGradeBlend = 0.f;

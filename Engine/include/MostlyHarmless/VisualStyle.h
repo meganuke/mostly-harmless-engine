@@ -88,11 +88,11 @@ MH_API bool visualStyleHasIndirect(VisualStyleId id);
 MH_API bool visualStyleIndirectUsesMetallic(VisualStyleId id);
 // Diffuse weight for the indirect apply. Non-positive and NaN alpha count as 0.
 MH_API float visualStyleIndirectWeight(VisualStyleId id, float albedoAlpha);
-// Disney indirect gathers. 1 is direct light only. Each extra pass reads the
-// previous pass in the same frame. A scene names its own (globalLighting.disney); one that
+// Disney indirect gathers. 0 adds no indirect light, 1 gathers the direct light once, and
+// each extra pass reads the previous pass in the same frame. A scene names its own (globalLighting.disney); one that
 // names none takes project.json's graphics.indirectBounces, and indirectBounceCount is the
 // value when that key is missing too.
-inline constexpr int kIndirectBounceMin = 1;
+inline constexpr int kIndirectBounceMin = 0;
 inline constexpr int kIndirectBounceMax = 4;
 MH_API int clampIndirectBounces(int bounces);
 MH_API int indirectBounceCount();

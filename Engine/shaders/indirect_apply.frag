@@ -10,6 +10,8 @@ uniform float uMetallicInAlpha;
 
 out vec4 fragColor;
 
+#include "indirect_filter.glsl"
+
 void main()
 {
     float depth = textureLod(uDepth, vUv, 0.0).r;
@@ -19,7 +21,7 @@ void main()
         return;
     }
     vec4 albedo = textureLod(uAlbedo, vUv, 0.0);
-    vec3 irradiance = textureLod(uIrradiance, vUv, 0.0).rgb;
+    vec3 irradiance = indirectFiltered(vUv, depth);
     float weight = 1.0;
     if (uMetallicInAlpha > 0.5)
     {

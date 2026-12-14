@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 layout(location = 0) in vec2 vUv;
 layout(location = 0) out vec4 fragColor;
@@ -12,6 +13,8 @@ layout(push_constant) uniform IndirectApplyPush
     vec4 params;
 } uApply;
 
+#include "indirect_filter.glsl"
+
 void main()
 {
     vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
@@ -22,7 +25,7 @@ void main()
         return;
     }
     vec4 albedo = textureLod(uAlbedo, uv, 0.0);
-    vec3 irradiance = textureLod(uIrradiance, uv, 0.0).rgb;
+    vec3 irradiance = indirectFiltered(uv, depth);
     float weight = 1.0;
     if (uApply.params.x > 0.5)
     {

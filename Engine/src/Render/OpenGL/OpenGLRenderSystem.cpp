@@ -1507,7 +1507,7 @@ bool OpenGLRenderSystem::ensureIndirectTargets()
 
 void OpenGLRenderSystem::drawIndirect()
 {
-    if (!visualStyleHasIndirect(visualStyle()))
+    if (!visualStyleHasIndirect(visualStyle()) || indirectBounces() <= 0)
     {
         return;
     }

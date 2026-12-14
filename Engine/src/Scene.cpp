@@ -111,8 +111,8 @@ struct PendingScene
     nlohmann::json levelScriptFields = nlohmann::json::object();
     std::vector<ScenePoolDesc> scenePools;
     VisualStyleId visualStyle = VisualStyleId::Default;
-    // globalLighting.disney.indirectBounces. 0: the file names none.
-    int indirectBounces = 0;
+    // globalLighting.disney.indirectBounces. -1: the file names none.
+    int indirectBounces = -1;
     // globalLighting.grade.blendLut and .blend.
     ColorGradeBlend gradeBlend;
     // Declared before root: C++ destroys members in reverse order, so root dies first and
@@ -364,23 +364,23 @@ void readComic(const nlohmann::json& lighting, ComicSettings& settings)
     settings = sanitizeComic(settings);
 }
 
-// globalLighting.disney.indirectBounces, rounded and clamped to 1..4. A missing object or
-// field, or one that is not a number, is 0: the scene names none.
+// globalLighting.disney.indirectBounces, rounded and clamped to 0..4. A missing object or
+// field, or one that is not a number, is -1: the scene names none.
 int readIndirectBounces(const nlohmann::json& lighting)
 {
     if (!lighting.contains("disney") || !lighting["disney"].is_object())
     {
-        return 0;
+        return -1;
     }
     const nlohmann::json& json = lighting["disney"];
     if (!json.contains("indirectBounces") || !json["indirectBounces"].is_number())
     {
-        return 0;
+        return -1;
     }
     const double raw = json["indirectBounces"].get<double>();
     if (!std::isfinite(raw))
     {
-        return 0;
+        return -1;
     }
     return clampIndirectBounces(static_cast<int>(raw >= 0.0 ? raw + 0.5 : raw - 0.5));
 }
@@ -11899,7 +11899,7 @@ bool Scene::save(const std::filesystem::path& path) const
     writeFog(json["globalLighting"], m_lighting.fog);
     writeLightShafts(json["globalLighting"], m_lighting.lightShafts);
     // Only when the scene names its own: one that names none keeps the project's.
-    if (m_indirectBounces > 0)
+    if (m_indirectBounces >= 0)
     {
         json["globalLighting"]["disney"] = {{"indirectBounces", m_indirectBounces}};
     }

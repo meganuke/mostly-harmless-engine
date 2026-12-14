@@ -41,7 +41,7 @@ A packaged game prefers a `graphics` block in `project.json`. `BaseGame` loads `
 | --- | --- | --- | --- |
 | renderer | `opengl`, `vulkan`, `webgpu` | `engine.json` value | |
 | window width, height, title | | `engine.json` value | |
-| `indirectBounces` | 1 to 4 | 2 | The Disney gather count for scenes that name none of their own (`globalLighting.disney.indirectBounces`, set in Scene Settings). Project Settings does not show it; the editor keeps the key when it saves the graphics block. |
+| `indirectBounces` | 0 to 4 | 2 | The Disney gather count for scenes that name none of their own (`globalLighting.disney.indirectBounces`, set in Scene Settings). Project Settings does not show it; the editor keeps the key when it saves the graphics block. |
 | `antiAliasing` | `smaa`, `taa`, `off` | `smaa` | `taa` is temporal anti-aliasing. With `off` the tonemap writes the picture and no frame is blended with the one before. |
 | `renderScale` | 0.5 to 1 | 1 | Only `taa` uses it. |
 | `shadowQuality` | `low`, `medium`, `high` | `high` | The global shadow quality (`RenderSystem::setShadowQuality`). See Shadow atlas. |
@@ -447,7 +447,7 @@ Every opaque mesh in view asks whether its box was hidden (`Occlusion.h`). A mes
 
 ### Disney passes
 
-Disney indirect light is a separate half-resolution gather, 1 to 4 bounces (the scene's `globalLighting.disney.indirectBounces`, or `graphics.indirectBounces` when the scene names none). It does not move the shadow edge.
+Disney indirect light is a separate half-resolution gather, 0 to 4 bounces (the scene's `globalLighting.disney.indirectBounces`, or `graphics.indirectBounces` when the scene names none). It does not move the shadow edge. The gather is `indirect_gi.glsl`: each pixel of the pass traces 4 of 64 cosine-weighted directions, chosen by a 4x4 ordered pattern, and writes their mean radiance with its depth in the alpha. The apply step (`indirect_filter.glsl`) averages the 4x4 block around a pixel, leaves out texels at another depth and holds a texel to three times the block's mean brightness, then adds albedo times the result.
 
 In the Disney style two passes read a copy of the HDR target after the light pass: the indirect light, once per bounce, and the screen reflection. A wrong pixel from the light pass therefore spreads: a NaN becomes a NaN in every pixel whose ray lands on it, and again on each bounce. Two rules follow:
 

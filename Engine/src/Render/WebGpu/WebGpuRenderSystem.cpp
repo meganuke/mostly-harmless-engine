@@ -8571,7 +8571,7 @@ bool WebGpuRenderSystem::ensureIndirectTargets()
 
 void WebGpuRenderSystem::indirectPass(wgpu::CommandEncoder& encoder)
 {
-    if (!visualStyleHasIndirect(m_notedStyle))
+    if (!visualStyleHasIndirect(m_notedStyle) || indirectBounces() <= 0)
     {
         return;
     }
@@ -8597,7 +8597,7 @@ void WebGpuRenderSystem::indirectPass(wgpu::CommandEncoder& encoder)
     static_assert(sizeof(TraceBlock) == 80u, "indirect_trace_view.frag block");
     const Matrix4 invViewProj = (vulkanClip(m_projection) * m_view).inverse();
     const float metallic = visualStyleIndirectUsesMetallic(m_notedStyle) ? 1.f : 0.f;
-    const int bounces = std::clamp(indirectBounces(), kIndirectBounceMin, kIndirectBounceMax);
+    const int bounces = std::clamp(indirectBounces(), 1, kIndirectBounceMax);
     for (int bounce = 0; bounce < bounces; ++bounce)
     {
         wgpu::Buffer& uniform = m_indirectUniform[bounce];

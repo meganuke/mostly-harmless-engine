@@ -482,8 +482,8 @@ private:
         mh::ColorGradeSettings grade;
         mh::ColorGradeBlend gradeBlend;
         mh::VisualStyleId visualStyle = mh::VisualStyleId::Default;
-        // Scene::indirectBounces: 0 while the scene names none.
-        int indirectBounces = 0;
+        // Scene::indirectBounces: -1 while the scene names none.
+        int indirectBounces = -1;
         std::string levelScript;
         nlohmann::json levelScriptFields = nlohmann::json::object();
         nlohmann::json scenePools = nlohmann::json::array();
@@ -926,7 +926,7 @@ private:
     mh::ColorGradeSettings m_sceneBaselineGrade;
     mh::ColorGradeBlend m_sceneBaselineGradeBlend;
     mh::VisualStyleId m_sceneBaselineVisualStyle = mh::VisualStyleId::Default;
-    int m_sceneBaselineIndirectBounces = 0;
+    int m_sceneBaselineIndirectBounces = -1;
     std::string m_sceneBaselineLevelScript;
     nlohmann::json m_sceneBaselineLevelScriptFields = nlohmann::json::object();
     nlohmann::json m_sceneBaselinePools = nlohmann::json::array();

@@ -30,20 +30,26 @@ With the environment variable `MH_LIGHT_VOLUMES` set, OpenGL and Vulkan use a pa
 
 ## Indirect light
 
-In the `disney` visual style, after the direct lights, a half-resolution pass adds indirect light: 4 fixed rays, 12 steps, 12 m.
+In the `disney` visual style, after the direct lights, a half-resolution pass adds indirect light: 4 rays a pixel, 12 steps, 12 m.
 
+- A pass gives each pixel the mean of what its 4 rays hit. A ray that hits nothing on screen counts as black, so light from what the camera does not see is not gathered.
+- The 4 rays of a pixel are 4 of 64 directions, in a pattern that repeats every 4x4 pixels of the pass. The apply step averages the 4x4 block around each pixel, keeping to texels at the pixel's depth.
+- A ray hits a surface that is in front of it by less than 0.3 m plus three quarters of its step, and that faces it.
 - The first bounce reads the direct HDR.
-- Each following bounce, in the same frame, adds `albedo * (1 - metallic) * irradiance` of the previous pass at the hit point.
-- The apply step writes `albedo * weight * irradiance` of the last bounce. In `disney` the weight is `1 - metallic`.
+- Each following bounce, in the same frame, adds `albedo * (1 - metallic) * gathered` of the previous pass at the hit point.
+- The apply step adds `albedo * weight * gathered` of the last bounce to the picture. In `disney` the weight is `1 - metallic`.
+- A bounce is therefore about the albedo of the surfaces times the one before: grey walls of 0.5 give a half, a quarter, an eighth.
 - The fixed sky reflection stays, and the screen-space reflection runs afterwards.
 
 `visualStyleHasIndirect` is the switch in code; only `disney` returns true.
 
 ### Number of bounces
 
-The number of bounces is `graphics.indirectBounces` in `project.json`, from 1 to 4. Without the key it is 2. Project Settings → Graphics writes it with the Indirect bounces control. The editor viewport uses the new value while the control moves; the game reads it at startup. No MCP tool writes the project value, and `project.json` is not edited by hand.
+A scene names its number of bounces, from 0 to 4. 0 draws no indirect light. Scene Settings has the Indirect bounces control, and `set_scene_settings` takes `disney`, an object with `indirectBounces` (0 to 4; null clears it). A wrong type or a negative number answers `bad_disney` and writes nothing.
 
-A scene can name its own value: `set_scene_settings` with `disney`, an object with `indirectBounces` (1 to 4; 0 or null clears it, and the scene draws with the project value again). A wrong type or a negative number answers `bad_disney` and writes nothing.
+A scene that names none draws with `graphics.indirectBounces` of `project.json`, or with 2 without that key. No control and no MCP tool writes the project value.
+
+A behaviour changes the scene's value with `Scene::setIndirectBounces` (a negative number clears it). `RenderSystem::setIndirectBounces` sets the project's value, which a scene that names its own does not use.
 
 ## Shadows
 

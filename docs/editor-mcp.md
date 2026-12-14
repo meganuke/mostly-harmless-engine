@@ -1161,12 +1161,12 @@ What the `disney` style reads from the scene.
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| `indirectBounces` | int, 1 to 4 | The indirect light gathers in one frame. More than 4 is 4. 1 is the direct light only, and each extra pass bounces the last one again. `0` or `null` clears it. |
+| `indirectBounces` | int, 0 to 4 | The indirect light gathers in one frame. More than 4 is 4. 0 adds no indirect light, 1 gathers the direct light once, and each extra pass bounces the last one again. `null` clears it. |
 
 - When it is cleared, the scene draws with `graphics.indirectBounces` of `project.json`, or with 2 when that key is missing too.
 - It is saved in the scene as `globalLighting.disney.indirectBounces`, only while the scene names its own.
 - A wrong type or a negative number is `bad_disney` and writes nothing.
-- The reply's `disney` holds `indirectBounces` (the scene's, 0 for none), `projectIndirectBounces` and `drawnBounces`, the one the view uses.
+- The reply's `disney` holds `indirectBounces` (the scene's, `null` for none), `projectIndirectBounces` and `drawnBounces`, the one the view uses.
 - Only the Disney style reads it, on OpenGL, Vulkan and WebGPU, the web build included.
 
 ### `set_environment`

@@ -8295,7 +8295,8 @@ void testFresnelShaders()
     CHECK(near(
         mh::visualStyleIndirectWeight(mh::VisualStyleId::Disney, std::numeric_limits<float>::quiet_NaN()), 1.f));
     CHECK(near(mh::visualStyleIndirectWeight(mh::VisualStyleId::Toon, 0.25f), 1.f));
-    CHECK(mh::clampIndirectBounces(0) == 1);
+    CHECK(mh::clampIndirectBounces(-3) == 0);
+    CHECK(mh::clampIndirectBounces(0) == 0);
     CHECK(mh::clampIndirectBounces(1) == 1);
     CHECK(mh::clampIndirectBounces(2) == 2);
     CHECK(mh::clampIndirectBounces(4) == 4);
@@ -11138,11 +11139,11 @@ void testSceneIndirectBounces()
         "plain-bounces-scene.json",
         renderer,
         1.6f));
-    CHECK(plain.indirectBounces() == 0);
+    CHECK(plain.indirectBounces() == -1);
     plain.draw(renderer);
     CHECK(renderer.indirectBounces() == 4);
 
-    // Out of range is held to 1..4; a value that is not a number is none.
+    // Out of range is held to 0..4; a value that is not a number is none.
     const auto loadBounces = [&renderer](const char* value) {
         mh::Scene probe;
         const std::string text =
@@ -11152,14 +11153,25 @@ void testSceneIndirectBounces()
         return probe.indirectBounces();
     };
     CHECK(loadBounces("9") == 4);
-    CHECK(loadBounces("0") == 1);
+    CHECK(loadBounces("0") == 0);
+    CHECK(loadBounces("-2") == 0);
     CHECK(loadBounces("1.6") == 2);
-    CHECK(loadBounces("\"two\"") == 0);
+    CHECK(loadBounces("\"two\"") == -1);
     mh::Scene held;
     held.setIndirectBounces(7);
     CHECK(held.indirectBounces() == 4);
+    // 0 is a value of its own: no indirect light, and it wins over the project's.
     held.setIndirectBounces(0);
     CHECK(held.indirectBounces() == 0);
+    held.draw(renderer);
+    CHECK(renderer.indirectBounces() == 0);
+    held.setIndirectBounces(-1);
+    CHECK(held.indirectBounces() == -1);
+    held.draw(renderer);
+    CHECK(renderer.indirectBounces() == 4);
+    renderer.setIndirectBounces(0);
+    CHECK(renderer.indirectBounces() == 0);
+    renderer.setIndirectBounces(4);
 
     // Saved only when the scene names its own.
     const auto dir = std::filesystem::temp_directory_path() / "mh-engine-tests";

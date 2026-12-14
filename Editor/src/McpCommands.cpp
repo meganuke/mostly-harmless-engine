@@ -12672,8 +12672,8 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             }
             toon = mh::sanitizeToon(toon);
         }
-        // The Disney style's own: indirectBounces 1..4 (more is 4), or 0 / null for none, so
-        // the scene takes the project's graphics.indirectBounces again.
+        // The Disney style's own: indirectBounces 0..4 (more is 4; 0 draws no indirect light),
+        // or null for none, so the scene takes the project's graphics.indirectBounces again.
         int indirectBounces = scene().indirectBounces();
         if (hasDisney)
         {
@@ -12687,7 +12687,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 const nlohmann::json& value = disneyJson["indirectBounces"];
                 if (value.is_null())
                 {
-                    indirectBounces = 0;
+                    indirectBounces = -1;
                 }
                 else
                 {
@@ -12701,7 +12701,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                         return errResult(request, "bad_disney");
                     }
                     const int rounded = static_cast<int>(raw + 0.5);
-                    indirectBounces = rounded > 0 ? mh::clampIndirectBounces(rounded) : 0;
+                    indirectBounces = mh::clampIndirectBounces(rounded);
                 }
             }
         }
@@ -13095,12 +13095,13 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             result["toon"] = toonOut;
         }
         {
-            // indirectBounces is the scene's own (0: none); drawnBounces what the view uses.
+            // indirectBounces is the scene's own (null: none); drawnBounces what the view uses.
             const int projectBounces = mh::clampIndirectBounces(m_library.graphics().indirectBounces);
             nlohmann::json disneyOut = nlohmann::json::object();
-            disneyOut["indirectBounces"] = scene().indirectBounces();
+            disneyOut["indirectBounces"] =
+                scene().indirectBounces() >= 0 ? nlohmann::json(scene().indirectBounces()) : nlohmann::json(nullptr);
             disneyOut["projectIndirectBounces"] = projectBounces;
-            disneyOut["drawnBounces"] = scene().indirectBounces() > 0 ? scene().indirectBounces() : projectBounces;
+            disneyOut["drawnBounces"] = scene().indirectBounces() >= 0 ? scene().indirectBounces() : projectBounces;
             result["disney"] = disneyOut;
         }
         {

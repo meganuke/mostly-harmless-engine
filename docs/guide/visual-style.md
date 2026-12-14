@@ -49,7 +49,7 @@ The lighting of the whole frame follows the style: `deferred_light`, `lighting_d
 - In `default`, `disney`, `toon`, `comic`, `comic_no_normal` and `soft_toon`, each opaque mesh keeps the surface shader stored in its material.
 - Fresnel lives on the mesh. The material stores the surface shader, and the rim is an extra pass with the fresnel colour and intensity of that mesh.
 - `gbuffer_skin` still asks for that shader. Its program source is that of `gbuffer_disney`.
-- In `disney`, after the light come the skin scattering (only on `gbuffer_skin` meshes), the indirect light (1 to 4 bounces, `indirectBounces`) and the screen reflection, with the scene fog on top of everything. This works on OpenGL, Vulkan and WebGPU, and in the web build.
+- In `disney`, after the light come the skin scattering (only on `gbuffer_skin` meshes), the indirect light (0 to 4 bounces, `indirectBounces`) and the screen reflection, with the scene fog on top of everything. This works on OpenGL, Vulkan and WebGPU, and in the web build.
 
 ## The look of one material
 
@@ -96,12 +96,12 @@ Each style reads its options from the scene. All of them are set with `set_scene
 
 | Key | Range | Meaning |
 | --- | --- | --- |
-| `indirectBounces` | 1 to 4 (more is 4) | The indirect light gathers in one frame. 1 is the direct light only, and each extra pass bounces the previous one again. |
+| `indirectBounces` | 0 to 4 (more is 4) | The indirect light gathers in one frame. 0 adds no indirect light, 1 gathers the direct light once, and each extra pass bounces the previous one again. |
 
-- `0` or `null` clears it. The scene then draws with `graphics.indirectBounces` of `project.json`, or 2 when that is missing too.
+- `null` clears it. The scene then draws with `graphics.indirectBounces` of `project.json`, or 2 when that is missing too.
 - It is saved in the scene as `globalLighting.disney.indirectBounces`, only while the scene has its own value.
 - A wrong type or a negative number returns `bad_disney`.
-- The reply's `disney` object holds `indirectBounces` (the scene's value, 0 when it has none), `projectIndirectBounces` and `drawnBounces`, the number that is drawn.
+- The reply's `disney` object holds `indirectBounces` (the scene's value, `null` when it has none), `projectIndirectBounces` and `drawnBounces`, the number that is drawn.
 
 ### Toon
 
