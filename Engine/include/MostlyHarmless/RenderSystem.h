@@ -109,6 +109,8 @@ struct LiquidSurfaceDraw
     // How fast the liquid hides what is behind it, 1 / metres, and how far it bends it.
     float opacity = 1.5f;
     float refraction = 1.f;
+    // Only the waves bend it: the bend less the one a level surface gives.
+    bool waveRefraction = true;
     // A granular material: drawn as a solid, lit and with a grain, and not seen through.
     bool solid = false;
     // A solid one also casts shadows: it is drawn into the shadow maps of the sun and of the

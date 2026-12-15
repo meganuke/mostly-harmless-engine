@@ -4979,6 +4979,20 @@ void Editor::drawLiquidVolumeInspector(mh::LiquidVolume& liquid)
     {
         liquid.setRefraction(value);
     }
+    {
+        bool waves = liquid.waveRefraction();
+        if (ImGui::Checkbox("Refract by waves only", &waves))
+        {
+            liquid.setWaveRefraction(waves);
+        }
+        if (ImGui::IsItemHovered())
+        {
+        ImGui::SetTooltip(
+            "Only the waves bend what is seen through it. Still liquid shows what is under it where it is,\n"
+            "and what floats on it leaves no outline of itself on the surface. Off: the whole view through it\n"
+            "is shifted as well.");
+        }
+    }
     value = liquid.surfaceLevel();
     if (ImGui::DragFloat("Surface", &value, 0.005f, 0.05f, 0.9f, "%.2f"))
     {
@@ -5191,6 +5205,20 @@ void Editor::drawLiquidSurfaceInspector(mh::LiquidSurface& water)
     if (ImGui::DragFloat("Refraction", &value, 0.01f, 0.f, 4.f, "%.2f"))
     {
         water.setRefraction(value);
+    }
+    {
+        bool waves = water.waveRefraction();
+        if (ImGui::Checkbox("Refract by waves only", &waves))
+        {
+            water.setWaveRefraction(waves);
+        }
+        if (ImGui::IsItemHovered())
+        {
+        ImGui::SetTooltip(
+            "Only the waves bend what is seen through it. Still liquid shows what is under it where it is,\n"
+            "and what floats on it leaves no outline of itself on the surface. Off: the whole view through it\n"
+            "is shifted as well.");
+        }
     }
 
     ImGui::Separator();

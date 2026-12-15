@@ -115,6 +115,7 @@ inline LiquidSurfaceBlock fillLiquidSurfaceBlock(
     block.sky[0] = ambient.x;
     block.sky[1] = ambient.y;
     block.sky[2] = ambient.z;
+    block.sky[3] = draw.waveRefraction ? 1.f : 0.f;
     // The lights that are not the sun (a torch, a lamp) light the liquid too, taken at the
     // middle of its box: all of them together as light from all round, and, where there is
     // no sun, the strongest of them as the one whose side the liquid shows lit.

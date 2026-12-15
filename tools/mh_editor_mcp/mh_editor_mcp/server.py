@@ -1373,6 +1373,7 @@ def set_liquid_volume(
     color: list[float] | None = None,
     opacity: float | None = None,
     refraction: float | None = None,
+    waveRefraction: bool | None = None,
     surfaceLevel: float | None = None,
     drawParticles: bool | None = None,
     buoyancy: bool | None = None,
@@ -1408,7 +1409,9 @@ def set_liquid_volume(
     off by default) makes the heap shade the ground, what stands by it and itself, under the sun and the
     spot lights (not the point lights); it takes the shadows of everything else either way.
     Look: color [r, g, b], opacity (how fast it hides what is behind it, 1 / metres), refraction (how far it
-    bends what is seen through it, 0 none), surfaceLevel (0.05 to 0.9: lower is fatter and keeps thin
+    bends what is seen through it, 0 none), waveRefraction (true, the default: only the waves bend it, so still liquid
+    shows what is under it where it is and what floats leaves no outline of itself; false shifts the whole
+    view through it as well), surfaceLevel (0.05 to 0.9: lower is fatter and keeps thin
     sheets). drawParticles shows the particles instead, with the library material `material`.
     buoyancy: dynamic bodies float by the liquid's density (kg/m3, water 1000) against their own, which is
     their collider's mass over its volume; a collider with no mass set is as dense as water. drag is how
@@ -1433,6 +1436,7 @@ def set_liquid_volume(
         ("color", color),
         ("opacity", opacity),
         ("refraction", refraction),
+        ("waveRefraction", waveRefraction),
         ("surfaceLevel", surfaceLevel),
         ("drawParticles", drawParticles),
         ("buoyancy", buoyancy),
@@ -1489,6 +1493,7 @@ def set_liquid_surface(
     color: list[float] | None = None,
     opacity: float | None = None,
     refraction: float | None = None,
+    waveRefraction: bool | None = None,
     buoyancy: bool | None = None,
     density: float | None = None,
     drag: float | None = None,
@@ -1505,7 +1510,7 @@ def set_liquid_surface(
     damping how fast the waves die, per second; maxWave how far from the level a wave may reach, metres;
     push how hard what moves through the water pushes it, the size of a wake.
     Look: color [r, g, b], opacity (1 / metres: the shallows stay clear and the deep takes the colour),
-    refraction. buoyancy, density and drag as set_liquid_volume. A splash and reading the water's height
+    refraction, waveRefraction, buoyancy, density and drag as set_liquid_volume. A splash and reading the water's height
     are for behaviours (LiquidSurface.h). Returns the state.
     """
     params: dict[str, Any] = {"name": name}
@@ -1520,6 +1525,7 @@ def set_liquid_surface(
         ("color", color),
         ("opacity", opacity),
         ("refraction", refraction),
+        ("waveRefraction", waveRefraction),
         ("buoyancy", buoyancy),
         ("density", density),
         ("drag", drag),

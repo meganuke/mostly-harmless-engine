@@ -3215,6 +3215,7 @@ bool loadNodeObject(
         }
         water->setOpacity(json.value("opacity", water->opacity()));
         water->setRefraction(json.value("refraction", water->refraction()));
+        water->setWaveRefraction(json.value("waveRefraction", water->waveRefraction()));
         water->setBuoyancy(json.value("buoyancy", water->buoyancy()));
         water->setDensity(json.value("density", water->density()));
         water->setDrag(json.value("drag", water->drag()));
@@ -3248,6 +3249,7 @@ bool loadNodeObject(
         }
         liquid->setOpacity(json.value("opacity", liquid->opacity()));
         liquid->setRefraction(json.value("refraction", liquid->refraction()));
+        liquid->setWaveRefraction(json.value("waveRefraction", liquid->waveRefraction()));
         liquid->setSurfaceLevel(json.value("surfaceLevel", liquid->surfaceLevel()));
         liquid->setDrawParticles(json.value("drawParticles", liquid->drawParticles()));
         liquid->setBuoyancy(json.value("buoyancy", liquid->buoyancy()));
@@ -5882,6 +5884,7 @@ nlohmann::json writeNodeObject(
         json["color"] = jsonVec3(water->color());
         json["opacity"] = jsonNumber(water->opacity());
         json["refraction"] = jsonNumber(water->refraction());
+        json["waveRefraction"] = water->waveRefraction();
         json["buoyancy"] = water->buoyancy();
         json["density"] = jsonNumber(water->density());
         json["drag"] = jsonNumber(water->drag());
@@ -5911,6 +5914,7 @@ nlohmann::json writeNodeObject(
         json["color"] = jsonVec3(liquid->color());
         json["opacity"] = jsonNumber(liquid->opacity());
         json["refraction"] = jsonNumber(liquid->refraction());
+        json["waveRefraction"] = liquid->waveRefraction();
         json["surfaceLevel"] = jsonNumber(liquid->surfaceLevel());
         json["buoyancy"] = liquid->buoyancy();
         json["density"] = jsonNumber(liquid->density());

@@ -19067,6 +19067,17 @@ void testLiquidGround()
         readBack(read, plain, hasKey);
         CHECK(read != nullptr && !read->granular() && !hasKey);
     }
+    // The bend is the waves' only unless turned off, and the file keeps that.
+    CHECK(liquid->waveRefraction());
+    liquid->setWaveRefraction(false);
+    {
+        mh::Scene waves;
+        mh::LiquidVolume* read = nullptr;
+        bool hasKey = true;
+        readBack(read, waves, hasKey);
+        CHECK(read != nullptr && !read->waveRefraction());
+    }
+    liquid->setWaveRefraction(true);
     liquid->setGranular(true);
     liquid->setFrictionAngle(41.f);
     liquid->setCohesion(0.5f);

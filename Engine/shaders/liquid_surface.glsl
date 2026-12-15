@@ -38,7 +38,8 @@
 //   flat look (the styles that draw in flat tones), w how far the picture behind bends.
 // camera: xyz; w 1 for a granular material, which is drawn as a solid and not seen through.
 // sunDir: xyz toward the sun, w 1 when there is one. sunColor: rgb.
-// sky: rgb, what the surface mirrors and what lights it from all round.
+// sky: rgb, what the surface mirrors and what lights it from all round; w, 1 when only the
+// waves bend what is seen through it.
 // sunShadow, sunTile: the sun's three shadow maps, a matrix and a tile of the atlas each
 //   (directional_cascade.glsl). shadowInfo: x 1 when the sun has them, y the number of the
 //   frame that turns the filter under TAA.

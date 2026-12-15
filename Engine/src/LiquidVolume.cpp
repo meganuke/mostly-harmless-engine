@@ -1025,6 +1025,7 @@ void LiquidVolume::submit(RenderSystem& renderSystem, const Material& material)
     surface.color[2] = m_color.z;
     surface.opacity = m_opacity;
     surface.refraction = m_refraction;
+    surface.waveRefraction = m_waveRefraction;
     surface.solid = m_granular;
     surface.castShadows = m_granular && m_castShadows;
     renderSystem.drawLiquidSurface(surface);

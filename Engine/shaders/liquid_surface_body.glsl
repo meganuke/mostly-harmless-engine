@@ -338,13 +338,20 @@ bool liquidSurface(vec2 uv, out vec3 color)
     bool plain = uSurface.shade.z > 0.5;
     // What is behind, seen through the surface: the ray bends into the liquid, and the
     // picture is read where it would come out. A pixel in front of the surface is not
-    // behind it: then the picture is read straight.
+    // behind it: then the picture is read straight. With sky.w, the bend is less the one a
+    // level surface gives: only the waves bend, and still liquid reads the picture straight.
     vec2 behindUv = uv;
     if (!plain && !inside)
     {
         vec3 bent = refract(dir, normal, 0.75);
         vec3 through = world + bent * min(thickness, 0.5) * uSurface.shade.w;
         vec2 bentUv = liqUv(uSurface.viewProj * vec4(through, 1.0));
+        if (uSurface.sky.w > 0.5)
+        {
+            vec3 level = refract(dir, vec3(0.0, dir.y < 0.0 ? 1.0 : -1.0, 0.0), 0.75);
+            vec3 still = world + level * min(thickness, 0.5) * uSurface.shade.w;
+            bentUv += uv - liqUv(uSurface.viewProj * vec4(still, 1.0));
+        }
         if (all(greaterThan(bentUv, vec2(0.001))) && all(lessThan(bentUv, vec2(0.999))))
         {
             float there = liqSceneDepth(bentUv);

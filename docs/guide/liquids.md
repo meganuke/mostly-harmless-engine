@@ -58,6 +58,7 @@ With `drain=true` the emitter is a drain that removes the liquid within `radius`
 - `color`.
 - `opacity`: how much the liquid hides what is behind it, per metre.
 - `refraction`.
+- `waveRefraction`: on by default. Only the waves bend what is seen through the liquid, so still liquid shows what is under it where it is. With it off, the whole view through the liquid is shifted, and something that floats leaves an outline of its shape on the surface beside it.
 - `surfaceLevel`: a lower value fattens the surface and keeps thin sheets.
 
 The volume does not show detail finer than a cell. A sheet or drops of less than half a cell fade away.
@@ -125,6 +126,7 @@ A bridge less than two metres above the water counts as shore.
 - `color`.
 - `opacity`: the shallow shore stays clear and the deep water takes the colour.
 - `refraction`.
+- `waveRefraction`: on by default. Only the waves bend what is seen through the liquid, so still liquid shows what is under it where it is. With it off, the whole view through the liquid is shifted, and something that floats leaves an outline of its shape on the surface beside it.
 
 ## Buoyancy
 

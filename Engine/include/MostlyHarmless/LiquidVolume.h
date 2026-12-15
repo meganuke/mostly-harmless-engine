@@ -118,6 +118,11 @@ public:
     float opacity() const { return m_opacity; }
     void setRefraction(float refraction) { m_refraction = refraction < 0.f ? 0.f : (refraction > 4.f ? 4.f : refraction); }
     float refraction() const { return m_refraction; }
+    // On, as it starts: only the waves bend what is seen through it. The bend is measured
+    // against the one a level surface gives, so still liquid shows what is under it where it
+    // is. Off: the whole of what is seen through it is shifted as well.
+    void setWaveRefraction(bool on) { m_waveRefraction = on; }
+    bool waveRefraction() const { return m_waveRefraction; }
     void setSurfaceLevel(float level) { m_surfaceLevel = level < 0.05f ? 0.05f : (level > 0.9f ? 0.9f : level); }
     float surfaceLevel() const { return m_surfaceLevel; }
     // Draws each particle as a small solid instead of the surface: to look at the simulation.
@@ -259,6 +264,7 @@ private:
     vector3 m_color{0.1f, 0.35f, 0.5f};
     float m_opacity = 1.5f;
     float m_refraction = 1.f;
+    bool m_waveRefraction = true;
     float m_surfaceLevel = 0.3f;
     bool m_drawParticles = false;
     bool m_buoyancy = true;

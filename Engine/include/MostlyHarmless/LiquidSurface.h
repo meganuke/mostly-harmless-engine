@@ -69,6 +69,11 @@ public:
     float opacity() const { return m_opacity; }
     void setRefraction(float refraction) { m_refraction = refraction < 0.f ? 0.f : (refraction > 4.f ? 4.f : refraction); }
     float refraction() const { return m_refraction; }
+    // On, as it starts: only the waves bend what is seen through it. The bend is measured
+    // against the one a level surface gives, so still liquid shows what is under it where it
+    // is. Off: the whole of what is seen through it is shifted as well.
+    void setWaveRefraction(bool on) { m_waveRefraction = on; }
+    bool waveRefraction() const { return m_waveRefraction; }
 
     // Buoyancy, as a LiquidVolume's: see LiquidVolume::setBuoyancy.
     void setBuoyancy(bool buoyancy) { m_buoyancy = buoyancy; }
@@ -146,6 +151,7 @@ private:
     vector3 m_color{0.08f, 0.3f, 0.42f};
     float m_opacity = 0.8f;
     float m_refraction = 1.f;
+    bool m_waveRefraction = true;
     bool m_buoyancy = true;
     float m_density = 1000.f;
     float m_drag = 4.f;

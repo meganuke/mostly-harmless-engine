@@ -1968,6 +1968,7 @@ Sets a Liquid volume on a node (`create_node(kind="liquidVolume")`): a liquid ma
 | `color` | `[r, g, b]` | The colour. |
 | `opacity` | number, 1 / metres | How fast it hides what is behind it. |
 | `refraction` | number | How far it bends what is seen through it. 0 is none. |
+| `waveRefraction` | bool, default `true` | Only the waves bend what is seen through it: the bend is measured against the one a level surface gives. Still liquid shows what is under it where it is, and what floats on it leaves no outline of itself on the surface. `false` shifts the whole view through it as well. |
 | `surfaceLevel` | number, 0.05 to 0.9 | Lower is fatter and keeps thin sheets. |
 | `drawParticles` | bool | Shows the particles instead, with the library material `material`. |
 | `buoyancy` | bool | Dynamic bodies float. |
@@ -2035,6 +2036,7 @@ Sets a Liquid surface on a node (`create_node(kind="liquidSurface")`): a sheet o
 | `color` | `[r, g, b]` | The colour. |
 | `opacity` | number, 1 / metres | The shallows stay clear and the deep takes the colour. |
 | `refraction` | number | As in `set_liquid_volume`. |
+| `waveRefraction` | bool, default `true` | As in `set_liquid_volume`. |
 | `buoyancy`, `density`, `drag` | | As in `set_liquid_volume`. |
 
 The shore is where a static collider stands over the level: those places are dry. Put the node at the height of the water and colliders on the bed and the banks. With none under it, it is water all over.

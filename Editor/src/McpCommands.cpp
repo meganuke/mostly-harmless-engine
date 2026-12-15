@@ -4275,6 +4275,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             if (readVector(params, "color", vector)) { water->setColor(vector); }
             if (number("opacity", value)) { water->setOpacity(value); }
             if (number("refraction", value)) { water->setRefraction(value); }
+            if (flag("waveRefraction", on)) { water->setWaveRefraction(on); }
             if (flag("buoyancy", on)) { water->setBuoyancy(on); }
             if (number("density", value)) { water->setDensity(value); }
             if (number("drag", value)) { water->setDrag(value); }
@@ -4292,6 +4293,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                  {"color", triple(water->color())},
                  {"opacity", water->opacity()},
                  {"refraction", water->refraction()},
+                 {"waveRefraction", water->waveRefraction()},
                  {"buoyancy", water->buoyancy()},
                  {"density", water->density()},
                  {"drag", water->drag()}});
@@ -4354,6 +4356,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         if (readVector(params, "color", vector)) { liquid->setColor(vector); }
         if (number("opacity", value)) { liquid->setOpacity(value); }
         if (number("refraction", value)) { liquid->setRefraction(value); }
+        if (flag("waveRefraction", on)) { liquid->setWaveRefraction(on); }
         if (number("surfaceLevel", value)) { liquid->setSurfaceLevel(value); }
         if (flag("drawParticles", on)) { liquid->setDrawParticles(on); }
         if (flag("buoyancy", on)) { liquid->setBuoyancy(on); }
@@ -4384,6 +4387,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"color", triple(liquid->color())},
              {"opacity", liquid->opacity()},
              {"refraction", liquid->refraction()},
+             {"waveRefraction", liquid->waveRefraction()},
              {"surfaceLevel", liquid->surfaceLevel()},
              {"drawParticles", liquid->drawParticles()},
              {"buoyancy", liquid->buoyancy()},
