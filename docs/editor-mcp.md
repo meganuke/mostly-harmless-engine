@@ -2064,6 +2064,9 @@ Damage, shots, queries and events have no MCP command: they are for behaviours (
 | `totalLimit` | int | The most agents there will ever be, the dead counted ("this level has 1000 zombies"). Once that many have come in, from the initial batches and every spawner together, no more come. 0 is without end. |
 | `goal` | `[x, y, z]` | Where the agents go. |
 | `climbCost` | number | How many metres of walking a metre of wall is worth. High, and they look for a gap; low, and they go straight at the wall. |
+| `patience` | number, default `0` | Seconds an agent stands held up in a jam before it takes another way: the next gap that is not jammed, then over the wall. 0: one way for all. |
+| `crowdCost` | number, default `8` | With a patience: how many times more the ground packed with held up agents costs to those looking for another way. |
+| `overClimbCost` | number, default `1` | With a patience: the `climbCost` of those held up at every gap, who go over the wall. |
 | `stepHeight` | number | The tallest step they walk up alone. Anything taller is a wall. |
 | `climbSpeed` | number | The speed at which they climb over each other at a wall. 0: they never pile up. |
 | `pileSlope` | number | The slope of the pile: height for each metre from the wall. Low is a long ramp. |

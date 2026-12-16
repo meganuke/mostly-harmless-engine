@@ -4637,6 +4637,9 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         if (number("stepHeight", value)) { swarm->setStepHeight(value); }
         if (number("climbSpeed", value)) { swarm->setClimbSpeed(value); }
         if (number("climbCost", value)) { swarm->setClimbCost(value); }
+        if (number("patience", value)) { swarm->setPatience(value); }
+        if (number("crowdCost", value)) { swarm->setCrowdCost(value); }
+        if (number("overClimbCost", value)) { swarm->setOverClimbCost(value); }
         if (number("pileSlope", value)) { swarm->setPileSlope(value); }
         std::string walk = swarm->walkClip();
         std::string death = swarm->deathClip();
@@ -4702,6 +4705,9 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"stepHeight", swarm->stepHeight()},
              {"climbSpeed", swarm->climbSpeed()},
              {"climbCost", swarm->climbCost()},
+             {"patience", swarm->patience()},
+             {"crowdCost", swarm->crowdCost()},
+             {"overClimbCost", swarm->overClimbCost()},
              {"pileSlope", swarm->pileSlope()},
              {"mesh", swarm->meshId()},
              {"walkClip", swarm->walkClip()},

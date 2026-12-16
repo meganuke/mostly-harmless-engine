@@ -165,7 +165,7 @@ These belong to single tests:
 
 "Frame under 16.7 ms" means the median frame time of the measured run. A test marked **CPU** opens no renderer.
 
-Tests that compute on the GPU (`T23` to `T29`, `T32`, `T33`, `T36`) pass with a note on a backend that cannot compute, for example OpenGL below 4.3. `T19` and `T21` pass with a note on WebGPU, which has no shaders for those styles.
+Tests that compute on the GPU (`T23` to `T29`, `T32`, `T33`, `T36`, `T43`) pass with a note on a backend that cannot compute, for example OpenGL below 4.3. `T19` and `T21` pass with a note on WebGPU, which has no shaders for those styles.
 
 ### Correctness
 
@@ -259,3 +259,4 @@ These tests draw still particles and tell the pictures apart. They have no time 
 | `T40` | A second texture over a still card, large (half-resolution pass) and small (full resolution). | The mask leaves half the card, and at half strength leaves that half at half. A negative scale leaves the other half. With scroll the edge moves within a second. Blend paints the right half green. Add brightens, subtract darkens, multiply cuts like the mask, and distortion shifts the picture. Off, the picture is the first one. |
 | `T41` | A ring in place of the card, large (half resolution) and small (full resolution). | The middle pixel is free. With an inner radius of 0.9 it covers less. With an arc of 180 degrees it covers half, all on one side. With a flat texture and the outer edge at zero the hole is still there. The colour of the inner edge shows. Laid flat (Horizontal Billboard), the camera sees it edge on. |
 | `T42` | An emitter tree: an emitter that draws nothing holds two particles, one to each side, and the emitter under it, fed by them, draws a card on each. | Without the link the card is born at the node, in the middle. With the link there are cards on both sides and none in the middle, two sources and two particles. With the inherited colour set to always, the white cards take the green of the emitter above. |
+| `T43` | A swarm jam: agents keep coming to a wall 1.5 m tall with two gaps of 1 m, one of them on their way, once without a `patience` and once with one of 3 s. | Without a patience nobody goes over the wall. With it agents go through both gaps, at least 50 go over the wall, and more get past in the same time. From 30 s to 70 s every ten seconds see agents through both gaps and over the wall, and under 10 % of the agents seen short of the wall walk away from it. |

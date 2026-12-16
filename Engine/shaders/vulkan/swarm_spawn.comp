@@ -43,4 +43,6 @@ void main()
     {
         uStatus.values[kSwarmStatusAgents + int(uNew.list[index].slot.x) * kSwarmStatusSlot + t] = 0.0;
     }
+    // And it has not been held up yet: it gets on at its speed (swarm_step.comp).
+    uStatus.values[kSwarmStatusAgents + int(uNew.list[index].slot.x) * kSwarmStatusSlot + 14] = 1.0;
 }

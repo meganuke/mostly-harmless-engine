@@ -36,6 +36,18 @@ constexpr int kMaxStepsPerFrame = 3;
 constexpr int kMaxMapSide = 512;
 // What a way worked out over several updates may take of each one, in milliseconds.
 constexpr double kFlowSliceMs = 2.;
+// The way that keeps off the held up (Swarm::setPatience): how often it is worked out
+// again, how much the crowd has to have changed for that, the seconds a cell takes to
+// count as packed and to count as empty again, and the seconds an agent walks its way,
+// that being the cheapest one too, before it is back on level 0.
+constexpr float kCrowdSeconds = 1.f;
+constexpr float kCrowdChange = 0.1f;
+constexpr float kCrowdFill = 0.5f;
+constexpr float kCrowdEmpty = 4.f;
+constexpr float kCalmSeconds = 2.f;
+// An agent held up on level 2 goes back to the cheapest way when the way that keeps off the
+// held up costs, from where it stands, no more than this share over the cheapest.
+constexpr float kJamShare = 0.5f;
 constexpr int kMaxMovers = 64;
 constexpr float kGravity = -9.81f;
 constexpr float kTurnRate = 8.f;
@@ -69,6 +81,9 @@ constexpr float kNoLevelEnd = 1.0e30f;
 constexpr int kMaxEvents = 1024;
 constexpr int kZoneCounts = 16;
 constexpr int kDensityStart = 32;
+// The held up come after the density map and the targets (swarm_common.glsl).
+constexpr int kHeldStart = kDensityStart + Swarm::kDensitySide * Swarm::kDensitySide + 32;
+constexpr int kMaxHeldSide = 256;
 constexpr int kDeathRecords = Swarm::kMaxShapes * 2;
 constexpr int kMaxNewPerFrame = 4096;
 constexpr int kMaxRoundsInFlight = 8;
@@ -87,7 +102,7 @@ constexpr std::size_t kStatusRow = 8;
 // kStatusSlot floats an agent (swarm_common.glsl).
 constexpr std::size_t kStatusGlobals = static_cast<std::size_t>(Swarm::kMaxStatusTypes) * kStatusRow;
 constexpr std::size_t kStatusTable = kStatusGlobals + 8;
-constexpr std::size_t kStatusSlot = 12;
+constexpr std::size_t kStatusSlot = 16;
 // After a death is heard of, its agent lies corpseSeconds on the GPU; this much more and
 // its slot is surely free.
 constexpr double kFreeMargin = 0.5;
@@ -570,6 +585,26 @@ void Swarm::setClimbCost(float cost)
     m_flowNeeded = true;
 }
 
+void Swarm::setPatience(float seconds)
+{
+    const float patience = seconds > 0.f ? std::min(seconds, 600.f) : 0.f;
+    // With a patience the map holds three ways, without it one.
+    m_flowNeeded = m_flowNeeded || (patience > 0.f) != (m_patience > 0.f);
+    m_patience = patience;
+    m_statusTypesDirty = true;
+}
+
+void Swarm::setCrowdCost(float cost)
+{
+    m_crowdCost = std::max(0.f, cost);
+}
+
+void Swarm::setOverClimbCost(float cost)
+{
+    m_overClimbCost = std::max(0.f, cost);
+    m_flowNeeded = m_flowNeeded || m_patience > 0.f;
+}
+
 void Swarm::setPileSlope(float slope)
 {
     m_pileSlope = std::clamp(slope, 0.25f, 3.f);
@@ -606,6 +641,11 @@ void Swarm::restart()
     m_oneShots.clear();
     m_events.clear();
     m_density.clear();
+    m_heldUp.clear();
+    m_onWay[0] = m_onWay[1] = 0;
+    m_crowd.clear();
+    m_crowdUsed.clear();
+    m_crowdClock = 0.f;
     m_alive = 0;
     ++m_generation;
     m_maxRadius = 0.f;
@@ -842,6 +882,22 @@ vector3 Swarm::flowAt(const vector3& world) const
     {
         return vector3{};
     }
+    return vector3{m_map[cell * 4 + 1], 0.f, m_map[cell * 4 + 2]};
+}
+
+vector3 Swarm::flowAt(const vector3& world, int level) const
+{
+    const std::size_t cells = static_cast<std::size_t>(std::max(m_mapWidth, 0)) * static_cast<std::size_t>(std::max(m_mapDepth, 0));
+    const vector3 low = boxMin();
+    const int x = static_cast<int>(std::floor((world.x - low.x) / m_mapCell));
+    const int z = static_cast<int>(std::floor((world.z - low.z) / m_mapCell));
+    if (level <= 0 || level >= wayLevels() || m_map.size() != cells * 4 * static_cast<std::size_t>(wayLevels()) || x < 0 || z < 0 ||
+        x >= m_mapWidth || z >= m_mapDepth)
+    {
+        return flowAt(world);
+    }
+    const std::size_t cell = cells * static_cast<std::size_t>(level) + static_cast<std::size_t>(z) * static_cast<std::size_t>(m_mapWidth) +
+                             static_cast<std::size_t>(x);
     return vector3{m_map[cell * 4 + 1], 0.f, m_map[cell * 4 + 2]};
 }
 
@@ -1200,6 +1256,124 @@ int Swarm::densityAt(float x, float z) const
     return static_cast<int>(m_density[static_cast<std::size_t>(cz * kDensitySide + cx)]);
 }
 
+int Swarm::onWay(int level) const
+{
+    if (level == 1 || level == 2)
+    {
+        return m_onWay[level - 1];
+    }
+    return level == 0 ? std::max(0, m_alive - m_onWay[0] - m_onWay[1]) : 0;
+}
+
+int Swarm::heldSideWanted() const
+{
+    if (m_patience <= 0.f)
+    {
+        return 0;
+    }
+    int side = 64;
+    while (side < kMaxHeldSide && 2.f * std::max(m_extents.x, m_extents.z) / static_cast<float>(side) > 1.2f)
+    {
+        side *= 2;
+    }
+    return side;
+}
+
+int Swarm::heldUpAt(float x, float z) const
+{
+    const int kDensitySide = m_heldSide;
+    if (kDensitySide <= 0 || m_heldUp.size() != static_cast<std::size_t>(kDensitySide * kDensitySide))
+    {
+        return 0;
+    }
+    const vector3 low = boxMin();
+    const float fx = (x - low.x) / (2.f * m_extents.x);
+    const float fz = (z - low.z) / (2.f * m_extents.z);
+    if (fx < 0.f || fz < 0.f || fx >= 1.f || fz >= 1.f)
+    {
+        return 0;
+    }
+    const int cx = static_cast<int>(fx * static_cast<float>(kDensitySide));
+    const int cz = static_cast<int>(fz * static_cast<float>(kDensitySide));
+    return static_cast<int>(m_heldUp[static_cast<std::size_t>(cz * kDensitySide + cx)]);
+}
+
+// How packed with held up agents the map is at one of its cells, 0 to 1: between the
+// middles of the cells of the map the held up are counted in, which are larger.
+float Swarm::crowdAt(int x, int z) const
+{
+    const int side = m_heldSide;
+    if (side <= 0 || m_crowd.size() != static_cast<std::size_t>(side * side) || m_mapWidth <= 0 || m_mapDepth <= 0)
+    {
+        return 0.f;
+    }
+    const float fx = (static_cast<float>(x) + 0.5f) / static_cast<float>(m_mapWidth) * static_cast<float>(side) - 0.5f;
+    const float fz = (static_cast<float>(z) + 0.5f) / static_cast<float>(m_mapDepth) * static_cast<float>(side) - 0.5f;
+    const int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, side - 1);
+    const int z0 = std::clamp(static_cast<int>(std::floor(fz)), 0, side - 1);
+    const int x1 = std::min(x0 + 1, side - 1);
+    const int z1 = std::min(z0 + 1, side - 1);
+    const float tx = std::clamp(fx - static_cast<float>(x0), 0.f, 1.f);
+    const float tz = std::clamp(fz - static_cast<float>(z0), 0.f, 1.f);
+    auto at = [this, side](int cx, int cz) { return m_crowd[static_cast<std::size_t>(cz * side + cx)]; };
+    const float near = at(x0, z0) + (at(x1, z0) - at(x0, z0)) * tx;
+    const float far = at(x0, z1) + (at(x1, z1) - at(x0, z1)) * tx;
+    return near + (far - near) * tz;
+}
+
+// Where the held up stand, smoothed, and the way of level 1 worked out again from it when
+// it has changed enough.
+void Swarm::updateCrowd(float dt)
+{
+    const int kDensitySide = m_heldSide;
+    const std::size_t count = static_cast<std::size_t>(kDensitySide * kDensitySide);
+    if (m_patience <= 0.f || count == 0)
+    {
+        m_crowd.clear();
+        m_crowdUsed.clear();
+        return;
+    }
+    if (m_crowd.size() != count)
+    {
+        m_crowd.assign(count, 0.f);
+    }
+    if (m_heldUp.size() == count && dt > 0.f)
+    {
+        // A cell is packed when as many stand held up in it as fit on its floor.
+        const float cellArea = (2.f * m_extents.x / static_cast<float>(kDensitySide)) * (2.f * m_extents.z / static_cast<float>(kDensitySide));
+        const float packed = std::max(1.f, 0.8f * cellArea / (4.f * m_agentRadius * m_agentRadius));
+        const float fill = std::min(1.f, dt / kCrowdFill);
+        const float empty = std::min(1.f, dt / kCrowdEmpty);
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            // More than packed where they stand on each other.
+            const float target = std::min(4.f, static_cast<float>(m_heldUp[i]) / packed);
+            m_crowd[i] += (target - m_crowd[i]) * (target > m_crowd[i] ? fill : empty);
+        }
+    }
+    m_crowdClock += std::max(0.f, dt);
+    const std::size_t cells = static_cast<std::size_t>(std::max(m_mapWidth, 0)) * static_cast<std::size_t>(std::max(m_mapDepth, 0));
+    if (m_crowdClock < kCrowdSeconds || m_flowRunning || m_flowNeeded || m_bakeNeeded || m_patchNeeded || cells == 0 ||
+        m_map.size() != cells * 12)
+    {
+        return;
+    }
+    m_crowdClock = 0.f;
+    float change = 0.f;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        change = std::max(change, std::fabs(m_crowd[i] - (i < m_crowdUsed.size() ? m_crowdUsed[i] : 0.f)));
+    }
+    if (change >= kCrowdChange)
+    {
+        // The two ways that count the queues.
+        m_flow.after.assign(1, 2);
+        startFlow(1);
+        m_flowRunning = true;
+        m_flowCrowdOnly = true;
+    }
+}
+
 bool Swarm::densest(const vector3& center, float radius, vector3& out, int* count) const
 {
     if (count)
@@ -1373,6 +1547,8 @@ void Swarm::finishRound(Round& round)
     const std::vector<std::uint32_t>& counts = round.counts;
     const std::vector<float>& records = round.records;
     m_alive = static_cast<int>(counts[1]);
+    m_onWay[0] = static_cast<int>(counts[3]);
+    m_onWay[1] = static_cast<int>(counts[4]);
     for (std::size_t i = 0; i < round.zones.size(); ++i)
     {
         const int zone = round.zones[i];
@@ -1383,6 +1559,16 @@ void Swarm::finishRound(Round& round)
     }
     const std::size_t densityEnd = static_cast<std::size_t>(kDensityStart + kDensitySide * kDensitySide);
     m_density.assign(counts.begin() + kDensityStart, counts.begin() + static_cast<std::ptrdiff_t>(densityEnd));
+    // The held up, when the round counted them in the map there is now.
+    const std::size_t held = static_cast<std::size_t>(m_heldSide) * static_cast<std::size_t>(m_heldSide);
+    if (held > 0 && counts.size() == static_cast<std::size_t>(kHeldStart) + held)
+    {
+        m_heldUp.assign(counts.begin() + kHeldStart, counts.end());
+    }
+    else
+    {
+        m_heldUp.clear();
+    }
     // The targets: who was at each, and what they dealt in the time the round stands for.
     for (std::size_t i = 0; i < round.targets.size(); ++i)
     {
@@ -1563,8 +1749,24 @@ int Swarm::bake(PhysicsWorld* physics)
 
 void Swarm::buildFlow()
 {
-    startFlow();
-    stepFlow(-1.);
+    m_flow.after.clear();
+    for (int level = 0; level < wayLevels(); ++level)
+    {
+        startFlow(level);
+        stepFlow(-1.);
+    }
+}
+
+void Swarm::startFlows()
+{
+    m_flow.after.clear();
+    for (int level = 1; level < wayLevels(); ++level)
+    {
+        m_flow.after.push_back(level);
+    }
+    startFlow(0);
+    m_flowRunning = true;
+    m_flowCrowdOnly = false;
 }
 
 void Swarm::bakePatch(PhysicsWorld& physics)
@@ -1586,14 +1788,18 @@ void Swarm::bakePatch(PhysicsWorld& physics)
     }
     bakeGroundHeightsRegion(physics, low, boxMax(), m_mapCell, m_mapWidth, m_mapDepth, x0, z0, x1, z1, m_heights);
     // The agents stand on the new ground at once; its way comes when it is worked out.
-    if (m_map.size() == cells * 4)
+    if (m_map.size() >= cells * 4 && m_map.size() % (cells * 4) == 0)
     {
-        for (int z = z0; z <= z1; ++z)
+        // Only the first block holds the ground (stepFlow).
+        for (std::size_t block = 0; block < cells * 4; block += cells * 4)
         {
-            for (int x = x0; x <= x1; ++x)
+            for (int z = z0; z <= z1; ++z)
             {
-                const std::size_t cell = static_cast<std::size_t>(z) * static_cast<std::size_t>(m_mapWidth) + static_cast<std::size_t>(x);
-                m_map[cell * 4] = m_heights[cell];
+                for (int x = x0; x <= x1; ++x)
+                {
+                    const std::size_t cell = static_cast<std::size_t>(z) * static_cast<std::size_t>(m_mapWidth) + static_cast<std::size_t>(x);
+                    m_map[block + cell * 4] = m_heights[cell];
+                }
             }
         }
         m_mapDirty = true;
@@ -1616,11 +1822,12 @@ void Swarm::rebake(const vector3& boxMin, const vector3& boxMax)
     m_patch[3] = std::max(m_patch[3], box[3]);
 }
 
-void Swarm::startFlow()
+void Swarm::startFlow(int level)
 {
     const int width = m_mapWidth;
     const int depth = m_mapDepth;
     const std::size_t cells = static_cast<std::size_t>(width) * static_cast<std::size_t>(depth);
+    m_flow.level = level;
     m_flow.phase = 0;
     m_flow.pass = 0;
     m_flow.row = 0;
@@ -1693,6 +1900,25 @@ void Swarm::startFlow()
             }
         }
     }
+    if (level >= 1)
+    {
+        // The ways that keep off the held up: a cell packed with them costs crowdCost times
+        // more on top.
+        if (level == 1)
+        {
+            m_crowdUsed = m_crowd;
+        }
+        if (m_crowdCost > 0.f && !m_crowd.empty())
+        {
+            for (int z = 0; z < depth; ++z)
+            {
+                for (int x = 0; x < width; ++x)
+                {
+                    areaCost[at(x, z)] *= 1.f + m_crowdCost * std::min(1.f, crowdAt(x, z));
+                }
+            }
+        }
+    }
     m_flow.cost.assign(cells, 1.0e30f);
     m_flow.toward.assign(cells, -1);
     m_flow.open.clear();
@@ -1734,6 +1960,7 @@ bool Swarm::stepFlow(double budgetMs)
     {
         // The cheapest way from every cell to the goal, spreading out from the goal. A step up
         // taller than the agents walk is not closed: each metre of it costs climbCost metres.
+        const float climbCost = m_flow.level == 2 ? m_overClimbCost : m_climbCost;
         const int stepX[8] = {1, -1, 0, 0, 1, 1, -1, -1};
         const int stepZ[8] = {0, 0, 1, -1, 1, -1, 1, -1};
         int sinceClock = 0;
@@ -1786,7 +2013,7 @@ bool Swarm::stepFlow(double budgetMs)
                 float length = (k >= 4 ? 1.41421356f : 1.f) * m_mapCell;
                 if (up > m_stepHeight)
                 {
-                    length += (up - m_stepHeight) * m_climbCost;
+                    length += (up - m_stepHeight) * climbCost;
                 }
                 // The two cells it crosses half of each.
                 length *= 0.5f * (areaCost[from] + areaCost[cell]);
@@ -1901,13 +2128,45 @@ bool Swarm::stepFlow(double budgetMs)
         m_flow.row = 0;
         way.swap(smooth);
     }
-    m_map.resize(cells * 4);
+    // The map: a block of cells for each level, one after the other.
+    const std::size_t levels = static_cast<std::size_t>(wayLevels());
+    if (m_map.size() != cells * 4 * levels)
+    {
+        m_map.assign(cells * 4 * levels, 0.f);
+        for (std::size_t block = 0; block < 1; ++block)
+        {
+            for (std::size_t cell = 0; cell < cells; ++cell)
+            {
+                m_map[(block * cells + cell) * 4] = m_heights[cell];
+            }
+        }
+    }
+    const std::size_t level = std::min(static_cast<std::size_t>(std::max(m_flow.level, 0)), levels - 1);
+    const std::size_t first = level * cells;
+    if (level == 0)
+    {
+        m_cheapestCost = cost;
+    }
     for (std::size_t cell = 0; cell < cells; ++cell)
     {
-        m_map[cell * 4] = m_heights[cell];
-        m_map[cell * 4 + 1] = way[cell * 2];
-        m_map[cell * 4 + 2] = way[cell * 2 + 1];
-        m_map[cell * 4 + 3] = pile[cell];
+        // The ground; in the block of level 1, in its place, how jammed the cheapest way from
+        // here is: what this way costs over what that one does, as a share of it.
+        // In the block of level 2: how far the goal is by the cheapest way, in metres of
+        // walking (an agent that does not get nearer by that is held up).
+        float ground = m_heights[cell];
+        const float cheapest = cell < m_cheapestCost.size() ? m_cheapestCost[cell] : 1.0e30f;
+        if (level == 1)
+        {
+            ground = cheapest < 1.0e29f && cost[cell] < 1.0e29f ? std::clamp(cost[cell] / std::max(cheapest, 1.f) - 1.f, 0.f, 100.f) : 0.f;
+        }
+        else if (level == 2)
+        {
+            ground = cheapest < 1.0e29f ? cheapest : -1.f;
+        }
+        m_map[(first + cell) * 4] = ground;
+        m_map[(first + cell) * 4 + 1] = way[cell * 2];
+        m_map[(first + cell) * 4 + 2] = way[cell * 2 + 1];
+        m_map[(first + cell) * 4 + 3] = pile[cell];
     }
     return true;
 }
@@ -1962,6 +2221,7 @@ void Swarm::update(float dt, const Matrix4& world, PhysicsWorld* physics)
         // The whole map covers what a part asked for, and a way half worked out is of the old map.
         m_patchNeeded = false;
         m_flowRunning = false;
+        m_flowCrowdOnly = false;
         // The colliders reach the physics world at its first step, which may come after
         // this: a bake that finds nothing is tried again for a while before it is believed.
         const int hits = bake(physics);
@@ -1980,8 +2240,7 @@ void Swarm::update(float dt, const Matrix4& world, PhysicsWorld* physics)
         bakePatch(*physics);
         if (!m_flowNeeded)
         {
-            startFlow();
-            m_flowRunning = true;
+            startFlows();
         }
     }
     if (m_flowNeeded)
@@ -1989,12 +2248,30 @@ void Swarm::update(float dt, const Matrix4& world, PhysicsWorld* physics)
         buildFlow();
         m_flowNeeded = false;
         m_flowRunning = false;
+        m_flowCrowdOnly = false;
         m_mapDirty = true;
     }
     else if (m_flowRunning && stepFlow(kFlowSliceMs))
     {
-        m_flowRunning = false;
-        m_mapDirty = true;
+        if (m_flowCrowdOnly)
+        {
+            m_crowdWayDirty = true;
+        }
+        else
+        {
+            m_mapDirty = true;
+        }
+        if (m_flow.after.empty())
+        {
+            m_flowRunning = false;
+            m_flowCrowdOnly = false;
+        }
+        else
+        {
+            const int next = m_flow.after.front();
+            m_flow.after.erase(m_flow.after.begin());
+            startFlow(next);
+        }
     }
     if (!m_started)
     {
@@ -2005,6 +2282,7 @@ void Swarm::update(float dt, const Matrix4& world, PhysicsWorld* physics)
         }
     }
     pollRounds();
+    updateCrowd(dt);
     updateStatuses(dt);
     // The dead whose time has passed give their slots back.
     while (!m_freeing.empty() && m_freeing.front().when <= m_simTime)
@@ -2093,7 +2371,8 @@ bool Swarm::ensureGpu(RenderSystem& renderSystem)
         }
         return false;
     }
-    const int cells = m_mapWidth * m_mapDepth;
+    // A block of cells for each way the map holds.
+    const int cells = m_mapWidth * m_mapDepth * wayLevels();
     if (m_compute == compute && m_gpuCapacity == m_capacity && m_gpuCells == cells)
     {
         return true;
@@ -2139,7 +2418,7 @@ bool Swarm::ensureGpu(RenderSystem& renderSystem)
     m_newBuffer = compute->createBuffer(static_cast<std::size_t>(kMaxNewPerFrame) * sizeof(NewAgent));
     m_shapeBuffer = compute->createBuffer(static_cast<std::size_t>(kMaxShapes + kMaxZones + kMaxTargets) * sizeof(Shape));
     m_winnerBuffer = compute->createBuffer(static_cast<std::size_t>(kMaxShapes) * 4);
-    m_countBuffer = compute->createBuffer(static_cast<std::size_t>(kDensityStart + kDensitySide * kDensitySide + kMaxTargets * 2) * 4);
+    m_countBuffer = compute->createBuffer(static_cast<std::size_t>(kHeldStart + kMaxHeldSide * kMaxHeldSide) * 4);
     m_recordBuffer = compute->createBuffer(static_cast<std::size_t>(kDeathRecords + kMaxEvents * 2) * 16);
     m_statusBuffer = compute->createBuffer((kStatusTable + capacity * kStatusSlot) * sizeof(float));
     if (m_statusBuffer != 0)
@@ -2581,10 +2860,27 @@ void Swarm::submit(
         return;
     }
     GpuCompute& compute = *m_compute;
-    if (m_mapDirty)
+    if (m_heldSide != heldSideWanted())
+    {
+        m_heldSide = heldSideWanted();
+        m_heldUp.clear();
+        m_crowd.clear();
+        m_crowdUsed.clear();
+        m_statusTypesDirty = true;
+    }
+    const std::size_t mapFloats = static_cast<std::size_t>(m_gpuCells) * 4;
+    if (m_mapDirty && m_map.size() <= mapFloats)
     {
         compute.writeBuffer(m_mapBuffer, 0, m_map.data(), m_map.size() * sizeof(float));
         m_mapDirty = false;
+        m_crowdWayDirty = false;
+    }
+    else if (m_crowdWayDirty && m_map.size() == mapFloats && wayLevels() == 3)
+    {
+        // Only the second and third blocks of the three.
+        const std::size_t block = mapFloats / 3;
+        compute.writeBuffer(m_mapBuffer, block * sizeof(float), m_map.data() + block, 2 * block * sizeof(float));
+        m_crowdWayDirty = false;
     }
     if (m_statusTypesDirty)
     {
@@ -2604,6 +2900,10 @@ void Swarm::submit(
         }
         table[kStatusGlobals] = m_attackSeconds;
         table[kStatusGlobals + 1] = m_attackStrike;
+        table[kStatusGlobals + 2] = m_patience;
+        table[kStatusGlobals + 3] = kCalmSeconds;
+        table[kStatusGlobals + 4] = kJamShare;
+        table[kStatusGlobals + 5] = static_cast<float>(m_heldSide);
         compute.writeBuffer(m_statusBuffer, 0, table, sizeof(table));
         m_statusTypesDirty = false;
     }
@@ -3061,7 +3361,7 @@ void Swarm::queueRound(const void* paramBlock, std::size_t paramBytes, std::uint
     params.game[2] = static_cast<float>(zones);
     params.camera[3] = static_cast<float>(targets);
 
-    round.counts.assign(static_cast<std::size_t>(kDensityStart + kDensitySide * kDensitySide + kMaxTargets * 2), 0u);
+    round.counts.assign(static_cast<std::size_t>(kHeldStart + m_heldSide * m_heldSide), 0u);
     round.records.assign(static_cast<std::size_t>(kDeathRecords + kMaxEvents * 2) * 4, 0.f);
     compute.writeBuffer(m_shapeBuffer, 0, shapes.data(), shapes.size() * sizeof(Shape));
     // Nobody has won a probe, nothing is counted, no probe has found anyone.

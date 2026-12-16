@@ -6745,4 +6745,290 @@ CaseResult runT42(Session* session)
     return result;
 }
 
+// A jam (Swarm::setPatience): a crowd, a wall with two gaps, one of them on its way. What
+// one run finds.
+namespace
+{
+
+struct JamRun
+{
+    bool ran = false;
+    int count = 0;
+    int nearGap = 0;
+    int farGap = 0;
+    int over = 0;
+    int unseen = 0;
+    int left = 0;
+    // Sightings of an agent short of the wall, and those of them walking away from it.
+    long long sightings = 0;
+    long long away = 0;
+    int broken = 0;
+    // Those that went each way in each ten seconds: the near gap, the far one, over.
+    std::vector<int> windows;
+    // Those on the ways of levels 1 and 2 at the end of each ten seconds.
+    std::vector<int> levels;
+};
+
+JamRun runJam(Session* session, float patience, int seconds, const char* tag)
+{
+    JamRun out;
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr int kCount = 3000;
+    constexpr float kDt = 1.f / 60.f;
+    constexpr float kWallHeight = 1.5f;
+    constexpr float kWallHalfThick = 0.5f;
+    constexpr float kGapHalf = 0.5f;
+    constexpr float kNearZ = -8.f;
+    constexpr float kFarZ = 16.f;
+    constexpr float kHalfDepth = 30.f;
+    out.count = kCount;
+
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    scene.setPhysicsEnabled(true);
+    mh::Material wallMaterial;
+    prepareLit(wallMaterial);
+    wallMaterial.setAlbedoColor({0.55f, 0.35f, 0.25f});
+    mh::Material groundMaterial;
+    prepareLit(groundMaterial);
+    groundMaterial.setAlbedoColor({0.25f, 0.3f, 0.25f});
+    auto box = makeBox(0.f);
+    addSun(scene, false);
+    if (mh::Camera* camera = addCamera(scene, {-6.f, 46.f, 30.f}, 60.f, 400.f))
+    {
+        camera->node()->setEulerDegrees({-62.f, 0.f, 0.f});
+    }
+
+    mh::Node* groundNode = scene.createEmptyNode(&scene.root(), "ground");
+    groundNode->setPosition({0.f, -0.5f, 0.f});
+    mh::Collider* ground = scene.addCollider(groundNode);
+    ground->setShape(mh::ColliderShape::Box);
+    ground->setHalfExtents({60.f, 0.5f, 40.f});
+    // The wall along Z at x = 0, in three pieces: the gaps are between them.
+    const float ends[4] = {-kHalfDepth - 4.f, kNearZ, kFarZ, kHalfDepth + 4.f};
+    std::vector<mh::Matrix4> wallWorlds;
+    for (int i = 0; i < 3; ++i)
+    {
+        const float low = ends[i] + (i > 0 ? kGapHalf : 0.f);
+        const float high = ends[i + 1] - (i < 2 ? kGapHalf : 0.f);
+        mh::Node* wallNode = scene.createEmptyNode(&scene.root(), "wall");
+        wallNode->setPosition({0.f, kWallHeight * 0.5f, (low + high) * 0.5f});
+        mh::Collider* wall = scene.addCollider(wallNode);
+        wall->setShape(mh::ColliderShape::Box);
+        wall->setHalfExtents({kWallHalfThick, kWallHeight * 0.5f, (high - low) * 0.5f});
+        wallWorlds.push_back(mh::Matrix4::translation({0.f, kWallHeight * 0.5f, (low + high) * 0.5f}) *
+                             mh::Matrix4::scale({kWallHalfThick * 2.f, kWallHeight, high - low}));
+    }
+
+    mh::Node* swarmNode = scene.createSwarmNode(&scene.root(), "swarm");
+    swarmNode->setPosition({0.f, 5.f, 0.f});
+    mh::Swarm* swarm = nullptr;
+    for (const auto& object : swarmNode->objects())
+    {
+        if (object && object->asSwarm())
+        {
+            swarm = object->asSwarm();
+        }
+    }
+    if (!swarm)
+    {
+        return out;
+    }
+    swarm->setExtents({48.f, 6.f, kHalfDepth});
+    swarm->setCapacity(kCount);
+    swarm->setGoal({44.f, 0.f, 4.f});
+    // Dear enough that the cheapest way never goes over the wall.
+    swarm->setClimbCost(40.f);
+    swarm->setPatience(patience);
+    swarm->setCorpseSeconds(0.f);
+    // They come a few at a time, more than the two gaps let through.
+    mh::SwarmSpawn batch;
+    batch.center = {-40.f, 0.f, kNearZ};
+    batch.halfSize = {4.f, 0.f, 5.f};
+    batch.count = 8;
+
+    const mh::Matrix4 groundWorld = mh::Matrix4::translation({0.f, -0.5f, 0.f}) * mh::Matrix4::scale({120.f, 1.f, 80.f});
+    session->onDraw = [&]() {
+        renderer.drawMesh(*box, groundMaterial, groundWorld, 0, box->indexCount());
+        for (const mh::Matrix4& world : wallWorlds)
+        {
+            renderer.drawMesh(*box, wallMaterial, world, 0, box->indexCount());
+        }
+    };
+
+    // Each agent: which way it was last seen walking along the wall, how many times that
+    // turned round, and where it was seen in the wall's strip (1 the near gap, 2 the far
+    // one, 3 over it).
+    std::vector<int> seen(static_cast<std::size_t>(kCount), 0);
+    std::vector<int> crossed(static_cast<std::size_t>(kCount), 0);
+    const int windowCount = (seconds + 9) / 10;
+    out.windows.assign(static_cast<std::size_t>(windowCount * 3), 0);
+    std::vector<mh::SwarmAgent> agents;
+    const char* dump = std::getenv("MH_BENCH_DUMP");
+    const int samples = seconds * 6;
+    for (int sample = 0; sample < samples; ++sample)
+    {
+        for (int i = 0; i < 9; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+        }
+        if (swarm->spawned() + batch.count <= kCount)
+        {
+            swarm->spawn(batch);
+        }
+        // Those that reach the goal are done with: they would stand there held up.
+        swarm->damageSphere({44.f, 0.f, 4.f}, 8.f, 1.0e6f);
+        bool back = false;
+        swarm->requestAgents();
+        for (int i = 0; i < 200 && !back; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+            back = swarm->takeAgents(agents);
+        }
+        if (!back)
+        {
+            continue;
+        }
+        out.ran = true;
+        const int window = std::min(windowCount - 1, sample / 60);
+        if (sample % 60 == 59)
+        {
+            out.levels.push_back(swarm->onWay(1));
+            out.levels.push_back(swarm->onWay(2));
+        }
+        for (std::size_t i = 0; i < agents.size() && i < static_cast<std::size_t>(kCount); ++i)
+        {
+            const mh::SwarmAgent& agent = agents[i];
+            if (agent.alive < 0.5f || crossed[i])
+            {
+                continue;
+            }
+            const mh::vector3& p = agent.position;
+            if (!(p.x == p.x) || !(p.y == p.y) || !(p.z == p.z))
+            {
+                ++out.broken;
+                crossed[i] = 1;
+                continue;
+            }
+            if (p.x > kWallHalfThick + 0.6f)
+            {
+                crossed[i] = 1;
+                const int way = seen[i];
+                (way == 1 ? out.nearGap : way == 2 ? out.farGap : way == 3 ? out.over : out.unseen) += 1;
+                if (way >= 1)
+                {
+                    out.windows[static_cast<std::size_t>(window * 3 + way - 1)] += 1;
+                }
+                continue;
+            }
+            if (p.x > -kWallHalfThick - 0.3f)
+            {
+                if (std::fabs(p.z - kNearZ) < kGapHalf + 0.5f)
+                {
+                    seen[i] = 1;
+                }
+                else if (std::fabs(p.z - kFarZ) < kGapHalf + 0.5f)
+                {
+                    seen[i] = 2;
+                }
+                else if (p.y - agent.radius > kWallHeight * 0.6f)
+                {
+                    seen[i] = 3;
+                }
+            }
+            else if (p.x > -30.f)
+            {
+                ++out.sightings;
+                out.away += agent.velocity.x < -1.f ? 1 : 0;
+            }
+        }
+        if (dump && (sample == samples / 6 || sample == samples / 3 || sample == samples * 2 / 3))
+        {
+            mh::Image shot;
+            const bool wanted = renderer.requestPresentedCapture();
+            session->frame(scene, kDt, true, nullptr);
+            if (wanted && renderer.takePresentedCapture(shot) && !shot.empty())
+            {
+                const std::filesystem::path file = std::filesystem::path(dump) /
+                    (std::string(session->rendererName()) + "-t43-" + tag + "-" + std::to_string(sample / 6) + "s-" + std::to_string(shot.width) + "x" +
+                     std::to_string(shot.height) + ".rgba");
+                if (std::FILE* file2 = std::fopen(file.string().c_str(), "wb"))
+                {
+                    std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), file2);
+                    std::fclose(file2);
+                }
+            }
+        }
+    }
+    session->onDraw = nullptr;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(kCount); ++i)
+    {
+        out.left += crossed[i] ? 0 : 1;
+    }
+    return out;
+}
+
+std::string jamText(const JamRun& run)
+{
+    std::string text = std::to_string(run.nearGap) + " through the near gap, " + std::to_string(run.farGap) + " through the far one, " +
+                       std::to_string(run.over) + " over the wall, " + std::to_string(run.unseen) + " not seen crossing, " +
+                       std::to_string(run.left) + " still behind it, " +
+                       num(run.sightings > 0 ? 100.f * static_cast<float>(run.away) / static_cast<float>(run.sightings) : 0.f) +
+                       "% of the sightings short of the wall walking away from it; each 10 s:";
+    for (std::size_t i = 0; i + 2 < run.windows.size(); i += 3)
+    {
+        text += " " + std::to_string(run.windows[i]) + "/" + std::to_string(run.windows[i + 1]) + "/" + std::to_string(run.windows[i + 2]);
+    }
+    text += "; on levels 1/2:";
+    for (std::size_t i = 0; i + 1 < run.levels.size(); i += 2)
+    {
+        text += " " + std::to_string(run.levels[i]) + "/" + std::to_string(run.levels[i + 1]);
+    }
+    return text;
+}
+
+} // namespace
+
+CaseResult runT43(Session* session)
+{
+    CaseResult result;
+    result.id = "T43";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    if (!session->renderer().compute())
+    {
+        result.check(true, "compute", "this backend does not compute on the GPU: nothing to measure");
+        return result;
+    }
+    int seconds = 90;
+    if (const char* asked = std::getenv("MH_BENCH_SWARM_SECONDS"))
+    {
+        seconds = std::max(10, std::atoi(asked));
+    }
+    const JamRun plain = runJam(session, 0.f, seconds, "plain");
+    const JamRun patient = runJam(session, 3.f, seconds, "patience");
+    result.check(plain.ran && patient.ran, "readback", plain.ran && patient.ran ? "the agents came back from the GPU" : "the agents did not come back");
+    // Without a patience nobody goes over the wall: the crowd only spreads along it.
+    result.check(plain.broken == 0 && plain.over == 0 && plain.nearGap > 0, "one way", jamText(plain));
+    // With it some take the far gap, some go over, and more get past in the same time.
+    const int plainPast = plain.nearGap + plain.farGap + plain.over + plain.unseen;
+    const int patientPast = patient.nearGap + patient.farGap + patient.over + patient.unseen;
+    result.check(
+        patient.broken == 0 && patient.nearGap > 0 && patient.farGap > 0 && patient.over >= 50 && patientPast > plainPast,
+        "three ways",
+        jamText(patient));
+    // While the crowd keeps coming, each ten seconds see the three ways in use, and few walk
+    // back from the wall.
+    bool steady = patient.windows.size() >= 21;
+    for (std::size_t window = 3; steady && window < 7; ++window)
+    {
+        steady = patient.windows[window * 3] > 0 && patient.windows[window * 3 + 1] > 0 && patient.windows[window * 3 + 2] > 0;
+    }
+    const float away = patient.sightings > 0 ? static_cast<float>(patient.away) / static_cast<float>(patient.sightings) : 1.f;
+    result.check(steady && away < 0.1f, "steady", "the three ways in use from 30 s to 70 s, " + num(away * 100.f) + "% walking away from the wall");
+    return result;
+}
+
 } // namespace bench

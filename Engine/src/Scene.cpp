@@ -2509,6 +2509,9 @@ bool loadNodeObject(
         swarm->setStepHeight(json.value("stepHeight", swarm->stepHeight()));
         swarm->setClimbSpeed(json.value("climbSpeed", swarm->climbSpeed()));
         swarm->setClimbCost(json.value("climbCost", swarm->climbCost()));
+        swarm->setPatience(json.value("patience", 0.f));
+        swarm->setCrowdCost(json.value("crowdCost", swarm->crowdCost()));
+        swarm->setOverClimbCost(json.value("overClimbCost", swarm->overClimbCost()));
         swarm->setPileSlope(json.value("pileSlope", swarm->pileSlope()));
         swarm->setAgentHealth(json.value("agentHealth", swarm->agentHealth()));
         swarm->setCorpseSeconds(json.value("corpseSeconds", swarm->corpseSeconds()));
@@ -6036,6 +6039,12 @@ nlohmann::json writeNodeObject(
         if (!swarm->navAreas())
         {
             json["navAreas"] = false;
+        }
+        if (swarm->patience() > 0.f)
+        {
+            json["patience"] = jsonNumber(swarm->patience());
+            json["crowdCost"] = jsonNumber(swarm->crowdCost());
+            json["overClimbCost"] = jsonNumber(swarm->overClimbCost());
         }
         json["goal"] = jsonVec3(swarm->goal());
         if (!swarm->meshId().empty())

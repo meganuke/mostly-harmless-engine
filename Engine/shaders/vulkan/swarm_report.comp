@@ -47,6 +47,23 @@ void main()
     vec2 across = (position.xz - uSwarm.boxMin.xz) / (uSwarm.boxMax.xz - uSwarm.boxMin.xz);
     ivec2 cell = clamp(ivec2(across * float(side)), ivec2(0), ivec2(side - 1));
     atomicAdd(uCounts.counts[kSwarmDensity + cell.y * side + cell.x], 1u);
+    // With a patience (Swarm.h, setPatience): how many follow the way of each level but the
+    // cheapest, and the held up in a finer map of the box.
+    int heldSide = int(uStatus.values[kSwarmStatusGlobals + 5]);
+    if (heldSide > 0)
+    {
+        int level = int(uStatus.values[kSwarmStatusAgents + int(index) * kSwarmStatusSlot + 10] + 0.5);
+        if (level > 0)
+        {
+            atomicAdd(uCounts.counts[2 + min(level, 2)], 1u);
+        }
+        // Held up: its clock for that (swarm_step.comp) has run half a second.
+        if (uStatus.values[kSwarmStatusAgents + int(index) * kSwarmStatusSlot + 11] > 0.5)
+        {
+            ivec2 held = clamp(ivec2(across * float(heldSide)), ivec2(0), ivec2(heldSide - 1));
+            atomicAdd(uCounts.counts[kSwarmHeldUp + held.y * heldSide + held.x], 1u);
+        }
+    }
     int zones = int(uSwarm.game.z);
     for (int z = 0; z < zones; ++z)
     {

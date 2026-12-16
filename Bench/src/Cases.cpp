@@ -55,6 +55,7 @@ CaseResult runT39(Session* session);
 CaseResult runT40(Session* session);
 CaseResult runT41(Session* session);
 CaseResult runT42(Session* session);
+CaseResult runT43(Session* session);
 
 namespace
 {
@@ -110,6 +111,7 @@ const CaseDesc kCases[] = {
     {"T40", "Particles: a second texture over the card (mask, blend, add, subtract, multiply, distortion), measured in the image.", true, true, runT40},
     {"T41", "Particles: a ring instead of the card (hollow, inner radius, arc, colours, lying flat), measured in the image.", true, true, runT41},
     {"T42", "Particles: emitter tree (an emitter fed by the particles of the one above), measured in the image.", true, true, runT42},
+    {"T43", "Swarm jam: a crowd at a wall with two gaps; with a patience those held up at one gap take the other, and those held up there go over the wall.", true, true, runT43},
 };
 
 } // namespace

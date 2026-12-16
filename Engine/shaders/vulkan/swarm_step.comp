@@ -33,6 +33,11 @@ layout(std430, set = 0, binding = 4) buffer Next
 // x: the height of the ground (world). y, z: where to walk from here, a unit vector on XZ,
 // zero at the goal. w: how high above the ground the pile may stand here: the wall ahead,
 // less the slope of the pile for each metre back from it. Zero where no wall is in the way.
+// With a patience (Swarm.h, setPatience) there are three such blocks of cells, one after the
+// other, a way each. Only the first has the ground. The x of the second is how jammed the
+// cheapest way from the cell is, the share that way costs over it; the x of the third is
+// how far the goal is from the cell by the cheapest way, in metres of walking (under zero:
+// there is no way).
 layout(std430, set = 0, binding = 5) buffer Map
 {
     vec4 cells[];
@@ -65,6 +70,13 @@ vec4 mapAt(vec2 xz)
     ivec2 cell = ivec2(floor((xz - uSwarm.boxMin.xz) / uSwarm.boxMin.w));
     cell = clamp(cell, ivec2(0), uSwarm.sizes.xy - ivec2(1));
     return uMap.cells[cell.y * uSwarm.sizes.x + cell.x];
+}
+
+vec4 wayAt(vec2 xz, int level)
+{
+    ivec2 cell = ivec2(floor((xz - uSwarm.boxMin.xz) / uSwarm.boxMin.w));
+    cell = clamp(cell, ivec2(0), uSwarm.sizes.xy - ivec2(1));
+    return uMap.cells[level * uSwarm.sizes.x * uSwarm.sizes.y + cell.y * uSwarm.sizes.x + cell.x];
 }
 
 void main()
@@ -157,7 +169,20 @@ void main()
     float pace = abs(self.velocity.w);
     float speed = pace * slowed;
     vec4 here = mapAt(p.xz);
-    vec2 want = here.yz;
+    // The way it follows: the cheapest, or the one of its level once it has been held up.
+    float patience = uStatus.values[kSwarmStatusGlobals + 2];
+    int level = patience > 0.0 ? clamp(int(uStatus.values[states + 10] + 0.5), 0, 2) : 0;
+    vec4 route = level > 0 ? wayAt(p.xz, level) : here;
+    // Never back the way it came: a way that turns round against the cheapest one is not
+    // taken, and it keeps to the cheapest until its own way leads on or aside.
+    if (level > 0 && dot(route.yz, here.yz) < -0.25)
+    {
+        route.yz = here.yz;
+        route.w = here.w;
+    }
+    vec2 want = route.yz;
+    // On the last way it goes over those that wait too: one of them high, wherever it stands.
+    float pile = level == 2 ? max(route.w, 2.0 * self.position.w) : route.w;
 
     // Within reach of something it attacks, when an attack takes time: it stops there,
     // turns to it and goes through the attack, again and again; the blow lands at its
@@ -297,7 +322,12 @@ void main()
     float rise = v.y + uSwarm.step.y * dt;
     // Stopped by those ahead where the way goes up a wall: up and over them, as far as the
     // pile may stand here.
-    if (blocked && grounded && dot(v.xz, want) < 0.4 * speed && p.y - r - here.x < here.w)
+    // On the last way, one at the foot of the wall its way goes up pulls itself up it: it
+    // does not wait for others to stand on.
+    bool wallAhead = level == 2 && dot(want, want) > 0.25 &&
+                     mapAt(p.xz + want * (r + 0.5 * uSwarm.boxMin.w)).x > p.y - r + uSwarm.step.z;
+    bool climbing = (blocked || wallAhead) && grounded && dot(v.xz, want) < 0.4 * speed && p.y - r - here.x < pile;
+    if (climbing)
     {
         rise = max(rise, uSwarm.step.w);
     }
@@ -405,6 +435,76 @@ void main()
         float target = atan(velocity.x, velocity.z);
         float turn = atan(sin(target - heading), cos(target - heading));
         heading += clamp(turn, -uSwarm.tune.y * dt, uSwarm.tune.y * dt);
+    }
+
+    if (patience > 0.0 && !attacking && !thrown && speed > 0.05 && dot(route.yz, route.yz) > 0.25)
+    {
+        // How it gets on: how much nearer the goal it is, by the cheapest way, than a second
+        // ago, as a share of what its speed makes in that time. A crowd shoves an agent about
+        // at half its speed and more, this way and that; one that only moves where it stands,
+        // or is carried back, gets no nearer. Climbing is getting on.
+        float left = wayAt(p.xz, 2).x;
+        float before = uStatus.values[states + 12];
+        float since = uStatus.values[states + 13] + dt;
+        float got = uStatus.values[states + 14];
+        if (climbing && velocity.y > 0.0)
+        {
+            before += speed * dt;
+        }
+        if (left < 0.0 || before <= 0.0)
+        {
+            before = max(left, 0.0);
+            since = 0.0;
+        }
+        else if (since >= 1.0)
+        {
+            // What a metre along the cheapest way is worth here: ground that costs more
+            // (a navigation area) would make a small step look like a long one.
+            float ahead = wayAt(p.xz + here.yz * uSwarm.boxMin.w, 2).x;
+            float worth = ahead >= 0.0 ? clamp((left - ahead) / uSwarm.boxMin.w, 1.0, 16.0) : 1.0;
+            got = clamp((before - left) / (speed * since * worth), -2.0, 2.0);
+            before = left;
+            since = 0.0;
+        }
+        uStatus.values[states + 12] = before;
+        uStatus.values[states + 13] = since;
+        uStatus.values[states + 14] = got;
+        float clock = uStatus.values[states + 11];
+        if (level > 0 && got > 0.6 && dot(here.yz, route.yz) > 0.9)
+        {
+            // Walking, and its way is the cheapest one again: past what held it up.
+            clock = min(clock, 0.0) - dt;
+            if (clock <= -uStatus.values[kSwarmStatusGlobals + 3])
+            {
+                level = 0;
+                clock = 0.0;
+            }
+        }
+        else
+        {
+            // Under half its speed the clock runs, over seven tenths it runs back. Past its
+            // own patience it takes the way of the next level.
+            clock = max(max(clock, 0.0) + (got < 0.5 ? dt : got > 0.7 ? -dt : 0.0), 0.0);
+            float mine = patience * (0.5 + fract(float(index) * 0.61803398875));
+            if (level >= 2)
+            {
+                // On the last way and still held up: back to the cheapest one, if that is
+                // no longer jammed.
+                if (clock >= 2.0 * mine && wayAt(p.xz, 1).x < uStatus.values[kSwarmStatusGlobals + 4])
+                {
+                    level = 0;
+                    clock = 0.0;
+                }
+                clock = min(clock, 2.0 * mine);
+            }
+            else if (clock >= mine)
+            {
+                level += 1;
+                clock = 0.0;
+            }
+        }
+        uStatus.values[states + 10] = float(level);
+        uStatus.values[states + 11] = clock;
     }
 
     self.position.xyz = moved;

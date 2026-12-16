@@ -223,6 +223,37 @@ public:
     void setClimbCost(float cost);
     float climbCost() const { return m_climbCost; }
 
+    // Other ways when the way is jammed. With a patience above 0 the map holds three ways
+    // and each agent follows one, by its level: 0, the cheapest way (all start on it); 1, the
+    // cheapest way when a cell where agents stand held up costs more, worked out again about
+    // once a second; 2, the same with climbing at overClimbCost, which goes over what
+    // the others go round. No agent follows its way where it turns back against the
+    // cheapest one. An agent is held up while it gets nearer the goal, by the cheapest way,
+    // at under half its speed, looked at each second: one that only moves where it stands,
+    // or goes back, is. Held up for its patience (seconds; each
+    // agent's own is from half of this to half as much again) goes up a level, and never
+    // down while it is held up: it is back on level 0 once its way and the cheapest are the
+    // same again and it walks, which is past what jammed it, or once it is held up on level
+    // 2 and the cheapest way from where it stands is no longer jammed. So where a gap jams,
+    // those at its mouth keep going through it, those behind try the next gap, and those
+    // held up there too go over the wall, walking over the ones that wait to reach it (an
+    // agent on level 2 climbs one agent high anywhere, not only at the foot of a wall, and
+    // at the foot of the wall its way goes up it pulls itself up, alone too).
+    // 0 (the default): one way, as without this.
+    void setPatience(float seconds);
+    float patience() const { return m_patience; }
+    // How many times more a cell packed with held up agents costs the ways of levels 1 and
+    // 2, on top of what it costs the cheapest way.
+    void setCrowdCost(float cost);
+    float crowdCost() const { return m_crowdCost; }
+    // What a metre of wall costs the way of level 2, as climbCost does the others'.
+    void setOverClimbCost(float cost);
+    float overClimbCost() const { return m_overClimbCost; }
+    // How many ways the map holds: 3 with a patience, else 1.
+    int wayLevels() const { return m_patience > 0.f ? 3 : 1; }
+    // How many of the living follow the way of a level, as of the last round that arrived.
+    int onWay(int level) const;
+
     // How long a dead agent lies where it fell before its slot is free for another.
     void setCorpseSeconds(float seconds) { m_corpseSeconds = seconds < 0.f ? 0.f : seconds; }
     float corpseSeconds() const { return m_corpseSeconds; }
@@ -383,6 +414,9 @@ public:
     // The way an agent standing at a place is told to walk to reach the goal: a unit vector
     // on XZ, zero at the goal, outside the box and before the first update.
     vector3 flowAt(const vector3& world) const;
+    // The same for the way of a level (setPatience); the cheapest way when the map does not
+    // hold that level.
+    vector3 flowAt(const vector3& world, int level) const;
 
     // A shot from a point to another, radius thick: only the first agent it meets is
     // hurt. What it met comes back as an event (Hit or Miss) carrying tag.
@@ -447,6 +481,10 @@ public:
     // the fullest cell within a radius of a point (false when none has anyone).
     int aliveCount() const { return m_alive; }
     int densityAt(float x, float z) const;
+    // With a patience (setPatience), how many are held up (getting nearer the goal at under
+    // half their speed for half a second and more) in the cell over a point of a finer map of
+    // the box: about 1.2 m a cell, 256 a side at most.
+    int heldUpAt(float x, float z) const;
     bool densest(const vector3& center, float radius, vector3& out, int* count = nullptr) const;
 
     // How many agents the last frame drew, near (the whole mesh) and far (its coarse
@@ -475,7 +513,7 @@ public:
     // done as one.
     void rebake(const vector3& boxMin, const vector3& boxMax);
     // Whether a way asked for with rebake(boxMin, boxMax) is still being worked out.
-    bool rebaking() const { return m_patchNeeded || m_flowRunning; }
+    bool rebaking() const { return m_patchNeeded || (m_flowRunning && !m_flowCrowdOnly); }
     // The ground under a point of the world as the swarm has it (the bottom of the box
     // before the first bake and outside it).
     float groundHeight(float x, float z) const;
@@ -623,7 +661,12 @@ private:
     int bake(PhysicsWorld* physics);
     void bakePatch(PhysicsWorld& physics);
     void buildFlow();
-    void startFlow();
+    // Starts the way of a level of the map.
+    void startFlow(int level);
+    // The ways a part of the map that changed needs, one after the other.
+    void startFlows();
+    void updateCrowd(float dt);
+    float crowdAt(int x, int z) const;
     // Goes on with the way for budgetMs milliseconds (to its end when negative). True
     // once the map holds it.
     bool stepFlow(double budgetMs);
@@ -671,6 +714,9 @@ private:
     float m_stepHeight = 0.4f;
     float m_climbSpeed = 2.5f;
     float m_climbCost = 6.f;
+    float m_patience = 0.f;
+    float m_crowdCost = 8.f;
+    float m_overClimbCost = 1.f;
     float m_pileSlope = 0.7f;
     vector3 m_goal;
     std::string m_materialId;
@@ -688,6 +734,9 @@ private:
     // The way being worked out over several updates.
     struct FlowJob
     {
+        // The level of the map it is for, and those that come after it.
+        int level = 0;
+        std::vector<int> after;
         int phase = 0;
         int pass = 0;
         int row = 0;
@@ -703,7 +752,19 @@ private:
     };
     FlowJob m_flow;
     bool m_flowRunning = false;
+    // The ways being worked out are only those of levels 1 and 2, for where the crowd stands now.
+    bool m_flowCrowdOnly = false;
     bool m_mapDirty = false;
+    // Only the ways of levels 1 and 2 changed in the map.
+    bool m_crowdWayDirty = false;
+    // How packed with held up agents each cell of their map is (1: its floor is full), smoothed over
+    // time (it fills fast and empties slowly); what the way of level 1 was last worked out
+    // from; and the seconds since.
+    std::vector<float> m_crowd;
+    std::vector<float> m_crowdUsed;
+    // What the cheapest way costs from each cell of the map, in metres of walking.
+    std::vector<float> m_cheapestCost;
+    float m_crowdClock = 0.f;
     int m_mapWidth = 0;
     int m_mapDepth = 0;
     float m_mapCell = 0.5f;
@@ -726,6 +787,11 @@ private:
     std::deque<Round> m_rounds;
     std::vector<SwarmEvent> m_events;
     std::vector<std::uint32_t> m_density;
+    std::vector<std::uint32_t> m_heldUp;
+    int m_onWay[2] = {0, 0};
+    // The cells a side of the map the held up are counted in: 0 without a patience.
+    int m_heldSide = 0;
+    int heldSideWanted() const;
     int m_alive = 0;
     int m_spawned = 0;
     float m_maxRadius = 0.f;

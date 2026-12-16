@@ -20188,6 +20188,19 @@ void testSwarmMap()
     CHECK(way.z > 0.7f && pile == 0.f);
     CHECK(swarm->wayAt(15.f, 0.f, way, pile) && way.x == 0.f && way.z == 0.f);
     CHECK(!swarm->wayAt(100.f, 0.f, way, pile));
+    // A patience gives the map three ways. With nobody held up the second is the cheapest
+    // one; the third climbs at its own cost, so it points into the wall the others go round.
+    CHECK(swarm->patience() == 0.f && swarm->wayLevels() == 1);
+    CHECK(swarm->flowAt({3.f, 0.f, 0.f}, 2).z > 0.7f);
+    swarm->setPatience(4.f);
+    swarm->setCrowdCost(2.f);
+    swarm->setOverClimbCost(1.f);
+    scene.update(stepDt);
+    CHECK(swarm->wayLevels() == 3);
+    CHECK(swarm->flowAt({3.f, 0.f, 0.f}).z > 0.7f && swarm->flowAt({3.f, 0.f, 0.f}, 0).z > 0.7f);
+    CHECK(swarm->flowAt({3.f, 0.f, 0.f}, 1).z > 0.7f);
+    CHECK(swarm->flowAt({3.f, 0.f, 0.f}, 2).x > 0.7f);
+    CHECK(swarm->onWay(1) == 0 && swarm->onWay(2) == 0 && swarm->heldUpAt(3.f, 0.f) == 0);
     // A cheap wall is gone straight at: the way points into it, the pile at its foot may
     // stand as tall as it, and stands no more a slope's length back.
     swarm->setClimbCost(1.f);
@@ -20342,6 +20355,7 @@ void testSwarmMap()
     {
         CHECK(again->capacity() == 100 && near(again->extents().x, 20.f) && near(again->goal().x, 15.f));
         CHECK(near(again->pileSlope(), 1.f) && near(again->climbCost(), 1.f));
+        CHECK(near(again->patience(), 4.f) && near(again->crowdCost(), 2.f) && near(again->overClimbCost(), 1.f));
         CHECK(again->initialSpawns().size() == 1 && again->initialSpawns()[0].count == 60);
         CHECK(near(again->agentHealth(), 40.f) && near(again->corpseSeconds(), 3.f));
         CHECK(again->ragdolls() == 300);

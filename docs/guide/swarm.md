@@ -36,6 +36,27 @@ A wall is not closed, it is expensive. `climbCost` is how many metres of walking
 
 Where the path goes up a wall, the agents climb over each other at `climbSpeed`, in a pile with slope `pileSlope`. A lower slope gives a longer ramp.
 
+### Jams
+
+By default every agent follows the cheapest way, so a crowd larger than a gap lets through waits at it. `patience` gives the agents other ways. It is the time in seconds an agent stands held up before it changes; each agent's own time is between half of it and one and a half times it. 0 turns this off.
+
+An agent goes up one level each time its patience runs out:
+
+| Level | The way it follows |
+| --- | --- |
+| 0 | The cheapest way. Every agent starts here. |
+| 1 | The cheapest way when ground packed with held up agents costs `crowdCost` times more. It leads out of the queue to the next gap that is not jammed. |
+| 2 | The same way with climbing at `overClimbCost` instead of `climbCost`. Where the gaps are jammed it goes over the wall, and over the agents that wait in front of it: on this level an agent climbs one agent high anywhere, and at the foot of the wall pulls itself up it, alone too. |
+
+- An agent is held up while it gets nearer the goal, measured along the cheapest way and looked at once a second, at under half its speed. One that is shoved about where it stands, or carried back, is held up however fast it moves. The agents at the mouth of a gap get on faster, so they stay on level 0 and go through it.
+- No agent walks back: where the way of its level turns round against the cheapest way, it keeps to the cheapest.
+- An agent goes back to level 0 once it walks and its way is the cheapest one again, which is past the jam. One held up on level 2 goes back when the cheapest way from where it stands is no longer jammed.
+- This works at every jam of the map, also at one that appears when a behaviour builds a barrier and calls `Swarm::rebake(boxMin, boxMax)`.
+- On levels 0 and 1 a wall is climbed over other agents only. On level 2 an agent climbs the wall its way goes up by itself, at `climbSpeed`; a high `overClimbCost` keeps that way off tall walls.
+- With a patience the map holds three ways instead of one: making it takes three times as long, and the ways of levels 1 and 2 are worked out again about once a second while the crowd changes, a little each frame.
+
+`Swarm::onWay(level)` is how many agents follow each way and `Swarm::heldUpAt(x, z)` how many stand held up at a point. `Swarm::flowAt(world, level)` is the direction of a way.
+
 ### Agents
 
 | Key | Meaning |
@@ -180,6 +201,7 @@ Agents do not damage anything by themselves. The game decides that, with a targe
 | `addQuery`, `queryResult` | Asks which agent is nearest to a point. |
 | `addZone`, `zoneCount` | Counts agents in a box. |
 | `aliveCount`, `densityAt`, `densest` | How many are left and where there are most. |
+| `onWay`, `heldUpAt` | With a `patience`: how many follow the way of each level, and how many stand held up at a point. |
 | `takeEvents` | Receives the deaths and the result of each shot. |
 
 For `blast`, `push` is in m/s at the centre and nothing at the edge, and `lift` is the part that goes upwards. The agents fly until they land and slide a little; the living ones keep walking.

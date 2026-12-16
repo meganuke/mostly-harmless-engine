@@ -5672,6 +5672,38 @@ void Editor::drawSwarmInspector(mh::Swarm& swarm)
     {
         ImGui::SetTooltip("Metres of walking a metre of wall is worth. High: they look for a gap. Low: straight at the wall.");
     }
+    value = swarm.patience();
+    if (ImGui::DragFloat("Patience", &value, 0.1f, 0.f, 600.f, "%.1f s"))
+    {
+        swarm.setPatience(value);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("How long an agent stands held up in a jam before it takes another way: first the next gap\n"
+                          "that is not jammed, and if it is held up there too, over the wall. 0: one way for all.");
+    }
+    if (swarm.patience() > 0.f)
+    {
+        value = swarm.crowdCost();
+        if (ImGui::DragFloat("Crowd cost", &value, 0.1f, 0.f, 100.f))
+        {
+            swarm.setCrowdCost(value);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("How many times more the ground packed with held up agents costs, to those looking for\n"
+                              "another way. High: they leave for a far gap sooner.");
+        }
+        value = swarm.overClimbCost();
+        if (ImGui::DragFloat("Climb cost, out of patience", &value, 0.1f, 0.f, 1000.f))
+        {
+            swarm.setOverClimbCost(value);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("The climb cost for those held up at every gap: low, and they go straight over the wall.");
+        }
+    }
     value = swarm.pileSlope();
     if (ImGui::DragFloat("Pile slope", &value, 0.01f, 0.25f, 3.f))
     {

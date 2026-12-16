@@ -79,17 +79,27 @@ const float kSwarmStatus = 4.0;
 //       attacks (swarm_report.comp). (Two more to spare.)
 //   then kSwarmStatusGlobals for the whole swarm: [0] the seconds an attack takes (0: an
 //       agent that reaches a target hurts it all the while and never stops to), [1] the
-//       moment of an attack the blow lands, as a share of it.
+//       moment of an attack the blow lands, as a share of it, [2] the seconds an agent
+//       stands held up before it takes another way (0: there is one way), [3] the seconds
+//       it walks the cheapest way before it is back on it, [4] how jammed the cheapest way
+//       may be for one held up on level 2 to go back to it, [5] the cells a side of the
+//       map the held up are counted in (swarm_report.comp).
 //   then kSwarmStatusSlot for each slot of the agents: the seconds it is still in each
 //       state, and after them [8] how far into an attack it is, in seconds (0: it is not
-//       attacking), [9] the blows it has landed that swarm_report.comp has not yet counted.
+//       attacking), [9] the blows it has landed that swarm_report.comp has not yet counted,
+//       [10] the level of the way it follows (0 the cheapest, 1 the one that keeps off the
+//       held up, 2 the one over the walls), [11] its clock for that: above zero the seconds
+//       it has been held up, below zero those it has walked the cheapest way since, [12] how
+//       far the goal was by the cheapest way when it last looked (0: it has not yet), [13]
+//       the seconds since, [14] how much nearer it got between its last two looks, as a
+//       share of what its speed would have made.
 // swarm_hit.comp puts an agent in a state, swarm_step.comp counts it down and applies it,
 // swarm_spawn.comp clears it for whoever takes the slot next.
 const int kSwarmStatusTypes = 8;
 const int kSwarmStatusRow = 8;
 const int kSwarmStatusGlobals = kSwarmStatusTypes * kSwarmStatusRow;
 const int kSwarmStatusAgents = kSwarmStatusGlobals + 8;
-const int kSwarmStatusSlot = 12;
+const int kSwarmStatusSlot = 16;
 
 // What a blast adds to the velocity of an agent at position: away from its centre, and up,
 // less the farther it stands. Each agent flies a little differently.
@@ -108,8 +118,9 @@ vec3 swarmBlastPush(SwarmShape shape, vec3 position, float radius, uint index)
 }
 const int kSwarmMaxShapes = 64;  // the zones come after them, in the same buffer
 const int kSwarmMaxEvents = 1024;
-// The whole numbers a round reports: [0] deaths written, [1] agents alive, then the zones
-// and the density map.
+// The whole numbers a round reports: [0] deaths written, [1] agents alive, [3] and [4] those
+// alive on the ways of levels 1 and 2 (Swarm.h, setPatience), then the zones and the density
+// map. After the targets, kSwarmHeldUp on: the held up in each cell of a finer map.
 const int kSwarmZoneCounts = 16;
 const int kSwarmDensity = 32;
 // The records it reports: two for each shape (a probe's find), then two for each death.
@@ -120,6 +131,7 @@ const int kSwarmDeathRecords = kSwarmMaxShapes * 2;
 // damage those deal, in 256ths.
 const int kSwarmMaxZones = 16;
 const int kSwarmMaxTargets = 16;
+const int kSwarmHeldUp = kSwarmDensity + 64 * 64 + kSwarmMaxTargets * 2;
 
 // How far an agent is from a shape's first point when it is inside it; negative when not.
 float swarmInside(SwarmShape shape, vec3 position, float radius)

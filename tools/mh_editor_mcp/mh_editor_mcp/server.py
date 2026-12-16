@@ -1561,6 +1561,9 @@ def set_swarm(
     stepHeight: float | None = None,
     climbSpeed: float | None = None,
     climbCost: float | None = None,
+    patience: float | None = None,
+    crowdCost: float | None = None,
+    overClimbCost: float | None = None,
     pileSlope: float | None = None,
     mesh: str | None = None,
     walkClip: str | None = None,
@@ -1598,6 +1601,13 @@ def set_swarm(
     stepHeight is the tallest step they walk up alone; anything taller is a wall, where they climb over
     each other at climbSpeed (0: they never pile up), in a pile of slope pileSlope (height for each metre
     from the wall; low is a long ramp).
+
+    Jams: patience (seconds, 0 by default: off) is how long an agent stands held up before it takes
+    another way. Those at the mouth of a jammed gap keep going through it; those behind go to the next
+    gap that is not jammed; those held up there too go over the wall. crowdCost is how many times more
+    the ground packed with held up agents costs to those looking for another way (8 by default; high
+    and they leave for a far gap sooner). overClimbCost is the climbCost of those that go over (1 by
+    default). No agent walks back against the cheapest way.
 
     Agents: agentRadius (the sphere each is to the others), agentHeight, agentSpeed with speedVariation
     (0 to 0.9), agentHealth, corpseSeconds (how long the dead lie before their place is free),
@@ -1693,6 +1703,9 @@ def set_swarm(
         ("stepHeight", stepHeight),
         ("climbSpeed", climbSpeed),
         ("climbCost", climbCost),
+        ("patience", patience),
+        ("crowdCost", crowdCost),
+        ("overClimbCost", overClimbCost),
         ("pileSlope", pileSlope),
         ("mesh", mesh),
         ("walkClip", walkClip),

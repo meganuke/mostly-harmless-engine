@@ -1522,6 +1522,14 @@ The CPU works out a map of the box and the GPU reads it. For each cell it holds:
 - **The way.** The cheapest path to the goal, by Dijkstra out from the goal (`buildFlow`). A step taller than `stepHeight` is not closed but costs `climbCost` metres for each metre of it: the crowd goes round a wall when there is a way round and to its foot when there is none. The cost of a cell is multiplied by the scene's `NavArea` boxes (`navigationNodes`, the same reading a `Navigation` bakes with), so the crowd and the navigation mesh agree on mud and roads without the swarm needing a mesh.
 - **How high the pile may stand.** The wall the way goes up, less `pileSlope` for each metre back from it. This keeps the crowd on the ground: a jam in open field does not stack.
 
+With a `patience` the map holds three such ways, a block of cells each, and an agent follows the one of its level (`wayLevels`, `swarm_step.comp`):
+
+- **Level 0** is the cheapest way above.
+- **Level 1** keeps off the held up. They are counted in a map of their own (`heldSideWanted`, by `swarm_report.comp`) and smoothed in `updateCrowd`; a cell packed with them costs `crowdCost` times more (`startFlow`). It is worked out again as a job about once a second when the crowd has changed. Only the first block holds the ground: in that place the second holds how much its way costs over the cheapest, as a share, and the third how far the goal is by the cheapest way.
+- **Level 2** is the way of level 1 with `overClimbCost` in place of `climbCost`, worked out after it in the same job. An agent on it may stand one agent high anywhere, so it walks over a queue to the wall behind it, and at the foot of that wall it climbs it by itself.
+
+The level and its clock live in the agent's slot of the states' buffer. Once a second an agent reads how far the goal is by the cheapest way (the x of the third block) and compares it with a second before: its clock runs while that got shorter by under half of what its speed makes, climbing counted, and runs back over seven tenths; past its patience it goes up a level. A way that turns back against the cheapest one is not followed: the agent keeps to the cheapest until its own leads on or aside. It goes back to level 0 after `kCalmSeconds` of walking a way that is the cheapest one again, or when it is held up on level 2 and the share in the block of level 1 is under `kJamShare`.
+
 `rebake()` makes the map again after colliders change, all of it in one update. `rebake(boxMin, boxMax)` casts the rays again only for the cells under that box (`bakePatch`), writes their heights into the map at once, and works the way out again as a job that `stepFlow` advances for `kFlowSliceMs` milliseconds each update (`m_flow`); the map takes the new way and pile when the job ends. A whole rebake or a changed goal, cost or slope ends a running job by building the way in that update.
 
 ### Simulation step
