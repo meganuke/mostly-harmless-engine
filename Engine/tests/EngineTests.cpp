@@ -19029,6 +19029,44 @@ void testLiquidGround()
     CHECK(!liquid->surfaceHeight(0.f, 0.f, surface) && liquid->fillIn({0.f, 0.5f, 0.f}, {1.f, 0.5f, 1.f}) == 0.f);
     CHECK(liquid->velocityAt({0.f, 0.2f, 0.f}).length() == 0.f && liquid->floatingCount() == 0);
 
+    // The ground under a box only: what was put there is found, and what was put elsewhere
+    // waits for a rebake of all of it.
+    addBox("step", {-3.f, 0.2f, -3.f}, {0.3f, 0.2f, 0.3f});
+    addBox("far step", {3.f, 0.3f, 3.f}, {0.3f, 0.3f, 0.3f});
+    liquid->rebake({-3.3f, 0.f, -3.3f}, {-2.7f, 0.4f, -2.7f});
+    scene.update(stepDt);
+    scene.update(stepDt);
+    CHECK(near(liquid->groundHeight(-3.f, -3.f), 0.4f, 0.01f));
+    CHECK(near(liquid->groundHeight(3.f, 3.f), 0.f, 0.01f));
+    CHECK(near(liquid->groundHeight(-3.f, 2.f), 0.f, 0.01f) && near(liquid->groundHeight(1.f, 2.f), 0.5f, 0.01f));
+    liquid->rebake();
+    scene.update(stepDt);
+    scene.update(stepDt);
+    CHECK(near(liquid->groundHeight(3.f, 3.f), 0.6f, 0.01f) && near(liquid->groundHeight(-3.f, -3.f), 0.4f, 0.01f));
+
+    // What moves is met where it touches the box: a body beside the box is not counted. The
+    // list holds kMaxShapes, and what does not fit is counted as left out.
+    CHECK(liquid->moverCount() == 1 && liquid->moversLeftOut() == 0);
+    auto addBall = [&scene](const mh::vector3& at) {
+        mh::Node* ball = scene.createEmptyNode(&scene.root(), "ball");
+        ball->setPosition(at);
+        mh::Collider* body = scene.addCollider(ball);
+        body->setShape(mh::ColliderShape::Sphere);
+        body->setRadius(0.1f);
+        body->setMotionType(mh::MotionType::Kinematic);
+    };
+    addBall({5.5f, 2.5f, 0.f});
+    scene.update(stepDt);
+    scene.update(stepDt);
+    CHECK(liquid->moverCount() == 1 && liquid->moversLeftOut() == 0);
+    for (int i = 0; i < mh::LiquidVolume::kMaxShapes + 4; ++i)
+    {
+        addBall({-3.5f + 0.5f * static_cast<float>(i % 12), 3.f, -3.f + 0.5f * static_cast<float>(i / 12)});
+    }
+    scene.update(stepDt);
+    scene.update(stepDt);
+    CHECK(liquid->moverCount() == mh::LiquidVolume::kMaxShapes && liquid->moversLeftOut() == 5);
+
     // A box too large for its cell takes larger cells: two million at most, 256 a side.
     liquid->setExtents({40.f, 5.f, 40.f});
     for (int i = 0; i < 30; ++i)

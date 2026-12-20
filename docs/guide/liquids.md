@@ -29,6 +29,8 @@ The floor is the static colliders inside the box, taken as one height per column
 
 Without a collider, the floor is the bottom of the box.
 
+The floor is worked out when the scene starts. After a behaviour changes the static colliders, it calls `rebake()` on the `LiquidVolume` for the whole floor, or `rebake(boxMin, boxMax)` for the floor under a box of the world. A wall that comes apart over many frames calls the second one each frame with the wall's box: the whole floor every frame is slow, most of all in a browser.
+
 The liquid does not fill a closed room and does not pass under a bridge.
 
 ### How much fits
@@ -46,6 +48,8 @@ Changing `extents`, `cellSize` or `capacity` empties the volume.
 To keep liquid coming in, add an emitter: `create_node(kind="liquidEmitter", parent=<volume node>)` and `set_liquid_emitter(name, rate, halfSize, velocity)`. An emitter is a tap of `rate` particles per second. The velocity is in the axes of the node, so you aim the tap by rotating the node.
 
 With `drain=true` the emitter is a drain that removes the liquid within `radius` metres.
+
+A volume meets 128 drains and moving bodies a frame. The drains come first; a body there is no room for still floats and does not push the liquid, and the log says so once.
 
 ### Behaviour of the liquid
 
@@ -148,6 +152,7 @@ With `LiquidVolume.h`:
 - `fillIn(center, half)`, to know whether a container has filled.
 - `volume()`.
 - `fill`, `emit`, `drain`, `clear`, to add or remove liquid.
+- `rebake()` and `rebake(boxMin, boxMax)`, after the static colliders change.
 
 With `LiquidSurface.h`:
 

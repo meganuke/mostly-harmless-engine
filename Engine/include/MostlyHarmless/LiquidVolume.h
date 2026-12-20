@@ -11,6 +11,10 @@
 #include <unordered_map>
 #include <vector>
 
+// Defined when a LiquidVolume has rebake(boxMin, boxMax): game code that must also build
+// against an engine from before it can ask for it.
+#define MH_LIQUID_REBAKE_BOX 1
+
 namespace mh
 {
 
@@ -158,6 +162,10 @@ public:
     float volume() const { return m_reportVolume; }
     // How many dynamic bodies the liquid pushed at the last update.
     int floatingCount() const { return m_floating; }
+    // The moving bodies the liquid met at the last update, and those that touched its box and
+    // did not fit in the list.
+    int moverCount() const { return static_cast<int>(m_shapes.size()); }
+    int moversLeftOut() const { return m_moversLeftOut; }
 
     // The library material its particles are drawn with (drawParticles). Empty: the untextured one.
     void setMaterialId(std::string id) { m_materialId = std::move(id); }
@@ -180,6 +188,10 @@ public:
 
     // The ground is worked out again at the next update: after the colliders changed.
     void rebake() { m_bakeNeeded = true; }
+    // The same for the ground under a box of the world only, which costs as much less as the
+    // box is smaller than the volume: after the colliders in it changed. Boxes asked for
+    // before the next update are worked out as the one box that holds them all.
+    void rebake(const vector3& boxMin, const vector3& boxMax);
     // The ground under a point of the world as the liquid has it.
     float groundHeight(float x, float z) const;
     // The cell it really uses and how many of them, after the two million limit.
@@ -205,7 +217,7 @@ public:
     bool started() const { return m_started; }
 
     static constexpr int kMaxEmits = 16;
-    static constexpr int kMaxShapes = 64;
+    static constexpr int kMaxShapes = 128;
 
 protected:
     void onDetached() override;
@@ -235,6 +247,7 @@ private:
     void restart();
     void layout();
     int bake(PhysicsWorld* physics);
+    void bakePatch(PhysicsWorld& physics);
     void gatherMovers(PhysicsWorld& physics, float dt);
     // The box colliders of a node that move, as the boxes they are. False when it has none.
     bool gatherBoxes(const Node& node, float dt, std::unordered_map<const Collider*, Seen>& seen);
@@ -277,6 +290,9 @@ private:
     bool m_started = false;
     bool m_bakeNeeded = true;
     int m_emptyBakes = 0;
+    // The part of the world rebake(boxMin, boxMax) asked for: low x, low z, high x, high z.
+    bool m_patchNeeded = false;
+    float m_patch[4] = {0.f, 0.f, 0.f, 0.f};
     bool m_groundDirty = false;
     float m_gridCell = 0.1f;
     int m_grid[3] = {0, 0, 0};
@@ -292,6 +308,8 @@ private:
 
     GpuCompute* m_compute = nullptr;
     bool m_unsupportedLogged = false;
+    bool m_shapesLogged = false;
+    int m_moversLeftOut = 0;
     int m_gpuCapacity = 0;
     int m_gpuCells = 0;
     int m_gpuColumns = 0;

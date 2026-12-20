@@ -1328,7 +1328,8 @@ A step is five programs (`liquid_common.glsl` holds what they share):
 #### Ground and movers
 
 - The ground is a height for each column of the box, baked on the CPU by `bakeGroundHeights` (`Physics/GroundBake.h`, which the swarm shares, with `moverCapsule`): what a ray from the top finds first among the static colliders. There is no liquid under a bridge.
-- What moves (characters, bodies that are not static) is gathered each update as capsules with their velocity, 32 at most. The grid takes their velocity inside them and the particles are put out of them.
+- `rebake()` casts the rays of every column again at the next update. `rebake(boxMin, boxMax)` casts them only for the columns under that box and one more each side (`bakePatch`), which is what a game calls while colliders change frame after frame, as when a wall comes apart.
+- What moves (characters, bodies that are not static) is gathered each update as capsules with their velocity, where it touches the box. The grid takes their velocity inside them and the particles are put out of them. A frame holds `kMaxShapes` (128) drains and movers: the drains go in first, a mover there is no room for still floats and does not move the liquid, and the log says so once.
 
 #### Sources and drains
 

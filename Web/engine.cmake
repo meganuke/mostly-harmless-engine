@@ -51,6 +51,9 @@ set(TARGET_VIEWER OFF CACHE BOOL "" FORCE)
 add_subdirectory("${JOLT_SRC}/Build" "${CMAKE_BINARY_DIR}/jolt")
 if(TARGET Jolt)
     target_compile_definitions(Jolt PUBLIC JPH_USE_SSE4_1 JPH_USE_SSE4_2)
+    # Ninja is configured with no build type, and Jolt takes its optimization from the build
+    # type: without this it is compiled with none.
+    target_compile_options(Jolt PRIVATE -O2)
 endif()
 
 # Recast and Detour, for the navigation mesh (Engine/src/NavMesh.cpp): their sources, fetched

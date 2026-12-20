@@ -287,10 +287,50 @@ int LiquidVolume::bake(PhysicsWorld* physics)
     return bakeGroundHeights(*physics, low, boxMax(), m_gridCell, m_grid[0], m_grid[2], m_heights);
 }
 
+void LiquidVolume::rebake(const vector3& boxMin, const vector3& boxMax)
+{
+    const float box[4] = {std::min(boxMin.x, boxMax.x), std::min(boxMin.z, boxMax.z),
+                          std::max(boxMin.x, boxMax.x), std::max(boxMin.z, boxMax.z)};
+    if (!m_patchNeeded)
+    {
+        m_patchNeeded = true;
+        std::copy(box, box + 4, m_patch);
+        return;
+    }
+    m_patch[0] = std::min(m_patch[0], box[0]);
+    m_patch[1] = std::min(m_patch[1], box[1]);
+    m_patch[2] = std::max(m_patch[2], box[2]);
+    m_patch[3] = std::max(m_patch[3], box[3]);
+}
+
+void LiquidVolume::bakePatch(PhysicsWorld& physics)
+{
+    const std::size_t columns = static_cast<std::size_t>(m_grid[0]) * static_cast<std::size_t>(m_grid[2]);
+    if (columns == 0 || m_heights.size() != columns)
+    {
+        return;
+    }
+    const vector3 low = boxMin();
+    // A column more each side: the rays of a column beside the box may have found what stood in it.
+    const int x0 = std::max(0, static_cast<int>(std::floor((m_patch[0] - low.x) / m_gridCell)) - 1);
+    const int z0 = std::max(0, static_cast<int>(std::floor((m_patch[1] - low.z) / m_gridCell)) - 1);
+    const int x1 = std::min(m_grid[0] - 1, static_cast<int>(std::floor((m_patch[2] - low.x) / m_gridCell)) + 1);
+    const int z1 = std::min(m_grid[2] - 1, static_cast<int>(std::floor((m_patch[3] - low.z) / m_gridCell)) + 1);
+    if (x0 > x1 || z0 > z1)
+    {
+        return;
+    }
+    bakeGroundHeightsRegion(physics, low, boxMax(), m_gridCell, m_grid[0], m_grid[2], x0, z0, x1, z1, m_heights);
+    m_groundDirty = true;
+}
+
 void LiquidVolume::gatherMovers(PhysicsWorld& physics, float dt)
 {
     m_shapes.clear();
+    m_moversLeftOut = 0;
     m_floating = 0;
+    const vector3 boxLow = boxMin();
+    const vector3 boxHigh = boxMax();
     std::vector<Node*> nodes;
     physics.overlapSphere(m_center, m_extents.length() + 1.f, nodes);
     std::unordered_map<const Node*, vector3> seen;
@@ -298,7 +338,7 @@ void LiquidVolume::gatherMovers(PhysicsWorld& physics, float dt)
     const float speed = speedToCells();
     for (Node* node : nodes)
     {
-        if (!node || static_cast<int>(m_shapes.size()) >= kMaxShapes)
+        if (!node)
         {
             continue;
         }
@@ -318,6 +358,13 @@ void LiquidVolume::gatherMovers(PhysicsWorld& physics, float dt)
             world.m[0] * offset.x + world.m[4] * offset.y + world.m[8] * offset.z + world.m[12],
             world.m[1] * offset.x + world.m[5] * offset.y + world.m[9] * offset.z + world.m[13],
             world.m[2] * offset.x + world.m[6] * offset.y + world.m[10] * offset.z + world.m[14]};
+        // The sphere asked for reaches past the box: what does not touch the box meets no liquid.
+        const float tall = std::max(halfHeight, radius);
+        if (center.x + radius < boxLow.x || center.x - radius > boxHigh.x || center.y + tall < boxLow.y ||
+            center.y - tall > boxHigh.y || center.z + radius < boxLow.z || center.z - radius > boxHigh.z)
+        {
+            continue;
+        }
         // How it moved since the last update is how the liquid in it moves.
         vector3 velocity;
         const auto before = m_moverSeen.find(node);
@@ -346,6 +393,12 @@ void LiquidVolume::gatherMovers(PhysicsWorld& physics, float dt)
                     break;
                 }
             }
+        }
+        // A body past the list's end still floats, and does not move the liquid.
+        if (static_cast<int>(m_shapes.size()) >= kMaxShapes)
+        {
+            ++m_moversLeftOut;
+            continue;
         }
         const float half = std::max(0.f, halfHeight - radius);
         const vector3 low = toCells({center.x, center.y - half, center.z});
@@ -382,11 +435,27 @@ bool LiquidVolume::gatherBoxes(const Node& node, float dt, std::unordered_map<co
             continue;
         }
         any = true;
+        const Matrix4& world = node.worldMatrix();
+        {
+            // What does not touch the box meets no sand.
+            const vector3 middle = collider->center();
+            const vector3 at{world.m[0] * middle.x + world.m[4] * middle.y + world.m[8] * middle.z + world.m[12],
+                             world.m[1] * middle.x + world.m[5] * middle.y + world.m[9] * middle.z + world.m[13],
+                             world.m[2] * middle.x + world.m[6] * middle.y + world.m[10] * middle.z + world.m[14]};
+            const float reach = collider->halfExtents().length();
+            const vector3 boxLow = boxMin();
+            const vector3 boxHigh = boxMax();
+            if (at.x + reach < boxLow.x || at.x - reach > boxHigh.x || at.y + reach < boxLow.y ||
+                at.y - reach > boxHigh.y || at.z + reach < boxLow.z || at.z - reach > boxHigh.z)
+            {
+                continue;
+            }
+        }
         if (static_cast<int>(m_shapes.size()) >= kMaxShapes)
         {
+            ++m_moversLeftOut;
             break;
         }
-        const Matrix4& world = node.worldMatrix();
         // The node's axes without its scale: a box collider's size is not scaled.
         Matrix4 rotation = Matrix4::identity();
         for (int axis = 0; axis < 3; ++axis)
@@ -649,7 +718,16 @@ void LiquidVolume::update(float dt, const Matrix4& world, PhysicsWorld* physics)
         }
         m_emptyBakes = 0;
         m_bakeNeeded = false;
+        m_patchNeeded = false;
         m_groundDirty = true;
+    }
+    else if (m_patchNeeded)
+    {
+        m_patchNeeded = false;
+        if (physics)
+        {
+            bakePatch(*physics);
+        }
     }
     if (!m_started)
     {
@@ -845,16 +923,27 @@ void LiquidVolume::submit(RenderSystem& renderSystem, const Material& material)
         rebuildMesh();
     }
 
-    // What the liquid meets this frame: the movers, then the drains.
-    std::vector<Shape> shapes = m_shapes;
-    for (const Shape& drain : m_drains)
+    // What the liquid meets this frame: the drains, then the movers there is room for.
+    std::vector<Shape> shapes = m_drains;
+    int leftOut = m_moversLeftOut;
+    for (const Shape& mover : m_shapes)
     {
         if (static_cast<int>(shapes.size()) < kMaxShapes)
         {
-            shapes.push_back(drain);
+            shapes.push_back(mover);
+        }
+        else
+        {
+            ++leftOut;
         }
     }
     m_drains.clear();
+    if (leftOut > 0 && !m_shapesLogged)
+    {
+        m_shapesLogged = true;
+        logWarn("LiquidVolume: %d moving bodies do not move the liquid: it meets %d drains and bodies at most", leftOut,
+                kMaxShapes);
+    }
     if (!shapes.empty())
     {
         compute.writeBuffer(m_shapeBuffer, 0, shapes.data(), shapes.size() * sizeof(Shape));
