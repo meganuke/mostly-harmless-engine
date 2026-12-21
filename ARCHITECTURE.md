@@ -925,6 +925,10 @@ The copies are not nodes. They have no collider, no behaviour, no picking, no cu
 - It is written back when the device is destroyed, and five seconds after the last pipeline was created, on a thread of its own, to a file beside it that is renamed over.
 - `MH_PIPELINE_CACHE` names another file or, with `off`, keeps none.
 
+### Vulkan objects that outlive the renderer
+
+A texture, a buffer and a shader module each hold a pointer to the `VulkanDevice` (`VulkanDeviceChild`), and the device keeps the list of those alive. When the device is destroyed it has each one free what it holds and drop the pointer. An object a game still owns after that (a global with an atlas or a mesh, destroyed when the program exits) is destroyed without touching the device.
+
 ### The frame on several threads
 
 Two things happen on the job pool before the renderer's own work, in `Scene::submitRenderables`:

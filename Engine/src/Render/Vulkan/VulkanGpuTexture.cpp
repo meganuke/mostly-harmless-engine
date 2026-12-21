@@ -146,11 +146,26 @@ VulkanGpuTexture::VulkanGpuTexture(GpuTextureUsage usage, GpuTextureAccess acces
     : GpuTexture(usage, access)
     , m_device(device)
 {
+    if (m_device)
+    {
+        m_device->track(this);
+    }
 }
 
 VulkanGpuTexture::~VulkanGpuTexture()
 {
     destroy();
+    if (m_device)
+    {
+        m_device->untrack(this);
+    }
+}
+
+void VulkanGpuTexture::deviceDestroyed()
+{
+    // The image goes to the device's list, which it empties next.
+    destroy();
+    m_device = nullptr;
 }
 
 VulkanGpuTexture::LiveImage VulkanGpuTexture::takeLive()

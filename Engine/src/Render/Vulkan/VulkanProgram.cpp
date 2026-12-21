@@ -11,11 +11,26 @@ VulkanProgram::VulkanProgram(std::string name, ProgramType type, VulkanDevice* d
     : Program(std::move(name), type)
     , m_device(device)
 {
+    if (m_device)
+    {
+        m_device->track(this);
+    }
 }
 
 VulkanProgram::~VulkanProgram()
 {
     unload();
+    if (m_device)
+    {
+        m_device->untrack(this);
+    }
+}
+
+void VulkanProgram::deviceDestroyed()
+{
+    unload();
+    m_module = VK_NULL_HANDLE;
+    m_device = nullptr;
 }
 
 bool VulkanProgram::load()

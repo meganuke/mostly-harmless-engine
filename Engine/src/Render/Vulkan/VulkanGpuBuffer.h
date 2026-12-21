@@ -8,7 +8,7 @@
 namespace mh
 {
 
-class VulkanGpuBuffer final : public GpuBuffer
+class VulkanGpuBuffer final : public GpuBuffer, public VulkanDeviceChild
 {
 public:
     VulkanGpuBuffer(GpuBufferUsage usage, GpuBufferAccess access, VulkanDevice* device);
@@ -18,6 +18,7 @@ public:
     void write(const void* data, std::size_t bytes, std::size_t offset) override;
     void* mapped() const override { return m_mapped; }
     void destroy() override;
+    void deviceDestroyed() override;
 
     VkBuffer buffer() const { return m_buffer; }
 

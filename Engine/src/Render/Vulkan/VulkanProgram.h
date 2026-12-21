@@ -8,7 +8,7 @@
 namespace mh
 {
 
-class VulkanProgram final : public Program
+class VulkanProgram final : public Program, public VulkanDeviceChild
 {
 public:
     VulkanProgram(std::string name, ProgramType type, VulkanDevice* device);
@@ -16,6 +16,7 @@ public:
 
     bool load() override;
     void unload() override;
+    void deviceDestroyed() override;
     const char* language() const override { return "glsl"; }
 
     VkShaderModule module() const { return m_module; }

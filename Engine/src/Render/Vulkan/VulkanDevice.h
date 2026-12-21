@@ -10,16 +10,38 @@
 #include <functional>
 #include <mutex>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 namespace mh
 {
+
+// Something a game can own that holds a pointer to the device and handles made with it: a
+// texture, a buffer, a shader module. A game may keep one past the renderer (a global that
+// owns an atlas, destroyed when the program exits). The device knows every one that is alive,
+// and when it is destroyed it has each of them free what it holds and forget the device, so
+// that destroying the object later touches nothing.
+class VulkanDeviceChild
+{
+public:
+    // The device is about to be destroyed and is idle: free the handles now and drop the
+    // pointer to it. Not to call VulkanDevice::untrack.
+    virtual void deviceDestroyed() = 0;
+
+protected:
+    ~VulkanDeviceChild() = default;
+};
 
 class VulkanDevice
 {
 public:
     bool create(SDL_Window* window);
     void destroy();
+
+    // Any thread. A child tracks itself when it is made and untracks itself when it is
+    // destroyed, if it still has its device.
+    void track(VulkanDeviceChild* child);
+    void untrack(VulkanDeviceChild* child);
 
     VkInstance instance() const { return m_instance; }
     VkPhysicalDevice physicalDevice() const { return m_physical; }
@@ -89,6 +111,9 @@ private:
     void freeRetiredImage(const RetiredImage& retired);
     std::mutex m_retiredMutex;
     std::vector<RetiredImage> m_retiredImages;
+
+    std::mutex m_childrenMutex;
+    std::unordered_set<VulkanDeviceChild*> m_children;
 
     bool createInstance(SDL_Window* window);
     bool createDebugMessenger();

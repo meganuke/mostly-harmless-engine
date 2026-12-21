@@ -8,7 +8,7 @@
 namespace mh
 {
 
-class VulkanGpuTexture final : public GpuTexture
+class VulkanGpuTexture final : public GpuTexture, public VulkanDeviceChild
 {
 public:
     VulkanGpuTexture(GpuTextureUsage usage, GpuTextureAccess access, VulkanDevice* device);
@@ -23,6 +23,7 @@ public:
     bool allocateCompressed(const CompressedImage& image, GpuSamplerMode sampler) override;
     bool allocateCube(int size, int levels, const void* pixels) override;
     void destroy() override;
+    void deviceDestroyed() override;
 
     VkImage image() const { return m_image; }
     VkImageView view() const { return m_view; }

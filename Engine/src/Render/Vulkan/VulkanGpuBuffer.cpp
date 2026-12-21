@@ -13,11 +13,25 @@ VulkanGpuBuffer::VulkanGpuBuffer(GpuBufferUsage usage, GpuBufferAccess access, V
     : GpuBuffer(usage, access)
     , m_device(device)
 {
+    if (m_device)
+    {
+        m_device->track(this);
+    }
 }
 
 VulkanGpuBuffer::~VulkanGpuBuffer()
 {
     destroy();
+    if (m_device)
+    {
+        m_device->untrack(this);
+    }
+}
+
+void VulkanGpuBuffer::deviceDestroyed()
+{
+    destroy();
+    m_device = nullptr;
 }
 
 bool VulkanGpuBuffer::allocate(std::size_t bytes, const void* data)

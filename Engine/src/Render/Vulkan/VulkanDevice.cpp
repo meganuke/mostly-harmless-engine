@@ -406,8 +406,32 @@ void VulkanDevice::flushRetiredImages()
     m_retiredImages.clear();
 }
 
+void VulkanDevice::track(VulkanDeviceChild* child)
+{
+    std::lock_guard<std::mutex> lock(m_childrenMutex);
+    m_children.insert(child);
+}
+
+void VulkanDevice::untrack(VulkanDeviceChild* child)
+{
+    std::lock_guard<std::mutex> lock(m_childrenMutex);
+    m_children.erase(child);
+}
+
 void VulkanDevice::destroy()
 {
+    // What the game still holds is freed here and left with no device: a texture, a buffer
+    // or a shader destroyed after the renderer does nothing.
+    std::vector<VulkanDeviceChild*> left;
+    {
+        std::lock_guard<std::mutex> lock(m_childrenMutex);
+        left.assign(m_children.begin(), m_children.end());
+        m_children.clear();
+    }
+    for (VulkanDeviceChild* child : left)
+    {
+        child->deviceDestroyed();
+    }
     // Callers wait for the device before this. The allocator below owns these images.
     flushRetiredImages();
     savePipelineCache();
