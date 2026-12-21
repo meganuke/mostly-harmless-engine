@@ -35,6 +35,22 @@ float groundAt(vec2 xz)
     return uGround.heights[cell.y * uLiquid.grid.x + cell.x];
 }
 
+// Three numbers from 0 to 1 that are a particle's own and change as it moves.
+vec3 liquidScatter(uint index, vec3 position)
+{
+    uvec3 bits = floatBitsToUint(position);
+    uint seed = index * 747796405u + (bits.x ^ (bits.y * 2654435761u) ^ (bits.z * 2246822519u)) + 2891336453u;
+    vec3 made;
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        seed = seed * 747796405u + 2891336453u;
+        uint word = ((seed >> ((seed >> 28u) + 4u)) ^ seed) * 277803737u;
+        word = (word >> 22u) ^ word;
+        made[axis] = float(word >> 8u) * (1.0 / 16777216.0);
+    }
+    return made;
+}
+
 void main()
 {
     uint index = gl_GlobalInvocationID.x;
@@ -79,6 +95,13 @@ void main()
     vec3 limit = vec3(uLiquid.grid.xyz);
     vec3 moved = position + velocity * dt;
 
+    // Two particles at one same point take the same velocity from the grid for ever after,
+    // and a body that pushes the liquid out leaves many on its skin, where the flow gathers
+    // them. Each particle is moved a ten-thousandth of a cell its own way, which nothing
+    // shows, so that what gathers is pushed apart again by its own pressure.
+    vec3 scatter = liquidScatter(index, position);
+    moved += (scatter - 0.5) * 2.0e-4;
+
     // The sides of the box push back before they are reached, so the liquid does not
     // gather in a sheet against them.
     vec3 ahead = moved + velocity * dt * 3.0;
@@ -104,7 +127,9 @@ void main()
         }
         else
         {
-            moved += outward * inside;
+            // Not onto its skin exactly: a sheet of particles there is gathered into
+            // points by the flow along it. Up to a quarter of a cell past it.
+            moved += outward * (inside + 0.25 * scatter.x);
         }
     }
     moved = clamp(moved, vec3(1.0), limit - vec3(2.001));

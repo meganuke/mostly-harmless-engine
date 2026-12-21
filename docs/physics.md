@@ -1145,9 +1145,14 @@ bool raycast2d(const vector2& origin, float z, const vector2& direction,
                std::uint32_t layerMask = kLayerAll,
                const Node* ignore = nullptr,
                bool ignoreSensors = false);
+
+bool raycastStatic(const vector3& origin, const vector3& direction,
+                   float maxDistance, PhysicsHit& out,
+                   std::uint32_t layerMask = kLayerAll);
 ```
 
 - `raycast` returns the closest hit.
+- `raycastStatic` returns the closest hit among static bodies that are not triggers. The ray passes through every dynamic or kinematic body, character and soft body.
 - `ignore` leaves out that node and everything under it. Pass the character's own node for a ray that starts inside the character.
 - `ignoreSensors` leaves triggers out. By default a ray hits them.
 - `raycast2d` casts on the plane `z` with an XY direction. One-way platforms register a hit from any side.

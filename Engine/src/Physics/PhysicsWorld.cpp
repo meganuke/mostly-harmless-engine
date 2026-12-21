@@ -423,6 +423,16 @@ public:
     }
 };
 
+// Only what does not move: no dynamic or kinematic body, no character, no soft body, no trigger.
+class StaticBodyFilter final : public JPH::BodyFilter
+{
+public:
+    bool ShouldCollideLocked(const JPH::Body& body) const override
+    {
+        return body.IsStatic() && !body.IsSensor();
+    }
+};
+
 // What a wheel of a vehicle stands on: not the vehicle itself, not a trigger and not a soft
 // body, which Jolt's vehicle would push as if it were rigid.
 class WheelBodyFilter final : public JPH::BodyFilter
@@ -4710,6 +4720,36 @@ bool PhysicsWorld::raycast(const vector3& origin, const vector3& direction,
     {
         m_impl->m_system.GetNarrowPhaseQueryNoLock().CastRay(collector.ray, settings, collector);
     }
+    if (!collector.hit)
+    {
+        return false;
+    }
+    out.hit = true;
+    out.t = collector.fraction * maxDistance;
+    out.point = collector.point;
+    out.normal = collector.normal;
+    out.node = collector.node;
+    return true;
+}
+
+bool PhysicsWorld::raycastStatic(const vector3& origin, const vector3& direction,
+    float maxDistance, PhysicsHit& out, std::uint32_t layerMask)
+{
+    out = {};
+    if (!m_impl || maxDistance <= 0.f || direction.lengthSquared() <= 1.0e-12f)
+    {
+        return false;
+    }
+    m_impl->ensureBroadPhase();
+    const vector3 dir = direction.normalized();
+    MaskedRayCollector collector;
+    collector.owners.bodies = &m_impl->m_bodies;
+    collector.owners.characters = &m_impl->m_characters;
+    collector.owners.mask = layerMask;
+    collector.ray = JPH::RRayCast(physics::toJoltR(origin), physics::toJolt(dir * maxDistance));
+    JPH::RayCastSettings settings;
+    StaticBodyFilter onlyStatic;
+    m_impl->m_system.GetNarrowPhaseQueryNoLock().CastRay(collector.ray, settings, collector, {}, {}, onlyStatic);
     if (!collector.hit)
     {
         return false;

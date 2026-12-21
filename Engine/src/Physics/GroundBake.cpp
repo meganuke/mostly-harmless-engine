@@ -103,39 +103,13 @@ int bakeGroundHeightsRegion(
                     low.x + (static_cast<float>(x) + quarter[sample & 1]) * cell,
                     high.y,
                     low.z + (static_cast<float>(z) + quarter[sample >> 1]) * cell};
-                float remaining = reach;
-                // What moves is not ground. The first one found is left out of the cast, which is
-                // right even where it stands sunk in the ground; past a second one the ray
-                // goes on from under it.
-                const Node* ignored = nullptr;
-                for (int attempt = 0; attempt < 6 && remaining > 0.f; ++attempt)
+                // What moves is not ground: the ray passes through it, however many bodies
+                // are piled over the cell and however they lie.
+                PhysicsHit hit;
+                if (physics.raycastStatic(origin, down, reach, hit) && hit.hit)
                 {
-                    PhysicsHit hit;
-                    if (!physics.raycast(origin, down, remaining, hit, kLayerAll, ignored, true) || !hit.hit)
-                    {
-                        break;
-                    }
-                    float radius = 0.f;
-                    float halfHeight = 0.f;
-                    vector3 offset;
-                    if (hit.node && moverCapsule(*hit.node, radius, halfHeight, offset))
-                    {
-                        if (!ignored)
-                        {
-                            ignored = hit.node;
-                            continue;
-                        }
-                        // A ray that starts inside it would find it again at once: on from
-                        // under its lowest point.
-                        const float bottom = hit.node->worldMatrix().m[13] + offset.y - halfHeight;
-                        const float skip = std::max(0.05f, hit.point.y - bottom + 0.05f);
-                        remaining -= hit.t + skip;
-                        origin = hit.point + down * skip;
-                        continue;
-                    }
                     tallest = std::max(tallest, hit.point.y);
                     ++hits;
-                    break;
                 }
             }
             heights[static_cast<std::size_t>(z) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x)] =

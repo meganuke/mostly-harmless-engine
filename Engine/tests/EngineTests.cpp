@@ -19067,6 +19067,45 @@ void testLiquidGround()
     scene.update(stepDt);
     CHECK(liquid->moverCount() == mh::LiquidVolume::kMaxShapes && liquid->moversLeftOut() == 5);
 
+    // Bodies that move, piled on the ground: the ground under the pile is still the ground,
+    // not a hole down to the bottom of the box.
+    {
+        mh::Scene piled;
+        piled.physics().setSingleThreaded(true);
+        auto addPiled = [&piled](const mh::vector3& at, const mh::vector3& half, mh::MotionType motion) {
+            mh::Node* made = piled.createEmptyNode(&piled.root(), "box");
+            made->setPosition(at);
+            mh::Collider* collider = piled.addCollider(made);
+            collider->setShape(mh::ColliderShape::Box);
+            collider->setHalfExtents(half);
+            collider->setMotionType(motion);
+        };
+        addPiled({0.f, -0.5f, 0.f}, {10.f, 0.5f, 10.f}, mh::MotionType::Static);
+        for (int i = 0; i < 8; ++i)
+        {
+            addPiled({1.f, 0.2f + 0.4f * static_cast<float>(i), 1.f}, {0.5f, 0.2f, 0.5f}, mh::MotionType::Kinematic);
+        }
+        mh::Node* poolNode = piled.createLiquidVolumeNode(&piled.root(), "Pool");
+        poolNode->setPosition({0.f, 2.5f, 0.f});
+        mh::LiquidVolume* pool = nullptr;
+        for (const auto& object : poolNode->objects())
+        {
+            pool = object && object->asLiquidVolume() ? object->asLiquidVolume() : pool;
+        }
+        CHECK(pool != nullptr);
+        pool->setExtents({4.f, 3.f, 4.f});
+        for (int i = 0; i < 30; ++i)
+        {
+            piled.update(stepDt);
+        }
+        CHECK(pool->started());
+        CHECK(near(pool->groundHeight(1.f, 1.f), 0.f, 0.01f) && near(pool->groundHeight(-2.f, -2.f), 0.f, 0.01f));
+        mh::PhysicsHit first;
+        mh::PhysicsHit still;
+        CHECK(piled.physics().raycast({1.f, 5.f, 1.f}, {0.f, -1.f, 0.f}, 10.f, first) && near(first.point.y, 3.2f, 0.01f));
+        CHECK(piled.physics().raycastStatic({1.f, 5.f, 1.f}, {0.f, -1.f, 0.f}, 10.f, still) && near(still.point.y, 0.f, 0.01f));
+    }
+
     // A box too large for its cell takes larger cells: two million at most, 256 a side.
     liquid->setExtents({40.f, 5.f, 40.f});
     for (int i = 0; i < 30; ++i)

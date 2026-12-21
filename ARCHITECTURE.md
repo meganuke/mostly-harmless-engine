@@ -1319,7 +1319,7 @@ A step is five programs (`liquid_common.glsl` holds what they share):
 | `liquid_p2g` | Each particle adds its mass and momentum to the 27 cells around it, with atomic sums of fixed-point integers, which is what WebGPU allows. |
 | `liquid_force` | Reads the density back from the grid and adds the push of the pressure and of the viscosity. The pressure only pushes: a liquid thinner than at rest is not pulled together. |
 | `liquid_grid` | Turns momentum into velocity, adds gravity and meets what is solid. |
-| `liquid_g2p` | Gives each particle its new velocity and moves it. |
+| `liquid_g2p` | Gives each particle its new velocity and moves it, a ten-thousandth of a cell off its own way each step: two particles at one same point would move as one for ever. |
 
 - Positions are in cells and velocities in cells a unit of the simulation's own time. The CPU turns metres and seconds into those.
 - The simulation runs at 120 steps a second whatever the frame rate, four a frame at most.
@@ -1327,9 +1327,9 @@ A step is five programs (`liquid_common.glsl` holds what they share):
 
 #### Ground and movers
 
-- The ground is a height for each column of the box, baked on the CPU by `bakeGroundHeights` (`Physics/GroundBake.h`, which the swarm shares, with `moverCapsule`): what a ray from the top finds first among the static colliders. There is no liquid under a bridge.
+- The ground is a height for each column of the box, baked on the CPU by `bakeGroundHeights` (`Physics/GroundBake.h`, which the swarm shares, with `moverCapsule`): what a ray from the top finds first among the static colliders (`PhysicsWorld::raycastStatic`, which passes through every body that moves). There is no liquid under a bridge.
 - `rebake()` casts the rays of every column again at the next update. `rebake(boxMin, boxMax)` casts them only for the columns under that box and one more each side (`bakePatch`), which is what a game calls while colliders change frame after frame, as when a wall comes apart.
-- What moves (characters, bodies that are not static) is gathered each update as capsules with their velocity, where it touches the box. The grid takes their velocity inside them and the particles are put out of them. A frame holds `kMaxShapes` (128) drains and movers: the drains go in first, a mover there is no room for still floats and does not move the liquid, and the log says so once.
+- What moves (characters, bodies that are not static) is gathered each update as capsules with their velocity, where it touches the box. The grid takes their velocity inside them and the particles are put out of them, each up to a quarter of a cell past the skin: all of them on the skin itself would be a sheet the flow gathers into points. A frame holds `kMaxShapes` (128) drains and movers: the drains go in first, a mover there is no room for still floats and does not move the liquid, and the log says so once.
 
 #### Sources and drains
 

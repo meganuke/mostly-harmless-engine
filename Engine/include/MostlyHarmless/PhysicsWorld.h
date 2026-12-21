@@ -124,6 +124,13 @@ public:
                  const Node* ignore = nullptr,
                  bool ignoreSensors = false);
 
+    // The same ray against what does not move only: static bodies that are not triggers. A
+    // dynamic or kinematic body, a character and a soft body are passed through, however
+    // many of them the ray crosses.
+    bool raycastStatic(const vector3& origin, const vector3& direction,
+                       float maxDistance, PhysicsHit& out,
+                       std::uint32_t layerMask = kLayerAll);
+
     // Ray on the plane z. Direction is XY. One-way platforms still register a hit.
     bool raycast2d(const vector2& origin, float z, const vector2& direction,
                    float maxDistance, PhysicsHit& out,
