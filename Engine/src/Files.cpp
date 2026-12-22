@@ -667,14 +667,15 @@ bool PackWriter::add(const std::string& entry, const void* data, std::size_t siz
     // Deflated when that saves a tenth or more. Images, sound and video are compressed
     // already: not tried. A .wav is not, and is left as it is all the same: what is stored
     // whole can be played from the pack a part at a time (files::section), which a music
-    // stream needs more than the pack needs the tenth.
+    // stream needs more than the pack needs the tenth. A virtualized mesh (.mhvmesh) is
+    // read a page at a time the same way, and is left as it is for that.
     unsigned char* deflated = nullptr;
     int deflatedSize = 0;
     if (m_impl->compress && size >= 256)
     {
         const std::string key = entryKey(path);
         bool already = false;
-        for (const char* tail : {".png", ".jpg", ".jpeg", ".ogg", ".mp3", ".flac", ".mpg", ".mpeg", ".wav"})
+        for (const char* tail : {".png", ".jpg", ".jpeg", ".ogg", ".mp3", ".flac", ".mpg", ".mpeg", ".wav", ".mhvmesh"})
         {
             const std::string end(tail);
             already = already || (key.size() >= end.size() && key.compare(key.size() - end.size(), end.size(), end) == 0);
@@ -872,10 +873,20 @@ std::vector<int> assignToScenes(
                     std::vector<std::size_t>& files = library[asset["id"].get<std::string>()];
                     for (const std::string& text : strings)
                     {
-                        const auto file = byKey.find(entryKey(text));
+                        const std::string key = entryKey(text);
+                        const auto file = byKey.find(key);
                         if (file != byKey.end())
                         {
                             files.push_back(file->second);
+                        }
+                        // A mesh with a virtualized form (VirtualMesh.h): the file beside it.
+                        if (endsWith(key, ".mhmesh"))
+                        {
+                            const auto beside = byKey.find(key.substr(0, key.size() - 7) + ".mhvmesh");
+                            if (beside != byKey.end())
+                            {
+                                files.push_back(beside->second);
+                            }
                         }
                     }
                 }
@@ -947,6 +958,15 @@ std::vector<int> assignToScenes(
                     if (file != byKey.end())
                     {
                         reach(file->second);
+                    }
+                }
+                // A mesh named by its file brings its virtualized form, the file beside it.
+                if (endsWith(tried, ".mhmesh"))
+                {
+                    const auto beside = byKey.find(tried.substr(0, tried.size() - 7) + ".mhvmesh");
+                    if (beside != byKey.end())
+                    {
+                        reach(beside->second);
                     }
                 }
             }

@@ -20,6 +20,7 @@
 #include "MostlyHarmless/Vehicle.h"
 #include "MostlyHarmless/Ragdoll.h"
 #include "MostlyHarmless/MeshInstances.h"
+#include "MostlyHarmless/VirtualGeometry.h"
 #include "MostlyHarmless/Navigation.h"
 #include "MostlyHarmless/LiquidVolume.h"
 #include "MostlyHarmless/Swarm.h"
@@ -376,6 +377,16 @@ Vehicle* NodeObject::asVehicle()
 const Vehicle* NodeObject::asVehicle() const
 {
     return m_kind == NodeObjectKind::Vehicle ? static_cast<const Vehicle*>(this) : nullptr;
+}
+
+VirtualGeometry* NodeObject::asVirtualGeometry()
+{
+    return m_kind == NodeObjectKind::VirtualGeometry ? static_cast<VirtualGeometry*>(this) : nullptr;
+}
+
+const VirtualGeometry* NodeObject::asVirtualGeometry() const
+{
+    return m_kind == NodeObjectKind::VirtualGeometry ? static_cast<const VirtualGeometry*>(this) : nullptr;
 }
 
 SoftBody* NodeObject::asSoftBody()

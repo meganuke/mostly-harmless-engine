@@ -55,6 +55,11 @@ class Rope;
 class Joint;
 class Vehicle;
 class SoftBody;
+class VirtualGeometry;
+class VirtualGeometryPass;
+struct VirtualGeometryStats;
+struct VirtualMeshData;
+class Collider;
 class Ragdoll;
 class Terrain;
 class Material;
@@ -274,6 +279,37 @@ public:
     const nlohmann::json* prefabJson(const std::string& prefabId);
     // A node with a MeshInstances (MeshInstances.h): no mesh and no copies yet.
     Node* createMeshInstancesNode(Node* parent, std::string name);
+    // A node with a VirtualGeometry (VirtualGeometry.h): no mesh yet.
+    Node* createVirtualGeometryNode(Node* parent, std::string name);
+    // What the virtualized geometry of the last frames came to (VirtualGeometry.h).
+    VirtualGeometryStats virtualGeometryStats() const;
+    // How much memory the pages of the scene's virtual meshes may take on the GPU, in
+    // megabytes: 128 by default, from 8 to 160. A view that needs more than fits is drawn
+    // coarser where it does not fit. Another size lets go of every page; they come back as
+    // they are asked for. Saved with the scene (`virtualGeometryMemory`) when it is not 128.
+    void setVirtualGeometryMemory(std::size_t megabytes);
+    std::size_t virtualGeometryMemory() const { return m_virtualMemoryMb; }
+    static constexpr std::size_t kDefaultVirtualGeometryMemory = 128;
+    // Lets go of what the scene read of a mesh's virtualized form, and closes its file, so
+    // the file can be written again or removed: for a tool that cooks it while the scene is
+    // open. Every VirtualGeometry of the mesh looks for the file again when it is next
+    // drawn. A collider made of the coarse form keeps the one it has until its mesh is set
+    // again.
+    void forgetVirtualMesh(const std::string& meshId);
+    // The virtualized form of a library mesh, from the `.mhvmesh` beside its file: read the
+    // first time it is asked for and shared by whoever asks after. Null when it has none.
+    std::shared_ptr<const VirtualMeshData> virtualMeshData(const std::string& meshId);
+    // The coarse form of a virtualized mesh as a mesh of its own (buildVirtualProxyMesh),
+    // made once and the scene's: what casts a VirtualGeometry's shadow, and what a ray or a
+    // collider can take in place of the authored mesh. Null when there is none.
+    Mesh* virtualProxyMesh(const std::shared_ptr<const VirtualMeshData>& data);
+    Mesh* virtualProxyMesh(const std::string& meshId);
+    // That of a VirtualGeometry's mesh, read if it was not yet.
+    Mesh* virtualProxyMesh(VirtualGeometry& object);
+    // The mesh a mesh collider is made of: the authored one, or with coarse the coarse form
+    // of its virtualized file (Collider::collisionMeshCoarse), the authored one again when
+    // the mesh has no such file.
+    Mesh* colliderMesh(const std::string& meshId, bool coarse);
     // A node with a Swarm: a 100 x 20 x 100 m box, no agents, its goal at the node.
     Node* createSwarmNode(Node* parent, std::string name);
     // A node with a SwarmSpawner. It feeds the swarm on a node above it, so parent is
@@ -672,6 +708,16 @@ private:
     std::uint32_t m_poseFrame = 0;
     // False when the project's level of detail says this Animator is not posed this update.
     bool posedThisUpdate(const Animator& animator) const;
+    // Appended. The virtualized geometry of the frame (VirtualGeometryPass.h), made when the
+    // first VirtualGeometry is drawn.
+    std::unique_ptr<VirtualGeometryPass> m_virtualPass;
+    void submitVirtualGeometry(RenderSystem& renderSystem, VirtualGeometry& object, Node& node, bool drawn);
+    // Appended. The virtualized meshes read so far and their coarse forms.
+    struct VirtualMeshes;
+    std::unique_ptr<VirtualMeshes> m_virtualMeshes;
+    void ensureVirtualData(VirtualGeometry& object, const char* nodeName);
+    // Appended. setVirtualGeometryMemory's.
+    std::size_t m_virtualMemoryMb = 128;
 };
 
 } // namespace mh

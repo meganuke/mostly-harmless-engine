@@ -27,6 +27,8 @@
 #include "MostlyHarmless/Puppet.h"
 #include "MostlyHarmless/VideoPlayer.h"
 #include "MostlyHarmless/MeshInstances.h"
+#include "MostlyHarmless/VirtualGeometry.h"
+#include "VirtualGeometryPass.h"
 #include "MostlyHarmless/Navigation.h"
 #include "MostlyHarmless/DungeonBuilder.h"
 #include "MostlyHarmless/CityBuilder.h"
@@ -58,6 +60,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <functional>
 #include <atomic>
 #include <chrono>
 #include <map>
@@ -113,6 +116,8 @@ struct PendingScene
     VisualStyleId visualStyle = VisualStyleId::Default;
     // globalLighting.disney.indirectBounces. -1: the file names none.
     int indirectBounces = -1;
+    // virtualGeometryMemory, in megabytes.
+    std::size_t virtualMemoryMb = Scene::kDefaultVirtualGeometryMemory;
     // globalLighting.grade.blendLut and .blend.
     ColorGradeBlend gradeBlend;
     // Declared before root: C++ destroys members in reverse order, so root dies first and
@@ -1191,6 +1196,2834 @@ bool resolveMaterials(
     return true;
 }
 
+// Each kind of node object is read by a function of its own, kept out of line. Read in one
+// function they made the largest function of the web player by far (over 600 KB of
+// WebAssembly with 30 000 locals), which a browser's optimizing compiler ran out of memory on.
+#if defined(_MSC_VER)
+#define MH_SCENE_NOINLINE __declspec(noinline)
+#else
+#define MH_SCENE_NOINLINE __attribute__((noinline))
+#endif
+
+MH_SCENE_NOINLINE bool loadMeshObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    const std::string id = json.value("id", "");
+    auto it = catalog.meshes.find(id);
+    if (it == catalog.meshes.end())
+    {
+        logError("Unknown mesh '%s'", id.c_str());
+        return false;
+    }
+
+    std::vector<Material*> materials;
+    if (!resolveMaterials(json, catalog, materials))
+    {
+        return false;
+    }
+    attachRenderable(
+        node,
+        it->second,
+        materials,
+        untexturedMaterial,
+        json.value("layer", kLayerDefault));
+    if (GameObject* mesh = node.objects().empty() ? nullptr : node.objects().back()->asGameObject())
+    {
+        if (json.contains("dissolve"))
+        {
+            mesh->setDissolve(json.value("dissolve", 0.f));
+        }
+        const std::string styleName = toLower(json.value("dissolveStyle", "points"));
+        if (styleName == "edge")
+        {
+            mesh->setDissolveStyle(DissolveStyle::Edge);
+        }
+        else if (styleName == "chunks")
+        {
+            mesh->setDissolveStyle(DissolveStyle::Chunks);
+        }
+        else if (styleName == "sweep")
+        {
+            mesh->setDissolveStyle(DissolveStyle::Sweep);
+        }
+        else if (styleName == "noise")
+        {
+            mesh->setDissolveStyle(DissolveStyle::Noise);
+        }
+        vector3 edgeColor;
+        if (readVec3(json, "dissolveEdge", edgeColor))
+        {
+            mesh->setDissolveEdgeColor(edgeColor);
+        }
+        if (json.contains("highlight"))
+        {
+            mesh->setHighlight(json.value("highlight", 0.f));
+        }
+        vector3 highlightColor;
+        if (readVec3(json, "highlightColor", highlightColor))
+        {
+            mesh->setHighlightColor(highlightColor);
+        }
+        if (json.contains("outline") && json["outline"].is_boolean())
+        {
+            mesh->setOutline(json["outline"].get<bool>());
+        }
+        vector3 outlineColor;
+        if (readVec3(json, "outlineColor", outlineColor))
+        {
+            mesh->setOutlineColor(outlineColor);
+        }
+        if (json.contains("water") && json["water"].is_boolean())
+        {
+            mesh->setWater(json["water"].get<bool>());
+        }
+        vector3 waterColor;
+        if (readVec3(json, "waterColor", waterColor))
+        {
+            mesh->setWaterColor(waterColor);
+        }
+        if (json.contains("fresnel") && json["fresnel"].is_boolean())
+        {
+            mesh->setFresnel(json["fresnel"].get<bool>());
+        }
+        vector3 fresnelColor;
+        if (readVec3(json, "fresnelColor", fresnelColor))
+        {
+            mesh->setFresnelColor(fresnelColor);
+        }
+        if (json.contains("fresnelIntensity") && json["fresnelIntensity"].is_number())
+        {
+            mesh->setFresnelIntensity(json["fresnelIntensity"].get<float>());
+        }
+        if (json.contains("decal") && json["decal"].is_boolean())
+        {
+            mesh->setDecal(json["decal"].get<bool>());
+        }
+        if (json.contains("ghost") && json["ghost"].is_number())
+        {
+            mesh->setGhost(json["ghost"].get<float>());
+        }
+        vector3 ghostColor;
+        if (readVec3(json, "ghostColor", ghostColor))
+        {
+            mesh->setGhostColor(ghostColor);
+        }
+    }
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadLightObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    vector3 value;
+    auto light = std::make_unique<Light>();
+    light->setType(lightTypeFromName(json.value("lightType", "point")));
+    if (readVec3(json, "color", value))
+    {
+        light->setColor(value);
+    }
+    light->setIntensity(json.value("intensity", light->intensity()));
+    light->setRange(json.value("range", light->range()));
+    light->setInnerCone(json.value("innerCone", light->innerCone()));
+    light->setOuterCone(json.value("outerCone", light->outerCone()));
+    light->setCastShadows(json.value("castShadows", true));
+    light->setShadowType(shadowTypeFromName(json.value("shadowType", "soft")));
+    light->setShadowStrength(json.value("shadowStrength", 1.f));
+    light->setShadowQuality(shadowQualityFromName(json.value("shadowQuality", "high")));
+    light->setAngularDiameter(json.value("angularDiameter", light->angularDiameter()));
+    node.attach(std::move(light));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadCameraObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto camera = std::make_unique<Camera>();
+    camera->setPerspective(
+        json.value("fov", 60.f),
+        aspect,
+        json.value("near", 0.1f),
+        json.value("far", 100.f));
+    const std::string projection = json.value("projection", "perspective");
+    camera->setOrthographic(projection == "orthographic" || projection == "ortho");
+    if (json.contains("orthoSize") && json["orthoSize"].is_number())
+    {
+        camera->setOrthoSize(json["orthoSize"].get<float>());
+    }
+    if (json.contains("pixelsPerUnit") && json["pixelsPerUnit"].is_number())
+    {
+        camera->setPixelsPerUnit(json["pixelsPerUnit"].get<float>());
+    }
+    if (json.contains("integerZoom") && json["integerZoom"].is_number())
+    {
+        camera->setIntegerZoom(static_cast<int>(json["integerZoom"].get<double>()));
+    }
+    camera->setEnabled(json.value("enabled", true));
+    camera->setPriority(json.value("priority", 0));
+    camera->setCullingMask(json.value("cullingMask", kLayerAll));
+    vector3 background;
+    if (readVec3(json, "background", background))
+    {
+        camera->setBackground(background);
+    }
+    camera->postProcess().setEnabled(json.value("postProcessEnabled", true));
+    if (json.contains("postProcess") && json["postProcess"].is_array())
+    {
+        for (const auto& entry : json["postProcess"])
+        {
+            if (!entry.is_object())
+            {
+                continue;
+            }
+            PostProcessPass pass;
+            pass.name = entry.value("name", "");
+            pass.enabled = entry.value("enabled", true);
+            pass.mode = entry.value("mode", "");
+            if (!pass.name.empty())
+            {
+                if (pass.name == "bloom")
+                {
+                    BloomSettings bloom;
+                    bloom.strength = entry.value("strength", bloom.strength);
+                    bloom.threshold = entry.value("threshold", bloom.threshold);
+                    bloom.knee = entry.value("knee", bloom.knee);
+                    bloom.clamp = entry.value("clamp", bloom.clamp);
+                    camera->setBloomSettings(bloom);
+                }
+                else if (pass.name == "depthOfField")
+                {
+                    DepthOfFieldSettings focus;
+                    focus.focusDistance = entry.value("focusDistance", focus.focusDistance);
+                    focus.focusRange = entry.value("focusRange", focus.focusRange);
+                    focus.blurRange = entry.value("blurRange", focus.blurRange);
+                    focus.maxBlur = entry.value("maxBlur", focus.maxBlur);
+                    focus.nearBlurRange = entry.value("nearBlurRange", focus.nearBlurRange);
+                    camera->setDepthOfField(focus);
+                    camera->setFocusNode(entry.value("focusNode", std::string{}));
+                }
+                else if (pass.name == "vignette")
+                {
+                    VignetteSettings vignette;
+                    vignette.strength = entry.value("strength", vignette.strength);
+                    camera->setVignette(vignette);
+                }
+                camera->postProcess().passes().push_back(std::move(pass));
+            }
+        }
+    }
+    node.attach(std::move(camera));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadParticlesObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto emitter = std::make_unique<ParticleEmitter>();
+    // Stopped while it is read, and started by "playing" once the bursts and the start
+    // delay are in: an emitter is made playing, and a burst set on a playing emitter
+    // counts as fired when its time has come, so a burst at 0 would never fire and the
+    // start delay would not be waited.
+    emitter->setPlaying(false);
+    emitter->setRate(json.value("rate", emitter->rate()));
+    vector3 value;
+    if (readVec3(json, "velocity", value))
+    {
+        emitter->setVelocity(value);
+    }
+    // Min–max authoring. A single key → min = max = that value.
+    if (json.contains("lifetimeMin") || json.contains("lifetimeMax"))
+    {
+        const float legacy = json.value("lifetime", emitter->lifetimeMax());
+        emitter->setLifetimeMin(json.value("lifetimeMin", legacy));
+        emitter->setLifetimeMax(json.value("lifetimeMax", legacy));
+    }
+    else if (json.contains("lifetime"))
+    {
+        emitter->setLifetime(json.value("lifetime", emitter->lifetime()));
+    }
+    if (json.contains("sizeMin") || json.contains("sizeMax"))
+    {
+        const float legacy = json.value("size", emitter->sizeMax());
+        emitter->setSizeMin(json.value("sizeMin", legacy));
+        emitter->setSizeMax(json.value("sizeMax", legacy));
+    }
+    else if (json.contains("size"))
+    {
+        emitter->setSize(json.value("size", emitter->size()));
+    }
+    if (json.contains("rotationMin") || json.contains("rotationMax"))
+    {
+        emitter->setRotationMin(json.value("rotationMin", emitter->rotationMin()));
+        emitter->setRotationMax(json.value("rotationMax", emitter->rotationMax()));
+    }
+    if (json.contains("speedMin") || json.contains("speedMax"))
+    {
+        const float fromVel = emitter->velocity().length();
+        emitter->setSpeedMin(json.value("speedMin", fromVel));
+        emitter->setSpeedMax(json.value("speedMax", fromVel));
+    }
+    else
+    {
+        // No speed range authored: use |velocity| so old scenes keep speed.
+        const float fromVel = emitter->velocity().length();
+        emitter->setSpeedMin(fromVel);
+        emitter->setSpeedMax(fromVel);
+    }
+    emitter->setSpread(json.value("spread", emitter->spread()));
+    if (readVec3(json, "color", value))
+    {
+        emitter->setColor(value);
+    }
+    emitter->setAlphaStart(json.value("alphaStart", 1.f));
+    auto loadFloatOverLifetime = [](const nlohmann::json& root, const char* key,
+                                       FloatOverLifetimeModule fallback) -> FloatOverLifetimeModule {
+        FloatOverLifetimeModule module = std::move(fallback);
+        if (!root.contains(key) || !root[key].is_object())
+        {
+            return module;
+        }
+        const nlohmann::json& blob = root[key];
+        module.enabled = blob.value("enabled", module.enabled);
+        if (blob.contains("mode") && blob["mode"].is_string())
+        {
+            CurveMode mode = module.curve.mode;
+            if (curveModeFromName(blob["mode"].get<std::string>(), mode))
+            {
+                module.curve.mode = mode;
+            }
+        }
+        module.curve.constant = blob.value("constant", module.curve.constant);
+        module.curve.constantMax = blob.value("constantMax", module.curve.constant);
+        const auto loadKeys = [&blob](const char* name, AnimCurve& curve) {
+            if (!blob.contains(name) || !blob[name].is_array())
+            {
+                return;
+            }
+            curve.keys.clear();
+            for (const auto& entry : blob[name])
+            {
+                if (!entry.is_object())
+                {
+                    continue;
+                }
+                AnimCurve::Key keyframe;
+                keyframe.t = entry.value("t", 0.f);
+                keyframe.v = entry.value("v", 1.f);
+                if (entry.contains("interp") && entry["interp"].is_string())
+                {
+                    curveInterpFromName(entry["interp"].get<std::string>(), keyframe.interp);
+                }
+                if (entry.contains("in") && entry["in"].is_number() && entry.contains("out") &&
+                    entry["out"].is_number())
+                {
+                    keyframe.inTangent = entry["in"].get<float>();
+                    keyframe.outTangent = entry["out"].get<float>();
+                    keyframe.autoTangent = false;
+                }
+                curve.keys.push_back(keyframe);
+            }
+            curve.sortKeys();
+        };
+        loadKeys("keys", module.curve.curve);
+        loadKeys("keysMax", module.curve.curveMax);
+        return module;
+    };
+    auto loadColorOverLifetime = [](const nlohmann::json& root, const char* key,
+                                       ColorOverLifetimeModule fallback) -> ColorOverLifetimeModule {
+        ColorOverLifetimeModule module = std::move(fallback);
+        if (!root.contains(key) || !root[key].is_object())
+        {
+            return module;
+        }
+        const nlohmann::json& blob = root[key];
+        module.enabled = blob.value("enabled", module.enabled);
+        if (blob.contains("keys") && blob["keys"].is_array())
+        {
+            module.gradient.keys.clear();
+            for (const auto& entry : blob["keys"])
+            {
+                if (!entry.is_object())
+                {
+                    continue;
+                }
+                ColorGradient::Key keyframe;
+                keyframe.t = entry.value("t", 0.f);
+                if (entry.contains("rgb") && entry["rgb"].is_array() && entry["rgb"].size() >= 3)
+                {
+                    keyframe.rgb = {
+                        entry["rgb"][0].get<float>(),
+                        entry["rgb"][1].get<float>(),
+                        entry["rgb"][2].get<float>()};
+                }
+                else
+                {
+                    keyframe.rgb = {
+                        entry.value("r", 1.f),
+                        entry.value("g", 1.f),
+                        entry.value("b", 1.f)};
+                }
+                keyframe.a = entry.value("a", 1.f);
+                module.gradient.keys.push_back(keyframe);
+            }
+            module.gradient.sortKeys();
+        }
+        return module;
+    };
+    emitter->setColorRandom(json.value("colorRandom", false));
+    emitter->setAlphaRandom(json.value("alphaRandom", false));
+    emitter->setImmortal(json.value("immortal", false));
+    if (json.contains("uvRect") && json["uvRect"].is_array() && json["uvRect"].size() >= 4)
+    {
+        emitter->setUvRect(
+            json["uvRect"][0].get<float>(), json["uvRect"][1].get<float>(), json["uvRect"][2].get<float>(),
+            json["uvRect"][3].get<float>());
+    }
+    if (json.contains("corners") && json["corners"].is_object())
+    {
+        const nlohmann::json& blob = json["corners"];
+        ParticleEmitter::CardCorners corners;
+        corners.enabled = blob.value("enabled", true);
+        for (std::size_t c = 0; c < 4; ++c)
+        {
+            if (blob.contains("positions") && blob["positions"].is_array() && blob["positions"].size() > c &&
+                blob["positions"][c].is_array() && blob["positions"][c].size() >= 2)
+            {
+                corners.position[c][0] = blob["positions"][c][0].get<float>();
+                corners.position[c][1] = blob["positions"][c][1].get<float>();
+            }
+            if (blob.contains("colors") && blob["colors"].is_array() && blob["colors"].size() > c &&
+                blob["colors"][c].is_array() && blob["colors"][c].size() >= 4)
+            {
+                for (std::size_t channel = 0; channel < 4; ++channel)
+                {
+                    corners.color[c][channel] = blob["colors"][c][channel].get<float>();
+                }
+            }
+        }
+        emitter->setCorners(corners);
+    }
+    if (json.contains("pivot") && json["pivot"].is_array() && json["pivot"].size() >= 2)
+    {
+        emitter->setPivot(json["pivot"][0].get<float>(), json["pivot"][1].get<float>());
+    }
+    emitter->setArcSteps(json.value("arcSteps", emitter->arcSteps()));
+    emitter->setAlphaMax(json.value("alphaMax", 1.f));
+    if (readVec3(json, "colorMax", value))
+    {
+        emitter->setColorMax(value);
+    }
+    emitter->setSimulationSpeed(json.value("simulationSpeed", 1.f));
+    emitter->setLineLength(json.value("lineLength", emitter->lineLength()));
+    emitter->setStartDelay(json.value("startDelay", 0.f));
+    if (json.contains("velocityRange") && json["velocityRange"].is_object())
+    {
+        vector3 low{};
+        vector3 high{};
+        readVec3(json["velocityRange"], "min", low);
+        readVec3(json["velocityRange"], "max", high);
+        emitter->setVelocityRange(low, high);
+    }
+    if (json.contains("accelerationRange") && json["accelerationRange"].is_object())
+    {
+        vector3 low{};
+        vector3 high{};
+        readVec3(json["accelerationRange"], "min", low);
+        readVec3(json["accelerationRange"], "max", high);
+        emitter->setAccelerationRange(low, high);
+    }
+    // A curve of the two modules below: metres or degrees, nothing where it is not saved.
+    const auto loadAxisCurve = [&](const nlohmann::json& blob, const char* key, FloatCurve& curve) {
+        FloatOverLifetimeModule module;
+        module.curve = curve;
+        curve = loadFloatOverLifetime(blob, key, module).curve;
+    };
+    if (json.contains("positionOverLifetime") && json["positionOverLifetime"].is_object())
+    {
+        const nlohmann::json& blob = json["positionOverLifetime"];
+        ParticleEmitter::PositionOverLifetime path;
+        path.enabled = blob.value("enabled", true);
+        loadAxisCurve(blob, "x", path.x);
+        loadAxisCurve(blob, "y", path.y);
+        loadAxisCurve(blob, "z", path.z);
+        emitter->setPositionOverLifetime(path);
+    }
+    if (json.contains("rotation3D") && json["rotation3D"].is_object())
+    {
+        const nlohmann::json& blob = json["rotation3D"];
+        ParticleEmitter::Rotation3D turn;
+        turn.enabled = blob.value("enabled", true);
+        readVec3(blob, "startMin", turn.startMin);
+        turn.startMax = turn.startMin;
+        readVec3(blob, "startMax", turn.startMax);
+        readVec3(blob, "velocityMin", turn.velocityMin);
+        turn.velocityMax = turn.velocityMin;
+        readVec3(blob, "velocityMax", turn.velocityMax);
+        readVec3(blob, "accelerationMin", turn.accelerationMin);
+        turn.accelerationMax = turn.accelerationMin;
+        readVec3(blob, "accelerationMax", turn.accelerationMax);
+        turn.curves = blob.value("curves", false);
+        loadAxisCurve(blob, "x", turn.x);
+        loadAxisCurve(blob, "y", turn.y);
+        loadAxisCurve(blob, "z", turn.z);
+        turn.aboutAxis = blob.value("aboutAxis", false);
+        readVec3(blob, "axisMin", turn.axisMin);
+        turn.axisMax = turn.axisMin;
+        readVec3(blob, "axisMax", turn.axisMax);
+        emitter->setRotation3D(turn);
+    }
+    emitter->setFlipU(json.value("flipU", 0.f));
+    emitter->setFrameBlend(json.value("frameBlend", false));
+    emitter->setEmission(json.value("emission", 1.f));
+    emitter->setSoftDistance(json.value("softDistance", 0.f));
+    if (json.contains("cameraFade") && json["cameraFade"].is_array() && json["cameraFade"].size() >= 2)
+    {
+        emitter->setCameraFade(json["cameraFade"][0].get<float>(), json["cameraFade"][1].get<float>());
+    }
+    if (json.contains("uvScroll") && json["uvScroll"].is_array() && json["uvScroll"].size() >= 2)
+    {
+        emitter->setUvScroll(json["uvScroll"][0].get<float>(), json["uvScroll"][1].get<float>());
+    }
+    if (json.contains("parentParticles") && json["parentParticles"].is_object())
+    {
+        const nlohmann::json& blob = json["parentParticles"];
+        ParticleEmitter::ParentParticles link;
+        link.enabled = blob.value("enabled", true);
+        ParticleEmitter::inheritFromName(blob.value("position", std::string("always")), link.position);
+        ParticleEmitter::inheritFromName(blob.value("rotation", std::string("never")), link.rotation);
+        ParticleEmitter::inheritFromName(blob.value("scale", std::string("never")), link.scale);
+        ParticleEmitter::inheritFromName(blob.value("color", std::string("never")), link.color);
+        link.inheritVelocity = blob.value("inheritVelocity", 0.f);
+        link.dieWithParent = blob.value("dieWithParent", false);
+        emitter->setParentParticles(link);
+    }
+    if (json.contains("ring") && json["ring"].is_object())
+    {
+        const nlohmann::json& blob = json["ring"];
+        ParticleEmitter::RingSettings ring;
+        FloatOverLifetimeModule shape;
+        shape.curve = ring.inner;
+        shape = loadFloatOverLifetime(json, "ring", shape);
+        ring.enabled = shape.enabled;
+        ring.inner = shape.curve;
+        ring.segments = blob.value("segments", ring.segments);
+        ring.arc = blob.value("arc", ring.arc);
+        ring.middle = blob.value("middle", ring.middle);
+        ring.innerHeight = blob.value("innerHeight", ring.innerHeight);
+        ring.outerHeight = blob.value("outerHeight", ring.outerHeight);
+        ring.uvRepeat = blob.value("uvRepeat", ring.uvRepeat);
+        ParticleEmitter::ringUvFromName(blob.value("uv", std::string("across")), ring.uv);
+        const auto readColor = [&](const char* key, float* out) {
+            if (blob.contains(key) && blob[key].is_array() && blob[key].size() >= 4)
+            {
+                for (int channel = 0; channel < 4; ++channel)
+                {
+                    out[channel] = blob[key][static_cast<std::size_t>(channel)].get<float>();
+                }
+            }
+        };
+        readColor("innerColor", ring.innerColor);
+        readColor("middleColor", ring.middleColor);
+        readColor("outerColor", ring.outerColor);
+        ParticleEmitter::ringColorsFromName(blob.value("colorMode", std::string("fixed")), ring.colorMode);
+        readColor("innerColorEnd", ring.innerColorEnd);
+        readColor("middleColorEnd", ring.middleColorEnd);
+        readColor("outerColorEnd", ring.outerColorEnd);
+        emitter->setRing(std::move(ring));
+    }
+    if (json.contains("secondTexture") && json["secondTexture"].is_object())
+    {
+        const nlohmann::json& blob = json["secondTexture"];
+        ParticleEmitter::SecondTexture second;
+        second.file = blob.value("file", std::string());
+        ParticleEmitter::secondTextureModeFromName(blob.value("mode", std::string("mask")), second.mode);
+        second.strength = blob.value("strength", second.strength);
+        if (blob.contains("scale") && blob["scale"].is_array() && blob["scale"].size() >= 2)
+        {
+            second.scaleU = blob["scale"][0].get<float>();
+            second.scaleV = blob["scale"][1].get<float>();
+        }
+        if (blob.contains("scroll") && blob["scroll"].is_array() && blob["scroll"].size() >= 2)
+        {
+            second.scrollU = blob["scroll"][0].get<float>();
+            second.scrollV = blob["scroll"][1].get<float>();
+        }
+        emitter->setSecondTexture(std::move(second));
+    }
+    if (json.contains("cutoff") && json["cutoff"].is_object())
+    {
+        const nlohmann::json& blob = json["cutoff"];
+        ParticleEmitter::CutoffSettings cutoff = emitter->cutoff();
+        FloatOverLifetimeModule shape;
+        shape.curve = cutoff.threshold;
+        shape = loadFloatOverLifetime(json, "cutoff", shape);
+        cutoff.enabled = shape.enabled;
+        cutoff.threshold = shape.curve;
+        cutoff.edgeWidth = blob.value("edgeWidth", cutoff.edgeWidth);
+        cutoff.edgeIntensity = blob.value("edgeIntensity", cutoff.edgeIntensity);
+        readVec3(blob, "edgeColor", cutoff.edgeColor);
+        emitter->setCutoff(cutoff);
+    }
+    if (json.contains("killRule") && json["killRule"].is_object())
+    {
+        const nlohmann::json& blob = json["killRule"];
+        ParticleEmitter::KillRule rule;
+        if (blob.contains("shape") && blob["shape"].is_string())
+        {
+            ParticleEmitter::killShapeFromName(blob["shape"].get<std::string>(), rule.shape);
+        }
+        readVec3(blob, "center", rule.center);
+        readVec3(blob, "size", rule.size);
+        readVec3(blob, "normal", rule.normal);
+        rule.killInside = blob.value("killInside", false);
+        rule.worldSpace = blob.value("worldSpace", false);
+        emitter->setKillRule(rule);
+    }
+    if (json.contains("forces") && json["forces"].is_array())
+    {
+        std::vector<ParticleEmitter::ForceField> forces;
+        for (const auto& entry : json["forces"])
+        {
+            if (!entry.is_object())
+            {
+                continue;
+            }
+            ParticleEmitter::ForceField field;
+            field.enabled = entry.value("enabled", true);
+            if (entry.contains("type") && entry["type"].is_string())
+            {
+                particleForceTypeFromName(entry["type"].get<std::string>(), field.type);
+            }
+            field.strength = entry.value("strength", field.strength);
+            readVec3(entry, "position", field.position);
+            readVec3(entry, "axis", field.axis);
+            field.worldSpace = entry.value("worldSpace", false);
+            if (entry.contains("falloff") && entry["falloff"].is_string())
+            {
+                particleForceFalloffFromName(entry["falloff"].get<std::string>(), field.falloff);
+            }
+            field.radius = entry.value("radius", field.radius);
+            field.minRadius = entry.value("minRadius", field.minRadius);
+            field.power = entry.value("power", field.power);
+            field.coneAngle = entry.value("coneAngle", field.coneAngle);
+            field.frequency = entry.value("frequency", field.frequency);
+            field.scrollSpeed = entry.value("scrollSpeed", field.scrollSpeed);
+            field.overLifetime = loadFloatOverLifetime(entry, "overLifetime", field.overLifetime);
+            forces.push_back(std::move(field));
+        }
+        emitter->setForces(std::move(forces));
+    }
+    if (json.contains("lod") && json["lod"].is_object())
+    {
+        const nlohmann::json& blob = json["lod"];
+        ParticleEmitter::LodSettings lod;
+        lod.enabled = blob.value("enabled", false);
+        if (blob.contains("levels") && blob["levels"].is_array())
+        {
+            for (const auto& entry : blob["levels"])
+            {
+                if (!entry.is_object())
+                {
+                    continue;
+                }
+                ParticleEmitter::LodLevel level;
+                level.distance = entry.value("distance", level.distance);
+                level.rateScale = entry.value("rateScale", level.rateScale);
+                level.hidden = entry.value("hidden", false);
+                level.emitWhileHidden = entry.value("emitWhileHidden", false);
+                lod.levels.push_back(level);
+            }
+        }
+        emitter->setLod(std::move(lod));
+    }
+    emitter->setSizeOverLifetime(
+        loadFloatOverLifetime(json, "sizeOverLifetime", emitter->sizeOverLifetime()));
+    emitter->setSizeSeparateAxes(json.value("sizeSeparateAxes", false));
+    emitter->setSizeOverLifetimeY(
+        loadFloatOverLifetime(json, "sizeOverLifetimeY", emitter->sizeOverLifetime()));
+    emitter->setSizeOverLifetimeZ(
+        loadFloatOverLifetime(json, "sizeOverLifetimeZ", emitter->sizeOverLifetime()));
+    emitter->setSize3D(json.value("size3D", false));
+    if (readVec3(json, "size3DMin", value))
+    {
+        emitter->setSize3DMin(value);
+    }
+    if (readVec3(json, "size3DMax", value))
+    {
+        emitter->setSize3DMax(value);
+    }
+    if (json.contains("limitVelocity") && json["limitVelocity"].is_object())
+    {
+        ParticleEmitter::LimitVelocitySettings limit = emitter->limitVelocity();
+        FloatOverLifetimeModule shape;
+        shape.enabled = limit.enabled;
+        shape.curve = limit.limit;
+        shape = loadFloatOverLifetime(json, "limitVelocity", shape);
+        limit.enabled = shape.enabled;
+        limit.limit = shape.curve;
+        const nlohmann::json& blob = json["limitVelocity"];
+        limit.dampen = blob.value("dampen", limit.dampen);
+        limit.drag = blob.value("drag", limit.drag);
+        emitter->setLimitVelocity(limit);
+    }
+    emitter->setFrameOverTime(
+        loadFloatOverLifetime(json, "frameOverTime", emitter->frameOverTime()));
+    emitter->setSheetCycles(json.value("sheetCycles", 1.f));
+    {
+        ColorOverLifetimeModule module = loadColorOverLifetime(json, "colorOverLifetime", emitter->colorOverLifetime());
+        if (json.contains("colorOverLifetime") && json["colorOverLifetime"].is_object() &&
+            json["colorOverLifetime"].contains("keysMax"))
+        {
+            // The other gradient of the random mode, read as the first one is.
+            const nlohmann::json& blob = json["colorOverLifetime"];
+            nlohmann::json other = nlohmann::json::object();
+            other["max"] = {{"keys", blob["keysMax"]}};
+            module.gradientMax = loadColorOverLifetime(other, "max", ColorOverLifetimeModule{}).gradient;
+            module.random = blob.value("random", true);
+        }
+        emitter->setColorOverLifetime(module);
+    }
+    emitter->setAlphaOverLifetime(
+        loadFloatOverLifetime(json, "alphaOverLifetime", emitter->alphaOverLifetime()));
+    emitter->setVelocityOverLifetime(
+        loadFloatOverLifetime(json, "velocityOverLifetime", emitter->velocityOverLifetime()));
+    emitter->setRotationOverLifetime(
+        loadFloatOverLifetime(json, "rotationOverLifetime", emitter->rotationOverLifetime()));
+    if (json.contains("noise") && json["noise"].is_object())
+    {
+        const nlohmann::json& blob = json["noise"];
+        ParticleEmitter::NoiseSettings noise = emitter->noise();
+        noise.enabled = blob.value("enabled", noise.enabled);
+        if (blob.contains("strength") && blob["strength"].is_number())
+        {
+            noise.strength = blob["strength"].get<float>();
+        }
+        if (blob.contains("frequency") && blob["frequency"].is_number())
+        {
+            noise.frequency = blob["frequency"].get<float>();
+        }
+        if (blob.contains("scrollSpeed") && blob["scrollSpeed"].is_number())
+        {
+            noise.scrollSpeed = blob["scrollSpeed"].get<float>();
+        }
+        if (blob.contains("octaves") && blob["octaves"].is_number())
+        {
+            noise.octaves = blob["octaves"].get<int>();
+        }
+        noise.damping = blob.value("damping", noise.damping);
+        if (blob.contains("positionAmount") && blob["positionAmount"].is_number())
+        {
+            noise.positionAmount = blob["positionAmount"].get<float>();
+        }
+        if (blob.contains("rotationAmount") && blob["rotationAmount"].is_number())
+        {
+            noise.rotationAmount = blob["rotationAmount"].get<float>();
+        }
+        if (blob.contains("sizeAmount") && blob["sizeAmount"].is_number())
+        {
+            noise.sizeAmount = blob["sizeAmount"].get<float>();
+        }
+        if (blob.contains("quality") && blob["quality"].is_string())
+        {
+            ParticleNoiseQuality quality = noise.quality;
+            if (particleNoiseQualityFromName(blob["quality"].get<std::string>(), quality))
+            {
+                noise.quality = quality;
+            }
+        }
+        emitter->setNoise(noise);
+    }
+    if (json.contains("ribbon") && json["ribbon"].is_object())
+    {
+        const nlohmann::json& blob = json["ribbon"];
+        ParticleEmitter::RibbonSettings ribbon;
+        ribbon.enabled = blob.value("enabled", ribbon.enabled);
+        ribbon.width = blob.value("width", ribbon.width);
+        ribbon.sizeAffectsWidth = blob.value("sizeAffectsWidth", ribbon.sizeAffectsWidth);
+        ribbon.widthHead = blob.value("widthHead", ribbon.widthHead);
+        ribbon.widthMiddle = blob.value("widthMiddle", ribbon.widthMiddle);
+        ribbon.widthTail = blob.value("widthTail", ribbon.widthTail);
+        ParticleEmitter::ribbonUvFromName(blob.value("uv", std::string("stretch")), ribbon.uv);
+        ribbon.tileLength = blob.value("tileLength", ribbon.tileLength);
+        ribbon.smooth = blob.value("smooth", ribbon.smooth);
+        ribbon.breakDistance = blob.value("breakDistance", ribbon.breakDistance);
+        if (blob.contains("colors") && blob["colors"].is_object())
+        {
+            const nlohmann::json& tints = blob["colors"];
+            ribbon.colors = tints.value("enabled", true);
+            const auto tint = [&](const char* key, float* out) {
+                if (tints.contains(key) && tints[key].is_array() && tints[key].size() >= 4)
+                {
+                    for (int i = 0; i < 4; ++i)
+                    {
+                        out[i] = tints[key][static_cast<std::size_t>(i)].get<float>();
+                    }
+                }
+            };
+            tint("left", ribbon.leftColor);
+            tint("center", ribbon.centerColor);
+            tint("right", ribbon.rightColor);
+            tint("leftMiddle", ribbon.leftMiddleColor);
+            tint("centerMiddle", ribbon.centerMiddleColor);
+            tint("rightMiddle", ribbon.rightMiddleColor);
+        }
+        emitter->setRibbon(ribbon);
+    }
+    if (json.contains("trails") && json["trails"].is_object())
+    {
+        const nlohmann::json& blob = json["trails"];
+        ParticleEmitter::TrailSettings trails = emitter->trails();
+        trails.enabled = blob.value("enabled", trails.enabled);
+        if (blob.contains("lifetime") && blob["lifetime"].is_number())
+        {
+            trails.lifetime = blob["lifetime"].get<float>();
+        }
+        if (blob.contains("minVertexDistance") && blob["minVertexDistance"].is_number())
+        {
+            trails.minVertexDistance = blob["minVertexDistance"].get<float>();
+        }
+        if (blob.contains("width") && blob["width"].is_number())
+        {
+            trails.width = blob["width"].get<float>();
+        }
+        trails.dieWithParticles = blob.value("dieWithParticles", trails.dieWithParticles);
+        trails.sizeAffectsWidth = blob.value("sizeAffectsWidth", trails.sizeAffectsWidth);
+        trails.inheritParticleColor = blob.value("inheritParticleColor", trails.inheritParticleColor);
+        emitter->setTrails(trails);
+    }
+    {
+        std::vector<ParticleEmitter::Burst> bursts;
+        if (json.contains("bursts") && json["bursts"].is_array())
+        {
+            for (const auto& entry : json["bursts"])
+            {
+                ParticleEmitter::Burst burst;
+                if (entry.is_object())
+                {
+                    burst.time = entry.value("time", 0.f);
+                    const int count = entry.value("count", 0);
+                    burst.countMin = entry.value("countMin", count);
+                    burst.countMax = entry.value("countMax", std::max(count, burst.countMin));
+                    burst.cycles = entry.value("cycles", 1);
+                    burst.interval = entry.value("interval", 0.01f);
+                    burst.probability = entry.value("probability", 1.f);
+                }
+                else if (entry.is_array() && entry.size() >= 2)
+                {
+                    burst.time = entry[0].get<float>();
+                    burst.countMin = entry[1].get<int>();
+                    burst.countMax = burst.countMin;
+                }
+                else
+                {
+                    continue;
+                }
+                bursts.push_back(burst);
+            }
+        }
+        emitter->setBursts(std::move(bursts));
+    }
+    emitter->setColumns(json.value("columns", 1));
+    emitter->setRows(json.value("rows", 1));
+    emitter->setStartFrame(json.value("startFrame", 0));
+    emitter->setStartFrameMax(json.value("startFrameMax", emitter->startFrame()));
+    emitter->setFrameCount(json.value("frameCount", 1));
+    emitter->setFps(json.value("fps", 0.f));
+    emitter->setSheetLoop(json.value("sheetLoop", true));
+    emitter->setLocalSpace(json.value("localSpace", false));
+    emitter->setGravity(json.value("gravity", emitter->gravity()));
+    emitter->setGravityEnabled(json.value("gravityEnabled", true));
+    emitter->setCollide(json.value("collide", false));
+    emitter->setDampen(json.value("dampen", 0.f));
+    emitter->setBounce(json.value("bounce", 1.f));
+    emitter->setBillboard(json.value("billboard", true));
+    if (json.contains("renderMode") && json["renderMode"].is_string())
+    {
+        ParticleRenderMode mode = emitter->renderMode();
+        if (particleRenderModeFromName(json["renderMode"].get<std::string>(), mode))
+        {
+            emitter->setRenderMode(mode);
+        }
+    }
+    emitter->setLengthScale(json.value("lengthScale", 2.f));
+    emitter->setVelocityScale(json.value("velocityScale", 0.f));
+    emitter->setRenderAlignment(ParticleRenderAlignment::Local);
+    if (json.contains("renderAlignment") && json["renderAlignment"].is_string())
+    {
+        ParticleRenderAlignment alignment = ParticleRenderAlignment::Local;
+        if (particleRenderAlignmentFromName(json["renderAlignment"].get<std::string>(), alignment))
+        {
+            emitter->setRenderAlignment(alignment);
+        }
+    }
+    emitter->setMeshId(json.value("mesh", ""));
+    emitter->setMeshCollider(ParticleMeshCollider::None);
+    if (json.contains("meshCollider") && json["meshCollider"].is_string())
+    {
+        ParticleMeshCollider collider = emitter->meshCollider();
+        if (particleMeshColliderFromName(json["meshCollider"].get<std::string>(), collider))
+        {
+            emitter->setMeshCollider(collider);
+        }
+    }
+    emitter->setPrefabId(json.value("prefab", ""));
+    if (json.contains("subEmitters") && json["subEmitters"].is_object())
+    {
+        const nlohmann::json& sub = json["subEmitters"];
+        emitter->setBirthPrefab(sub.value("birth", ""));
+        emitter->setBirthFollow(sub.value("birthFollow", true));
+        emitter->setCollisionPrefab(sub.value("collision", ""));
+        emitter->setDeathPrefab(sub.value("death", ""));
+        emitter->setSubInheritVelocity(sub.value("inheritVelocity", 0.f));
+        emitter->setSubInheritColor(sub.value("inheritColor", false));
+    }
+    emitter->setTextureFile(json.value("texture", ""));
+    emitter->setMaterialId(json.value("material", ""));
+    emitter->setMaxParticles(json.value("maxParticles", emitter->maxParticles()));
+    // Missing autoRandomSeed -> true. Seed policy is applied before play.
+    emitter->setRandomSeed(json.value("randomSeed", static_cast<std::uint32_t>(0)));
+    emitter->setAutoRandomSeed(json.value("autoRandomSeed", true));
+    emitter->setPlaying(json.value("playing", true));
+    {
+        // Missing playMode/duration -> Loop + 0 (infinite).
+        const std::string modeName = toLower(json.value("playMode", "loop"));
+        emitter->setPlayMode(
+            modeName == "once" ? ParticlePlayMode::Once : ParticlePlayMode::Loop);
+        emitter->setDuration(json.value("duration", 0.f));
+    }
+    const std::string shapeName = toLower(json.value("emissionShape", "point"));
+    if (shapeName == "sphere")
+    {
+        emitter->setEmissionShape(EmissionShape::Sphere);
+    }
+    else if (shapeName == "box")
+    {
+        emitter->setEmissionShape(EmissionShape::Box);
+    }
+    else if (shapeName == "cone")
+    {
+        emitter->setEmissionShape(EmissionShape::Cone);
+    }
+    else if (shapeName == "circle")
+    {
+        emitter->setEmissionShape(EmissionShape::Circle);
+    }
+    else if (shapeName == "line")
+    {
+        emitter->setEmissionShape(EmissionShape::Line);
+    }
+    else
+    {
+        emitter->setEmissionShape(EmissionShape::Point);
+    }
+    emitter->setCircleRadius(json.value("circleRadius", emitter->circleRadius()));
+    emitter->setRadiusThickness(json.value("radiusThickness", emitter->radiusThickness()));
+    emitter->setArcDeg(json.value("arc", emitter->arcDeg()));
+    emitter->setArcSpeed(json.value("arcSpeed", emitter->arcSpeed()));
+    if (json.contains("arcMode") && json["arcMode"].is_string())
+    {
+        CircleArcMode arcMode = emitter->arcMode();
+        if (circleArcModeFromName(json["arcMode"].get<std::string>(), arcMode))
+        {
+            emitter->setArcMode(arcMode);
+        }
+    }
+    emitter->setSphereRadius(json.value("sphereRadius", emitter->sphereRadius()));
+    if (readVec3(json, "boxExtents", value))
+    {
+        emitter->setBoxExtents(value);
+    }
+    emitter->setConeAngleDeg(json.value("coneAngleDeg", emitter->coneAngleDeg()));
+    emitter->setConeRadius(json.value("coneRadius", emitter->coneRadius()));
+    emitter->setConeLength(json.value("coneLength", emitter->coneLength()));
+    const std::string shading = toLower(json.value("shading", json.value("blend", "alpha")));
+    if (shading == "additive")
+    {
+        emitter->setShading(ParticleShading::Additive);
+    }
+    else if (shading == "opaque" || shading == "flat")
+    {
+        emitter->setShading(ParticleShading::Opaque);
+    }
+    else if (shading == "multiply")
+    {
+        emitter->setShading(ParticleShading::Multiply);
+    }
+    else if (shading == "subtract")
+    {
+        emitter->setShading(ParticleShading::Subtract);
+    }
+    else
+    {
+        emitter->setShading(ParticleShading::Alpha);
+    }
+    emitter->setShader(json.value("shader", "particle"));
+    node.attach(std::move(emitter));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadSpriteObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto sprite = std::make_unique<Sprite>();
+    sprite->setTextureFile(json.value("texture", ""));
+    sprite->setBillboard(json.value("billboard", true));
+    sprite->setSortingOrder(json.value("sortingOrder", 0));
+    sprite->setYSort(json.value("ySort", false));
+    sprite->setSize(json.value("size", sprite->size()));
+    if (json.contains("pixelsPerUnit") && json["pixelsPerUnit"].is_number())
+    {
+        sprite->setPixelsPerUnit(json["pixelsPerUnit"].get<float>());
+    }
+    if (json.contains("crisp") && json["crisp"].is_boolean())
+    {
+        sprite->setCrisp(json["crisp"].get<bool>());
+    }
+    vector3 value;
+    if (readVec3(json, "color", value))
+    {
+        sprite->setColor(value);
+    }
+    if (json.contains("spriteFx") && json["spriteFx"].is_array())
+    {
+        sprite->clearFx();
+        int slot = 0;
+        for (const auto& entry : json["spriteFx"])
+        {
+            if (slot >= Sprite::kMaxSpriteFx)
+            {
+                break;
+            }
+            if (!entry.is_object() || !entry.contains("name") || !entry["name"].is_string())
+            {
+                continue;
+            }
+            const std::string fxName = entry["name"].get<std::string>();
+            const SpriteFx fxId = Sprite::fxFromName(fxName.c_str());
+            if (fxId == SpriteFx::None && fxName != "none")
+            {
+                continue;
+            }
+            float amount = 1.f;
+            float speed = 1.f;
+            if (entry.contains("amount") && entry["amount"].is_number())
+            {
+                amount = entry["amount"].get<float>();
+            }
+            if (entry.contains("speed") && entry["speed"].is_number())
+            {
+                speed = entry["speed"].get<float>();
+            }
+            sprite->setFx(slot, fxId, amount, speed);
+            ++slot;
+        }
+    }
+    if (readVec3(json, "fxColor", value))
+    {
+        sprite->setFxColor(value);
+    }
+    sprite->setFlipX(json.value("flipX", false));
+    sprite->setFlipY(json.value("flipY", false));
+    sprite->setColumns(json.value("columns", 1));
+    sprite->setRows(json.value("rows", 1));
+    sprite->setStartFrame(json.value("startFrame", 0));
+    sprite->setFrameCount(json.value("frameCount", 1));
+    sprite->setFps(json.value("fps", sprite->fps()));
+    sprite->setLoop(json.value("loop", true));
+    sprite->setPlaying(json.value("playing", true));
+    sprite->setFrame(json.value("frame", sprite->startFrame()));
+    if (json.contains("clips") && json["clips"].is_array())
+    {
+        for (const auto& entry : json["clips"])
+        {
+            if (!entry.is_object())
+            {
+                continue;
+            }
+            sprite->setClip(entry.value("name", ""), entry.value("startFrame", 0), entry.value("frameCount", 1));
+        }
+    }
+    const std::string activeClip = json.value("clip", "");
+    if (!activeClip.empty() && sprite->playClip(activeClip))
+    {
+        sprite->setFrame(json.value("frame", sprite->startFrame()));
+        sprite->setPlaying(json.value("playing", true));
+    }
+    const std::string shading = toLower(json.value("shading", "alpha"));
+    if (shading == "additive")
+    {
+        sprite->setShading(ParticleShading::Additive);
+    }
+    else if (shading == "opaque" || shading == "flat")
+    {
+        sprite->setShading(ParticleShading::Opaque);
+    }
+    else if (shading == "multiply")
+    {
+        sprite->setShading(ParticleShading::Multiply);
+    }
+    else
+    {
+        sprite->setShading(ParticleShading::Alpha);
+    }
+    node.attach(std::move(sprite));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadTilemapObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto map = std::make_unique<Tilemap>();
+    map->setTextureFile(json.value("texture", ""));
+    map->setColumns(json.value("columns", 1));
+    map->setRows(json.value("rows", 1));
+    map->setTileSize(json.value("tileSize", map->tileSize()));
+    if (json.contains("crisp") && json["crisp"].is_boolean())
+    {
+        map->setCrisp(json["crisp"].get<bool>());
+    }
+    map->setMapSize(json.value("width", map->width()), json.value("height", map->height()));
+    map->setSortingOrder(json.value("sortingOrder", 0));
+    if (json.contains("cells") && json["cells"].is_array())
+    {
+        std::vector<int> cells;
+        cells.reserve(json["cells"].size());
+        for (const auto& entry : json["cells"])
+        {
+            if (entry.is_number_integer())
+            {
+                cells.push_back(entry.get<int>());
+            }
+            else if (entry.is_number())
+            {
+                cells.push_back(static_cast<int>(entry.get<float>()));
+            }
+            else
+            {
+                cells.push_back(-1);
+            }
+        }
+        map->setCells(cells);
+    }
+    node.attach(std::move(map));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadColliderObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)untexturedMaterial;
+    const std::string shapeName = toLower(json.value("shape", "box"));
+    if (shapeName == "heightfield")
+    {
+        // Samples are runtime-only (Terrain regenerates). Standalone HF JSON is not supported.
+        logError("Collider shape 'heightfield' cannot be loaded from JSON; use a terrain object");
+        return true;
+    }
+    if (shapeName != "box" && shapeName != "sphere" && shapeName != "capsule" && shapeName != "mesh")
+    {
+        logError("Collider shape '%s' is not supported", shapeName.c_str());
+        return true;
+    }
+
+    auto collider = std::make_unique<Collider>();
+    if (shapeName == "sphere")
+    {
+        collider->setShape(ColliderShape::Sphere);
+    }
+    else if (shapeName == "capsule")
+    {
+        collider->setShape(ColliderShape::Capsule);
+    }
+    else if (shapeName == "mesh")
+    {
+        collider->setShape(ColliderShape::Mesh);
+    }
+    vector3 halfExtents;
+    if (readVec3(json, "halfExtents", halfExtents))
+    {
+        collider->setHalfExtents(halfExtents);
+    }
+    if (json.contains("radius"))
+    {
+        collider->setRadius(json.value("radius", collider->radius()));
+    }
+    if (json.contains("height"))
+    {
+        collider->setHeight(json.value("height", collider->height()));
+    }
+    const std::string motion = toLower(json.value("motion", "static"));
+    if (motion == "kinematic")
+    {
+        collider->setMotionType(MotionType::Kinematic);
+    }
+    else if (motion == "dynamic")
+    {
+        collider->setMotionType(MotionType::Dynamic);
+    }
+    collider->setTrigger(json.value("isTrigger", false));
+    collider->setFriction(json.value("friction", collider->friction()));
+    collider->setRestitution(json.value("restitution", collider->restitution()));
+    if (json.contains("layer"))
+    {
+        collider->setLayer(json.value("layer", kLayerDefault));
+    }
+    vector3 center;
+    if (readVec3(json, "center", center))
+    {
+        collider->setCenter(center);
+    }
+    vector3 rotation;
+    if (readVec3(json, "rotation", rotation))
+    {
+        collider->setEulerDegrees(rotation);
+    }
+    if (shapeName == "mesh")
+    {
+        const std::string meshId = json.value("mesh", "");
+        Mesh* mesh = nullptr;
+        if (!meshId.empty())
+        {
+            const auto meshIt = catalog.meshes.find(meshId);
+            if (meshIt == catalog.meshes.end())
+            {
+                logError("Collider mesh '%s' is not in the scene", meshId.c_str());
+            }
+            else
+            {
+                mesh = meshIt->second;
+            }
+        }
+        collider->setCollisionMesh(meshId, mesh);
+        // The coarse form of the mesh's virtualized file is found once the scene has
+        // its catalog (Scene::load).
+        collider->setCollisionMeshCoarse(json.value("meshCoarse", false));
+    }
+    if (json.contains("mass") && json["mass"].is_number())
+    {
+        const float mass = json["mass"].get<float>();
+        if (mass > 0.f)
+        {
+            collider->setMassOverride(mass);
+        }
+    }
+    if (json.contains("ccd"))
+    {
+        collider->setCcd(json.value("ccd", false));
+    }
+    if (json.contains("lockRotationX"))
+    {
+        collider->setLockRotation(0, json.value("lockRotationX", false));
+    }
+    if (json.contains("lockRotationY"))
+    {
+        collider->setLockRotation(1, json.value("lockRotationY", false));
+    }
+    if (json.contains("lockRotationZ"))
+    {
+        collider->setLockRotation(2, json.value("lockRotationZ", false));
+    }
+    collider->setPlanar(json.value("planar", false));
+    collider->setOneWay(json.value("oneWay", false));
+    node.attach(std::move(collider));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadCharacterObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto character = std::make_unique<CharacterController>();
+    if (json.contains("radius"))
+    {
+        character->setRadius(json.value("radius", character->radius()));
+    }
+    if (json.contains("height"))
+    {
+        character->setHeight(json.value("height", character->height()));
+    }
+    if (json.contains("maxSlope"))
+    {
+        character->setMaxSlopeDegrees(json.value("maxSlope", character->maxSlopeDegrees()));
+    }
+    if (json.contains("layer"))
+    {
+        character->setLayer(json.value("layer", kLayerCharacters));
+    }
+    character->setPlanar(json.value("planar", false));
+    node.attach(std::move(character));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadSoftBodyObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto soft = std::make_unique<SoftBody>();
+    soft->setMass(json.value("mass", soft->mass()));
+    soft->setStiffness(json.value("stiffness", soft->stiffness()));
+    soft->setVolumeStiffness(json.value("volumeStiffness", soft->volumeStiffness()));
+    soft->setDamping(json.value("damping", soft->damping()));
+    soft->setFriction(json.value("friction", soft->friction()));
+    soft->setBounce(json.value("bounce", soft->bounce()));
+    soft->setGravityScale(json.value("gravityScale", soft->gravityScale()));
+    soft->setResolution(json.value("resolution", soft->resolution()));
+    soft->setIterations(json.value("iterations", soft->iterations()));
+    soft->setLayer(json.value("layer", soft->layer()));
+    node.attach(std::move(soft));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadClothObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto cloth = std::make_unique<Cloth>();
+    cloth->setTube(toLower(json.value("shape", "sheet")) == "tube");
+    cloth->setWidth(json.value("width", cloth->width()));
+    cloth->setHeight(json.value("height", cloth->height()));
+    cloth->setTopRadius(json.value("topRadius", cloth->topRadius()));
+    cloth->setBottomRadius(json.value("bottomRadius", cloth->bottomRadius()));
+    cloth->setColumns(json.value("columns", cloth->columns()));
+    cloth->setRows(json.value("rows", cloth->rows()));
+    ClothPin pin = cloth->pin();
+    if (json.contains("pin") && json["pin"].is_string() &&
+        !clothPinFromName(toLower(json["pin"].get<std::string>()).c_str(), pin))
+    {
+        logError("Cloth: unknown pin '%s'; keeping top", json["pin"].get<std::string>().c_str());
+    }
+    cloth->setPin(pin);
+    cloth->setStiffness(json.value("stiffness", cloth->stiffness()));
+    cloth->setBendStiffness(json.value("bendStiffness", cloth->bendStiffness()));
+    cloth->setDamping(json.value("damping", cloth->damping()));
+    cloth->setGravityScale(json.value("gravityScale", cloth->gravityScale()));
+    cloth->setFriction(json.value("friction", cloth->friction()));
+    cloth->setThickness(json.value("thickness", cloth->thickness()));
+    cloth->setIterations(json.value("iterations", cloth->iterations()));
+    cloth->setLayer(json.value("layer", cloth->layer()));
+    vector3 wind;
+    if (readVec3(json, "wind", wind))
+    {
+        cloth->setWind(wind);
+    }
+    cloth->setWindDrag(json.value("windDrag", cloth->windDrag()));
+    cloth->setGust(json.value("gust", cloth->gust()));
+    cloth->setMaterialId(json.value("material", ""));
+    node.attach(std::move(cloth));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadSwarmObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto swarm = std::make_unique<Swarm>();
+    vector3 value;
+    if (readVec3(json, "extents", value))
+    {
+        swarm->setExtents(value);
+    }
+    swarm->setCellSize(json.value("cellSize", swarm->cellSize()));
+    swarm->setCapacity(json.value("capacity", swarm->capacity()));
+    swarm->setTotalLimit(json.value("totalLimit", 0));
+    swarm->setAgentRadius(json.value("agentRadius", swarm->agentRadius()));
+    swarm->setAgentHeight(json.value("agentHeight", swarm->agentHeight()));
+    swarm->setAgentSpeed(json.value("agentSpeed", swarm->agentSpeed()));
+    swarm->setSpeedVariation(json.value("speedVariation", swarm->speedVariation()));
+    swarm->setAcceleration(json.value("acceleration", swarm->acceleration()));
+    swarm->setStepHeight(json.value("stepHeight", swarm->stepHeight()));
+    swarm->setClimbSpeed(json.value("climbSpeed", swarm->climbSpeed()));
+    swarm->setClimbCost(json.value("climbCost", swarm->climbCost()));
+    swarm->setPatience(json.value("patience", 0.f));
+    swarm->setCrowdCost(json.value("crowdCost", swarm->crowdCost()));
+    swarm->setOverClimbCost(json.value("overClimbCost", swarm->overClimbCost()));
+    swarm->setPileSlope(json.value("pileSlope", swarm->pileSlope()));
+    swarm->setAgentHealth(json.value("agentHealth", swarm->agentHealth()));
+    swarm->setCorpseSeconds(json.value("corpseSeconds", swarm->corpseSeconds()));
+    swarm->setRagdolls(json.value("ragdolls", swarm->ragdolls()));
+    if (json.contains("statuses") && json["statuses"].is_array())
+    {
+        std::vector<SwarmStatusType> types;
+        for (const auto& entry : json["statuses"])
+        {
+            if (!entry.is_object())
+            {
+                continue;
+            }
+            SwarmStatusType type;
+            type.name = entry.value("name", "");
+            type.speed = entry.value("speed", 1.f);
+            type.damage = entry.value("damage", 0.f);
+            type.linger = entry.value("linger", 0.5f);
+            type.emitter = entry.value("emitter", "");
+            type.rate = entry.value("rate", 8.f);
+            type.spread = entry.value("spread", 0.f);
+            type.spreadSeconds = entry.value("spreadSeconds", 3.f);
+            type.tintAmount = entry.value("tintAmount", 0.f);
+            type.attack = entry.value("attack", 1.f);
+            if (entry.contains("tint") && entry["tint"].is_array() && entry["tint"].size() == 3 && entry["tint"][0].is_number() &&
+                entry["tint"][1].is_number() && entry["tint"][2].is_number())
+            {
+                type.tint = vector3{entry["tint"][0].get<float>(), entry["tint"][1].get<float>(), entry["tint"][2].get<float>()};
+            }
+            types.push_back(std::move(type));
+        }
+        swarm->setStatusTypes(std::move(types));
+    }
+    swarm->setNavAreas(json.value("navAreas", true));
+    swarm->setAgentDamage(json.value("agentDamage", swarm->agentDamage()));
+    swarm->setAttackReach(json.value("attackReach", swarm->attackReach()));
+    swarm->setAttackSeconds(json.value("attackSeconds", 0.f));
+    swarm->setAttackStrike(json.value("attackStrike", 0.5f));
+    swarm->setAttackClip(json.value("attackClip", ""));
+    if (readVec3(json, "goal", value))
+    {
+        swarm->setGoal(value);
+    }
+    swarm->setMaterialId(json.value("material", ""));
+    swarm->setModel(json.value("mesh", ""), json.value("walkClip", ""), json.value("deathClip", ""));
+    if (json.contains("variants") && json["variants"].is_array())
+    {
+        // More models: a mesh id, or {"mesh", "material"}.
+        std::vector<SwarmVariant> variants;
+        for (const auto& entry : json["variants"])
+        {
+            SwarmVariant variant;
+            if (entry.is_string())
+            {
+                variant.meshId = entry.get<std::string>();
+            }
+            else if (entry.is_object())
+            {
+                variant.meshId = entry.value("mesh", "");
+                variant.materialId = entry.value("material", "");
+            }
+            if (!variant.meshId.empty())
+            {
+                variants.push_back(std::move(variant));
+            }
+        }
+        swarm->setVariants(std::move(variants));
+    }
+    swarm->setPoseCount(json.value("poseCount", swarm->poseCount()));
+    swarm->setModelScale(json.value("modelScale", swarm->modelScale()));
+    swarm->setModelYaw(json.value("modelYaw", swarm->modelYaw()));
+    swarm->setSizeVariation(json.value("sizeVariation", swarm->sizeVariation()));
+    swarm->setWalkRate(json.value("walkRate", swarm->walkRate()));
+    swarm->setLodDistance(json.value("lodDistance", swarm->lodDistance()));
+    swarm->setDrawDistance(json.value("drawDistance", swarm->drawDistance()));
+    swarm->setCastShadows(json.value("castShadows", swarm->castShadows()));
+    swarm->setAnimationDistance(json.value("animationDistance", swarm->animationDistance()));
+    swarm->setFarPoses(json.value("farPoses", swarm->farPoses()));
+    swarm->setShadowDistance(json.value("shadowDistance", swarm->shadowDistance()));
+    std::vector<SwarmSpawn> spawns;
+    if (json.contains("spawn") && json["spawn"].is_array())
+    {
+        for (const auto& entry : json["spawn"])
+        {
+            if (!entry.is_object())
+            {
+                continue;
+            }
+            SwarmSpawn batch;
+            readVec3(entry, "center", batch.center);
+            readVec3(entry, "halfSize", batch.halfSize);
+            batch.count = entry.value("count", 0);
+            spawns.push_back(batch);
+        }
+    }
+    swarm->setInitialSpawns(std::move(spawns));
+    node.attach(std::move(swarm));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadVirtualGeometryObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto virtualGeometry = std::make_unique<VirtualGeometry>();
+    virtualGeometry->setMeshId(json.value("mesh", ""));
+    std::vector<std::string> materials;
+    if (json.contains("materials") && json["materials"].is_array())
+    {
+        for (const auto& entry : json["materials"])
+        {
+            materials.push_back(entry.is_string() ? entry.get<std::string>() : std::string());
+        }
+    }
+    virtualGeometry->setMaterialIds(std::move(materials));
+    virtualGeometry->setPixelError(json.value("pixelError", 1.f));
+    virtualGeometry->setCastShadows(json.value("castShadows", true));
+    // The keys a mesh has for the same things.
+    virtualGeometry->setDissolve(json.value("dissolve", 0.f));
+    {
+        const std::string styleName = toLower(json.value("dissolveStyle", "points"));
+        virtualGeometry->setDissolveStyle(
+            styleName == "edge"     ? DissolveStyle::Edge
+            : styleName == "chunks" ? DissolveStyle::Chunks
+            : styleName == "sweep"  ? DissolveStyle::Sweep
+            : styleName == "noise"  ? DissolveStyle::Noise
+                                    : DissolveStyle::Points);
+        vector3 colour;
+        if (readVec3(json, "dissolveEdge", colour))
+        {
+            virtualGeometry->setDissolveEdgeColor(colour);
+        }
+        virtualGeometry->setHighlight(json.value("highlight", 0.f));
+        if (readVec3(json, "highlightColor", colour))
+        {
+            virtualGeometry->setHighlightColor(colour);
+        }
+        virtualGeometry->setOutline(json.contains("outline") && json["outline"].is_boolean() && json["outline"].get<bool>());
+        if (readVec3(json, "outlineColor", colour))
+        {
+            virtualGeometry->setOutlineColor(colour);
+        }
+    }
+    node.attach(std::move(virtualGeometry));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadMeshInstancesObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto copies = std::make_unique<MeshInstances>();
+    copies->setMeshId(json.value("mesh", ""));
+    std::vector<std::string> materials;
+    if (json.contains("materials") && json["materials"].is_array())
+    {
+        for (const auto& entry : json["materials"])
+        {
+            materials.push_back(entry.is_string() ? entry.get<std::string>() : std::string());
+        }
+    }
+    copies->setMaterialIds(std::move(materials));
+    copies->setCastShadows(json.value("castShadows", true));
+    // Nine numbers a copy: position, rotation in degrees (as a node's), scale.
+    if (json.contains("instances") && json["instances"].is_array())
+    {
+        const auto& numbers = json["instances"];
+        std::vector<MeshInstance> list;
+        list.reserve(numbers.size() / 9);
+        float values[9];
+        std::size_t held = 0;
+        for (const auto& entry : numbers)
+        {
+            values[held++] = entry.is_number() ? entry.get<float>() : 0.f;
+            if (held == 9)
+            {
+                MeshInstance copy;
+                copy.position = {values[0], values[1], values[2]};
+                copy.rotation = quaternion::fromEulerYXZ({values[3], values[4], values[5]});
+                copy.scale = {values[6], values[7], values[8]};
+                list.push_back(copy);
+                held = 0;
+            }
+        }
+        copies->setInstances(std::move(list));
+    }
+    node.attach(std::move(copies));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadNavigationObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto navigation = std::make_unique<Navigation>();
+    if (json.contains("size") && json["size"].is_array() && json["size"].size() >= 2 &&
+        json["size"][0].is_number() && json["size"][1].is_number())
+    {
+        navigation->setSize(vector2{json["size"][0].get<float>(), json["size"][1].get<float>()});
+    }
+    navigation->setCellSize(json.value("cellSize", navigation->cellSize()));
+    navigation->setAgentRadius(json.value("agentRadius", navigation->agentRadius()));
+    navigation->setAgentHeight(json.value("agentHeight", navigation->agentHeight()));
+    navigation->setStepHeight(json.value("stepHeight", navigation->stepHeight()));
+    navigation->setProbeUp(json.value("probeUp", navigation->probeUp()));
+    navigation->setProbeDown(json.value("probeDown", navigation->probeDown()));
+    navigation->setLayerMask(json.value("layerMask", navigation->layerMask()));
+    navigation->setBakeOnStart(json.value("bakeOnStart", true));
+    navigation->setPlane(toLower(json.value("plane", "xz")) == "xy" ? NavPlane::XY : NavPlane::XZ);
+    navigation->setMethod(toLower(json.value("method", "mesh")) == "grid" ? NavMethod::Grid : NavMethod::Mesh);
+    navigation->setBakeInBackground(json.value("background", false));
+    node.attach(std::move(navigation));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadNavAgentObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto agent = std::make_unique<NavAgent>();
+    agent->setSpeed(json.value("speed", agent->speed()));
+    agent->setStoppingDistance(json.value("stoppingDistance", agent->stoppingDistance()));
+    agent->setTurnSpeed(json.value("turnSpeed", agent->turnSpeed()));
+    agent->setRadius(json.value("radius", agent->radius()));
+    agent->setAvoidance(json.value("avoidance", true));
+    agent->setAvoidLayers(json.value("avoidLayers", kLayerAll));
+    node.attach(std::move(agent));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadCityBuilderObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto builder = std::make_unique<CityBuilder>();
+    builder->setSeed(json.value("seed", builder->seed()));
+    builder->setRandomSeed(json.value("randomSeed", false));
+    builder->setCellSize(json.value("cellSize", builder->cellSize()));
+    builder->setGrid(json.value("width", builder->gridWidth()), json.value("depth", builder->gridDepth()));
+    builder->setAvenues(json.value("avenueEvery", builder->avenueEvery()), json.value("avenueWidth", builder->avenueWidth()));
+    builder->setBlockSize(json.value("blockMin", builder->blockMin()), json.value("blockMax", builder->blockMax()));
+    builder->setRingRoad(json.value("ringRoad", true));
+    builder->setParkChance(json.value("parkChance", builder->parkChance()));
+    builder->setEmptyChance(json.value("emptyChance", 0.f));
+    builder->setGenerateOnStart(json.value("generateOnStart", false));
+    builder->setStamp(json.value("stamp", true));
+    builder->setRoad(json.value("road", ""));
+    builder->setRoadStraight(json.value("roadStraight", ""));
+    builder->setRoadCorner(json.value("roadCorner", ""));
+    builder->setRoadTee(json.value("roadTee", ""));
+    builder->setRoadCross(json.value("roadCross", ""));
+    builder->setRoadEnd(json.value("roadEnd", ""));
+    if (json.contains("buildings") && json["buildings"].is_array())
+    {
+        std::vector<CityBuildingEntry> buildings;
+        for (const auto& row : json["buildings"])
+        {
+            if (!row.is_object())
+            {
+                continue;
+            }
+            CityBuildingEntry entry;
+            entry.prefab = row.value("prefab", "");
+            entry.width = row.value("width", 1);
+            entry.depth = row.value("depth", 1);
+            entry.weight = row.value("weight", 1.f);
+            entry.centerMin = row.value("centerMin", 0.f);
+            entry.centerMax = row.value("centerMax", 1.f);
+            entry.park = row.value("park", false);
+            entry.heightMin = row.value("heightMin", 1.f);
+            entry.heightMax = row.value("heightMax", entry.heightMin);
+            entry.district = row.value("district", "");
+            buildings.push_back(std::move(entry));
+        }
+        builder->setBuildings(std::move(buildings));
+    }
+    builder->setFollowTerrain(json.value("followTerrain", false));
+    if (json.contains("districts") && json["districts"].is_array())
+    {
+        std::vector<CityDistrictEntry> districts;
+        for (const auto& row : json["districts"])
+        {
+            if (!row.is_object())
+            {
+                continue;
+            }
+            CityDistrictEntry entry;
+            entry.name = row.value("name", "");
+            entry.x = row.value("x", 0.f);
+            entry.z = row.value("z", 0.f);
+            entry.radius = row.value("radius", 0.f);
+            districts.push_back(std::move(entry));
+        }
+        builder->setDistricts(std::move(districts));
+    }
+    node.attach(std::move(builder));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadDungeonBuilderObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto builder = std::make_unique<DungeonBuilder>();
+    builder->setSeed(json.value("seed", builder->seed()));
+    builder->setRandomSeed(json.value("randomSeed", false));
+    builder->setCellSize(json.value("cellSize", builder->cellSize()));
+    builder->setRoomCount(json.value("roomCount", builder->roomCount()));
+    builder->setAttempts(json.value("attempts", builder->attempts()));
+    builder->setGenerateOnStart(json.value("generateOnStart", false));
+    builder->setStamp(json.value("stamp", false));
+    builder->setStartRoom(json.value("startRoom", ""));
+    builder->setEndRoom(json.value("endRoom", ""));
+    builder->setDoorCap(json.value("doorCap", ""));
+    builder->setDoorway(json.value("doorway", ""));
+    builder->setFloors(json.value("floors", 1));
+    builder->setFloorHeight(json.value("floorHeight", builder->floorHeight()));
+    builder->setStairs(json.value("stairs", ""));
+    builder->setShareWalls(json.value("shareWalls", false));
+    builder->setInstanced(json.value("instanced", false));
+    builder->setTiles3d(json.value("tiles3d", false));
+    builder->setFloorPrefab(json.value("floorPrefab", ""));
+    builder->setWallPrefab(json.value("wallPrefab", ""));
+    builder->setWallPrefix(json.value("wallPrefix", "Wall"));
+    builder->setWallAuto(json.value("wallAuto", false));
+    builder->setDoorTile(json.value("doorTile", -1));
+    builder->setCorridorDoor(json.value("corridorDoor", ""));
+    builder->setDoorPrefix(json.value("doorPrefix", "Door"));
+    {
+        const std::string model = toLower(json.value("model", "prefabs"));
+        builder->setModel(
+            model == "tiles"    ? DungeonModel::Tiles
+            : model == "caves"  ? DungeonModel::Caves
+            : model == "free"   ? DungeonModel::Free
+            : model == "pieces" ? DungeonModel::Pieces
+            : model == "learned" ? DungeonModel::Learned
+                                : DungeonModel::Prefabs);
+    }
+    builder->setSampleName(json.value("sample", "Sample"));
+    if (json.contains("walkable") && json["walkable"].is_array())
+    {
+        std::vector<int> walkable;
+        for (const auto& tile : json["walkable"])
+        {
+            if (tile.is_number_integer())
+            {
+                walkable.push_back(tile.get<int>());
+            }
+        }
+        builder->setWalkableTiles(std::move(walkable));
+    }
+    if (json.contains("pieceGrid") && json["pieceGrid"].is_array() && json["pieceGrid"].size() >= 2 &&
+        json["pieceGrid"][0].is_number_integer() && json["pieceGrid"][1].is_number_integer())
+    {
+        builder->setPieceGrid(json["pieceGrid"][0].get<int>(), json["pieceGrid"][1].get<int>());
+    }
+    builder->setEdgePrefix(json.value("edgePrefix", "Edge"));
+    builder->setBorderEdge(json.value("borderEdge", ""));
+    builder->setEmptyWeight(json.value("emptyWeight", 1.f));
+    builder->setCaveFill(json.value("caveFill", builder->caveFill()));
+    builder->setCaveSmooth(json.value("caveSmooth", builder->caveSmooth()));
+    if (json.contains("grid") && json["grid"].is_array() && json["grid"].size() >= 2 &&
+        json["grid"][0].is_number_integer() && json["grid"][1].is_number_integer())
+    {
+        builder->setGridSize(json["grid"][0].get<int>(), json["grid"][1].get<int>());
+    }
+    if (json.contains("roomSize") && json["roomSize"].is_array() && json["roomSize"].size() >= 2 &&
+        json["roomSize"][0].is_number_integer() && json["roomSize"][1].is_number_integer())
+    {
+        builder->setRoomSize(json["roomSize"][0].get<int>(), json["roomSize"][1].get<int>());
+    }
+    builder->setCorridorWidth(json.value("corridorWidth", builder->corridorWidth()));
+    builder->setLoops(json.value("loops", builder->loops()));
+    builder->setFloorTile(json.value("floorTile", builder->floorTile()));
+    builder->setWallTile(json.value("wallTile", builder->wallTile()));
+    builder->setWallColliders(json.value("wallColliders", true));
+    builder->setWallThickness(json.value("wallThickness", builder->wallThickness()));
+    std::vector<DungeonRoomEntry> rooms;
+    if (json.contains("rooms") && json["rooms"].is_array())
+    {
+        for (const auto& entry : json["rooms"])
+        {
+            if (!entry.is_object())
+            {
+                continue;
+            }
+            DungeonRoomEntry room;
+            room.prefab = entry.value("prefab", "");
+            room.width = entry.value("width", 1);
+            room.depth = entry.value("depth", 1);
+            room.weight = entry.value("weight", 1.f);
+            rooms.push_back(std::move(room));
+        }
+    }
+    builder->setRooms(std::move(rooms));
+    std::vector<DungeonSpawnRule> spawns;
+    if (json.contains("spawns") && json["spawns"].is_array())
+    {
+        for (const auto& entry : json["spawns"])
+        {
+            if (!entry.is_object())
+            {
+                continue;
+            }
+            DungeonSpawnRule rule;
+            rule.prefab = entry.value("prefab", "");
+            rule.point = entry.value("point", "Spawn");
+            const std::string where = toLower(entry.value("where", "any"));
+            rule.where = where == "start"      ? DungeonSpawnWhere::Start
+                         : where == "end"      ? DungeonSpawnWhere::End
+                         : where == "between"  ? DungeonSpawnWhere::Between
+                         : where == "notstart" ? DungeonSpawnWhere::NotStart
+                                               : DungeonSpawnWhere::Any;
+            rule.minSteps = entry.value("minSteps", 0);
+            rule.maxSteps = entry.value("maxSteps", -1);
+            rule.chance = entry.value("chance", 1.f);
+            rule.chanceFar = entry.value("chanceFar", -1.f);
+            rule.weight = entry.value("weight", 1.f);
+            rule.maxCount = entry.value("max", 0);
+            rule.perRoom = entry.value("perRoom", 0);
+            rule.minZone = entry.value("minZone", 0);
+            rule.maxZone = entry.value("maxZone", -1);
+            rule.countMin = entry.value("countMin", 1);
+            rule.countMax = entry.value("countMax", rule.countMin);
+            rule.spread = entry.value("spread", 1.f);
+            rule.apart = entry.value("apart", 0.f);
+            rule.cost = entry.value("cost", 0.f);
+            spawns.push_back(std::move(rule));
+        }
+    }
+    builder->setSpawns(std::move(spawns));
+    builder->setSpawnEvery(json.value("spawnEvery", builder->spawnEvery()));
+    builder->setSpawnBudget(json.value("spawnBudget", 0.f), json.value("spawnBudgetFar", -1.f));
+    std::vector<DungeonLockEntry> locks;
+    if (json.contains("locks") && json["locks"].is_array())
+    {
+        for (const auto& entry : json["locks"])
+        {
+            if (!entry.is_object())
+            {
+                continue;
+            }
+            DungeonLockEntry lock;
+            lock.key = entry.value("key", "");
+            lock.door = entry.value("door", "");
+            lock.point = entry.value("point", "Spawn Key");
+            locks.push_back(std::move(lock));
+        }
+    }
+    builder->setLocks(std::move(locks));
+    // The plan of what was built in the editor, so a game that does not generate at
+    // its start can still ask which room is which.
+    if (json.contains("plan") && json["plan"].is_object())
+    {
+        const auto& saved = json["plan"];
+        DungeonPlan plan;
+        plan.seed = saved.value("seed", 0u);
+        plan.complete = saved.value("complete", false);
+        const auto numbers = [](const nlohmann::json& row, std::size_t count) {
+            if (!row.is_array() || row.size() < count)
+            {
+                return false;
+            }
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                if (!row[i].is_number_integer())
+                {
+                    return false;
+                }
+            }
+            return true;
+        };
+        if (saved.contains("rooms") && saved["rooms"].is_array())
+        {
+            for (const auto& row : saved["rooms"])
+            {
+                if (!numbers(row, 8))
+                {
+                    continue;
+                }
+                DungeonRoom room;
+                room.shape = row[0].get<int>();
+                room.x = row[1].get<int>();
+                room.z = row[2].get<int>();
+                room.turns = row[3].get<int>() & 3;
+                room.width = std::max(1, row[4].get<int>());
+                room.depth = std::max(1, row[5].get<int>());
+                const int role = row[6].get<int>();
+                room.role = role == 1 ? DungeonRole::Start : (role == 2 ? DungeonRole::End : DungeonRole::Room);
+                room.steps = row[7].get<int>();
+                room.zone = row.size() > 8 && row[8].is_number_integer() ? std::max(0, row[8].get<int>()) : 0;
+                room.floor = row.size() > 9 && row[9].is_number_integer() ? std::max(0, row[9].get<int>()) : 0;
+                plan.rooms.push_back(std::move(room));
+            }
+        }
+        const int roomCount = static_cast<int>(plan.rooms.size());
+        if (saved.contains("links") && saved["links"].is_array())
+        {
+            for (const auto& row : saved["links"])
+            {
+                if (!numbers(row, 2))
+                {
+                    continue;
+                }
+                const int a = row[0].get<int>();
+                const int b = row[1].get<int>();
+                if (a >= 0 && b >= 0 && a < roomCount && b < roomCount && a != b)
+                {
+                    plan.rooms[static_cast<std::size_t>(a)].links.push_back(b);
+                    plan.rooms[static_cast<std::size_t>(b)].links.push_back(a);
+                }
+            }
+        }
+        if (saved.contains("caps") && saved["caps"].is_array())
+        {
+            for (const auto& row : saved["caps"])
+            {
+                if (numbers(row, 3))
+                {
+                    const int kind = row.size() > 3 && row[3].is_number_integer() ? std::max(0, row[3].get<int>()) : 0;
+                    const int floor = row.size() > 4 && row[4].is_number_integer() ? std::max(0, row[4].get<int>()) : 0;
+                    plan.caps.push_back({row[0].get<int>(), row[1].get<int>(), static_cast<DungeonSide>(row[2].get<int>() & 3), kind, floor});
+                }
+            }
+        }
+        const auto roomIn = [roomCount](int room) { return room >= 0 && room < roomCount; };
+        if (saved.contains("doorways") && saved["doorways"].is_array())
+        {
+            for (const auto& row : saved["doorways"])
+            {
+                if (numbers(row, 5) && roomIn(row[0].get<int>()) && roomIn(row[1].get<int>()))
+                {
+                    const int kind = row.size() > 5 && row[5].is_number_integer() ? std::max(0, row[5].get<int>()) : 0;
+                    plan.doorways.push_back(
+                        {row[0].get<int>(), row[1].get<int>(), row[2].get<int>(), row[3].get<int>(),
+                         static_cast<DungeonSide>(row[4].get<int>() & 3), kind,
+                         row.size() > 6 && row[6].is_number_integer() ? std::max(0, row[6].get<int>()) : 0});
+                }
+            }
+        }
+        // The Free model: where each room, cap and doorway is, row for row with them.
+        if (saved.contains("places") && saved["places"].is_object())
+        {
+            const nlohmann::json& places = saved["places"];
+            const auto rowsOf = [&](const char* key) -> const nlohmann::json* {
+                return places.contains(key) && places[key].is_array() ? &places[key] : nullptr;
+            };
+            const auto real = [](const nlohmann::json& row, std::size_t count) {
+                if (!row.is_array() || row.size() < count)
+                {
+                    return false;
+                }
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    if (!row[i].is_number())
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            if (const nlohmann::json* rows = rowsOf("rooms"))
+            {
+                for (std::size_t i = 0; i < rows->size() && i < plan.rooms.size(); ++i)
+                {
+                    if (real((*rows)[i], 5))
+                    {
+                        DungeonRoom& room = plan.rooms[i];
+                        room.free = true;
+                        room.px = (*rows)[i][0].get<float>();
+                        room.pz = (*rows)[i][1].get<float>();
+                        room.yaw = (*rows)[i][2].get<float>();
+                        room.halfX = (*rows)[i][3].get<float>();
+                        room.halfZ = (*rows)[i][4].get<float>();
+                    }
+                }
+            }
+            if (const nlohmann::json* rows = rowsOf("caps"))
+            {
+                for (std::size_t i = 0; i < rows->size() && i < plan.caps.size(); ++i)
+                {
+                    if (real((*rows)[i], 3))
+                    {
+                        plan.caps[i].free = true;
+                        plan.caps[i].px = (*rows)[i][0].get<float>();
+                        plan.caps[i].pz = (*rows)[i][1].get<float>();
+                        plan.caps[i].yaw = (*rows)[i][2].get<float>();
+                    }
+                }
+            }
+            if (const nlohmann::json* rows = rowsOf("doorways"))
+            {
+                for (std::size_t i = 0; i < rows->size() && i < plan.doorways.size(); ++i)
+                {
+                    if (real((*rows)[i], 3))
+                    {
+                        plan.doorways[i].free = true;
+                        plan.doorways[i].px = (*rows)[i][0].get<float>();
+                        plan.doorways[i].pz = (*rows)[i][1].get<float>();
+                        plan.doorways[i].yaw = (*rows)[i][2].get<float>();
+                    }
+                }
+            }
+        }
+        if (saved.contains("locks") && saved["locks"].is_array())
+        {
+            for (const auto& row : saved["locks"])
+            {
+                if (numbers(row, 3) && roomIn(row[0].get<int>()) && roomIn(row[1].get<int>()))
+                {
+                    plan.locks.push_back({row[0].get<int>(), row[1].get<int>(), row[2].get<int>()});
+                }
+            }
+        }
+        if (saved.contains("keys") && saved["keys"].is_array())
+        {
+            for (const auto& room : saved["keys"])
+            {
+                if (room.is_number_integer() && roomIn(room.get<int>()))
+                {
+                    plan.keyRooms.push_back(room.get<int>());
+                }
+            }
+        }
+        builder->setPlan(std::move(plan));
+    }
+    node.attach(std::move(builder));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadVideoPlayerObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto player = std::make_unique<VideoPlayer>();
+    player->setClip(json.value("clip", ""));
+    player->setLoop(json.value("loop", true));
+    player->setPlayOnLoad(json.value("playOnLoad", true));
+    player->setVolume(json.value("volume", 1.f));
+    player->setMuted(json.value("muted", false));
+    player->setBus(toLower(json.value("bus", "sfx")) == "music" ? audio::Bus::Music : audio::Bus::Sfx);
+    player->setMaterialSlot(json.value("materialSlot", -1));
+    node.attach(std::move(player));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadPuppetObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto puppet = std::make_unique<Puppet>();
+    puppet->setFile(json.value("file", ""));
+    puppet->setPixelsPerUnit(json.value("pixelsPerUnit", 0.f));
+    vector3 color;
+    if (readVec3(json, "color", color))
+    {
+        puppet->setColor(color);
+    }
+    puppet->setOpacity(json.value("opacity", 1.f));
+    puppet->setFlipX(json.value("flipX", false));
+    puppet->setSortingOrder(json.value("sortingOrder", 0));
+    puppet->setLit(json.value("lit", false));
+    vector3 wrap;
+    if (readVec3(json, "wrap", wrap))
+    {
+        puppet->setWrap(wrap);
+    }
+    node.attach(std::move(puppet));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadExpressionRigObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto rig = std::make_unique<ExpressionRig>();
+    const auto parameters = json.find("parameters");
+    if (parameters != json.end() && parameters->is_array())
+    {
+        for (const auto& entry : *parameters)
+        {
+            if (!entry.is_object())
+            {
+                continue;
+            }
+            const std::string name = entry.value("name", "");
+            const float minimum = entry.value("min", 0.f);
+            const float maximum = entry.value("max", 1.f);
+            const float rest = entry.value("rest", 0.f);
+            if (rig->addParameter(name, minimum, maximum, rest) >= 0)
+            {
+                rig->setParameter(name, entry.value("value", rest));
+            }
+        }
+    }
+    std::vector<Expression> expressions;
+    const auto list = json.find("expressions");
+    if (list != json.end() && list->is_array())
+    {
+        for (const auto& item : *list)
+        {
+            if (!item.is_object())
+            {
+                continue;
+            }
+            Expression expression;
+            expression.name = item.value("name", "");
+            const auto entries = item.find("entries");
+            if (expression.name.empty() || entries == item.end() || !entries->is_array())
+            {
+                continue;
+            }
+            for (const auto& entry : *entries)
+            {
+                if (!entry.is_object())
+                {
+                    continue;
+                }
+                ExpressionEntry made;
+                made.parameter = entry.value("parameter", "");
+                made.value = entry.value("value", 0.f);
+                const std::string mode = entry.value("mode", "set");
+                made.mode = mode == "add" ? ExpressionMode::Add : (mode == "multiply" ? ExpressionMode::Multiply : ExpressionMode::Set);
+                if (!made.parameter.empty())
+                {
+                    expression.entries.push_back(made);
+                }
+            }
+            expressions.push_back(std::move(expression));
+        }
+    }
+    rig->setExpressions(std::move(expressions));
+    if (const auto life = json.find("life"); life != json.end() && life->is_object())
+    {
+        std::string lifeError;
+        if (!rig->setLifeJson(life->dump(), lifeError))
+        {
+            logError("Scene: an expression rig's life was left out: %s", lifeError.c_str());
+        }
+    }
+    // The face the scene starts with is there at once, with no fade.
+    rig->setExpression(json.value("expression", ""), 0.f);
+    node.attach(std::move(rig));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadLiquidSurfaceObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto water = std::make_unique<LiquidSurface>();
+    water->setExtents(json.value("halfX", water->halfX()), json.value("halfZ", water->halfZ()));
+    water->setCellSize(json.value("cellSize", water->cellSize()));
+    water->setWaveSpeed(json.value("waveSpeed", water->waveSpeed()));
+    water->setDamping(json.value("damping", water->damping()));
+    water->setMaxWave(json.value("maxWave", water->maxWave()));
+    water->setPush(json.value("push", water->push()));
+    vector3 value;
+    if (readVec3(json, "color", value))
+    {
+        water->setColor(value);
+    }
+    water->setOpacity(json.value("opacity", water->opacity()));
+    water->setRefraction(json.value("refraction", water->refraction()));
+    water->setWaveRefraction(json.value("waveRefraction", water->waveRefraction()));
+    water->setBuoyancy(json.value("buoyancy", water->buoyancy()));
+    water->setDensity(json.value("density", water->density()));
+    water->setDrag(json.value("drag", water->drag()));
+    node.attach(std::move(water));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadLiquidVolumeObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto liquid = std::make_unique<LiquidVolume>();
+    vector3 value;
+    if (readVec3(json, "extents", value))
+    {
+        liquid->setExtents(value);
+    }
+    liquid->setCellSize(json.value("cellSize", liquid->cellSize()));
+    liquid->setCapacity(json.value("capacity", liquid->capacity()));
+    liquid->setStiffness(json.value("stiffness", liquid->stiffness()));
+    liquid->setRestDensity(json.value("restDensity", liquid->restDensity()));
+    liquid->setViscosity(json.value("viscosity", liquid->viscosity()));
+    liquid->setGravityScale(json.value("gravityScale", liquid->gravityScale()));
+    liquid->setGranular(json.value("granular", false));
+    liquid->setFrictionAngle(json.value("frictionAngle", liquid->frictionAngle()));
+    liquid->setCohesion(json.value("cohesion", liquid->cohesion()));
+    liquid->setCastShadows(json.value("castShadows", false));
+    liquid->setMaterialId(json.value("material", ""));
+    if (readVec3(json, "color", value))
+    {
+        liquid->setColor(value);
+    }
+    liquid->setOpacity(json.value("opacity", liquid->opacity()));
+    liquid->setRefraction(json.value("refraction", liquid->refraction()));
+    liquid->setWaveRefraction(json.value("waveRefraction", liquid->waveRefraction()));
+    liquid->setSurfaceLevel(json.value("surfaceLevel", liquid->surfaceLevel()));
+    liquid->setDrawParticles(json.value("drawParticles", liquid->drawParticles()));
+    liquid->setBuoyancy(json.value("buoyancy", liquid->buoyancy()));
+    liquid->setDensity(json.value("density", liquid->density()));
+    liquid->setDrag(json.value("drag", liquid->drag()));
+    std::vector<LiquidFill> fills;
+    const auto fillList = json.find("fill");
+    if (fillList != json.end() && fillList->is_array())
+    {
+        for (const auto& entry : *fillList)
+        {
+            if (!entry.is_object())
+            {
+                continue;
+            }
+            LiquidFill block;
+            readVec3(entry, "center", block.center);
+            readVec3(entry, "halfSize", block.halfSize);
+            fills.push_back(block);
+        }
+    }
+    liquid->setInitialFills(std::move(fills));
+    node.attach(std::move(liquid));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadLiquidEmitterObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto emitter = std::make_unique<LiquidEmitter>();
+    emitter->setRate(json.value("rate", emitter->rate()));
+    vector3 value;
+    if (readVec3(json, "halfSize", value))
+    {
+        emitter->setHalfSize(value);
+    }
+    if (readVec3(json, "velocity", value))
+    {
+        emitter->setVelocity(value);
+    }
+    emitter->setDrain(json.value("drain", emitter->drain()));
+    emitter->setRadius(json.value("radius", emitter->radius()));
+    emitter->setActive(json.value("active", emitter->active()));
+    node.attach(std::move(emitter));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadSwarmSpawnerObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto spawner = std::make_unique<SwarmSpawner>();
+    spawner->setRate(json.value("rate", spawner->rate()));
+    vector3 halfSize;
+    if (readVec3(json, "halfSize", halfSize))
+    {
+        spawner->setHalfSize(halfSize);
+    }
+    spawner->setLimit(json.value("limit", spawner->limit()));
+    spawner->setActive(json.value("active", spawner->active()));
+    node.attach(std::move(spawner));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadSpringBonesObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto springs = std::make_unique<SpringBones>();
+    springs->setStiffness(json.value("stiffness", springs->stiffness()));
+    springs->setDrag(json.value("drag", springs->drag()));
+    vector3 force;
+    if (readVec3(json, "force", force))
+    {
+        springs->setForce(force);
+    }
+    springs->setRadius(json.value("radius", springs->radius()));
+    springs->setWeight(json.value("weight", springs->weight()));
+    std::vector<SpringBoneEntry> bones;
+    if (json.contains("bones") && json["bones"].is_array())
+    {
+        for (const auto& item : json["bones"])
+        {
+            SpringBoneEntry entry;
+            if (item.is_string())
+            {
+                entry.bone = item.get<std::string>();
+            }
+            else if (item.is_object())
+            {
+                entry.bone = item.value("bone", "");
+                entry.chain = item.value("chain", true);
+                entry.stiffness = item.value("stiffness", -1.f);
+                entry.drag = item.value("drag", -1.f);
+                entry.radius = item.value("radius", -1.f);
+                entry.forceScale = item.value("forceScale", 1.f);
+            }
+            if (!entry.bone.empty())
+            {
+                bones.push_back(std::move(entry));
+            }
+        }
+    }
+    springs->setBones(std::move(bones));
+    std::vector<SpringBoneCollider> colliders;
+    if (json.contains("colliders") && json["colliders"].is_array())
+    {
+        for (const auto& item : json["colliders"])
+        {
+            if (!item.is_object())
+            {
+                continue;
+            }
+            SpringBoneCollider collider;
+            collider.bone = item.value("bone", "");
+            readVec3(item, "offset", collider.offset);
+            collider.radius = item.value("radius", collider.radius);
+            if (!collider.bone.empty())
+            {
+                colliders.push_back(std::move(collider));
+            }
+        }
+    }
+    springs->setColliders(std::move(colliders));
+    node.attach(std::move(springs));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadRagdollObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto ragdoll = std::make_unique<Ragdoll>();
+    ragdoll->setMass(json.value("mass", ragdoll->mass()));
+    ragdoll->setFriction(json.value("friction", ragdoll->friction()));
+    ragdoll->setLayer(json.value("layer", ragdoll->layer()));
+    ragdoll->setSelfCollide(json.value("selfCollide", ragdoll->selfCollide()));
+    ragdoll->setBlendTime(json.value("blendTime", ragdoll->blendTime()));
+    std::vector<RagdollBone> bones;
+    if (json.contains("bones") && json["bones"].is_array())
+    {
+        for (const auto& item : json["bones"])
+        {
+            if (!item.is_object())
+            {
+                continue;
+            }
+            RagdollBone bone;
+            bone.bone = item.value("bone", "");
+            bone.radius = item.value("radius", bone.radius);
+            bone.swing = item.value("swing", bone.swing);
+            bone.twist = item.value("twist", bone.twist);
+            bone.hinge = item.value("hinge", false);
+            if (bone.hinge)
+            {
+                vector3 axis;
+                if (readVec3(item, "axis", axis))
+                {
+                    bone.hingeAxis = axis;
+                }
+                bone.hingeMin = item.value("min", bone.hingeMin);
+                bone.hingeMax = item.value("max", bone.hingeMax);
+            }
+            if (!bone.bone.empty())
+            {
+                bones.push_back(std::move(bone));
+            }
+        }
+    }
+    ragdoll->setBones(std::move(bones));
+    ragdoll->setActive(json.value("active", false));
+    node.attach(std::move(ragdoll));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadJointObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto joint = std::make_unique<Joint>();
+    Joint::Kind kind = joint->kind();
+    if (json.contains("kind") && json["kind"].is_string() &&
+        !Joint::kindFromName(toLower(json["kind"].get<std::string>()).c_str(), kind))
+    {
+        logError("Joint: unknown kind '%s'; keeping hinge", json["kind"].get<std::string>().c_str());
+    }
+    joint->setKind(kind);
+    joint->setOther(json.value("other", ""));
+    vector3 value;
+    if (readVec3(json, "anchor", value))
+    {
+        joint->setAnchor(value);
+    }
+    if (readVec3(json, "otherAnchor", value))
+    {
+        joint->setOtherAnchor(value);
+    }
+    if (readVec3(json, "axis", value))
+    {
+        joint->setAxis(value);
+    }
+    joint->setLimits(json.value("limits", joint->limits()));
+    joint->setLimitMin(json.value("limitMin", joint->limitMin()));
+    joint->setLimitMax(json.value("limitMax", joint->limitMax()));
+    joint->setSwing(json.value("swing", joint->swing()));
+    joint->setSpringFrequency(json.value("springFrequency", joint->springFrequency()));
+    joint->setSpringDamping(json.value("springDamping", joint->springDamping()));
+    joint->setFriction(json.value("friction", joint->friction()));
+    Joint::Motor motor = joint->motor();
+    if (json.contains("motor") && json["motor"].is_string() &&
+        !Joint::motorFromName(toLower(json["motor"].get<std::string>()).c_str(), motor))
+    {
+        logError("Joint: unknown motor '%s'; keeping off", json["motor"].get<std::string>().c_str());
+    }
+    joint->setMotor(motor);
+    joint->setMotorTarget(json.value("motorTarget", joint->motorTarget()));
+    joint->setMotorForce(json.value("motorForce", joint->motorForce()));
+    joint->setCollide(json.value("collide", joint->collide()));
+    joint->setBreakForce(json.value("breakForce", joint->breakForce()));
+    node.attach(std::move(joint));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadVehicleObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto vehicle = std::make_unique<Vehicle>();
+    vehicle->setMaxTorque(json.value("maxTorque", vehicle->maxTorque()));
+    vehicle->setMinRpm(json.value("minRpm", vehicle->minRpm()));
+    vehicle->setMaxRpm(json.value("maxRpm", vehicle->maxRpm()));
+    vehicle->setAutomatic(json.value("automatic", vehicle->automatic()));
+    if (json.contains("gearRatios") && json["gearRatios"].is_array())
+    {
+        std::vector<float> ratios;
+        for (const auto& ratio : json["gearRatios"])
+        {
+            if (ratio.is_number())
+            {
+                ratios.push_back(ratio.get<float>());
+            }
+        }
+        vehicle->setGearRatios(std::move(ratios));
+    }
+    vehicle->setReverseRatio(json.value("reverseRatio", vehicle->reverseRatio()));
+    vehicle->setShiftUpRpm(json.value("shiftUpRpm", vehicle->shiftUpRpm()));
+    vehicle->setShiftDownRpm(json.value("shiftDownRpm", vehicle->shiftDownRpm()));
+    vehicle->setDifferentialRatio(json.value("differentialRatio", vehicle->differentialRatio()));
+    vehicle->setLimitedSlip(json.value("limitedSlip", vehicle->limitedSlip()));
+    vehicle->setAntiRoll(json.value("antiRoll", vehicle->antiRoll()));
+    vehicle->setMaxTilt(json.value("maxTilt", vehicle->maxTilt()));
+    vector3 value;
+    if (readVec3(json, "centerOfMass", value))
+    {
+        vehicle->setCenterOfMass(value);
+    }
+    Vehicle::WheelCast cast = vehicle->wheelCast();
+    if (json.contains("wheelCast") && json["wheelCast"].is_string() &&
+        !Vehicle::wheelCastFromName(toLower(json["wheelCast"].get<std::string>()).c_str(), cast))
+    {
+        logError("Vehicle: unknown wheelCast '%s'; keeping cylinder", json["wheelCast"].get<std::string>().c_str());
+    }
+    vehicle->setWheelCast(cast);
+    std::vector<VehicleWheel> wheels;
+    if (json.contains("wheels") && json["wheels"].is_array())
+    {
+        for (const auto& item : json["wheels"])
+        {
+            if (!item.is_object())
+            {
+                continue;
+            }
+            VehicleWheel wheel;
+            wheel.node = item.value("node", "");
+            readVec3(item, "position", wheel.position);
+            wheel.radius = item.value("radius", wheel.radius);
+            wheel.width = item.value("width", wheel.width);
+            wheel.suspensionUp = item.value("suspensionUp", wheel.suspensionUp);
+            wheel.suspensionDown = item.value("suspensionDown", wheel.suspensionDown);
+            wheel.springFrequency = item.value("springFrequency", wheel.springFrequency);
+            wheel.springDamping = item.value("springDamping", wheel.springDamping);
+            wheel.steer = item.value("steer", wheel.steer);
+            wheel.driven = item.value("driven", wheel.driven);
+            wheel.brakeTorque = item.value("brakeTorque", wheel.brakeTorque);
+            wheel.handBrakeTorque = item.value("handBrakeTorque", wheel.handBrakeTorque);
+            wheel.grip = item.value("grip", wheel.grip);
+            wheels.push_back(std::move(wheel));
+        }
+    }
+    vehicle->setWheels(std::move(wheels));
+    node.attach(std::move(vehicle));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadRopeObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto rope = std::make_unique<Rope>();
+    rope->setLength(json.value("length", rope->length()));
+    rope->setSegments(json.value("segments", rope->segments()));
+    rope->setRadius(json.value("radius", rope->radius()));
+    rope->setSides(json.value("sides", rope->sides()));
+    Rope::End end = rope->end();
+    if (json.contains("end") && json["end"].is_string() &&
+        !Rope::endFromName(toLower(json["end"].get<std::string>()).c_str(), end))
+    {
+        logError("Rope: unknown end '%s'; keeping free", json["end"].get<std::string>().c_str());
+    }
+    rope->setEnd(end);
+    vector3 value;
+    if (readVec3(json, "endPoint", value))
+    {
+        rope->setEndPoint(value);
+    }
+    rope->setEndNode(json.value("endNode", ""));
+    rope->setStiffness(json.value("stiffness", rope->stiffness()));
+    rope->setDamping(json.value("damping", rope->damping()));
+    rope->setGravityScale(json.value("gravityScale", rope->gravityScale()));
+    rope->setFriction(json.value("friction", rope->friction()));
+    rope->setIterations(json.value("iterations", rope->iterations()));
+    rope->setLayer(json.value("layer", rope->layer()));
+    if (readVec3(json, "wind", value))
+    {
+        rope->setWind(value);
+    }
+    rope->setWindDrag(json.value("windDrag", rope->windDrag()));
+    rope->setGust(json.value("gust", rope->gust()));
+    rope->setMaterialId(json.value("material", ""));
+    node.attach(std::move(rope));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadReactiveFogObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto fog = std::make_unique<ReactiveFog>();
+    vector3 value;
+    if (readVec3(json, "extents", value))
+    {
+        fog->setExtents(value);
+    }
+    fog->setFogHeight(json.value("fogHeight", fog->fogHeight()));
+    fog->setResolution(json.value("resolution", fog->resolution()));
+    fog->setLayerCount(json.value("layerCount", fog->layerCount()));
+    if (readVec3(json, "color", value))
+    {
+        fog->setColor(value);
+    }
+    fog->setDensity(json.value("density", fog->density()));
+    fog->setRefillRate(json.value("refillRate", fog->refillRate()));
+    fog->setPushStrength(json.value("pushStrength", fog->pushStrength()));
+    fog->setSwirl(json.value("swirl", fog->swirl()));
+    fog->setDamping(json.value("damping", fog->damping()));
+    fog->setNoiseScale(json.value("noiseScale", fog->noiseScale()));
+    fog->setNoiseSpeed(json.value("noiseSpeed", fog->noiseSpeed()));
+    fog->setEdgeFade(json.value("edgeFade", fog->edgeFade()));
+    fog->setAutoPushers(json.value("autoPushers", fog->autoPushers()));
+    node.attach(std::move(fog));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadLineObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto line = std::make_unique<LineRenderer>();
+    line->setLoop(json.value("loop", false));
+    line->setUseWorldSpace(json.value("useWorldSpace", false));
+    line->setStartWidth(json.value("startWidth", line->startWidth()));
+    line->setEndWidth(json.value("endWidth", line->endWidth()));
+    vector3 rgb;
+    float alpha = 1.f;
+    if (readVec3(json, "startColor", rgb))
+    {
+        if (json["startColor"].is_array() && json["startColor"].size() >= 4)
+        {
+            alpha = json["startColor"][3].get<float>();
+        }
+        line->setStartColor(rgb, alpha);
+    }
+    alpha = 1.f;
+    if (readVec3(json, "endColor", rgb))
+    {
+        if (json["endColor"].is_array() && json["endColor"].size() >= 4)
+        {
+            alpha = json["endColor"][3].get<float>();
+        }
+        line->setEndColor(rgb, alpha);
+    }
+    if (json.contains("positions") && json["positions"].is_array())
+    {
+        std::vector<vector3> positions;
+        positions.reserve(json["positions"].size());
+        for (const auto& entry : json["positions"])
+        {
+            if (!entry.is_array() || entry.size() < 3)
+            {
+                continue;
+            }
+            positions.push_back({
+                entry[0].get<float>(),
+                entry[1].get<float>(),
+                entry[2].get<float>()});
+        }
+        if (!positions.empty())
+        {
+            line->setPositions(std::move(positions));
+        }
+    }
+    node.attach(std::move(line));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadAnimatorObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto animator = std::make_unique<Animator>();
+    animator->setClip(json.value("clip", std::string{}));
+    animator->setLoop(json.value("loop", true));
+    animator->setSpeed(json.value("speed", 1.f));
+    if (json.contains("time"))
+    {
+        animator->setTime(json.value("time", 0.f));
+    }
+    animator->setPlaying(json.value("playing", true));
+    animator->setAlwaysAnimate(json.value("alwaysAnimate", false));
+    node.attach(std::move(animator));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadSoundObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto sound = std::make_unique<Sound>();
+    sound->setClip(json.value("clip", sound->clip()));
+    if (json.contains("clips") && json["clips"].is_array())
+    {
+        std::vector<std::string> clips;
+        for (const nlohmann::json& item : json["clips"])
+        {
+            if (item.is_string())
+            {
+                clips.push_back(item.get<std::string>());
+            }
+        }
+        sound->setClips(std::move(clips));
+    }
+    sound->setPlayOnLoad(json.value("playOnLoad", true));
+    sound->setLoop(json.value("loop", sound->loop()));
+    sound->setVolume(json.value("volume", sound->volume()));
+    sound->setPitch(json.value("pitch", sound->pitch()));
+    sound->setMute(json.value("mute", false));
+    sound->setSpatial(json.value("spatial", true));
+    const std::string busName = toLower(json.value("bus", "sfx"));
+    if (busName == "music")
+    {
+        sound->setBus(audio::Bus::Music);
+    }
+    else if (busName == "master")
+    {
+        sound->setBus(audio::Bus::Master);
+    }
+    else
+    {
+        sound->setBus(audio::Bus::Sfx);
+    }
+    sound->setRefDistance(json.value("refDistance", sound->refDistance()));
+    sound->setMaxDistance(json.value("maxDistance", sound->maxDistance()));
+    const bool playing = json.value("playing", true);
+    // Flag only before attach (setPlaying does not AL-play until node() is set).
+    // onAttached defers play until first update after world pose sync.
+    sound->setPlaying(playing);
+    node.attach(std::move(sound));
+    return true;
+}
+
+MH_SCENE_NOINLINE bool loadTerrainObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    auto terrain = std::make_unique<Terrain>();
+    terrain->setResolution(json.value("resolution", json.value("heightmapResolution", Terrain::kDefaultResolution)));
+    terrain->setMapSize(json.value("mapSize", json.value("worldSize", Terrain::kDefaultMapSize)));
+    terrain->setMaxHeight(json.value("maxHeight", json.value("heightScale", Terrain::kDefaultMaxHeight)));
+    terrain->setSeed(json.value("seed", Terrain::kDefaultSeed));
+    if (json.contains("noiseScale"))
+    {
+        terrain->setNoiseScale(json.value("noiseScale", Terrain::kDefaultNoiseScale));
+    }
+    else if (json.contains("frequency"))
+    {
+        // frequency is world-space; approximate Unity noiseScale across the map.
+        const float frequency = json.value("frequency", 0.05f);
+        const float mapSize = std::max(terrain->mapSize(), 0.01f);
+        terrain->setNoiseScale(std::max(frequency, 0.0001f) * mapSize);
+    }
+    terrain->setOctaves(json.value("octaves", Terrain::kDefaultOctaves));
+    terrain->setLacunarity(json.value("lacunarity", Terrain::kDefaultLacunarity));
+    terrain->setGain(json.value("gain", Terrain::kDefaultGain));
+    terrain->setUvTiles(json.value("uvTiles", Terrain::kDefaultUvTiles));
+    terrain->setWorldTiling(json.value("worldTiling", Terrain::kDefaultWorldTiling));
+    terrain->setHeightDirtStart(json.value("heightDirtStart", Terrain::kDefaultHeightDirtStart));
+    terrain->setHeightRockStart(json.value("heightRockStart", Terrain::kDefaultHeightRockStart));
+    terrain->setHeightSnowStart(json.value("heightSnowStart", Terrain::kDefaultHeightSnowStart));
+    terrain->setSlopeStart(json.value("slopeStart", Terrain::kDefaultSlopeStart));
+    terrain->setSlopeFull(json.value("slopeFull", Terrain::kDefaultSlopeFull));
+    terrain->setTriplanarStrength(json.value("triplanarStrength", Terrain::kDefaultTriplanarStrength));
+    if (json.contains("layerAlbedo") && json["layerAlbedo"].is_array())
+    {
+        const auto& layers = json["layerAlbedo"];
+        for (int i = 0; i < Terrain::kLayerCount && i < static_cast<int>(layers.size()); ++i)
+        {
+            if (layers[i].is_string())
+            {
+                terrain->setLayerAlbedoId(i, layers[i].get<std::string>());
+            }
+        }
+    }
+    else
+    {
+        for (int i = 0; i < Terrain::kLayerCount; ++i)
+        {
+            const std::string key = "layerAlbedo" + std::to_string(i);
+            if (json.contains(key) && json[key].is_string())
+            {
+                terrain->setLayerAlbedoId(i, json[key].get<std::string>());
+            }
+        }
+    }
+    terrain->ensureDefaultLayerIds();
+    const std::string materialId = json.value("material", "");
+    terrain->setMaterialId(materialId);
+    if (!materialId.empty())
+    {
+        auto it = catalog.materials.find(materialId);
+        if (it != catalog.materials.end())
+        {
+            terrain->setMaterial(it->second);
+        }
+    }
+    else
+    {
+        // Prefer layered default over flat untextured when present in catalog.
+        auto it = catalog.materials.find("terrain_layered");
+        if (it != catalog.materials.end())
+        {
+            terrain->setMaterial(it->second);
+            terrain->setMaterialId("terrain_layered");
+        }
+        else
+        {
+            terrain->setMaterial(untexturedMaterial);
+        }
+    }
+    if (json.contains("layer"))
+    {
+        terrain->setLayer(json.value("layer", kLayerEnvironment));
+    }
+    else
+    {
+        terrain->setLayer(kLayerEnvironment);
+    }
+    Terrain* raw = terrain.get();
+    node.attach(std::move(terrain));
+    raw->regenerate();
+    return true;
+}
+
+// Every kind, by the name its type has in lower case (the file stores "virtualGeometry",
+// "meshInstances" and so on). The loaders are reached through this table, so that no
+// compiler, nor the optimizer that runs on the web player after it, puts them back together
+// in one function.
+struct NodeObjectLoader
+{
+    const char* type;
+    bool (*load)(const nlohmann::json&, Node&, float, const AssetCatalog&, Material*);
+};
+
+const NodeObjectLoader kNodeObjectLoaders[] = {
+    {"mesh", loadMeshObject},
+    {"light", loadLightObject},
+    {"camera", loadCameraObject},
+    {"particles", loadParticlesObject},
+    {"sprite", loadSpriteObject},
+    {"tilemap", loadTilemapObject},
+    {"collider", loadColliderObject},
+    {"character", loadCharacterObject},
+    {"softbody", loadSoftBodyObject},
+    {"cloth", loadClothObject},
+    {"swarm", loadSwarmObject},
+    {"virtualgeometry", loadVirtualGeometryObject},
+    {"meshinstances", loadMeshInstancesObject},
+    {"navigation", loadNavigationObject},
+    {"navagent", loadNavAgentObject},
+    {"citybuilder", loadCityBuilderObject},
+    {"dungeonbuilder", loadDungeonBuilderObject},
+    {"videoplayer", loadVideoPlayerObject},
+    {"puppet", loadPuppetObject},
+    {"expressionrig", loadExpressionRigObject},
+    {"liquidsurface", loadLiquidSurfaceObject},
+    {"liquidvolume", loadLiquidVolumeObject},
+    {"liquidemitter", loadLiquidEmitterObject},
+    {"swarmspawner", loadSwarmSpawnerObject},
+    {"springbones", loadSpringBonesObject},
+    {"ragdoll", loadRagdollObject},
+    {"joint", loadJointObject},
+    {"vehicle", loadVehicleObject},
+    {"rope", loadRopeObject},
+    {"reactivefog", loadReactiveFogObject},
+    {"line", loadLineObject},
+    {"animator", loadAnimatorObject},
+    {"sound", loadSoundObject},
+    {"terrain", loadTerrainObject},
+};
+
 bool loadNodeObject(
     const nlohmann::json& json,
     Node& node,
@@ -1199,2614 +4032,13 @@ bool loadNodeObject(
     Material* untexturedMaterial)
 {
     const std::string type = toLower(json.value("type", ""));
-    if (type == "mesh")
+    for (const NodeObjectLoader& loader : kNodeObjectLoaders)
     {
-        const std::string id = json.value("id", "");
-        auto it = catalog.meshes.find(id);
-        if (it == catalog.meshes.end())
+        if (type == loader.type)
         {
-            logError("Unknown mesh '%s'", id.c_str());
-            return false;
+            return loader.load(json, node, aspect, catalog, untexturedMaterial);
         }
-
-        std::vector<Material*> materials;
-        if (!resolveMaterials(json, catalog, materials))
-        {
-            return false;
-        }
-        attachRenderable(
-            node,
-            it->second,
-            materials,
-            untexturedMaterial,
-            json.value("layer", kLayerDefault));
-        if (GameObject* mesh = node.objects().empty() ? nullptr : node.objects().back()->asGameObject())
-        {
-            if (json.contains("dissolve"))
-            {
-                mesh->setDissolve(json.value("dissolve", 0.f));
-            }
-            const std::string styleName = toLower(json.value("dissolveStyle", "points"));
-            if (styleName == "edge")
-            {
-                mesh->setDissolveStyle(DissolveStyle::Edge);
-            }
-            else if (styleName == "chunks")
-            {
-                mesh->setDissolveStyle(DissolveStyle::Chunks);
-            }
-            else if (styleName == "sweep")
-            {
-                mesh->setDissolveStyle(DissolveStyle::Sweep);
-            }
-            else if (styleName == "noise")
-            {
-                mesh->setDissolveStyle(DissolveStyle::Noise);
-            }
-            vector3 edgeColor;
-            if (readVec3(json, "dissolveEdge", edgeColor))
-            {
-                mesh->setDissolveEdgeColor(edgeColor);
-            }
-            if (json.contains("highlight"))
-            {
-                mesh->setHighlight(json.value("highlight", 0.f));
-            }
-            vector3 highlightColor;
-            if (readVec3(json, "highlightColor", highlightColor))
-            {
-                mesh->setHighlightColor(highlightColor);
-            }
-            if (json.contains("outline") && json["outline"].is_boolean())
-            {
-                mesh->setOutline(json["outline"].get<bool>());
-            }
-            vector3 outlineColor;
-            if (readVec3(json, "outlineColor", outlineColor))
-            {
-                mesh->setOutlineColor(outlineColor);
-            }
-            if (json.contains("water") && json["water"].is_boolean())
-            {
-                mesh->setWater(json["water"].get<bool>());
-            }
-            vector3 waterColor;
-            if (readVec3(json, "waterColor", waterColor))
-            {
-                mesh->setWaterColor(waterColor);
-            }
-            if (json.contains("fresnel") && json["fresnel"].is_boolean())
-            {
-                mesh->setFresnel(json["fresnel"].get<bool>());
-            }
-            vector3 fresnelColor;
-            if (readVec3(json, "fresnelColor", fresnelColor))
-            {
-                mesh->setFresnelColor(fresnelColor);
-            }
-            if (json.contains("fresnelIntensity") && json["fresnelIntensity"].is_number())
-            {
-                mesh->setFresnelIntensity(json["fresnelIntensity"].get<float>());
-            }
-            if (json.contains("decal") && json["decal"].is_boolean())
-            {
-                mesh->setDecal(json["decal"].get<bool>());
-            }
-            if (json.contains("ghost") && json["ghost"].is_number())
-            {
-                mesh->setGhost(json["ghost"].get<float>());
-            }
-            vector3 ghostColor;
-            if (readVec3(json, "ghostColor", ghostColor))
-            {
-                mesh->setGhostColor(ghostColor);
-            }
-        }
-        return true;
     }
-
-    if (type == "light")
-    {
-        vector3 value;
-        auto light = std::make_unique<Light>();
-        light->setType(lightTypeFromName(json.value("lightType", "point")));
-        if (readVec3(json, "color", value))
-        {
-            light->setColor(value);
-        }
-        light->setIntensity(json.value("intensity", light->intensity()));
-        light->setRange(json.value("range", light->range()));
-        light->setInnerCone(json.value("innerCone", light->innerCone()));
-        light->setOuterCone(json.value("outerCone", light->outerCone()));
-        light->setCastShadows(json.value("castShadows", true));
-        light->setShadowType(shadowTypeFromName(json.value("shadowType", "soft")));
-        light->setShadowStrength(json.value("shadowStrength", 1.f));
-        light->setShadowQuality(shadowQualityFromName(json.value("shadowQuality", "high")));
-        light->setAngularDiameter(json.value("angularDiameter", light->angularDiameter()));
-        node.attach(std::move(light));
-        return true;
-    }
-
-    if (type == "camera")
-    {
-        auto camera = std::make_unique<Camera>();
-        camera->setPerspective(
-            json.value("fov", 60.f),
-            aspect,
-            json.value("near", 0.1f),
-            json.value("far", 100.f));
-        const std::string projection = json.value("projection", "perspective");
-        camera->setOrthographic(projection == "orthographic" || projection == "ortho");
-        if (json.contains("orthoSize") && json["orthoSize"].is_number())
-        {
-            camera->setOrthoSize(json["orthoSize"].get<float>());
-        }
-        if (json.contains("pixelsPerUnit") && json["pixelsPerUnit"].is_number())
-        {
-            camera->setPixelsPerUnit(json["pixelsPerUnit"].get<float>());
-        }
-        if (json.contains("integerZoom") && json["integerZoom"].is_number())
-        {
-            camera->setIntegerZoom(static_cast<int>(json["integerZoom"].get<double>()));
-        }
-        camera->setEnabled(json.value("enabled", true));
-        camera->setPriority(json.value("priority", 0));
-        camera->setCullingMask(json.value("cullingMask", kLayerAll));
-        vector3 background;
-        if (readVec3(json, "background", background))
-        {
-            camera->setBackground(background);
-        }
-        camera->postProcess().setEnabled(json.value("postProcessEnabled", true));
-        if (json.contains("postProcess") && json["postProcess"].is_array())
-        {
-            for (const auto& entry : json["postProcess"])
-            {
-                if (!entry.is_object())
-                {
-                    continue;
-                }
-                PostProcessPass pass;
-                pass.name = entry.value("name", "");
-                pass.enabled = entry.value("enabled", true);
-                pass.mode = entry.value("mode", "");
-                if (!pass.name.empty())
-                {
-                    if (pass.name == "bloom")
-                    {
-                        BloomSettings bloom;
-                        bloom.strength = entry.value("strength", bloom.strength);
-                        bloom.threshold = entry.value("threshold", bloom.threshold);
-                        bloom.knee = entry.value("knee", bloom.knee);
-                        bloom.clamp = entry.value("clamp", bloom.clamp);
-                        camera->setBloomSettings(bloom);
-                    }
-                    else if (pass.name == "depthOfField")
-                    {
-                        DepthOfFieldSettings focus;
-                        focus.focusDistance = entry.value("focusDistance", focus.focusDistance);
-                        focus.focusRange = entry.value("focusRange", focus.focusRange);
-                        focus.blurRange = entry.value("blurRange", focus.blurRange);
-                        focus.maxBlur = entry.value("maxBlur", focus.maxBlur);
-                        focus.nearBlurRange = entry.value("nearBlurRange", focus.nearBlurRange);
-                        camera->setDepthOfField(focus);
-                        camera->setFocusNode(entry.value("focusNode", std::string{}));
-                    }
-                    else if (pass.name == "vignette")
-                    {
-                        VignetteSettings vignette;
-                        vignette.strength = entry.value("strength", vignette.strength);
-                        camera->setVignette(vignette);
-                    }
-                    camera->postProcess().passes().push_back(std::move(pass));
-                }
-            }
-        }
-        node.attach(std::move(camera));
-        return true;
-    }
-
-    if (type == "particles")
-    {
-        auto emitter = std::make_unique<ParticleEmitter>();
-        // Stopped while it is read, and started by "playing" once the bursts and the start
-        // delay are in: an emitter is made playing, and a burst set on a playing emitter
-        // counts as fired when its time has come, so a burst at 0 would never fire and the
-        // start delay would not be waited.
-        emitter->setPlaying(false);
-        emitter->setRate(json.value("rate", emitter->rate()));
-        vector3 value;
-        if (readVec3(json, "velocity", value))
-        {
-            emitter->setVelocity(value);
-        }
-        // Min–max authoring. A single key → min = max = that value.
-        if (json.contains("lifetimeMin") || json.contains("lifetimeMax"))
-        {
-            const float legacy = json.value("lifetime", emitter->lifetimeMax());
-            emitter->setLifetimeMin(json.value("lifetimeMin", legacy));
-            emitter->setLifetimeMax(json.value("lifetimeMax", legacy));
-        }
-        else if (json.contains("lifetime"))
-        {
-            emitter->setLifetime(json.value("lifetime", emitter->lifetime()));
-        }
-        if (json.contains("sizeMin") || json.contains("sizeMax"))
-        {
-            const float legacy = json.value("size", emitter->sizeMax());
-            emitter->setSizeMin(json.value("sizeMin", legacy));
-            emitter->setSizeMax(json.value("sizeMax", legacy));
-        }
-        else if (json.contains("size"))
-        {
-            emitter->setSize(json.value("size", emitter->size()));
-        }
-        if (json.contains("rotationMin") || json.contains("rotationMax"))
-        {
-            emitter->setRotationMin(json.value("rotationMin", emitter->rotationMin()));
-            emitter->setRotationMax(json.value("rotationMax", emitter->rotationMax()));
-        }
-        if (json.contains("speedMin") || json.contains("speedMax"))
-        {
-            const float fromVel = emitter->velocity().length();
-            emitter->setSpeedMin(json.value("speedMin", fromVel));
-            emitter->setSpeedMax(json.value("speedMax", fromVel));
-        }
-        else
-        {
-            // No speed range authored: use |velocity| so old scenes keep speed.
-            const float fromVel = emitter->velocity().length();
-            emitter->setSpeedMin(fromVel);
-            emitter->setSpeedMax(fromVel);
-        }
-        emitter->setSpread(json.value("spread", emitter->spread()));
-        if (readVec3(json, "color", value))
-        {
-            emitter->setColor(value);
-        }
-        emitter->setAlphaStart(json.value("alphaStart", 1.f));
-        auto loadFloatOverLifetime = [](const nlohmann::json& root, const char* key,
-                                           FloatOverLifetimeModule fallback) -> FloatOverLifetimeModule {
-            FloatOverLifetimeModule module = std::move(fallback);
-            if (!root.contains(key) || !root[key].is_object())
-            {
-                return module;
-            }
-            const nlohmann::json& blob = root[key];
-            module.enabled = blob.value("enabled", module.enabled);
-            if (blob.contains("mode") && blob["mode"].is_string())
-            {
-                CurveMode mode = module.curve.mode;
-                if (curveModeFromName(blob["mode"].get<std::string>(), mode))
-                {
-                    module.curve.mode = mode;
-                }
-            }
-            module.curve.constant = blob.value("constant", module.curve.constant);
-            module.curve.constantMax = blob.value("constantMax", module.curve.constant);
-            const auto loadKeys = [&blob](const char* name, AnimCurve& curve) {
-                if (!blob.contains(name) || !blob[name].is_array())
-                {
-                    return;
-                }
-                curve.keys.clear();
-                for (const auto& entry : blob[name])
-                {
-                    if (!entry.is_object())
-                    {
-                        continue;
-                    }
-                    AnimCurve::Key keyframe;
-                    keyframe.t = entry.value("t", 0.f);
-                    keyframe.v = entry.value("v", 1.f);
-                    if (entry.contains("interp") && entry["interp"].is_string())
-                    {
-                        curveInterpFromName(entry["interp"].get<std::string>(), keyframe.interp);
-                    }
-                    if (entry.contains("in") && entry["in"].is_number() && entry.contains("out") &&
-                        entry["out"].is_number())
-                    {
-                        keyframe.inTangent = entry["in"].get<float>();
-                        keyframe.outTangent = entry["out"].get<float>();
-                        keyframe.autoTangent = false;
-                    }
-                    curve.keys.push_back(keyframe);
-                }
-                curve.sortKeys();
-            };
-            loadKeys("keys", module.curve.curve);
-            loadKeys("keysMax", module.curve.curveMax);
-            return module;
-        };
-        auto loadColorOverLifetime = [](const nlohmann::json& root, const char* key,
-                                           ColorOverLifetimeModule fallback) -> ColorOverLifetimeModule {
-            ColorOverLifetimeModule module = std::move(fallback);
-            if (!root.contains(key) || !root[key].is_object())
-            {
-                return module;
-            }
-            const nlohmann::json& blob = root[key];
-            module.enabled = blob.value("enabled", module.enabled);
-            if (blob.contains("keys") && blob["keys"].is_array())
-            {
-                module.gradient.keys.clear();
-                for (const auto& entry : blob["keys"])
-                {
-                    if (!entry.is_object())
-                    {
-                        continue;
-                    }
-                    ColorGradient::Key keyframe;
-                    keyframe.t = entry.value("t", 0.f);
-                    if (entry.contains("rgb") && entry["rgb"].is_array() && entry["rgb"].size() >= 3)
-                    {
-                        keyframe.rgb = {
-                            entry["rgb"][0].get<float>(),
-                            entry["rgb"][1].get<float>(),
-                            entry["rgb"][2].get<float>()};
-                    }
-                    else
-                    {
-                        keyframe.rgb = {
-                            entry.value("r", 1.f),
-                            entry.value("g", 1.f),
-                            entry.value("b", 1.f)};
-                    }
-                    keyframe.a = entry.value("a", 1.f);
-                    module.gradient.keys.push_back(keyframe);
-                }
-                module.gradient.sortKeys();
-            }
-            return module;
-        };
-        emitter->setColorRandom(json.value("colorRandom", false));
-        emitter->setAlphaRandom(json.value("alphaRandom", false));
-        emitter->setImmortal(json.value("immortal", false));
-        if (json.contains("uvRect") && json["uvRect"].is_array() && json["uvRect"].size() >= 4)
-        {
-            emitter->setUvRect(
-                json["uvRect"][0].get<float>(), json["uvRect"][1].get<float>(), json["uvRect"][2].get<float>(),
-                json["uvRect"][3].get<float>());
-        }
-        if (json.contains("corners") && json["corners"].is_object())
-        {
-            const nlohmann::json& blob = json["corners"];
-            ParticleEmitter::CardCorners corners;
-            corners.enabled = blob.value("enabled", true);
-            for (std::size_t c = 0; c < 4; ++c)
-            {
-                if (blob.contains("positions") && blob["positions"].is_array() && blob["positions"].size() > c &&
-                    blob["positions"][c].is_array() && blob["positions"][c].size() >= 2)
-                {
-                    corners.position[c][0] = blob["positions"][c][0].get<float>();
-                    corners.position[c][1] = blob["positions"][c][1].get<float>();
-                }
-                if (blob.contains("colors") && blob["colors"].is_array() && blob["colors"].size() > c &&
-                    blob["colors"][c].is_array() && blob["colors"][c].size() >= 4)
-                {
-                    for (std::size_t channel = 0; channel < 4; ++channel)
-                    {
-                        corners.color[c][channel] = blob["colors"][c][channel].get<float>();
-                    }
-                }
-            }
-            emitter->setCorners(corners);
-        }
-        if (json.contains("pivot") && json["pivot"].is_array() && json["pivot"].size() >= 2)
-        {
-            emitter->setPivot(json["pivot"][0].get<float>(), json["pivot"][1].get<float>());
-        }
-        emitter->setArcSteps(json.value("arcSteps", emitter->arcSteps()));
-        emitter->setAlphaMax(json.value("alphaMax", 1.f));
-        if (readVec3(json, "colorMax", value))
-        {
-            emitter->setColorMax(value);
-        }
-        emitter->setSimulationSpeed(json.value("simulationSpeed", 1.f));
-        emitter->setLineLength(json.value("lineLength", emitter->lineLength()));
-        emitter->setStartDelay(json.value("startDelay", 0.f));
-        if (json.contains("velocityRange") && json["velocityRange"].is_object())
-        {
-            vector3 low{};
-            vector3 high{};
-            readVec3(json["velocityRange"], "min", low);
-            readVec3(json["velocityRange"], "max", high);
-            emitter->setVelocityRange(low, high);
-        }
-        if (json.contains("accelerationRange") && json["accelerationRange"].is_object())
-        {
-            vector3 low{};
-            vector3 high{};
-            readVec3(json["accelerationRange"], "min", low);
-            readVec3(json["accelerationRange"], "max", high);
-            emitter->setAccelerationRange(low, high);
-        }
-        // A curve of the two modules below: metres or degrees, nothing where it is not saved.
-        const auto loadAxisCurve = [&](const nlohmann::json& blob, const char* key, FloatCurve& curve) {
-            FloatOverLifetimeModule module;
-            module.curve = curve;
-            curve = loadFloatOverLifetime(blob, key, module).curve;
-        };
-        if (json.contains("positionOverLifetime") && json["positionOverLifetime"].is_object())
-        {
-            const nlohmann::json& blob = json["positionOverLifetime"];
-            ParticleEmitter::PositionOverLifetime path;
-            path.enabled = blob.value("enabled", true);
-            loadAxisCurve(blob, "x", path.x);
-            loadAxisCurve(blob, "y", path.y);
-            loadAxisCurve(blob, "z", path.z);
-            emitter->setPositionOverLifetime(path);
-        }
-        if (json.contains("rotation3D") && json["rotation3D"].is_object())
-        {
-            const nlohmann::json& blob = json["rotation3D"];
-            ParticleEmitter::Rotation3D turn;
-            turn.enabled = blob.value("enabled", true);
-            readVec3(blob, "startMin", turn.startMin);
-            turn.startMax = turn.startMin;
-            readVec3(blob, "startMax", turn.startMax);
-            readVec3(blob, "velocityMin", turn.velocityMin);
-            turn.velocityMax = turn.velocityMin;
-            readVec3(blob, "velocityMax", turn.velocityMax);
-            readVec3(blob, "accelerationMin", turn.accelerationMin);
-            turn.accelerationMax = turn.accelerationMin;
-            readVec3(blob, "accelerationMax", turn.accelerationMax);
-            turn.curves = blob.value("curves", false);
-            loadAxisCurve(blob, "x", turn.x);
-            loadAxisCurve(blob, "y", turn.y);
-            loadAxisCurve(blob, "z", turn.z);
-            turn.aboutAxis = blob.value("aboutAxis", false);
-            readVec3(blob, "axisMin", turn.axisMin);
-            turn.axisMax = turn.axisMin;
-            readVec3(blob, "axisMax", turn.axisMax);
-            emitter->setRotation3D(turn);
-        }
-        emitter->setFlipU(json.value("flipU", 0.f));
-        emitter->setFrameBlend(json.value("frameBlend", false));
-        emitter->setEmission(json.value("emission", 1.f));
-        emitter->setSoftDistance(json.value("softDistance", 0.f));
-        if (json.contains("cameraFade") && json["cameraFade"].is_array() && json["cameraFade"].size() >= 2)
-        {
-            emitter->setCameraFade(json["cameraFade"][0].get<float>(), json["cameraFade"][1].get<float>());
-        }
-        if (json.contains("uvScroll") && json["uvScroll"].is_array() && json["uvScroll"].size() >= 2)
-        {
-            emitter->setUvScroll(json["uvScroll"][0].get<float>(), json["uvScroll"][1].get<float>());
-        }
-        if (json.contains("parentParticles") && json["parentParticles"].is_object())
-        {
-            const nlohmann::json& blob = json["parentParticles"];
-            ParticleEmitter::ParentParticles link;
-            link.enabled = blob.value("enabled", true);
-            ParticleEmitter::inheritFromName(blob.value("position", std::string("always")), link.position);
-            ParticleEmitter::inheritFromName(blob.value("rotation", std::string("never")), link.rotation);
-            ParticleEmitter::inheritFromName(blob.value("scale", std::string("never")), link.scale);
-            ParticleEmitter::inheritFromName(blob.value("color", std::string("never")), link.color);
-            link.inheritVelocity = blob.value("inheritVelocity", 0.f);
-            link.dieWithParent = blob.value("dieWithParent", false);
-            emitter->setParentParticles(link);
-        }
-        if (json.contains("ring") && json["ring"].is_object())
-        {
-            const nlohmann::json& blob = json["ring"];
-            ParticleEmitter::RingSettings ring;
-            FloatOverLifetimeModule shape;
-            shape.curve = ring.inner;
-            shape = loadFloatOverLifetime(json, "ring", shape);
-            ring.enabled = shape.enabled;
-            ring.inner = shape.curve;
-            ring.segments = blob.value("segments", ring.segments);
-            ring.arc = blob.value("arc", ring.arc);
-            ring.middle = blob.value("middle", ring.middle);
-            ring.innerHeight = blob.value("innerHeight", ring.innerHeight);
-            ring.outerHeight = blob.value("outerHeight", ring.outerHeight);
-            ring.uvRepeat = blob.value("uvRepeat", ring.uvRepeat);
-            ParticleEmitter::ringUvFromName(blob.value("uv", std::string("across")), ring.uv);
-            const auto readColor = [&](const char* key, float* out) {
-                if (blob.contains(key) && blob[key].is_array() && blob[key].size() >= 4)
-                {
-                    for (int channel = 0; channel < 4; ++channel)
-                    {
-                        out[channel] = blob[key][static_cast<std::size_t>(channel)].get<float>();
-                    }
-                }
-            };
-            readColor("innerColor", ring.innerColor);
-            readColor("middleColor", ring.middleColor);
-            readColor("outerColor", ring.outerColor);
-            ParticleEmitter::ringColorsFromName(blob.value("colorMode", std::string("fixed")), ring.colorMode);
-            readColor("innerColorEnd", ring.innerColorEnd);
-            readColor("middleColorEnd", ring.middleColorEnd);
-            readColor("outerColorEnd", ring.outerColorEnd);
-            emitter->setRing(std::move(ring));
-        }
-        if (json.contains("secondTexture") && json["secondTexture"].is_object())
-        {
-            const nlohmann::json& blob = json["secondTexture"];
-            ParticleEmitter::SecondTexture second;
-            second.file = blob.value("file", std::string());
-            ParticleEmitter::secondTextureModeFromName(blob.value("mode", std::string("mask")), second.mode);
-            second.strength = blob.value("strength", second.strength);
-            if (blob.contains("scale") && blob["scale"].is_array() && blob["scale"].size() >= 2)
-            {
-                second.scaleU = blob["scale"][0].get<float>();
-                second.scaleV = blob["scale"][1].get<float>();
-            }
-            if (blob.contains("scroll") && blob["scroll"].is_array() && blob["scroll"].size() >= 2)
-            {
-                second.scrollU = blob["scroll"][0].get<float>();
-                second.scrollV = blob["scroll"][1].get<float>();
-            }
-            emitter->setSecondTexture(std::move(second));
-        }
-        if (json.contains("cutoff") && json["cutoff"].is_object())
-        {
-            const nlohmann::json& blob = json["cutoff"];
-            ParticleEmitter::CutoffSettings cutoff = emitter->cutoff();
-            FloatOverLifetimeModule shape;
-            shape.curve = cutoff.threshold;
-            shape = loadFloatOverLifetime(json, "cutoff", shape);
-            cutoff.enabled = shape.enabled;
-            cutoff.threshold = shape.curve;
-            cutoff.edgeWidth = blob.value("edgeWidth", cutoff.edgeWidth);
-            cutoff.edgeIntensity = blob.value("edgeIntensity", cutoff.edgeIntensity);
-            readVec3(blob, "edgeColor", cutoff.edgeColor);
-            emitter->setCutoff(cutoff);
-        }
-        if (json.contains("killRule") && json["killRule"].is_object())
-        {
-            const nlohmann::json& blob = json["killRule"];
-            ParticleEmitter::KillRule rule;
-            if (blob.contains("shape") && blob["shape"].is_string())
-            {
-                ParticleEmitter::killShapeFromName(blob["shape"].get<std::string>(), rule.shape);
-            }
-            readVec3(blob, "center", rule.center);
-            readVec3(blob, "size", rule.size);
-            readVec3(blob, "normal", rule.normal);
-            rule.killInside = blob.value("killInside", false);
-            rule.worldSpace = blob.value("worldSpace", false);
-            emitter->setKillRule(rule);
-        }
-        if (json.contains("forces") && json["forces"].is_array())
-        {
-            std::vector<ParticleEmitter::ForceField> forces;
-            for (const auto& entry : json["forces"])
-            {
-                if (!entry.is_object())
-                {
-                    continue;
-                }
-                ParticleEmitter::ForceField field;
-                field.enabled = entry.value("enabled", true);
-                if (entry.contains("type") && entry["type"].is_string())
-                {
-                    particleForceTypeFromName(entry["type"].get<std::string>(), field.type);
-                }
-                field.strength = entry.value("strength", field.strength);
-                readVec3(entry, "position", field.position);
-                readVec3(entry, "axis", field.axis);
-                field.worldSpace = entry.value("worldSpace", false);
-                if (entry.contains("falloff") && entry["falloff"].is_string())
-                {
-                    particleForceFalloffFromName(entry["falloff"].get<std::string>(), field.falloff);
-                }
-                field.radius = entry.value("radius", field.radius);
-                field.minRadius = entry.value("minRadius", field.minRadius);
-                field.power = entry.value("power", field.power);
-                field.coneAngle = entry.value("coneAngle", field.coneAngle);
-                field.frequency = entry.value("frequency", field.frequency);
-                field.scrollSpeed = entry.value("scrollSpeed", field.scrollSpeed);
-                field.overLifetime = loadFloatOverLifetime(entry, "overLifetime", field.overLifetime);
-                forces.push_back(std::move(field));
-            }
-            emitter->setForces(std::move(forces));
-        }
-        if (json.contains("lod") && json["lod"].is_object())
-        {
-            const nlohmann::json& blob = json["lod"];
-            ParticleEmitter::LodSettings lod;
-            lod.enabled = blob.value("enabled", false);
-            if (blob.contains("levels") && blob["levels"].is_array())
-            {
-                for (const auto& entry : blob["levels"])
-                {
-                    if (!entry.is_object())
-                    {
-                        continue;
-                    }
-                    ParticleEmitter::LodLevel level;
-                    level.distance = entry.value("distance", level.distance);
-                    level.rateScale = entry.value("rateScale", level.rateScale);
-                    level.hidden = entry.value("hidden", false);
-                    level.emitWhileHidden = entry.value("emitWhileHidden", false);
-                    lod.levels.push_back(level);
-                }
-            }
-            emitter->setLod(std::move(lod));
-        }
-        emitter->setSizeOverLifetime(
-            loadFloatOverLifetime(json, "sizeOverLifetime", emitter->sizeOverLifetime()));
-        emitter->setSizeSeparateAxes(json.value("sizeSeparateAxes", false));
-        emitter->setSizeOverLifetimeY(
-            loadFloatOverLifetime(json, "sizeOverLifetimeY", emitter->sizeOverLifetime()));
-        emitter->setSizeOverLifetimeZ(
-            loadFloatOverLifetime(json, "sizeOverLifetimeZ", emitter->sizeOverLifetime()));
-        emitter->setSize3D(json.value("size3D", false));
-        if (readVec3(json, "size3DMin", value))
-        {
-            emitter->setSize3DMin(value);
-        }
-        if (readVec3(json, "size3DMax", value))
-        {
-            emitter->setSize3DMax(value);
-        }
-        if (json.contains("limitVelocity") && json["limitVelocity"].is_object())
-        {
-            ParticleEmitter::LimitVelocitySettings limit = emitter->limitVelocity();
-            FloatOverLifetimeModule shape;
-            shape.enabled = limit.enabled;
-            shape.curve = limit.limit;
-            shape = loadFloatOverLifetime(json, "limitVelocity", shape);
-            limit.enabled = shape.enabled;
-            limit.limit = shape.curve;
-            const nlohmann::json& blob = json["limitVelocity"];
-            limit.dampen = blob.value("dampen", limit.dampen);
-            limit.drag = blob.value("drag", limit.drag);
-            emitter->setLimitVelocity(limit);
-        }
-        emitter->setFrameOverTime(
-            loadFloatOverLifetime(json, "frameOverTime", emitter->frameOverTime()));
-        emitter->setSheetCycles(json.value("sheetCycles", 1.f));
-        {
-            ColorOverLifetimeModule module = loadColorOverLifetime(json, "colorOverLifetime", emitter->colorOverLifetime());
-            if (json.contains("colorOverLifetime") && json["colorOverLifetime"].is_object() &&
-                json["colorOverLifetime"].contains("keysMax"))
-            {
-                // The other gradient of the random mode, read as the first one is.
-                const nlohmann::json& blob = json["colorOverLifetime"];
-                nlohmann::json other = nlohmann::json::object();
-                other["max"] = {{"keys", blob["keysMax"]}};
-                module.gradientMax = loadColorOverLifetime(other, "max", ColorOverLifetimeModule{}).gradient;
-                module.random = blob.value("random", true);
-            }
-            emitter->setColorOverLifetime(module);
-        }
-        emitter->setAlphaOverLifetime(
-            loadFloatOverLifetime(json, "alphaOverLifetime", emitter->alphaOverLifetime()));
-        emitter->setVelocityOverLifetime(
-            loadFloatOverLifetime(json, "velocityOverLifetime", emitter->velocityOverLifetime()));
-        emitter->setRotationOverLifetime(
-            loadFloatOverLifetime(json, "rotationOverLifetime", emitter->rotationOverLifetime()));
-        if (json.contains("noise") && json["noise"].is_object())
-        {
-            const nlohmann::json& blob = json["noise"];
-            ParticleEmitter::NoiseSettings noise = emitter->noise();
-            noise.enabled = blob.value("enabled", noise.enabled);
-            if (blob.contains("strength") && blob["strength"].is_number())
-            {
-                noise.strength = blob["strength"].get<float>();
-            }
-            if (blob.contains("frequency") && blob["frequency"].is_number())
-            {
-                noise.frequency = blob["frequency"].get<float>();
-            }
-            if (blob.contains("scrollSpeed") && blob["scrollSpeed"].is_number())
-            {
-                noise.scrollSpeed = blob["scrollSpeed"].get<float>();
-            }
-            if (blob.contains("octaves") && blob["octaves"].is_number())
-            {
-                noise.octaves = blob["octaves"].get<int>();
-            }
-            noise.damping = blob.value("damping", noise.damping);
-            if (blob.contains("positionAmount") && blob["positionAmount"].is_number())
-            {
-                noise.positionAmount = blob["positionAmount"].get<float>();
-            }
-            if (blob.contains("rotationAmount") && blob["rotationAmount"].is_number())
-            {
-                noise.rotationAmount = blob["rotationAmount"].get<float>();
-            }
-            if (blob.contains("sizeAmount") && blob["sizeAmount"].is_number())
-            {
-                noise.sizeAmount = blob["sizeAmount"].get<float>();
-            }
-            if (blob.contains("quality") && blob["quality"].is_string())
-            {
-                ParticleNoiseQuality quality = noise.quality;
-                if (particleNoiseQualityFromName(blob["quality"].get<std::string>(), quality))
-                {
-                    noise.quality = quality;
-                }
-            }
-            emitter->setNoise(noise);
-        }
-        if (json.contains("ribbon") && json["ribbon"].is_object())
-        {
-            const nlohmann::json& blob = json["ribbon"];
-            ParticleEmitter::RibbonSettings ribbon;
-            ribbon.enabled = blob.value("enabled", ribbon.enabled);
-            ribbon.width = blob.value("width", ribbon.width);
-            ribbon.sizeAffectsWidth = blob.value("sizeAffectsWidth", ribbon.sizeAffectsWidth);
-            ribbon.widthHead = blob.value("widthHead", ribbon.widthHead);
-            ribbon.widthMiddle = blob.value("widthMiddle", ribbon.widthMiddle);
-            ribbon.widthTail = blob.value("widthTail", ribbon.widthTail);
-            ParticleEmitter::ribbonUvFromName(blob.value("uv", std::string("stretch")), ribbon.uv);
-            ribbon.tileLength = blob.value("tileLength", ribbon.tileLength);
-            ribbon.smooth = blob.value("smooth", ribbon.smooth);
-            ribbon.breakDistance = blob.value("breakDistance", ribbon.breakDistance);
-            if (blob.contains("colors") && blob["colors"].is_object())
-            {
-                const nlohmann::json& tints = blob["colors"];
-                ribbon.colors = tints.value("enabled", true);
-                const auto tint = [&](const char* key, float* out) {
-                    if (tints.contains(key) && tints[key].is_array() && tints[key].size() >= 4)
-                    {
-                        for (int i = 0; i < 4; ++i)
-                        {
-                            out[i] = tints[key][static_cast<std::size_t>(i)].get<float>();
-                        }
-                    }
-                };
-                tint("left", ribbon.leftColor);
-                tint("center", ribbon.centerColor);
-                tint("right", ribbon.rightColor);
-                tint("leftMiddle", ribbon.leftMiddleColor);
-                tint("centerMiddle", ribbon.centerMiddleColor);
-                tint("rightMiddle", ribbon.rightMiddleColor);
-            }
-            emitter->setRibbon(ribbon);
-        }
-        if (json.contains("trails") && json["trails"].is_object())
-        {
-            const nlohmann::json& blob = json["trails"];
-            ParticleEmitter::TrailSettings trails = emitter->trails();
-            trails.enabled = blob.value("enabled", trails.enabled);
-            if (blob.contains("lifetime") && blob["lifetime"].is_number())
-            {
-                trails.lifetime = blob["lifetime"].get<float>();
-            }
-            if (blob.contains("minVertexDistance") && blob["minVertexDistance"].is_number())
-            {
-                trails.minVertexDistance = blob["minVertexDistance"].get<float>();
-            }
-            if (blob.contains("width") && blob["width"].is_number())
-            {
-                trails.width = blob["width"].get<float>();
-            }
-            trails.dieWithParticles = blob.value("dieWithParticles", trails.dieWithParticles);
-            trails.sizeAffectsWidth = blob.value("sizeAffectsWidth", trails.sizeAffectsWidth);
-            trails.inheritParticleColor = blob.value("inheritParticleColor", trails.inheritParticleColor);
-            emitter->setTrails(trails);
-        }
-        {
-            std::vector<ParticleEmitter::Burst> bursts;
-            if (json.contains("bursts") && json["bursts"].is_array())
-            {
-                for (const auto& entry : json["bursts"])
-                {
-                    ParticleEmitter::Burst burst;
-                    if (entry.is_object())
-                    {
-                        burst.time = entry.value("time", 0.f);
-                        const int count = entry.value("count", 0);
-                        burst.countMin = entry.value("countMin", count);
-                        burst.countMax = entry.value("countMax", std::max(count, burst.countMin));
-                        burst.cycles = entry.value("cycles", 1);
-                        burst.interval = entry.value("interval", 0.01f);
-                        burst.probability = entry.value("probability", 1.f);
-                    }
-                    else if (entry.is_array() && entry.size() >= 2)
-                    {
-                        burst.time = entry[0].get<float>();
-                        burst.countMin = entry[1].get<int>();
-                        burst.countMax = burst.countMin;
-                    }
-                    else
-                    {
-                        continue;
-                    }
-                    bursts.push_back(burst);
-                }
-            }
-            emitter->setBursts(std::move(bursts));
-        }
-        emitter->setColumns(json.value("columns", 1));
-        emitter->setRows(json.value("rows", 1));
-        emitter->setStartFrame(json.value("startFrame", 0));
-        emitter->setStartFrameMax(json.value("startFrameMax", emitter->startFrame()));
-        emitter->setFrameCount(json.value("frameCount", 1));
-        emitter->setFps(json.value("fps", 0.f));
-        emitter->setSheetLoop(json.value("sheetLoop", true));
-        emitter->setLocalSpace(json.value("localSpace", false));
-        emitter->setGravity(json.value("gravity", emitter->gravity()));
-        emitter->setGravityEnabled(json.value("gravityEnabled", true));
-        emitter->setCollide(json.value("collide", false));
-        emitter->setDampen(json.value("dampen", 0.f));
-        emitter->setBounce(json.value("bounce", 1.f));
-        emitter->setBillboard(json.value("billboard", true));
-        if (json.contains("renderMode") && json["renderMode"].is_string())
-        {
-            ParticleRenderMode mode = emitter->renderMode();
-            if (particleRenderModeFromName(json["renderMode"].get<std::string>(), mode))
-            {
-                emitter->setRenderMode(mode);
-            }
-        }
-        emitter->setLengthScale(json.value("lengthScale", 2.f));
-        emitter->setVelocityScale(json.value("velocityScale", 0.f));
-        emitter->setRenderAlignment(ParticleRenderAlignment::Local);
-        if (json.contains("renderAlignment") && json["renderAlignment"].is_string())
-        {
-            ParticleRenderAlignment alignment = ParticleRenderAlignment::Local;
-            if (particleRenderAlignmentFromName(json["renderAlignment"].get<std::string>(), alignment))
-            {
-                emitter->setRenderAlignment(alignment);
-            }
-        }
-        emitter->setMeshId(json.value("mesh", ""));
-        emitter->setMeshCollider(ParticleMeshCollider::None);
-        if (json.contains("meshCollider") && json["meshCollider"].is_string())
-        {
-            ParticleMeshCollider collider = emitter->meshCollider();
-            if (particleMeshColliderFromName(json["meshCollider"].get<std::string>(), collider))
-            {
-                emitter->setMeshCollider(collider);
-            }
-        }
-        emitter->setPrefabId(json.value("prefab", ""));
-        if (json.contains("subEmitters") && json["subEmitters"].is_object())
-        {
-            const nlohmann::json& sub = json["subEmitters"];
-            emitter->setBirthPrefab(sub.value("birth", ""));
-            emitter->setBirthFollow(sub.value("birthFollow", true));
-            emitter->setCollisionPrefab(sub.value("collision", ""));
-            emitter->setDeathPrefab(sub.value("death", ""));
-            emitter->setSubInheritVelocity(sub.value("inheritVelocity", 0.f));
-            emitter->setSubInheritColor(sub.value("inheritColor", false));
-        }
-        emitter->setTextureFile(json.value("texture", ""));
-        emitter->setMaterialId(json.value("material", ""));
-        emitter->setMaxParticles(json.value("maxParticles", emitter->maxParticles()));
-        // Missing autoRandomSeed -> true. Seed policy is applied before play.
-        emitter->setRandomSeed(json.value("randomSeed", static_cast<std::uint32_t>(0)));
-        emitter->setAutoRandomSeed(json.value("autoRandomSeed", true));
-        emitter->setPlaying(json.value("playing", true));
-        {
-            // Missing playMode/duration -> Loop + 0 (infinite).
-            const std::string modeName = toLower(json.value("playMode", "loop"));
-            emitter->setPlayMode(
-                modeName == "once" ? ParticlePlayMode::Once : ParticlePlayMode::Loop);
-            emitter->setDuration(json.value("duration", 0.f));
-        }
-        const std::string shapeName = toLower(json.value("emissionShape", "point"));
-        if (shapeName == "sphere")
-        {
-            emitter->setEmissionShape(EmissionShape::Sphere);
-        }
-        else if (shapeName == "box")
-        {
-            emitter->setEmissionShape(EmissionShape::Box);
-        }
-        else if (shapeName == "cone")
-        {
-            emitter->setEmissionShape(EmissionShape::Cone);
-        }
-        else if (shapeName == "circle")
-        {
-            emitter->setEmissionShape(EmissionShape::Circle);
-        }
-        else if (shapeName == "line")
-        {
-            emitter->setEmissionShape(EmissionShape::Line);
-        }
-        else
-        {
-            emitter->setEmissionShape(EmissionShape::Point);
-        }
-        emitter->setCircleRadius(json.value("circleRadius", emitter->circleRadius()));
-        emitter->setRadiusThickness(json.value("radiusThickness", emitter->radiusThickness()));
-        emitter->setArcDeg(json.value("arc", emitter->arcDeg()));
-        emitter->setArcSpeed(json.value("arcSpeed", emitter->arcSpeed()));
-        if (json.contains("arcMode") && json["arcMode"].is_string())
-        {
-            CircleArcMode arcMode = emitter->arcMode();
-            if (circleArcModeFromName(json["arcMode"].get<std::string>(), arcMode))
-            {
-                emitter->setArcMode(arcMode);
-            }
-        }
-        emitter->setSphereRadius(json.value("sphereRadius", emitter->sphereRadius()));
-        if (readVec3(json, "boxExtents", value))
-        {
-            emitter->setBoxExtents(value);
-        }
-        emitter->setConeAngleDeg(json.value("coneAngleDeg", emitter->coneAngleDeg()));
-        emitter->setConeRadius(json.value("coneRadius", emitter->coneRadius()));
-        emitter->setConeLength(json.value("coneLength", emitter->coneLength()));
-        const std::string shading = toLower(json.value("shading", json.value("blend", "alpha")));
-        if (shading == "additive")
-        {
-            emitter->setShading(ParticleShading::Additive);
-        }
-        else if (shading == "opaque" || shading == "flat")
-        {
-            emitter->setShading(ParticleShading::Opaque);
-        }
-        else if (shading == "multiply")
-        {
-            emitter->setShading(ParticleShading::Multiply);
-        }
-        else if (shading == "subtract")
-        {
-            emitter->setShading(ParticleShading::Subtract);
-        }
-        else
-        {
-            emitter->setShading(ParticleShading::Alpha);
-        }
-        emitter->setShader(json.value("shader", "particle"));
-        node.attach(std::move(emitter));
-        return true;
-    }
-
-    if (type == "sprite")
-    {
-        auto sprite = std::make_unique<Sprite>();
-        sprite->setTextureFile(json.value("texture", ""));
-        sprite->setBillboard(json.value("billboard", true));
-        sprite->setSortingOrder(json.value("sortingOrder", 0));
-        sprite->setYSort(json.value("ySort", false));
-        sprite->setSize(json.value("size", sprite->size()));
-        if (json.contains("pixelsPerUnit") && json["pixelsPerUnit"].is_number())
-        {
-            sprite->setPixelsPerUnit(json["pixelsPerUnit"].get<float>());
-        }
-        if (json.contains("crisp") && json["crisp"].is_boolean())
-        {
-            sprite->setCrisp(json["crisp"].get<bool>());
-        }
-        vector3 value;
-        if (readVec3(json, "color", value))
-        {
-            sprite->setColor(value);
-        }
-        if (json.contains("spriteFx") && json["spriteFx"].is_array())
-        {
-            sprite->clearFx();
-            int slot = 0;
-            for (const auto& entry : json["spriteFx"])
-            {
-                if (slot >= Sprite::kMaxSpriteFx)
-                {
-                    break;
-                }
-                if (!entry.is_object() || !entry.contains("name") || !entry["name"].is_string())
-                {
-                    continue;
-                }
-                const std::string fxName = entry["name"].get<std::string>();
-                const SpriteFx fxId = Sprite::fxFromName(fxName.c_str());
-                if (fxId == SpriteFx::None && fxName != "none")
-                {
-                    continue;
-                }
-                float amount = 1.f;
-                float speed = 1.f;
-                if (entry.contains("amount") && entry["amount"].is_number())
-                {
-                    amount = entry["amount"].get<float>();
-                }
-                if (entry.contains("speed") && entry["speed"].is_number())
-                {
-                    speed = entry["speed"].get<float>();
-                }
-                sprite->setFx(slot, fxId, amount, speed);
-                ++slot;
-            }
-        }
-        if (readVec3(json, "fxColor", value))
-        {
-            sprite->setFxColor(value);
-        }
-        sprite->setFlipX(json.value("flipX", false));
-        sprite->setFlipY(json.value("flipY", false));
-        sprite->setColumns(json.value("columns", 1));
-        sprite->setRows(json.value("rows", 1));
-        sprite->setStartFrame(json.value("startFrame", 0));
-        sprite->setFrameCount(json.value("frameCount", 1));
-        sprite->setFps(json.value("fps", sprite->fps()));
-        sprite->setLoop(json.value("loop", true));
-        sprite->setPlaying(json.value("playing", true));
-        sprite->setFrame(json.value("frame", sprite->startFrame()));
-        if (json.contains("clips") && json["clips"].is_array())
-        {
-            for (const auto& entry : json["clips"])
-            {
-                if (!entry.is_object())
-                {
-                    continue;
-                }
-                sprite->setClip(entry.value("name", ""), entry.value("startFrame", 0), entry.value("frameCount", 1));
-            }
-        }
-        const std::string activeClip = json.value("clip", "");
-        if (!activeClip.empty() && sprite->playClip(activeClip))
-        {
-            sprite->setFrame(json.value("frame", sprite->startFrame()));
-            sprite->setPlaying(json.value("playing", true));
-        }
-        const std::string shading = toLower(json.value("shading", "alpha"));
-        if (shading == "additive")
-        {
-            sprite->setShading(ParticleShading::Additive);
-        }
-        else if (shading == "opaque" || shading == "flat")
-        {
-            sprite->setShading(ParticleShading::Opaque);
-        }
-        else if (shading == "multiply")
-        {
-            sprite->setShading(ParticleShading::Multiply);
-        }
-        else
-        {
-            sprite->setShading(ParticleShading::Alpha);
-        }
-        node.attach(std::move(sprite));
-        return true;
-    }
-
-    if (type == "tilemap")
-    {
-        auto map = std::make_unique<Tilemap>();
-        map->setTextureFile(json.value("texture", ""));
-        map->setColumns(json.value("columns", 1));
-        map->setRows(json.value("rows", 1));
-        map->setTileSize(json.value("tileSize", map->tileSize()));
-        if (json.contains("crisp") && json["crisp"].is_boolean())
-        {
-            map->setCrisp(json["crisp"].get<bool>());
-        }
-        map->setMapSize(json.value("width", map->width()), json.value("height", map->height()));
-        map->setSortingOrder(json.value("sortingOrder", 0));
-        if (json.contains("cells") && json["cells"].is_array())
-        {
-            std::vector<int> cells;
-            cells.reserve(json["cells"].size());
-            for (const auto& entry : json["cells"])
-            {
-                if (entry.is_number_integer())
-                {
-                    cells.push_back(entry.get<int>());
-                }
-                else if (entry.is_number())
-                {
-                    cells.push_back(static_cast<int>(entry.get<float>()));
-                }
-                else
-                {
-                    cells.push_back(-1);
-                }
-            }
-            map->setCells(cells);
-        }
-        node.attach(std::move(map));
-        return true;
-    }
-
-    if (type == "collider")
-    {
-        const std::string shapeName = toLower(json.value("shape", "box"));
-        if (shapeName == "heightfield")
-        {
-            // Samples are runtime-only (Terrain regenerates). Standalone HF JSON is not supported.
-            logError("Collider shape 'heightfield' cannot be loaded from JSON; use a terrain object");
-            return true;
-        }
-        if (shapeName != "box" && shapeName != "sphere" && shapeName != "capsule" && shapeName != "mesh")
-        {
-            logError("Collider shape '%s' is not supported", shapeName.c_str());
-            return true;
-        }
-
-        auto collider = std::make_unique<Collider>();
-        if (shapeName == "sphere")
-        {
-            collider->setShape(ColliderShape::Sphere);
-        }
-        else if (shapeName == "capsule")
-        {
-            collider->setShape(ColliderShape::Capsule);
-        }
-        else if (shapeName == "mesh")
-        {
-            collider->setShape(ColliderShape::Mesh);
-        }
-        vector3 halfExtents;
-        if (readVec3(json, "halfExtents", halfExtents))
-        {
-            collider->setHalfExtents(halfExtents);
-        }
-        if (json.contains("radius"))
-        {
-            collider->setRadius(json.value("radius", collider->radius()));
-        }
-        if (json.contains("height"))
-        {
-            collider->setHeight(json.value("height", collider->height()));
-        }
-        const std::string motion = toLower(json.value("motion", "static"));
-        if (motion == "kinematic")
-        {
-            collider->setMotionType(MotionType::Kinematic);
-        }
-        else if (motion == "dynamic")
-        {
-            collider->setMotionType(MotionType::Dynamic);
-        }
-        collider->setTrigger(json.value("isTrigger", false));
-        collider->setFriction(json.value("friction", collider->friction()));
-        collider->setRestitution(json.value("restitution", collider->restitution()));
-        if (json.contains("layer"))
-        {
-            collider->setLayer(json.value("layer", kLayerDefault));
-        }
-        vector3 center;
-        if (readVec3(json, "center", center))
-        {
-            collider->setCenter(center);
-        }
-        vector3 rotation;
-        if (readVec3(json, "rotation", rotation))
-        {
-            collider->setEulerDegrees(rotation);
-        }
-        if (shapeName == "mesh")
-        {
-            const std::string meshId = json.value("mesh", "");
-            Mesh* mesh = nullptr;
-            if (!meshId.empty())
-            {
-                const auto meshIt = catalog.meshes.find(meshId);
-                if (meshIt == catalog.meshes.end())
-                {
-                    logError("Collider mesh '%s' is not in the scene", meshId.c_str());
-                }
-                else
-                {
-                    mesh = meshIt->second;
-                }
-            }
-            collider->setCollisionMesh(meshId, mesh);
-        }
-        if (json.contains("mass") && json["mass"].is_number())
-        {
-            const float mass = json["mass"].get<float>();
-            if (mass > 0.f)
-            {
-                collider->setMassOverride(mass);
-            }
-        }
-        if (json.contains("ccd"))
-        {
-            collider->setCcd(json.value("ccd", false));
-        }
-        if (json.contains("lockRotationX"))
-        {
-            collider->setLockRotation(0, json.value("lockRotationX", false));
-        }
-        if (json.contains("lockRotationY"))
-        {
-            collider->setLockRotation(1, json.value("lockRotationY", false));
-        }
-        if (json.contains("lockRotationZ"))
-        {
-            collider->setLockRotation(2, json.value("lockRotationZ", false));
-        }
-        collider->setPlanar(json.value("planar", false));
-        collider->setOneWay(json.value("oneWay", false));
-        node.attach(std::move(collider));
-        return true;
-    }
-
-    if (type == "character")
-    {
-        auto character = std::make_unique<CharacterController>();
-        if (json.contains("radius"))
-        {
-            character->setRadius(json.value("radius", character->radius()));
-        }
-        if (json.contains("height"))
-        {
-            character->setHeight(json.value("height", character->height()));
-        }
-        if (json.contains("maxSlope"))
-        {
-            character->setMaxSlopeDegrees(json.value("maxSlope", character->maxSlopeDegrees()));
-        }
-        if (json.contains("layer"))
-        {
-            character->setLayer(json.value("layer", kLayerCharacters));
-        }
-        character->setPlanar(json.value("planar", false));
-        node.attach(std::move(character));
-        return true;
-    }
-
-
-    if (type == "softbody")
-    {
-        auto soft = std::make_unique<SoftBody>();
-        soft->setMass(json.value("mass", soft->mass()));
-        soft->setStiffness(json.value("stiffness", soft->stiffness()));
-        soft->setVolumeStiffness(json.value("volumeStiffness", soft->volumeStiffness()));
-        soft->setDamping(json.value("damping", soft->damping()));
-        soft->setFriction(json.value("friction", soft->friction()));
-        soft->setBounce(json.value("bounce", soft->bounce()));
-        soft->setGravityScale(json.value("gravityScale", soft->gravityScale()));
-        soft->setResolution(json.value("resolution", soft->resolution()));
-        soft->setIterations(json.value("iterations", soft->iterations()));
-        soft->setLayer(json.value("layer", soft->layer()));
-        node.attach(std::move(soft));
-        return true;
-    }
-
-    if (type == "cloth")
-    {
-        auto cloth = std::make_unique<Cloth>();
-        cloth->setTube(toLower(json.value("shape", "sheet")) == "tube");
-        cloth->setWidth(json.value("width", cloth->width()));
-        cloth->setHeight(json.value("height", cloth->height()));
-        cloth->setTopRadius(json.value("topRadius", cloth->topRadius()));
-        cloth->setBottomRadius(json.value("bottomRadius", cloth->bottomRadius()));
-        cloth->setColumns(json.value("columns", cloth->columns()));
-        cloth->setRows(json.value("rows", cloth->rows()));
-        ClothPin pin = cloth->pin();
-        if (json.contains("pin") && json["pin"].is_string() &&
-            !clothPinFromName(toLower(json["pin"].get<std::string>()).c_str(), pin))
-        {
-            logError("Cloth: unknown pin '%s'; keeping top", json["pin"].get<std::string>().c_str());
-        }
-        cloth->setPin(pin);
-        cloth->setStiffness(json.value("stiffness", cloth->stiffness()));
-        cloth->setBendStiffness(json.value("bendStiffness", cloth->bendStiffness()));
-        cloth->setDamping(json.value("damping", cloth->damping()));
-        cloth->setGravityScale(json.value("gravityScale", cloth->gravityScale()));
-        cloth->setFriction(json.value("friction", cloth->friction()));
-        cloth->setThickness(json.value("thickness", cloth->thickness()));
-        cloth->setIterations(json.value("iterations", cloth->iterations()));
-        cloth->setLayer(json.value("layer", cloth->layer()));
-        vector3 wind;
-        if (readVec3(json, "wind", wind))
-        {
-            cloth->setWind(wind);
-        }
-        cloth->setWindDrag(json.value("windDrag", cloth->windDrag()));
-        cloth->setGust(json.value("gust", cloth->gust()));
-        cloth->setMaterialId(json.value("material", ""));
-        node.attach(std::move(cloth));
-        return true;
-    }
-
-    if (type == "swarm")
-    {
-        auto swarm = std::make_unique<Swarm>();
-        vector3 value;
-        if (readVec3(json, "extents", value))
-        {
-            swarm->setExtents(value);
-        }
-        swarm->setCellSize(json.value("cellSize", swarm->cellSize()));
-        swarm->setCapacity(json.value("capacity", swarm->capacity()));
-        swarm->setTotalLimit(json.value("totalLimit", 0));
-        swarm->setAgentRadius(json.value("agentRadius", swarm->agentRadius()));
-        swarm->setAgentHeight(json.value("agentHeight", swarm->agentHeight()));
-        swarm->setAgentSpeed(json.value("agentSpeed", swarm->agentSpeed()));
-        swarm->setSpeedVariation(json.value("speedVariation", swarm->speedVariation()));
-        swarm->setAcceleration(json.value("acceleration", swarm->acceleration()));
-        swarm->setStepHeight(json.value("stepHeight", swarm->stepHeight()));
-        swarm->setClimbSpeed(json.value("climbSpeed", swarm->climbSpeed()));
-        swarm->setClimbCost(json.value("climbCost", swarm->climbCost()));
-        swarm->setPatience(json.value("patience", 0.f));
-        swarm->setCrowdCost(json.value("crowdCost", swarm->crowdCost()));
-        swarm->setOverClimbCost(json.value("overClimbCost", swarm->overClimbCost()));
-        swarm->setPileSlope(json.value("pileSlope", swarm->pileSlope()));
-        swarm->setAgentHealth(json.value("agentHealth", swarm->agentHealth()));
-        swarm->setCorpseSeconds(json.value("corpseSeconds", swarm->corpseSeconds()));
-        swarm->setRagdolls(json.value("ragdolls", swarm->ragdolls()));
-        if (json.contains("statuses") && json["statuses"].is_array())
-        {
-            std::vector<SwarmStatusType> types;
-            for (const auto& entry : json["statuses"])
-            {
-                if (!entry.is_object())
-                {
-                    continue;
-                }
-                SwarmStatusType type;
-                type.name = entry.value("name", "");
-                type.speed = entry.value("speed", 1.f);
-                type.damage = entry.value("damage", 0.f);
-                type.linger = entry.value("linger", 0.5f);
-                type.emitter = entry.value("emitter", "");
-                type.rate = entry.value("rate", 8.f);
-                type.spread = entry.value("spread", 0.f);
-                type.spreadSeconds = entry.value("spreadSeconds", 3.f);
-                type.tintAmount = entry.value("tintAmount", 0.f);
-                type.attack = entry.value("attack", 1.f);
-                if (entry.contains("tint") && entry["tint"].is_array() && entry["tint"].size() == 3 && entry["tint"][0].is_number() &&
-                    entry["tint"][1].is_number() && entry["tint"][2].is_number())
-                {
-                    type.tint = vector3{entry["tint"][0].get<float>(), entry["tint"][1].get<float>(), entry["tint"][2].get<float>()};
-                }
-                types.push_back(std::move(type));
-            }
-            swarm->setStatusTypes(std::move(types));
-        }
-        swarm->setNavAreas(json.value("navAreas", true));
-        swarm->setAgentDamage(json.value("agentDamage", swarm->agentDamage()));
-        swarm->setAttackReach(json.value("attackReach", swarm->attackReach()));
-        swarm->setAttackSeconds(json.value("attackSeconds", 0.f));
-        swarm->setAttackStrike(json.value("attackStrike", 0.5f));
-        swarm->setAttackClip(json.value("attackClip", ""));
-        if (readVec3(json, "goal", value))
-        {
-            swarm->setGoal(value);
-        }
-        swarm->setMaterialId(json.value("material", ""));
-        swarm->setModel(json.value("mesh", ""), json.value("walkClip", ""), json.value("deathClip", ""));
-        if (json.contains("variants") && json["variants"].is_array())
-        {
-            // More models: a mesh id, or {"mesh", "material"}.
-            std::vector<SwarmVariant> variants;
-            for (const auto& entry : json["variants"])
-            {
-                SwarmVariant variant;
-                if (entry.is_string())
-                {
-                    variant.meshId = entry.get<std::string>();
-                }
-                else if (entry.is_object())
-                {
-                    variant.meshId = entry.value("mesh", "");
-                    variant.materialId = entry.value("material", "");
-                }
-                if (!variant.meshId.empty())
-                {
-                    variants.push_back(std::move(variant));
-                }
-            }
-            swarm->setVariants(std::move(variants));
-        }
-        swarm->setPoseCount(json.value("poseCount", swarm->poseCount()));
-        swarm->setModelScale(json.value("modelScale", swarm->modelScale()));
-        swarm->setModelYaw(json.value("modelYaw", swarm->modelYaw()));
-        swarm->setSizeVariation(json.value("sizeVariation", swarm->sizeVariation()));
-        swarm->setWalkRate(json.value("walkRate", swarm->walkRate()));
-        swarm->setLodDistance(json.value("lodDistance", swarm->lodDistance()));
-        swarm->setDrawDistance(json.value("drawDistance", swarm->drawDistance()));
-        swarm->setCastShadows(json.value("castShadows", swarm->castShadows()));
-        swarm->setAnimationDistance(json.value("animationDistance", swarm->animationDistance()));
-        swarm->setFarPoses(json.value("farPoses", swarm->farPoses()));
-        swarm->setShadowDistance(json.value("shadowDistance", swarm->shadowDistance()));
-        std::vector<SwarmSpawn> spawns;
-        if (json.contains("spawn") && json["spawn"].is_array())
-        {
-            for (const auto& entry : json["spawn"])
-            {
-                if (!entry.is_object())
-                {
-                    continue;
-                }
-                SwarmSpawn batch;
-                readVec3(entry, "center", batch.center);
-                readVec3(entry, "halfSize", batch.halfSize);
-                batch.count = entry.value("count", 0);
-                spawns.push_back(batch);
-            }
-        }
-        swarm->setInitialSpawns(std::move(spawns));
-        node.attach(std::move(swarm));
-        return true;
-    }
-
-    // type is lowercased above; the file stores "meshInstances".
-    if (type == "meshinstances")
-    {
-        auto copies = std::make_unique<MeshInstances>();
-        copies->setMeshId(json.value("mesh", ""));
-        std::vector<std::string> materials;
-        if (json.contains("materials") && json["materials"].is_array())
-        {
-            for (const auto& entry : json["materials"])
-            {
-                materials.push_back(entry.is_string() ? entry.get<std::string>() : std::string());
-            }
-        }
-        copies->setMaterialIds(std::move(materials));
-        copies->setCastShadows(json.value("castShadows", true));
-        // Nine numbers a copy: position, rotation in degrees (as a node's), scale.
-        if (json.contains("instances") && json["instances"].is_array())
-        {
-            const auto& numbers = json["instances"];
-            std::vector<MeshInstance> list;
-            list.reserve(numbers.size() / 9);
-            float values[9];
-            std::size_t held = 0;
-            for (const auto& entry : numbers)
-            {
-                values[held++] = entry.is_number() ? entry.get<float>() : 0.f;
-                if (held == 9)
-                {
-                    MeshInstance copy;
-                    copy.position = {values[0], values[1], values[2]};
-                    copy.rotation = quaternion::fromEulerYXZ({values[3], values[4], values[5]});
-                    copy.scale = {values[6], values[7], values[8]};
-                    list.push_back(copy);
-                    held = 0;
-                }
-            }
-            copies->setInstances(std::move(list));
-        }
-        node.attach(std::move(copies));
-        return true;
-    }
-
-    if (type == "navigation")
-    {
-        auto navigation = std::make_unique<Navigation>();
-        if (json.contains("size") && json["size"].is_array() && json["size"].size() >= 2 &&
-            json["size"][0].is_number() && json["size"][1].is_number())
-        {
-            navigation->setSize(vector2{json["size"][0].get<float>(), json["size"][1].get<float>()});
-        }
-        navigation->setCellSize(json.value("cellSize", navigation->cellSize()));
-        navigation->setAgentRadius(json.value("agentRadius", navigation->agentRadius()));
-        navigation->setAgentHeight(json.value("agentHeight", navigation->agentHeight()));
-        navigation->setStepHeight(json.value("stepHeight", navigation->stepHeight()));
-        navigation->setProbeUp(json.value("probeUp", navigation->probeUp()));
-        navigation->setProbeDown(json.value("probeDown", navigation->probeDown()));
-        navigation->setLayerMask(json.value("layerMask", navigation->layerMask()));
-        navigation->setBakeOnStart(json.value("bakeOnStart", true));
-        navigation->setPlane(toLower(json.value("plane", "xz")) == "xy" ? NavPlane::XY : NavPlane::XZ);
-        navigation->setMethod(toLower(json.value("method", "mesh")) == "grid" ? NavMethod::Grid : NavMethod::Mesh);
-        navigation->setBakeInBackground(json.value("background", false));
-        node.attach(std::move(navigation));
-        return true;
-    }
-
-    // type is lowercased above; the file stores "navAgent".
-    if (type == "navagent")
-    {
-        auto agent = std::make_unique<NavAgent>();
-        agent->setSpeed(json.value("speed", agent->speed()));
-        agent->setStoppingDistance(json.value("stoppingDistance", agent->stoppingDistance()));
-        agent->setTurnSpeed(json.value("turnSpeed", agent->turnSpeed()));
-        agent->setRadius(json.value("radius", agent->radius()));
-        agent->setAvoidance(json.value("avoidance", true));
-        agent->setAvoidLayers(json.value("avoidLayers", kLayerAll));
-        node.attach(std::move(agent));
-        return true;
-    }
-
-    // type is lowercased above; the file stores "cityBuilder".
-    if (type == "citybuilder")
-    {
-        auto builder = std::make_unique<CityBuilder>();
-        builder->setSeed(json.value("seed", builder->seed()));
-        builder->setRandomSeed(json.value("randomSeed", false));
-        builder->setCellSize(json.value("cellSize", builder->cellSize()));
-        builder->setGrid(json.value("width", builder->gridWidth()), json.value("depth", builder->gridDepth()));
-        builder->setAvenues(json.value("avenueEvery", builder->avenueEvery()), json.value("avenueWidth", builder->avenueWidth()));
-        builder->setBlockSize(json.value("blockMin", builder->blockMin()), json.value("blockMax", builder->blockMax()));
-        builder->setRingRoad(json.value("ringRoad", true));
-        builder->setParkChance(json.value("parkChance", builder->parkChance()));
-        builder->setEmptyChance(json.value("emptyChance", 0.f));
-        builder->setGenerateOnStart(json.value("generateOnStart", false));
-        builder->setStamp(json.value("stamp", true));
-        builder->setRoad(json.value("road", ""));
-        builder->setRoadStraight(json.value("roadStraight", ""));
-        builder->setRoadCorner(json.value("roadCorner", ""));
-        builder->setRoadTee(json.value("roadTee", ""));
-        builder->setRoadCross(json.value("roadCross", ""));
-        builder->setRoadEnd(json.value("roadEnd", ""));
-        if (json.contains("buildings") && json["buildings"].is_array())
-        {
-            std::vector<CityBuildingEntry> buildings;
-            for (const auto& row : json["buildings"])
-            {
-                if (!row.is_object())
-                {
-                    continue;
-                }
-                CityBuildingEntry entry;
-                entry.prefab = row.value("prefab", "");
-                entry.width = row.value("width", 1);
-                entry.depth = row.value("depth", 1);
-                entry.weight = row.value("weight", 1.f);
-                entry.centerMin = row.value("centerMin", 0.f);
-                entry.centerMax = row.value("centerMax", 1.f);
-                entry.park = row.value("park", false);
-                entry.heightMin = row.value("heightMin", 1.f);
-                entry.heightMax = row.value("heightMax", entry.heightMin);
-                entry.district = row.value("district", "");
-                buildings.push_back(std::move(entry));
-            }
-            builder->setBuildings(std::move(buildings));
-        }
-        builder->setFollowTerrain(json.value("followTerrain", false));
-        if (json.contains("districts") && json["districts"].is_array())
-        {
-            std::vector<CityDistrictEntry> districts;
-            for (const auto& row : json["districts"])
-            {
-                if (!row.is_object())
-                {
-                    continue;
-                }
-                CityDistrictEntry entry;
-                entry.name = row.value("name", "");
-                entry.x = row.value("x", 0.f);
-                entry.z = row.value("z", 0.f);
-                entry.radius = row.value("radius", 0.f);
-                districts.push_back(std::move(entry));
-            }
-            builder->setDistricts(std::move(districts));
-        }
-        node.attach(std::move(builder));
-        return true;
-    }
-
-    // type is lowercased above; the file stores "dungeonBuilder".
-    if (type == "dungeonbuilder")
-    {
-        auto builder = std::make_unique<DungeonBuilder>();
-        builder->setSeed(json.value("seed", builder->seed()));
-        builder->setRandomSeed(json.value("randomSeed", false));
-        builder->setCellSize(json.value("cellSize", builder->cellSize()));
-        builder->setRoomCount(json.value("roomCount", builder->roomCount()));
-        builder->setAttempts(json.value("attempts", builder->attempts()));
-        builder->setGenerateOnStart(json.value("generateOnStart", false));
-        builder->setStamp(json.value("stamp", false));
-        builder->setStartRoom(json.value("startRoom", ""));
-        builder->setEndRoom(json.value("endRoom", ""));
-        builder->setDoorCap(json.value("doorCap", ""));
-        builder->setDoorway(json.value("doorway", ""));
-        builder->setFloors(json.value("floors", 1));
-        builder->setFloorHeight(json.value("floorHeight", builder->floorHeight()));
-        builder->setStairs(json.value("stairs", ""));
-        builder->setShareWalls(json.value("shareWalls", false));
-        builder->setInstanced(json.value("instanced", false));
-        builder->setTiles3d(json.value("tiles3d", false));
-        builder->setFloorPrefab(json.value("floorPrefab", ""));
-        builder->setWallPrefab(json.value("wallPrefab", ""));
-        builder->setWallPrefix(json.value("wallPrefix", "Wall"));
-        builder->setWallAuto(json.value("wallAuto", false));
-        builder->setDoorTile(json.value("doorTile", -1));
-        builder->setCorridorDoor(json.value("corridorDoor", ""));
-        builder->setDoorPrefix(json.value("doorPrefix", "Door"));
-        {
-            const std::string model = toLower(json.value("model", "prefabs"));
-            builder->setModel(
-                model == "tiles"    ? DungeonModel::Tiles
-                : model == "caves"  ? DungeonModel::Caves
-                : model == "free"   ? DungeonModel::Free
-                : model == "pieces" ? DungeonModel::Pieces
-                : model == "learned" ? DungeonModel::Learned
-                                    : DungeonModel::Prefabs);
-        }
-        builder->setSampleName(json.value("sample", "Sample"));
-        if (json.contains("walkable") && json["walkable"].is_array())
-        {
-            std::vector<int> walkable;
-            for (const auto& tile : json["walkable"])
-            {
-                if (tile.is_number_integer())
-                {
-                    walkable.push_back(tile.get<int>());
-                }
-            }
-            builder->setWalkableTiles(std::move(walkable));
-        }
-        if (json.contains("pieceGrid") && json["pieceGrid"].is_array() && json["pieceGrid"].size() >= 2 &&
-            json["pieceGrid"][0].is_number_integer() && json["pieceGrid"][1].is_number_integer())
-        {
-            builder->setPieceGrid(json["pieceGrid"][0].get<int>(), json["pieceGrid"][1].get<int>());
-        }
-        builder->setEdgePrefix(json.value("edgePrefix", "Edge"));
-        builder->setBorderEdge(json.value("borderEdge", ""));
-        builder->setEmptyWeight(json.value("emptyWeight", 1.f));
-        builder->setCaveFill(json.value("caveFill", builder->caveFill()));
-        builder->setCaveSmooth(json.value("caveSmooth", builder->caveSmooth()));
-        if (json.contains("grid") && json["grid"].is_array() && json["grid"].size() >= 2 &&
-            json["grid"][0].is_number_integer() && json["grid"][1].is_number_integer())
-        {
-            builder->setGridSize(json["grid"][0].get<int>(), json["grid"][1].get<int>());
-        }
-        if (json.contains("roomSize") && json["roomSize"].is_array() && json["roomSize"].size() >= 2 &&
-            json["roomSize"][0].is_number_integer() && json["roomSize"][1].is_number_integer())
-        {
-            builder->setRoomSize(json["roomSize"][0].get<int>(), json["roomSize"][1].get<int>());
-        }
-        builder->setCorridorWidth(json.value("corridorWidth", builder->corridorWidth()));
-        builder->setLoops(json.value("loops", builder->loops()));
-        builder->setFloorTile(json.value("floorTile", builder->floorTile()));
-        builder->setWallTile(json.value("wallTile", builder->wallTile()));
-        builder->setWallColliders(json.value("wallColliders", true));
-        builder->setWallThickness(json.value("wallThickness", builder->wallThickness()));
-        std::vector<DungeonRoomEntry> rooms;
-        if (json.contains("rooms") && json["rooms"].is_array())
-        {
-            for (const auto& entry : json["rooms"])
-            {
-                if (!entry.is_object())
-                {
-                    continue;
-                }
-                DungeonRoomEntry room;
-                room.prefab = entry.value("prefab", "");
-                room.width = entry.value("width", 1);
-                room.depth = entry.value("depth", 1);
-                room.weight = entry.value("weight", 1.f);
-                rooms.push_back(std::move(room));
-            }
-        }
-        builder->setRooms(std::move(rooms));
-        std::vector<DungeonSpawnRule> spawns;
-        if (json.contains("spawns") && json["spawns"].is_array())
-        {
-            for (const auto& entry : json["spawns"])
-            {
-                if (!entry.is_object())
-                {
-                    continue;
-                }
-                DungeonSpawnRule rule;
-                rule.prefab = entry.value("prefab", "");
-                rule.point = entry.value("point", "Spawn");
-                const std::string where = toLower(entry.value("where", "any"));
-                rule.where = where == "start"      ? DungeonSpawnWhere::Start
-                             : where == "end"      ? DungeonSpawnWhere::End
-                             : where == "between"  ? DungeonSpawnWhere::Between
-                             : where == "notstart" ? DungeonSpawnWhere::NotStart
-                                                   : DungeonSpawnWhere::Any;
-                rule.minSteps = entry.value("minSteps", 0);
-                rule.maxSteps = entry.value("maxSteps", -1);
-                rule.chance = entry.value("chance", 1.f);
-                rule.chanceFar = entry.value("chanceFar", -1.f);
-                rule.weight = entry.value("weight", 1.f);
-                rule.maxCount = entry.value("max", 0);
-                rule.perRoom = entry.value("perRoom", 0);
-                rule.minZone = entry.value("minZone", 0);
-                rule.maxZone = entry.value("maxZone", -1);
-                rule.countMin = entry.value("countMin", 1);
-                rule.countMax = entry.value("countMax", rule.countMin);
-                rule.spread = entry.value("spread", 1.f);
-                rule.apart = entry.value("apart", 0.f);
-                rule.cost = entry.value("cost", 0.f);
-                spawns.push_back(std::move(rule));
-            }
-        }
-        builder->setSpawns(std::move(spawns));
-        builder->setSpawnEvery(json.value("spawnEvery", builder->spawnEvery()));
-        builder->setSpawnBudget(json.value("spawnBudget", 0.f), json.value("spawnBudgetFar", -1.f));
-        std::vector<DungeonLockEntry> locks;
-        if (json.contains("locks") && json["locks"].is_array())
-        {
-            for (const auto& entry : json["locks"])
-            {
-                if (!entry.is_object())
-                {
-                    continue;
-                }
-                DungeonLockEntry lock;
-                lock.key = entry.value("key", "");
-                lock.door = entry.value("door", "");
-                lock.point = entry.value("point", "Spawn Key");
-                locks.push_back(std::move(lock));
-            }
-        }
-        builder->setLocks(std::move(locks));
-        // The plan of what was built in the editor, so a game that does not generate at
-        // its start can still ask which room is which.
-        if (json.contains("plan") && json["plan"].is_object())
-        {
-            const auto& saved = json["plan"];
-            DungeonPlan plan;
-            plan.seed = saved.value("seed", 0u);
-            plan.complete = saved.value("complete", false);
-            const auto numbers = [](const nlohmann::json& row, std::size_t count) {
-                if (!row.is_array() || row.size() < count)
-                {
-                    return false;
-                }
-                for (std::size_t i = 0; i < count; ++i)
-                {
-                    if (!row[i].is_number_integer())
-                    {
-                        return false;
-                    }
-                }
-                return true;
-            };
-            if (saved.contains("rooms") && saved["rooms"].is_array())
-            {
-                for (const auto& row : saved["rooms"])
-                {
-                    if (!numbers(row, 8))
-                    {
-                        continue;
-                    }
-                    DungeonRoom room;
-                    room.shape = row[0].get<int>();
-                    room.x = row[1].get<int>();
-                    room.z = row[2].get<int>();
-                    room.turns = row[3].get<int>() & 3;
-                    room.width = std::max(1, row[4].get<int>());
-                    room.depth = std::max(1, row[5].get<int>());
-                    const int role = row[6].get<int>();
-                    room.role = role == 1 ? DungeonRole::Start : (role == 2 ? DungeonRole::End : DungeonRole::Room);
-                    room.steps = row[7].get<int>();
-                    room.zone = row.size() > 8 && row[8].is_number_integer() ? std::max(0, row[8].get<int>()) : 0;
-                    room.floor = row.size() > 9 && row[9].is_number_integer() ? std::max(0, row[9].get<int>()) : 0;
-                    plan.rooms.push_back(std::move(room));
-                }
-            }
-            const int roomCount = static_cast<int>(plan.rooms.size());
-            if (saved.contains("links") && saved["links"].is_array())
-            {
-                for (const auto& row : saved["links"])
-                {
-                    if (!numbers(row, 2))
-                    {
-                        continue;
-                    }
-                    const int a = row[0].get<int>();
-                    const int b = row[1].get<int>();
-                    if (a >= 0 && b >= 0 && a < roomCount && b < roomCount && a != b)
-                    {
-                        plan.rooms[static_cast<std::size_t>(a)].links.push_back(b);
-                        plan.rooms[static_cast<std::size_t>(b)].links.push_back(a);
-                    }
-                }
-            }
-            if (saved.contains("caps") && saved["caps"].is_array())
-            {
-                for (const auto& row : saved["caps"])
-                {
-                    if (numbers(row, 3))
-                    {
-                        const int kind = row.size() > 3 && row[3].is_number_integer() ? std::max(0, row[3].get<int>()) : 0;
-                        const int floor = row.size() > 4 && row[4].is_number_integer() ? std::max(0, row[4].get<int>()) : 0;
-                        plan.caps.push_back({row[0].get<int>(), row[1].get<int>(), static_cast<DungeonSide>(row[2].get<int>() & 3), kind, floor});
-                    }
-                }
-            }
-            const auto roomIn = [roomCount](int room) { return room >= 0 && room < roomCount; };
-            if (saved.contains("doorways") && saved["doorways"].is_array())
-            {
-                for (const auto& row : saved["doorways"])
-                {
-                    if (numbers(row, 5) && roomIn(row[0].get<int>()) && roomIn(row[1].get<int>()))
-                    {
-                        const int kind = row.size() > 5 && row[5].is_number_integer() ? std::max(0, row[5].get<int>()) : 0;
-                        plan.doorways.push_back(
-                            {row[0].get<int>(), row[1].get<int>(), row[2].get<int>(), row[3].get<int>(),
-                             static_cast<DungeonSide>(row[4].get<int>() & 3), kind,
-                             row.size() > 6 && row[6].is_number_integer() ? std::max(0, row[6].get<int>()) : 0});
-                    }
-                }
-            }
-            // The Free model: where each room, cap and doorway is, row for row with them.
-            if (saved.contains("places") && saved["places"].is_object())
-            {
-                const nlohmann::json& places = saved["places"];
-                const auto rowsOf = [&](const char* key) -> const nlohmann::json* {
-                    return places.contains(key) && places[key].is_array() ? &places[key] : nullptr;
-                };
-                const auto real = [](const nlohmann::json& row, std::size_t count) {
-                    if (!row.is_array() || row.size() < count)
-                    {
-                        return false;
-                    }
-                    for (std::size_t i = 0; i < count; ++i)
-                    {
-                        if (!row[i].is_number())
-                        {
-                            return false;
-                        }
-                    }
-                    return true;
-                };
-                if (const nlohmann::json* rows = rowsOf("rooms"))
-                {
-                    for (std::size_t i = 0; i < rows->size() && i < plan.rooms.size(); ++i)
-                    {
-                        if (real((*rows)[i], 5))
-                        {
-                            DungeonRoom& room = plan.rooms[i];
-                            room.free = true;
-                            room.px = (*rows)[i][0].get<float>();
-                            room.pz = (*rows)[i][1].get<float>();
-                            room.yaw = (*rows)[i][2].get<float>();
-                            room.halfX = (*rows)[i][3].get<float>();
-                            room.halfZ = (*rows)[i][4].get<float>();
-                        }
-                    }
-                }
-                if (const nlohmann::json* rows = rowsOf("caps"))
-                {
-                    for (std::size_t i = 0; i < rows->size() && i < plan.caps.size(); ++i)
-                    {
-                        if (real((*rows)[i], 3))
-                        {
-                            plan.caps[i].free = true;
-                            plan.caps[i].px = (*rows)[i][0].get<float>();
-                            plan.caps[i].pz = (*rows)[i][1].get<float>();
-                            plan.caps[i].yaw = (*rows)[i][2].get<float>();
-                        }
-                    }
-                }
-                if (const nlohmann::json* rows = rowsOf("doorways"))
-                {
-                    for (std::size_t i = 0; i < rows->size() && i < plan.doorways.size(); ++i)
-                    {
-                        if (real((*rows)[i], 3))
-                        {
-                            plan.doorways[i].free = true;
-                            plan.doorways[i].px = (*rows)[i][0].get<float>();
-                            plan.doorways[i].pz = (*rows)[i][1].get<float>();
-                            plan.doorways[i].yaw = (*rows)[i][2].get<float>();
-                        }
-                    }
-                }
-            }
-            if (saved.contains("locks") && saved["locks"].is_array())
-            {
-                for (const auto& row : saved["locks"])
-                {
-                    if (numbers(row, 3) && roomIn(row[0].get<int>()) && roomIn(row[1].get<int>()))
-                    {
-                        plan.locks.push_back({row[0].get<int>(), row[1].get<int>(), row[2].get<int>()});
-                    }
-                }
-            }
-            if (saved.contains("keys") && saved["keys"].is_array())
-            {
-                for (const auto& room : saved["keys"])
-                {
-                    if (room.is_number_integer() && roomIn(room.get<int>()))
-                    {
-                        plan.keyRooms.push_back(room.get<int>());
-                    }
-                }
-            }
-            builder->setPlan(std::move(plan));
-        }
-        node.attach(std::move(builder));
-        return true;
-    }
-
-    // type is lowercased above; the file stores "videoPlayer".
-    if (type == "videoplayer")
-    {
-        auto player = std::make_unique<VideoPlayer>();
-        player->setClip(json.value("clip", ""));
-        player->setLoop(json.value("loop", true));
-        player->setPlayOnLoad(json.value("playOnLoad", true));
-        player->setVolume(json.value("volume", 1.f));
-        player->setMuted(json.value("muted", false));
-        player->setBus(toLower(json.value("bus", "sfx")) == "music" ? audio::Bus::Music : audio::Bus::Sfx);
-        player->setMaterialSlot(json.value("materialSlot", -1));
-        node.attach(std::move(player));
-        return true;
-    }
-
-    if (type == "puppet")
-    {
-        auto puppet = std::make_unique<Puppet>();
-        puppet->setFile(json.value("file", ""));
-        puppet->setPixelsPerUnit(json.value("pixelsPerUnit", 0.f));
-        vector3 color;
-        if (readVec3(json, "color", color))
-        {
-            puppet->setColor(color);
-        }
-        puppet->setOpacity(json.value("opacity", 1.f));
-        puppet->setFlipX(json.value("flipX", false));
-        puppet->setSortingOrder(json.value("sortingOrder", 0));
-        puppet->setLit(json.value("lit", false));
-        vector3 wrap;
-        if (readVec3(json, "wrap", wrap))
-        {
-            puppet->setWrap(wrap);
-        }
-        node.attach(std::move(puppet));
-        return true;
-    }
-
-    // type is lowercased above; the file stores "expressionRig".
-    if (type == "expressionrig")
-    {
-        auto rig = std::make_unique<ExpressionRig>();
-        const auto parameters = json.find("parameters");
-        if (parameters != json.end() && parameters->is_array())
-        {
-            for (const auto& entry : *parameters)
-            {
-                if (!entry.is_object())
-                {
-                    continue;
-                }
-                const std::string name = entry.value("name", "");
-                const float minimum = entry.value("min", 0.f);
-                const float maximum = entry.value("max", 1.f);
-                const float rest = entry.value("rest", 0.f);
-                if (rig->addParameter(name, minimum, maximum, rest) >= 0)
-                {
-                    rig->setParameter(name, entry.value("value", rest));
-                }
-            }
-        }
-        std::vector<Expression> expressions;
-        const auto list = json.find("expressions");
-        if (list != json.end() && list->is_array())
-        {
-            for (const auto& item : *list)
-            {
-                if (!item.is_object())
-                {
-                    continue;
-                }
-                Expression expression;
-                expression.name = item.value("name", "");
-                const auto entries = item.find("entries");
-                if (expression.name.empty() || entries == item.end() || !entries->is_array())
-                {
-                    continue;
-                }
-                for (const auto& entry : *entries)
-                {
-                    if (!entry.is_object())
-                    {
-                        continue;
-                    }
-                    ExpressionEntry made;
-                    made.parameter = entry.value("parameter", "");
-                    made.value = entry.value("value", 0.f);
-                    const std::string mode = entry.value("mode", "set");
-                    made.mode = mode == "add" ? ExpressionMode::Add : (mode == "multiply" ? ExpressionMode::Multiply : ExpressionMode::Set);
-                    if (!made.parameter.empty())
-                    {
-                        expression.entries.push_back(made);
-                    }
-                }
-                expressions.push_back(std::move(expression));
-            }
-        }
-        rig->setExpressions(std::move(expressions));
-        if (const auto life = json.find("life"); life != json.end() && life->is_object())
-        {
-            std::string lifeError;
-            if (!rig->setLifeJson(life->dump(), lifeError))
-            {
-                logError("Scene: an expression rig's life was left out: %s", lifeError.c_str());
-            }
-        }
-        // The face the scene starts with is there at once, with no fade.
-        rig->setExpression(json.value("expression", ""), 0.f);
-        node.attach(std::move(rig));
-        return true;
-    }
-
-    // type is lowercased above; the file stores "liquidSurface".
-    if (type == "liquidsurface")
-    {
-        auto water = std::make_unique<LiquidSurface>();
-        water->setExtents(json.value("halfX", water->halfX()), json.value("halfZ", water->halfZ()));
-        water->setCellSize(json.value("cellSize", water->cellSize()));
-        water->setWaveSpeed(json.value("waveSpeed", water->waveSpeed()));
-        water->setDamping(json.value("damping", water->damping()));
-        water->setMaxWave(json.value("maxWave", water->maxWave()));
-        water->setPush(json.value("push", water->push()));
-        vector3 value;
-        if (readVec3(json, "color", value))
-        {
-            water->setColor(value);
-        }
-        water->setOpacity(json.value("opacity", water->opacity()));
-        water->setRefraction(json.value("refraction", water->refraction()));
-        water->setWaveRefraction(json.value("waveRefraction", water->waveRefraction()));
-        water->setBuoyancy(json.value("buoyancy", water->buoyancy()));
-        water->setDensity(json.value("density", water->density()));
-        water->setDrag(json.value("drag", water->drag()));
-        node.attach(std::move(water));
-        return true;
-    }
-
-    // type is lowercased above; the file stores "liquidVolume".
-    if (type == "liquidvolume")
-    {
-        auto liquid = std::make_unique<LiquidVolume>();
-        vector3 value;
-        if (readVec3(json, "extents", value))
-        {
-            liquid->setExtents(value);
-        }
-        liquid->setCellSize(json.value("cellSize", liquid->cellSize()));
-        liquid->setCapacity(json.value("capacity", liquid->capacity()));
-        liquid->setStiffness(json.value("stiffness", liquid->stiffness()));
-        liquid->setRestDensity(json.value("restDensity", liquid->restDensity()));
-        liquid->setViscosity(json.value("viscosity", liquid->viscosity()));
-        liquid->setGravityScale(json.value("gravityScale", liquid->gravityScale()));
-        liquid->setGranular(json.value("granular", false));
-        liquid->setFrictionAngle(json.value("frictionAngle", liquid->frictionAngle()));
-        liquid->setCohesion(json.value("cohesion", liquid->cohesion()));
-        liquid->setCastShadows(json.value("castShadows", false));
-        liquid->setMaterialId(json.value("material", ""));
-        if (readVec3(json, "color", value))
-        {
-            liquid->setColor(value);
-        }
-        liquid->setOpacity(json.value("opacity", liquid->opacity()));
-        liquid->setRefraction(json.value("refraction", liquid->refraction()));
-        liquid->setWaveRefraction(json.value("waveRefraction", liquid->waveRefraction()));
-        liquid->setSurfaceLevel(json.value("surfaceLevel", liquid->surfaceLevel()));
-        liquid->setDrawParticles(json.value("drawParticles", liquid->drawParticles()));
-        liquid->setBuoyancy(json.value("buoyancy", liquid->buoyancy()));
-        liquid->setDensity(json.value("density", liquid->density()));
-        liquid->setDrag(json.value("drag", liquid->drag()));
-        std::vector<LiquidFill> fills;
-        const auto fillList = json.find("fill");
-        if (fillList != json.end() && fillList->is_array())
-        {
-            for (const auto& entry : *fillList)
-            {
-                if (!entry.is_object())
-                {
-                    continue;
-                }
-                LiquidFill block;
-                readVec3(entry, "center", block.center);
-                readVec3(entry, "halfSize", block.halfSize);
-                fills.push_back(block);
-            }
-        }
-        liquid->setInitialFills(std::move(fills));
-        node.attach(std::move(liquid));
-        return true;
-    }
-
-    // type is lowercased above; the file stores "liquidEmitter".
-    if (type == "liquidemitter")
-    {
-        auto emitter = std::make_unique<LiquidEmitter>();
-        emitter->setRate(json.value("rate", emitter->rate()));
-        vector3 value;
-        if (readVec3(json, "halfSize", value))
-        {
-            emitter->setHalfSize(value);
-        }
-        if (readVec3(json, "velocity", value))
-        {
-            emitter->setVelocity(value);
-        }
-        emitter->setDrain(json.value("drain", emitter->drain()));
-        emitter->setRadius(json.value("radius", emitter->radius()));
-        emitter->setActive(json.value("active", emitter->active()));
-        node.attach(std::move(emitter));
-        return true;
-    }
-
-    // type is lowercased above; the file stores "swarmSpawner".
-    if (type == "swarmspawner")
-    {
-        auto spawner = std::make_unique<SwarmSpawner>();
-        spawner->setRate(json.value("rate", spawner->rate()));
-        vector3 halfSize;
-        if (readVec3(json, "halfSize", halfSize))
-        {
-            spawner->setHalfSize(halfSize);
-        }
-        spawner->setLimit(json.value("limit", spawner->limit()));
-        spawner->setActive(json.value("active", spawner->active()));
-        node.attach(std::move(spawner));
-        return true;
-    }
-
-    // type is lowercased above; the file stores "springBones".
-    if (type == "springbones")
-    {
-        auto springs = std::make_unique<SpringBones>();
-        springs->setStiffness(json.value("stiffness", springs->stiffness()));
-        springs->setDrag(json.value("drag", springs->drag()));
-        vector3 force;
-        if (readVec3(json, "force", force))
-        {
-            springs->setForce(force);
-        }
-        springs->setRadius(json.value("radius", springs->radius()));
-        springs->setWeight(json.value("weight", springs->weight()));
-        std::vector<SpringBoneEntry> bones;
-        if (json.contains("bones") && json["bones"].is_array())
-        {
-            for (const auto& item : json["bones"])
-            {
-                SpringBoneEntry entry;
-                if (item.is_string())
-                {
-                    entry.bone = item.get<std::string>();
-                }
-                else if (item.is_object())
-                {
-                    entry.bone = item.value("bone", "");
-                    entry.chain = item.value("chain", true);
-                    entry.stiffness = item.value("stiffness", -1.f);
-                    entry.drag = item.value("drag", -1.f);
-                    entry.radius = item.value("radius", -1.f);
-                    entry.forceScale = item.value("forceScale", 1.f);
-                }
-                if (!entry.bone.empty())
-                {
-                    bones.push_back(std::move(entry));
-                }
-            }
-        }
-        springs->setBones(std::move(bones));
-        std::vector<SpringBoneCollider> colliders;
-        if (json.contains("colliders") && json["colliders"].is_array())
-        {
-            for (const auto& item : json["colliders"])
-            {
-                if (!item.is_object())
-                {
-                    continue;
-                }
-                SpringBoneCollider collider;
-                collider.bone = item.value("bone", "");
-                readVec3(item, "offset", collider.offset);
-                collider.radius = item.value("radius", collider.radius);
-                if (!collider.bone.empty())
-                {
-                    colliders.push_back(std::move(collider));
-                }
-            }
-        }
-        springs->setColliders(std::move(colliders));
-        node.attach(std::move(springs));
-        return true;
-    }
-
-    if (type == "ragdoll")
-    {
-        auto ragdoll = std::make_unique<Ragdoll>();
-        ragdoll->setMass(json.value("mass", ragdoll->mass()));
-        ragdoll->setFriction(json.value("friction", ragdoll->friction()));
-        ragdoll->setLayer(json.value("layer", ragdoll->layer()));
-        ragdoll->setSelfCollide(json.value("selfCollide", ragdoll->selfCollide()));
-        ragdoll->setBlendTime(json.value("blendTime", ragdoll->blendTime()));
-        std::vector<RagdollBone> bones;
-        if (json.contains("bones") && json["bones"].is_array())
-        {
-            for (const auto& item : json["bones"])
-            {
-                if (!item.is_object())
-                {
-                    continue;
-                }
-                RagdollBone bone;
-                bone.bone = item.value("bone", "");
-                bone.radius = item.value("radius", bone.radius);
-                bone.swing = item.value("swing", bone.swing);
-                bone.twist = item.value("twist", bone.twist);
-                bone.hinge = item.value("hinge", false);
-                if (bone.hinge)
-                {
-                    vector3 axis;
-                    if (readVec3(item, "axis", axis))
-                    {
-                        bone.hingeAxis = axis;
-                    }
-                    bone.hingeMin = item.value("min", bone.hingeMin);
-                    bone.hingeMax = item.value("max", bone.hingeMax);
-                }
-                if (!bone.bone.empty())
-                {
-                    bones.push_back(std::move(bone));
-                }
-            }
-        }
-        ragdoll->setBones(std::move(bones));
-        ragdoll->setActive(json.value("active", false));
-        node.attach(std::move(ragdoll));
-        return true;
-    }
-
-    if (type == "joint")
-    {
-        auto joint = std::make_unique<Joint>();
-        Joint::Kind kind = joint->kind();
-        if (json.contains("kind") && json["kind"].is_string() &&
-            !Joint::kindFromName(toLower(json["kind"].get<std::string>()).c_str(), kind))
-        {
-            logError("Joint: unknown kind '%s'; keeping hinge", json["kind"].get<std::string>().c_str());
-        }
-        joint->setKind(kind);
-        joint->setOther(json.value("other", ""));
-        vector3 value;
-        if (readVec3(json, "anchor", value))
-        {
-            joint->setAnchor(value);
-        }
-        if (readVec3(json, "otherAnchor", value))
-        {
-            joint->setOtherAnchor(value);
-        }
-        if (readVec3(json, "axis", value))
-        {
-            joint->setAxis(value);
-        }
-        joint->setLimits(json.value("limits", joint->limits()));
-        joint->setLimitMin(json.value("limitMin", joint->limitMin()));
-        joint->setLimitMax(json.value("limitMax", joint->limitMax()));
-        joint->setSwing(json.value("swing", joint->swing()));
-        joint->setSpringFrequency(json.value("springFrequency", joint->springFrequency()));
-        joint->setSpringDamping(json.value("springDamping", joint->springDamping()));
-        joint->setFriction(json.value("friction", joint->friction()));
-        Joint::Motor motor = joint->motor();
-        if (json.contains("motor") && json["motor"].is_string() &&
-            !Joint::motorFromName(toLower(json["motor"].get<std::string>()).c_str(), motor))
-        {
-            logError("Joint: unknown motor '%s'; keeping off", json["motor"].get<std::string>().c_str());
-        }
-        joint->setMotor(motor);
-        joint->setMotorTarget(json.value("motorTarget", joint->motorTarget()));
-        joint->setMotorForce(json.value("motorForce", joint->motorForce()));
-        joint->setCollide(json.value("collide", joint->collide()));
-        joint->setBreakForce(json.value("breakForce", joint->breakForce()));
-        node.attach(std::move(joint));
-        return true;
-    }
-
-    if (type == "vehicle")
-    {
-        auto vehicle = std::make_unique<Vehicle>();
-        vehicle->setMaxTorque(json.value("maxTorque", vehicle->maxTorque()));
-        vehicle->setMinRpm(json.value("minRpm", vehicle->minRpm()));
-        vehicle->setMaxRpm(json.value("maxRpm", vehicle->maxRpm()));
-        vehicle->setAutomatic(json.value("automatic", vehicle->automatic()));
-        if (json.contains("gearRatios") && json["gearRatios"].is_array())
-        {
-            std::vector<float> ratios;
-            for (const auto& ratio : json["gearRatios"])
-            {
-                if (ratio.is_number())
-                {
-                    ratios.push_back(ratio.get<float>());
-                }
-            }
-            vehicle->setGearRatios(std::move(ratios));
-        }
-        vehicle->setReverseRatio(json.value("reverseRatio", vehicle->reverseRatio()));
-        vehicle->setShiftUpRpm(json.value("shiftUpRpm", vehicle->shiftUpRpm()));
-        vehicle->setShiftDownRpm(json.value("shiftDownRpm", vehicle->shiftDownRpm()));
-        vehicle->setDifferentialRatio(json.value("differentialRatio", vehicle->differentialRatio()));
-        vehicle->setLimitedSlip(json.value("limitedSlip", vehicle->limitedSlip()));
-        vehicle->setAntiRoll(json.value("antiRoll", vehicle->antiRoll()));
-        vehicle->setMaxTilt(json.value("maxTilt", vehicle->maxTilt()));
-        vector3 value;
-        if (readVec3(json, "centerOfMass", value))
-        {
-            vehicle->setCenterOfMass(value);
-        }
-        Vehicle::WheelCast cast = vehicle->wheelCast();
-        if (json.contains("wheelCast") && json["wheelCast"].is_string() &&
-            !Vehicle::wheelCastFromName(toLower(json["wheelCast"].get<std::string>()).c_str(), cast))
-        {
-            logError("Vehicle: unknown wheelCast '%s'; keeping cylinder", json["wheelCast"].get<std::string>().c_str());
-        }
-        vehicle->setWheelCast(cast);
-        std::vector<VehicleWheel> wheels;
-        if (json.contains("wheels") && json["wheels"].is_array())
-        {
-            for (const auto& item : json["wheels"])
-            {
-                if (!item.is_object())
-                {
-                    continue;
-                }
-                VehicleWheel wheel;
-                wheel.node = item.value("node", "");
-                readVec3(item, "position", wheel.position);
-                wheel.radius = item.value("radius", wheel.radius);
-                wheel.width = item.value("width", wheel.width);
-                wheel.suspensionUp = item.value("suspensionUp", wheel.suspensionUp);
-                wheel.suspensionDown = item.value("suspensionDown", wheel.suspensionDown);
-                wheel.springFrequency = item.value("springFrequency", wheel.springFrequency);
-                wheel.springDamping = item.value("springDamping", wheel.springDamping);
-                wheel.steer = item.value("steer", wheel.steer);
-                wheel.driven = item.value("driven", wheel.driven);
-                wheel.brakeTorque = item.value("brakeTorque", wheel.brakeTorque);
-                wheel.handBrakeTorque = item.value("handBrakeTorque", wheel.handBrakeTorque);
-                wheel.grip = item.value("grip", wheel.grip);
-                wheels.push_back(std::move(wheel));
-            }
-        }
-        vehicle->setWheels(std::move(wheels));
-        node.attach(std::move(vehicle));
-        return true;
-    }
-
-    if (type == "rope")
-    {
-        auto rope = std::make_unique<Rope>();
-        rope->setLength(json.value("length", rope->length()));
-        rope->setSegments(json.value("segments", rope->segments()));
-        rope->setRadius(json.value("radius", rope->radius()));
-        rope->setSides(json.value("sides", rope->sides()));
-        Rope::End end = rope->end();
-        if (json.contains("end") && json["end"].is_string() &&
-            !Rope::endFromName(toLower(json["end"].get<std::string>()).c_str(), end))
-        {
-            logError("Rope: unknown end '%s'; keeping free", json["end"].get<std::string>().c_str());
-        }
-        rope->setEnd(end);
-        vector3 value;
-        if (readVec3(json, "endPoint", value))
-        {
-            rope->setEndPoint(value);
-        }
-        rope->setEndNode(json.value("endNode", ""));
-        rope->setStiffness(json.value("stiffness", rope->stiffness()));
-        rope->setDamping(json.value("damping", rope->damping()));
-        rope->setGravityScale(json.value("gravityScale", rope->gravityScale()));
-        rope->setFriction(json.value("friction", rope->friction()));
-        rope->setIterations(json.value("iterations", rope->iterations()));
-        rope->setLayer(json.value("layer", rope->layer()));
-        if (readVec3(json, "wind", value))
-        {
-            rope->setWind(value);
-        }
-        rope->setWindDrag(json.value("windDrag", rope->windDrag()));
-        rope->setGust(json.value("gust", rope->gust()));
-        rope->setMaterialId(json.value("material", ""));
-        node.attach(std::move(rope));
-        return true;
-    }
-
-    // type is lowercased above; the file stores "reactiveFog".
-    if (type == "reactivefog")
-    {
-        auto fog = std::make_unique<ReactiveFog>();
-        vector3 value;
-        if (readVec3(json, "extents", value))
-        {
-            fog->setExtents(value);
-        }
-        fog->setFogHeight(json.value("fogHeight", fog->fogHeight()));
-        fog->setResolution(json.value("resolution", fog->resolution()));
-        fog->setLayerCount(json.value("layerCount", fog->layerCount()));
-        if (readVec3(json, "color", value))
-        {
-            fog->setColor(value);
-        }
-        fog->setDensity(json.value("density", fog->density()));
-        fog->setRefillRate(json.value("refillRate", fog->refillRate()));
-        fog->setPushStrength(json.value("pushStrength", fog->pushStrength()));
-        fog->setSwirl(json.value("swirl", fog->swirl()));
-        fog->setDamping(json.value("damping", fog->damping()));
-        fog->setNoiseScale(json.value("noiseScale", fog->noiseScale()));
-        fog->setNoiseSpeed(json.value("noiseSpeed", fog->noiseSpeed()));
-        fog->setEdgeFade(json.value("edgeFade", fog->edgeFade()));
-        fog->setAutoPushers(json.value("autoPushers", fog->autoPushers()));
-        node.attach(std::move(fog));
-        return true;
-    }
-
-    if (type == "line")
-    {
-        auto line = std::make_unique<LineRenderer>();
-        line->setLoop(json.value("loop", false));
-        line->setUseWorldSpace(json.value("useWorldSpace", false));
-        line->setStartWidth(json.value("startWidth", line->startWidth()));
-        line->setEndWidth(json.value("endWidth", line->endWidth()));
-        vector3 rgb;
-        float alpha = 1.f;
-        if (readVec3(json, "startColor", rgb))
-        {
-            if (json["startColor"].is_array() && json["startColor"].size() >= 4)
-            {
-                alpha = json["startColor"][3].get<float>();
-            }
-            line->setStartColor(rgb, alpha);
-        }
-        alpha = 1.f;
-        if (readVec3(json, "endColor", rgb))
-        {
-            if (json["endColor"].is_array() && json["endColor"].size() >= 4)
-            {
-                alpha = json["endColor"][3].get<float>();
-            }
-            line->setEndColor(rgb, alpha);
-        }
-        if (json.contains("positions") && json["positions"].is_array())
-        {
-            std::vector<vector3> positions;
-            positions.reserve(json["positions"].size());
-            for (const auto& entry : json["positions"])
-            {
-                if (!entry.is_array() || entry.size() < 3)
-                {
-                    continue;
-                }
-                positions.push_back({
-                    entry[0].get<float>(),
-                    entry[1].get<float>(),
-                    entry[2].get<float>()});
-            }
-            if (!positions.empty())
-            {
-                line->setPositions(std::move(positions));
-            }
-        }
-        node.attach(std::move(line));
-        return true;
-    }
-
-    if (type == "animator")
-    {
-        auto animator = std::make_unique<Animator>();
-        animator->setClip(json.value("clip", std::string{}));
-        animator->setLoop(json.value("loop", true));
-        animator->setSpeed(json.value("speed", 1.f));
-        if (json.contains("time"))
-        {
-            animator->setTime(json.value("time", 0.f));
-        }
-        animator->setPlaying(json.value("playing", true));
-        animator->setAlwaysAnimate(json.value("alwaysAnimate", false));
-        node.attach(std::move(animator));
-        return true;
-    }
-
-    if (type == "sound")
-    {
-        auto sound = std::make_unique<Sound>();
-        sound->setClip(json.value("clip", sound->clip()));
-        if (json.contains("clips") && json["clips"].is_array())
-        {
-            std::vector<std::string> clips;
-            for (const nlohmann::json& item : json["clips"])
-            {
-                if (item.is_string())
-                {
-                    clips.push_back(item.get<std::string>());
-                }
-            }
-            sound->setClips(std::move(clips));
-        }
-        sound->setPlayOnLoad(json.value("playOnLoad", true));
-        sound->setLoop(json.value("loop", sound->loop()));
-        sound->setVolume(json.value("volume", sound->volume()));
-        sound->setPitch(json.value("pitch", sound->pitch()));
-        sound->setMute(json.value("mute", false));
-        sound->setSpatial(json.value("spatial", true));
-        const std::string busName = toLower(json.value("bus", "sfx"));
-        if (busName == "music")
-        {
-            sound->setBus(audio::Bus::Music);
-        }
-        else if (busName == "master")
-        {
-            sound->setBus(audio::Bus::Master);
-        }
-        else
-        {
-            sound->setBus(audio::Bus::Sfx);
-        }
-        sound->setRefDistance(json.value("refDistance", sound->refDistance()));
-        sound->setMaxDistance(json.value("maxDistance", sound->maxDistance()));
-        const bool playing = json.value("playing", true);
-        // Flag only before attach (setPlaying does not AL-play until node() is set).
-        // onAttached defers play until first update after world pose sync.
-        sound->setPlaying(playing);
-        node.attach(std::move(sound));
-        return true;
-    }
-
-
-    if (type == "terrain")
-    {
-        auto terrain = std::make_unique<Terrain>();
-        terrain->setResolution(json.value("resolution", json.value("heightmapResolution", Terrain::kDefaultResolution)));
-        terrain->setMapSize(json.value("mapSize", json.value("worldSize", Terrain::kDefaultMapSize)));
-        terrain->setMaxHeight(json.value("maxHeight", json.value("heightScale", Terrain::kDefaultMaxHeight)));
-        terrain->setSeed(json.value("seed", Terrain::kDefaultSeed));
-        if (json.contains("noiseScale"))
-        {
-            terrain->setNoiseScale(json.value("noiseScale", Terrain::kDefaultNoiseScale));
-        }
-        else if (json.contains("frequency"))
-        {
-            // frequency is world-space; approximate Unity noiseScale across the map.
-            const float frequency = json.value("frequency", 0.05f);
-            const float mapSize = std::max(terrain->mapSize(), 0.01f);
-            terrain->setNoiseScale(std::max(frequency, 0.0001f) * mapSize);
-        }
-        terrain->setOctaves(json.value("octaves", Terrain::kDefaultOctaves));
-        terrain->setLacunarity(json.value("lacunarity", Terrain::kDefaultLacunarity));
-        terrain->setGain(json.value("gain", Terrain::kDefaultGain));
-        terrain->setUvTiles(json.value("uvTiles", Terrain::kDefaultUvTiles));
-        terrain->setWorldTiling(json.value("worldTiling", Terrain::kDefaultWorldTiling));
-        terrain->setHeightDirtStart(json.value("heightDirtStart", Terrain::kDefaultHeightDirtStart));
-        terrain->setHeightRockStart(json.value("heightRockStart", Terrain::kDefaultHeightRockStart));
-        terrain->setHeightSnowStart(json.value("heightSnowStart", Terrain::kDefaultHeightSnowStart));
-        terrain->setSlopeStart(json.value("slopeStart", Terrain::kDefaultSlopeStart));
-        terrain->setSlopeFull(json.value("slopeFull", Terrain::kDefaultSlopeFull));
-        terrain->setTriplanarStrength(json.value("triplanarStrength", Terrain::kDefaultTriplanarStrength));
-        if (json.contains("layerAlbedo") && json["layerAlbedo"].is_array())
-        {
-            const auto& layers = json["layerAlbedo"];
-            for (int i = 0; i < Terrain::kLayerCount && i < static_cast<int>(layers.size()); ++i)
-            {
-                if (layers[i].is_string())
-                {
-                    terrain->setLayerAlbedoId(i, layers[i].get<std::string>());
-                }
-            }
-        }
-        else
-        {
-            for (int i = 0; i < Terrain::kLayerCount; ++i)
-            {
-                const std::string key = "layerAlbedo" + std::to_string(i);
-                if (json.contains(key) && json[key].is_string())
-                {
-                    terrain->setLayerAlbedoId(i, json[key].get<std::string>());
-                }
-            }
-        }
-        terrain->ensureDefaultLayerIds();
-        const std::string materialId = json.value("material", "");
-        terrain->setMaterialId(materialId);
-        if (!materialId.empty())
-        {
-            auto it = catalog.materials.find(materialId);
-            if (it != catalog.materials.end())
-            {
-                terrain->setMaterial(it->second);
-            }
-        }
-        else
-        {
-            // Prefer layered default over flat untextured when present in catalog.
-            auto it = catalog.materials.find("terrain_layered");
-            if (it != catalog.materials.end())
-            {
-                terrain->setMaterial(it->second);
-                terrain->setMaterialId("terrain_layered");
-            }
-            else
-            {
-                terrain->setMaterial(untexturedMaterial);
-            }
-        }
-        if (json.contains("layer"))
-        {
-            terrain->setLayer(json.value("layer", kLayerEnvironment));
-        }
-        else
-        {
-            terrain->setLayer(kLayerEnvironment);
-        }
-        Terrain* raw = terrain.get();
-        node.attach(std::move(terrain));
-        raw->regenerate();
-        return true;
-    }
-
     logError("Unknown node object type '%s'", json.value("type", "").c_str());
     return false;
 }
@@ -5268,6 +5500,10 @@ nlohmann::json writeNodeObject(
         if (collider->shape() == ColliderShape::Mesh && !collider->collisionMeshId().empty())
         {
             json["mesh"] = collider->collisionMeshId();
+            if (collider->collisionMeshCoarse())
+            {
+                json["meshCoarse"] = true;
+            }
         }
         json["halfExtents"] = jsonVec3(collider->halfExtents());
         json["radius"] = jsonNumber(collider->radius());
@@ -5396,6 +5632,55 @@ nlohmann::json writeNodeObject(
         if (!cloth->materialId().empty())
         {
             json["material"] = cloth->materialId();
+        }
+        return json;
+    }
+
+    if (const VirtualGeometry* virtualGeometry = object.asVirtualGeometry())
+    {
+        json["type"] = "virtualGeometry";
+        if (!virtualGeometry->meshId().empty())
+        {
+            json["mesh"] = virtualGeometry->meshId();
+        }
+        if (!virtualGeometry->materialIds().empty())
+        {
+            json["materials"] = virtualGeometry->materialIds();
+        }
+        json["pixelError"] = jsonNumber(virtualGeometry->pixelError());
+        if (!virtualGeometry->castShadows())
+        {
+            json["castShadows"] = false;
+        }
+        if (virtualGeometry->dissolve() > 1e-5f)
+        {
+            json["dissolve"] = jsonNumber(virtualGeometry->dissolve());
+        }
+        static const char* const kStyles[] = {nullptr, "edge", "chunks", "sweep", "noise"};
+        const int style = static_cast<int>(virtualGeometry->dissolveStyle());
+        if (style >= 1 && style <= 4)
+        {
+            json["dissolveStyle"] = kStyles[style];
+        }
+        if (!nearlyEqual(virtualGeometry->dissolveEdgeColor(), vector3{1.f, 1.f, 1.f}))
+        {
+            json["dissolveEdge"] = jsonVec3(virtualGeometry->dissolveEdgeColor());
+        }
+        if (virtualGeometry->highlight() > 1e-5f)
+        {
+            json["highlight"] = jsonNumber(virtualGeometry->highlight());
+        }
+        if (!nearlyEqual(virtualGeometry->highlightColor(), vector3{1.f, 1.f, 1.f}))
+        {
+            json["highlightColor"] = jsonVec3(virtualGeometry->highlightColor());
+        }
+        if (virtualGeometry->outline())
+        {
+            json["outline"] = true;
+        }
+        if (!nearlyEqual(virtualGeometry->outlineColor(), vector3{1.f, 1.f, 1.f}))
+        {
+            json["outlineColor"] = jsonVec3(virtualGeometry->outlineColor());
         }
         return json;
     }
@@ -6861,6 +7146,11 @@ bool buildScene(PendingScene& pending, const nlohmann::json& json, const std::fi
     pending.visualStyle = visualStyleFromJsonId(json.value("visualStyle", "default"));
     // An absent key is true.
     pending.physicsEnabled = json.value("physicsEnabled", true);
+    if (json.contains("virtualGeometryMemory") && json["virtualGeometryMemory"].is_number())
+    {
+        const double megabytes = json["virtualGeometryMemory"].get<double>();
+        pending.virtualMemoryMb = megabytes > 0.0 ? static_cast<std::size_t>(std::min(megabytes, 4096.0) + 0.5) : 0;
+    }
     if (json.contains("levelScript") && json["levelScript"].is_string())
     {
         pending.levelScript = json["levelScript"].get<std::string>();
@@ -6976,6 +7266,29 @@ const char* sceneKindToString(SceneKind kind)
     }
     return "world3d";
 }
+
+// How far back along the light the coarse form casts a virtual mesh's shadow, in the most it
+// stands out of the mesh (VirtualMeshData::proxyError): at a slant the light meets it sooner.
+constexpr float kVirtualCasterPush = 2.f;
+
+// The virtualized meshes a scene read, each once, and the coarse form of each as a mesh.
+struct Scene::VirtualMeshes
+{
+    struct Proxy
+    {
+        // Kept so the address stays this data's for as long as the entry lives.
+        std::shared_ptr<const VirtualMeshData> data;
+        std::unique_ptr<Mesh> mesh;
+    };
+    // By the mesh's id. Null: looked for, and the mesh has none.
+    std::unordered_map<std::string, std::shared_ptr<const VirtualMeshData>> byId;
+    std::unordered_map<const VirtualMeshData*, Proxy> proxies;
+    // The meshes a collider asked the coarse form of and that have none: said once each.
+    std::unordered_set<std::string> noCoarse;
+    // The coarse forms of data that was let go (Scene::forgetVirtualMesh): a collider may
+    // still be made of one.
+    std::vector<std::unique_ptr<Mesh>> retired;
+};
 
 Scene::Scene()
     : m_physics(std::make_unique<PhysicsWorld>())
@@ -8902,6 +9215,213 @@ const nlohmann::json* Scene::prefabJson(const std::string& prefabId)
     return json.is_object() && !prefabIsUi(json) ? &json : nullptr;
 }
 
+Node* Scene::createVirtualGeometryNode(Node* parent, std::string name)
+{
+    Node* node = createEmptyNode(parent, name.empty() ? "Virtual Geometry" : std::move(name));
+    if (!node)
+    {
+        return nullptr;
+    }
+    node->attach(std::make_unique<VirtualGeometry>());
+    return node;
+}
+
+VirtualGeometryStats Scene::virtualGeometryStats() const
+{
+    return m_virtualPass ? m_virtualPass->stats() : VirtualGeometryStats{};
+}
+
+void Scene::setVirtualGeometryMemory(std::size_t megabytes)
+{
+    m_virtualMemoryMb = std::clamp<std::size_t>(
+        megabytes, VirtualGeometryPass::kLeastMemory / (1024u * 1024u), VirtualGeometryPass::kMostMemory / (1024u * 1024u));
+    if (m_virtualPass)
+    {
+        m_virtualPass->setMemory(m_virtualMemoryMb * 1024u * 1024u);
+    }
+}
+
+std::shared_ptr<const VirtualMeshData> Scene::virtualMeshData(const std::string& meshId)
+{
+    if (meshId.empty() || !m_catalog)
+    {
+        return nullptr;
+    }
+    if (!m_virtualMeshes)
+    {
+        m_virtualMeshes = std::make_unique<VirtualMeshes>();
+    }
+    const auto known = m_virtualMeshes->byId.find(meshId);
+    if (known != m_virtualMeshes->byId.end())
+    {
+        return known->second;
+    }
+    std::shared_ptr<const VirtualMeshData> found;
+    for (const SaveCatalog::Asset& asset : m_catalog->assets)
+    {
+        if (asset.id != meshId || asset.file.empty())
+        {
+            continue;
+        }
+        // Beside the mesh's own file, with another extension.
+        std::filesystem::path file = pathFromUtf8(asset.file);
+        if (file.is_relative())
+        {
+            file = m_sourcePath.parent_path() / file;
+        }
+        file.replace_extension(".mhvmesh");
+        if (files::exists(file))
+        {
+            // Its clusters' records and its coarse form; the pages stay in the file.
+            auto data = std::make_shared<VirtualMeshData>();
+            if (openVirtualMesh(file, *data))
+            {
+                found = std::move(data);
+            }
+        }
+        break;
+    }
+    m_virtualMeshes->byId.emplace(meshId, found);
+    return found;
+}
+
+Mesh* Scene::virtualProxyMesh(const std::shared_ptr<const VirtualMeshData>& data)
+{
+    if (!data)
+    {
+        return nullptr;
+    }
+    if (!m_virtualMeshes)
+    {
+        m_virtualMeshes = std::make_unique<VirtualMeshes>();
+    }
+    const auto known = m_virtualMeshes->proxies.find(data.get());
+    if (known != m_virtualMeshes->proxies.end())
+    {
+        return known->second.mesh.get();
+    }
+    VirtualMeshes::Proxy proxy;
+    proxy.data = data;
+    auto mesh = std::make_unique<Mesh>();
+    if (buildVirtualProxyMesh(*data, *mesh))
+    {
+        proxy.mesh = std::move(mesh);
+    }
+    Mesh* made = proxy.mesh.get();
+    m_virtualMeshes->proxies.emplace(data.get(), std::move(proxy));
+    return made;
+}
+
+Mesh* Scene::virtualProxyMesh(const std::string& meshId)
+{
+    return virtualProxyMesh(virtualMeshData(meshId));
+}
+
+Mesh* Scene::virtualProxyMesh(VirtualGeometry& object)
+{
+    ensureVirtualData(object, object.node() ? object.node()->name().c_str() : "");
+    return virtualProxyMesh(object.data());
+}
+
+Mesh* Scene::colliderMesh(const std::string& meshId, bool coarse)
+{
+    if (meshId.empty())
+    {
+        return nullptr;
+    }
+    if (coarse)
+    {
+        if (Mesh* proxy = virtualProxyMesh(meshId))
+        {
+            return proxy;
+        }
+        if (m_virtualMeshes && m_virtualMeshes->noCoarse.insert(meshId).second)
+        {
+            logWarn("Collider mesh '%s' has no virtualized form; the collider is made of the authored mesh", meshId.c_str());
+        }
+    }
+    return mesh(meshId);
+}
+
+void Scene::forgetVirtualMesh(const std::string& meshId)
+{
+    if (meshId.empty())
+    {
+        return;
+    }
+    std::shared_ptr<const VirtualMeshData> data;
+    if (m_virtualMeshes)
+    {
+        const auto known = m_virtualMeshes->byId.find(meshId);
+        if (known != m_virtualMeshes->byId.end())
+        {
+            data = std::move(known->second);
+            m_virtualMeshes->byId.erase(known);
+        }
+        m_virtualMeshes->noCoarse.erase(meshId);
+        const auto proxy = data ? m_virtualMeshes->proxies.find(data.get()) : m_virtualMeshes->proxies.end();
+        if (proxy != m_virtualMeshes->proxies.end())
+        {
+            if (proxy->second.mesh)
+            {
+                m_virtualMeshes->retired.push_back(std::move(proxy->second.mesh));
+            }
+            m_virtualMeshes->proxies.erase(proxy);
+        }
+    }
+    // The nodes that draw it: the ones the scene gave this data to, and the ones that found
+    // none. One that code gave its own clusters keeps them.
+    if (m_root)
+    {
+        std::vector<Node*> stack{m_root.get()};
+        while (!stack.empty())
+        {
+            Node* node = stack.back();
+            stack.pop_back();
+            for (const auto& object : node->objects())
+            {
+                VirtualGeometry* drawn = object ? object->asVirtualGeometry() : nullptr;
+                if (!drawn || drawn->meshId() != meshId)
+                {
+                    continue;
+                }
+                if (data && drawn->data() == data)
+                {
+                    drawn->setData(nullptr);
+                }
+                drawn->setDataMissing(false);
+            }
+            for (const auto& child : node->children())
+            {
+                if (child)
+                {
+                    stack.push_back(child.get());
+                }
+            }
+        }
+    }
+    // The pass holds the data of every mesh it drew, and its pages.
+    if (data && m_virtualPass)
+    {
+        m_virtualPass->forgetMeshes();
+    }
+}
+
+void Scene::ensureVirtualData(VirtualGeometry& object, const char* nodeName)
+{
+    if (object.data() || object.dataMissing() || object.meshId().empty())
+    {
+        return;
+    }
+    if (std::shared_ptr<const VirtualMeshData> data = virtualMeshData(object.meshId()))
+    {
+        object.setData(std::move(data));
+        return;
+    }
+    object.setDataMissing(true);
+    logWarn("Virtual geometry '%s': mesh '%s' has no virtualized form; it is drawn whole", nodeName, object.meshId().c_str());
+}
+
 Node* Scene::createMeshInstancesNode(Node* parent, std::string name)
 {
     Node* node = createEmptyNode(parent, name.empty() ? "Mesh Instances" : std::move(name));
@@ -9458,7 +9978,7 @@ bool isEffect(NodeObject& object)
            object.asLineRenderer() || object.asReactiveFog() || object.asCloth() || object.asRope() || object.asSoftBody() || object.asSpringBones() || object.asRagdoll() ||
            object.asSwarm() || object.asSwarmSpawner() || object.asLiquidVolume() || object.asLiquidEmitter() ||
            object.asLiquidSurface() || object.asExpressionRig() || object.asPuppet() || object.asVideoPlayer() ||
-           object.asMeshInstances() || object.asNavigation() || object.asNavAgent() || object.asDungeonBuilder() ||
+           object.asMeshInstances() || object.asVirtualGeometry() || object.asNavigation() || object.asNavAgent() || object.asDungeonBuilder() ||
            object.asCityBuilder();
 }
 
@@ -9968,13 +10488,150 @@ const Material& softBodyMaterial(const Scene& scene, const std::string& id)
 
 } // namespace
 
+// A VirtualGeometry of the frame: its clusters go to the pass that draws them, or, when the
+// renderer does not draw them or the mesh has none cooked, the mesh is drawn whole.
+void Scene::submitVirtualGeometry(RenderSystem& renderSystem, VirtualGeometry& object, Node& node, bool drawn)
+{
+    if (object.meshId().empty() && !object.data())
+    {
+        return;
+    }
+    ensureVirtualData(object, node.name().c_str());
+
+    const auto& ids = object.materialIds();
+    const std::string none;
+    const auto materialOf = [&](std::size_t slot) -> const Material* {
+        if (slot < object.materials().size() && object.materials()[slot])
+        {
+            return object.materials()[slot];
+        }
+        const std::string& id = slot < ids.size() && !ids[slot].empty() ? ids[slot] : (ids.empty() ? none : ids[0]);
+        return &softBodyMaterial(*this, id);
+    };
+    if (drawn && object.data())
+    {
+        const VirtualMeshData& data = *object.data();
+        // Its shadow, from the coarse form: cast from outside the view too, as a mesh's is.
+        if (object.castShadows())
+        {
+            if (const Mesh* proxy = virtualProxyMesh(object.data()))
+            {
+                // Pushed back along the light by what the coarse form stands out of the mesh:
+                // it would otherwise shade the parts of the surface that lie under it.
+                const Matrix4& world = node.worldMatrix();
+                float scale = 0.f;
+                for (int column = 0; column < 3; ++column)
+                {
+                    const float* c = &world.m[column * 4];
+                    scale = std::max(scale, std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]));
+                }
+                const float push = data.proxyError * scale * kVirtualCasterPush;
+                for (const SubMesh& part : proxy->subMeshes())
+                {
+                    const auto named = std::find(data.materials.begin(), data.materials.end(), part.material);
+                    const std::size_t slot = named != data.materials.end() ? static_cast<std::size_t>(named - data.materials.begin()) : 0;
+                    renderSystem.drawShadowCaster(
+                        *proxy, *materialOf(slot), world, part.indexOffset, part.indexCount, push, object.dissolve(),
+                        static_cast<float>(object.dissolveStyle()));
+                }
+            }
+        }
+        if (!data.bounds.empty && !renderSystem.boxInView(transformAabb(node.worldMatrix(), data.bounds)))
+        {
+            return;
+        }
+        std::vector<const Material*> materials;
+        for (std::size_t slot = 0; slot < data.materials.size(); ++slot)
+        {
+            materials.push_back(materialOf(slot));
+        }
+        if (!m_virtualPass)
+        {
+            m_virtualPass = std::make_unique<VirtualGeometryPass>();
+            m_virtualPass->setMemory(m_virtualMemoryMb * 1024u * 1024u);
+            m_virtualPass->begin();
+        }
+        if (object.dissolve() >= 1.f)
+        {
+            // Dissolved away.
+            return;
+        }
+        VirtualInstanceEffects effects;
+        effects.dissolve = object.dissolve();
+        effects.dissolveStyle = static_cast<float>(object.dissolveStyle());
+        effects.dissolveEdge = object.dissolveEdgeColor();
+        dissolveSweepBounds(data.bounds, effects.sweepMinY, effects.sweepHeight);
+        effects.highlight = object.highlight();
+        effects.highlightColor = object.highlightColor();
+        effects.outline = object.outline();
+        effects.outlineColor = object.outlineColor();
+        m_virtualPass->add(
+            object.data(), node.worldMatrix(), materials.data(), static_cast<std::uint32_t>(materials.size()), object.pixelError(), &object,
+            &effects);
+        // The ink line of the Soft toon style, as a mesh has it (planMeshDraw): the back
+        // faces pushed out past the silhouette, here those of the coarse form.
+        // (The scene's own style and settings: a renderer in another module keeps its copy.)
+        if (m_visualStyle == VisualStyleId::SoftToon)
+        {
+            const Mesh* proxy = virtualProxyMesh(object.data());
+            const SoftToonSettings toon = sanitizeSoftToon(m_lighting.softToon);
+            for (std::size_t index = 0; proxy && index < proxy->subMeshes().size(); ++index)
+            {
+                const SubMesh& part = proxy->subMeshes()[index];
+                const auto named = std::find(data.materials.begin(), data.materials.end(), part.material);
+                const Material& material = *materialOf(named != data.materials.end() ? static_cast<std::size_t>(named - data.materials.begin()) : 0);
+                const float width = toon.line * std::min(std::max(material.roughness(), 0.f), 1.f) * material.lineWidth();
+                // A material drawn as a cel, closed and whole: what a mesh's line asks for.
+                if (material.shader() != "gbuffer_toon" || material.cutout() || material.doubleSided() || width < kSoftToonLineMin)
+                {
+                    continue;
+                }
+                const vector3 tint = material.albedoColor();
+                const float colour[4] = {tint.x * toon.ink.x, tint.y * toon.ink.y, tint.z * toon.ink.z, width};
+                Texture* texture = material.albedo() ? material.albedo() : defaultWhiteTexture(renderSystem);
+                renderSystem.drawTransparent(
+                    *proxy, texture, node.worldMatrix(), part.indexOffset, part.indexCount, TransparentBlend::Alpha, colour, "outline_hull",
+                    nullptr, 0, false, object.dissolve(), static_cast<float>(object.dissolveStyle()));
+            }
+        }
+        return;
+    }
+    const Mesh* whole = object.meshId().empty() ? nullptr : mesh(object.meshId());
+    if (!whole)
+    {
+        return;
+    }
+    // Drawn whole, it has what a mesh has.
+    const auto drawWhole = [&](std::size_t slot, std::uint32_t indexOffset, std::uint32_t indexCount) {
+        renderSystem.drawMesh(
+            *whole, *materialOf(slot), node.worldMatrix(), indexOffset, indexCount, nullptr, 0, &object, static_cast<std::uint32_t>(slot),
+            object.dissolve(), static_cast<float>(object.dissolveStyle()), &object.dissolveEdgeColor(), object.highlight(),
+            &object.highlightColor(), object.outline(), &object.outlineColor());
+    };
+    if (whole->subMeshes().empty())
+    {
+        drawWhole(0, 0, whole->indexCount());
+    }
+    for (std::size_t slot = 0; slot < whole->subMeshes().size(); ++slot)
+    {
+        const SubMesh& part = whole->subMeshes()[slot];
+        drawWhole(slot, part.indexOffset, part.indexCount);
+    }
+}
+
 void Scene::submitEffects(RenderSystem& renderSystem)
 {
     ensureFrameLists();
+    if (m_virtualPass)
+    {
+        m_virtualPass->begin();
+    }
     if (m_lists.effects.empty())
     {
         return;
     }
+    VirtualGeometryTarget virtualTarget;
+    const bool virtualDrawn = renderSystem.virtualGeometryTarget(virtualTarget);
     Mesh* defaultQuad = defaultParticleQuad(renderSystem);
     Texture* defaultSprite = defaultParticleTexture(renderSystem);
     const std::uint64_t removals = m_removalVersion;
@@ -10102,6 +10759,10 @@ void Scene::submitEffects(RenderSystem& renderSystem)
                 m_drawCameraPos,
                 more);
         }
+        else if (VirtualGeometry* virtualGeometry = object.asVirtualGeometry())
+        {
+            submitVirtualGeometry(renderSystem, *virtualGeometry, *node, virtualDrawn);
+        }
         else if (MeshInstances* copies = object.asMeshInstances())
         {
             const Mesh* drawn = copies->meshId().empty() ? nullptr : mesh(copies->meshId());
@@ -10143,6 +10804,10 @@ void Scene::submitEffects(RenderSystem& renderSystem)
                 node->worldMatrix(),
                 pinned ? &end : nullptr);
         }
+    }
+    if (m_virtualPass && virtualDrawn && !m_virtualPass->empty())
+    {
+        m_virtualPass->submit(renderSystem, virtualTarget, m_drawCameraPos);
     }
 }
 
@@ -11478,6 +12143,7 @@ bool Scene::load(const nlohmann::json& json, const std::filesystem::path& source
     m_scenePools = std::move(pending.scenePools);
     m_visualStyle = pending.visualStyle;
     m_indirectBounces = pending.indirectBounces;
+    setVirtualGeometryMemory(pending.virtualMemoryMb);
     m_gradeBlend = std::move(pending.gradeBlend);
     if (m_sharedPhysics)
     {
@@ -11579,6 +12245,26 @@ bool Scene::load(const nlohmann::json& json, const std::filesystem::path& source
     if (m_root)
     {
         rebindLoadedTerrainLayers(*this, *m_root);
+        // The colliders that asked for the coarse form of their mesh.
+        const std::function<void(Node&)> coarseColliders = [&](Node& node) {
+            for (const auto& object : node.objects())
+            {
+                Collider* collider = object ? object->asCollider() : nullptr;
+                if (collider && collider->shape() == ColliderShape::Mesh && collider->collisionMeshCoarse() &&
+                    !collider->collisionMeshId().empty())
+                {
+                    collider->setCollisionMesh(collider->collisionMeshId(), colliderMesh(collider->collisionMeshId(), true));
+                }
+            }
+            for (const auto& child : node.children())
+            {
+                if (child)
+                {
+                    coarseColliders(*child);
+                }
+            }
+        };
+        coarseColliders(*m_root);
     }
     // Prefab catalog is already readable. Instances stay inactive under Pool.
     // onStart and onWorldReady run after this, so the warm is not on the frame the player sees.
@@ -11646,6 +12332,10 @@ void Scene::destroyGpu(RenderSystem& renderSystem)
                 }
             }
         }
+    }
+    if (m_virtualPass)
+    {
+        m_virtualPass->releaseGpu();
     }
     releaseOwnedTextures(renderSystem, m_materials, m_textures);
     if (m_particleSprite)
@@ -11890,6 +12580,10 @@ bool Scene::save(const std::filesystem::path& path) const
     }
     json["visualStyle"] = visualStyleJsonId(m_visualStyle);
     json["physicsEnabled"] = m_physicsEnabled;
+    if (m_virtualMemoryMb != kDefaultVirtualGeometryMemory)
+    {
+        json["virtualGeometryMemory"] = m_virtualMemoryMb;
+    }
     if (!m_levelScript.empty())
     {
         json["levelScript"] = m_levelScript;

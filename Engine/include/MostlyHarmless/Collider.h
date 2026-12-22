@@ -72,6 +72,11 @@ public:
     void setCollisionMesh(const std::string& id, Mesh* mesh);
     const std::string& collisionMeshId() const { return m_meshId; }
     Mesh* collisionMesh() const { return m_mesh; }
+    /// The collider is made of the coarse form of the mesh's virtualized file (VirtualMesh.h),
+    /// a few thousand triangles, and not of the authored mesh. Whoever sets the mesh passes
+    /// the one Scene::colliderMesh gives for this; a mesh with no such file keeps the authored.
+    void setCollisionMeshCoarse(bool coarse) { m_meshCoarse = coarse; }
+    bool collisionMeshCoarse() const { return m_meshCoarse; }
 
     /// Positive mass replaces density 1000 on dynamic and kinematic bodies. Static bodies ignore it.
     void setMassOverride(float mass);
@@ -163,6 +168,8 @@ private:
     bool m_lockRotation[3] = {false, false, false};
     vector3 m_center{0.f, 0.f, 0.f};
     vector3 m_euler{0.f, 0.f, 0.f};
+    // Appended.
+    bool m_meshCoarse = false;
 };
 
 } // namespace mh

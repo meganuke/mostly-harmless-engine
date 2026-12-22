@@ -31,6 +31,7 @@ class CityBuilder;
 class Joint;
 class Vehicle;
 class SoftBody;
+class VirtualGeometry;
 class Ragdoll;
 class ParticleEmitter;
 class ReactiveFog;
@@ -74,7 +75,8 @@ enum class NodeObjectKind
     Ragdoll,
     CityBuilder,
     Vehicle,
-    SoftBody
+    SoftBody,
+    VirtualGeometry
 };
 
 class MH_API NodeObject
@@ -151,6 +153,8 @@ public:
     const SoftBody* asSoftBody() const;
     Ragdoll* asRagdoll();
     const Ragdoll* asRagdoll() const;
+    VirtualGeometry* asVirtualGeometry();
+    const VirtualGeometry* asVirtualGeometry() const;
 
 protected:
     explicit NodeObject(NodeObjectKind kind);
