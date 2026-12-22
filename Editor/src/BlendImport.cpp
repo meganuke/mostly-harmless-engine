@@ -1216,48 +1216,15 @@ float clipSeconds(double ticks, double ticksPerSecond)
     return static_cast<float>(ticks / rate);
 }
 
-// FBX_SCALE_ALL leaves curves in the author's units and bakes the centimeter
-// factor into the node matrix. A clip that replaces bind TRS must use that
-// same matrix, or the mesh pops off the bind pose. Match the rest key to the
-// node. A key that already matches is unchanged.
-mh::vector3 clipChannelFactors(const mh::vector3& bindValue, const mh::vector3& restKey)
+// A scale key in the engine's axes. With Blender's axes the file's Y and Z change places, as
+// the node's own matrix has them after fromAssimpMatrix.
+mh::vector3 convertClipScale(const aiVector3D& value, ModelAxis axis)
 {
-    mh::vector3 factors{1.f, 1.f, 1.f};
-    const float rest[3] = {restKey.x, restKey.y, restKey.z};
-    const float bind[3] = {bindValue.x, bindValue.y, bindValue.z};
-    float* out[3] = {&factors.x, &factors.y, &factors.z};
-    for (int i = 0; i < 3; ++i)
+    if (axis == ModelAxis::BlenderZUp)
     {
-        if (std::fabs(rest[i]) <= 1.0e-8f || std::fabs(bind[i] - rest[i]) <= 1.0e-4f)
-        {
-            continue;
-        }
-        const float ratio = bind[i] / rest[i];
-        if (std::fabs(ratio - 1.f) <= 1.0e-3f)
-        {
-            continue;
-        }
-        *out[i] = ratio;
+        return {value.x, value.z, value.y};
     }
-    return factors;
-}
-
-void clipBindTrs(
-    const aiNode* node,
-    ModelAxis axis,
-    float bakedScale,
-    mh::vector3& position,
-    mh::vector3& scale)
-{
-    position = {0.f, 0.f, 0.f};
-    scale = {1.f, 1.f, 1.f};
-    if (!node)
-    {
-        return;
-    }
-    mh::quaternion rotation;
-    const mh::Matrix4 local = fromAssimpMatrix(node->mTransformation, false, axis, bakedScale);
-    decomposeBind(local, position, rotation, scale);
+    return {value.x, value.y, value.z};
 }
 
 bool writeImportedClips(
@@ -1304,26 +1271,20 @@ bool writeImportedClips(
             const aiNode* node = findNamedNode(animated->mRootNode, channel->mNodeName.C_Str());
             nlohmann::json track = nlohmann::json::object();
             track["path"] = node ? nodePathFromRoot(animated->mRootNode, node) : channel->mNodeName.C_Str();
-            mh::vector3 bindPosition;
-            mh::vector3 bindScale;
-            clipBindTrs(node, request.axis, scale, bindPosition, bindScale);
+            // A key is the node's own translation, rotation or scale at that time, in the
+            // file's units and axes, as the node's matrix is: it takes the import's scale and
+            // axes, like the skin's nodes (collectSkinNodes), and nothing else. A clip need not
+            // start where the file left the node, so no key is matched to the node's matrix.
             nlohmann::json positions = nlohmann::json::array();
             if (channel->mPositionKeys && channel->mNumPositionKeys > 0)
             {
-            const aiVectorKey& restKey = channel->mPositionKeys[0];
-            const mh::vector3 rest = toEngine(restKey.mValue, request.axis) * scale;
-            const mh::vector3 positionFactor = clipChannelFactors(bindPosition, rest);
             for (unsigned int k = 0; k < channel->mNumPositionKeys; ++k)
             {
                 const aiVectorKey& key = channel->mPositionKeys[k];
                 const mh::vector3 value = toEngine(key.mValue, request.axis) * scale;
                 positions.push_back({
                     {"t", clipSeconds(key.mTime, ticks)},
-                    {"v", nlohmann::json::array({
-                        value.x * positionFactor.x,
-                        value.y * positionFactor.y,
-                        value.z * positionFactor.z,
-                    })},
+                    {"v", nlohmann::json::array({value.x, value.y, value.z})},
                 });
             }
             }
@@ -1343,21 +1304,13 @@ bool writeImportedClips(
             nlohmann::json scales = nlohmann::json::array();
             if (channel->mScalingKeys && channel->mNumScalingKeys > 0)
             {
-            const mh::vector3 scaleFactor = clipChannelFactors(
-                bindScale,
-                {channel->mScalingKeys[0].mValue.x,
-                 channel->mScalingKeys[0].mValue.y,
-                 channel->mScalingKeys[0].mValue.z});
             for (unsigned int k = 0; k < channel->mNumScalingKeys; ++k)
             {
                 const aiVectorKey& key = channel->mScalingKeys[k];
+                const mh::vector3 value = convertClipScale(key.mValue, request.axis);
                 scales.push_back({
                     {"t", clipSeconds(key.mTime, ticks)},
-                    {"v", nlohmann::json::array({
-                        key.mValue.x * scaleFactor.x,
-                        key.mValue.y * scaleFactor.y,
-                        key.mValue.z * scaleFactor.z,
-                    })},
+                    {"v", nlohmann::json::array({value.x, value.y, value.z})},
                 });
             }
             }
