@@ -176,7 +176,7 @@ Matrix4 shadowProjection(const LightData& light, int face, float cubeFovDegrees)
     return Matrix4::perspective(cubeFovDegrees, 1.f, 0.02f, shadowFar(light));
 }
 
-Matrix4 faceShadowWorld(const LightData& light, const Matrix4& world, const vector3& casterCenter)
+Matrix4 faceShadowWorld(const LightData& light, const Matrix4& world, const vector3& casterCenter, float distance)
 {
     vector3 away = lightDirection(light);
     if (light.type != LightType::Directional)
@@ -188,7 +188,7 @@ Matrix4 faceShadowWorld(const LightData& light, const Matrix4& world, const vect
         }
         away = away.normalized();
     }
-    return Matrix4::translation(away * kFaceShadowPush) * world;
+    return Matrix4::translation(away * distance) * world;
 }
 
 vector3 shadowFocus(const LightData& light, int face, const vector3& camera, const Matrix4& cameraView)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MostlyHarmless/Api.h"
+#include "MostlyHarmless/FaceShade.h"
 #include "MostlyHarmless/Light.h"
 #include "MostlyHarmless/Matrix4.h"
 
@@ -101,6 +102,8 @@ MH_API vector3 shadowFocus(const LightData& light, int face, const vector3& came
 // it falls; from a spot or a point light it is the direction from the light to
 // casterCenter (the draw's world bounds), the same for the whole face, which strays from
 // each point's own ray by a few millimetres at a face's size. A caster at the light stays.
-MH_API Matrix4 faceShadowWorld(const LightData& light, const Matrix4& world, const vector3& casterCenter);
+// distance is another push than a face's (RenderSystem::drawShadowCaster).
+MH_API Matrix4 faceShadowWorld(
+    const LightData& light, const Matrix4& world, const vector3& casterCenter, float distance = kFaceShadowPush);
 
 } // namespace mh

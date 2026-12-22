@@ -149,6 +149,11 @@ std::uint64_t shadowHashCaster(std::uint64_t seed, const Draw& draw)
     // And a face casts pushed back along the light: the same light gives the same push.
     const unsigned char pushed = draw.facePush ? 1 : 0;
     key = shadowHash(key, &pushed, sizeof(pushed));
+    // Or by a distance of its own (RenderSystem::drawShadowCaster).
+    if (draw.push != 0.f)
+    {
+        key = shadowHash(key, &draw.push, sizeof(draw.push));
+    }
     if (draw.skinOffset != 0)
     {
         key = shadowHash(key, &draw.poseKey, sizeof(draw.poseKey));

@@ -233,6 +233,24 @@ if (TARGET harfbuzz)
     endif()
 endif()
 
+# meshoptimizer 0.25 — static into MostlyHarmless.dll. It cuts a mesh into clusters and
+# simplifies them for virtualized geometry (Engine/src/Import/VirtualMeshBuild.cpp).
+set(_mh_mo_saved_shared "${BUILD_SHARED_LIBS}")
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(MESHOPT_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    meshoptimizer
+    GIT_REPOSITORY https://github.com/zeux/meshoptimizer.git
+    GIT_TAG v0.25
+    GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(meshoptimizer)
+set(BUILD_SHARED_LIBS "${_mh_mo_saved_shared}" CACHE BOOL "" FORCE)
+unset(_mh_mo_saved_shared)
+if (TARGET meshoptimizer)
+    set_target_properties(meshoptimizer PROPERTIES FOLDER ThirdParty POSITION_INDEPENDENT_CODE ON)
+endif()
+
 # The Visual C++ runtime the programs are built against (vcruntime140, msvcp140 and theirs),
 # copied beside the editor and the player so that a machine without it, or with an older one,
 # still runs them: a tester's machine has no Visual Studio. An older msvcp140.dll does not say

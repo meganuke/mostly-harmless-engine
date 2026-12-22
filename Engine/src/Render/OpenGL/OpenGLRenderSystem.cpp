@@ -1,5 +1,6 @@
 #include "Render/OpenGL/OpenGLRenderSystem.h"
 #include "Render/LiquidSurfacePass.h"
+#include "VirtualGeometryPass.h"
 #include "Render/MeshDrawPlan.h"
 #include "Render/TransparentSort.h"
 #include "Render/FogBlend.h"
@@ -162,6 +163,11 @@ bool OpenGLRenderSystem::init(Window& window)
     m_meshes = std::make_unique<OpenGLGpuMeshCache>(*m_bufferFactory);
     m_programs = std::make_unique<OpenGLProgramCache>(*m_programFactory);
     m_computeReady = m_compute.create();
+    {
+        GLint bits = 8;
+        glGetIntegerv(GL_SUBPIXEL_BITS, &bits);
+        m_subpixelSteps = 1 << std::clamp(static_cast<int>(bits), 0, 12);
+    }
     if (!m_computeReady)
     {
         logInfo("OpenGL: this driver is below 4.3, so nothing is simulated on the GPU");
@@ -609,6 +615,8 @@ void OpenGLRenderSystem::drawMesh(
     input.waterColor = waterColor;
     input.skinPalette = skinPalette;
     input.skinCount = skinCount;
+    input.shadowOnly = m_shadowOnlyNext;
+    input.shadowPush = m_shadowPushNext;
     MeshDrawView view;
     view.frustum = m_hasFrustum ? &m_frustum : nullptr;
     view.viewProj = m_projection * m_view;
@@ -670,7 +678,10 @@ void OpenGLRenderSystem::drawMesh(
     bool hidden = false;
     if (!plan.visible)
     {
-        recordFrustumCull();
+        if (!plan.shadowOnly)
+        {
+            recordFrustumCull();
+        }
     }
     else
     {
@@ -760,7 +771,8 @@ void OpenGLRenderSystem::drawMesh(
         draw.cutout = plan.alphaTested;
         draw.alphaCutoff = material.alphaCutoff();
         draw.albedo = material.albedo() ? material.albedo() : m_white.get();
-        draw.facePush = plan.faceShadow != FaceShadowCast::Full;
+        draw.facePush = plan.faceShadow != FaceShadowCast::Full || input.shadowPush > 0.f;
+        draw.push = input.shadowPush;
         if (plan.faceShadow == FaceShadowCast::Masked)
         {
             // The parts that are not the face, then the face (drawShadowPass).
@@ -3282,7 +3294,8 @@ void OpenGLRenderSystem::drawShadowPass()
                 }
                 const bool pushed = draw.facePush && !(draw.faceShade > 0.f && faceClip);
                 const Matrix4 world = pushed
-                    ? faceShadowWorld(light, draw.world, (draw.bounds.min + draw.bounds.max) * 0.5f)
+                    ? faceShadowWorld(
+                          light, draw.world, (draw.bounds.min + draw.bounds.max) * 0.5f, draw.push > 0.f ? draw.push : kFaceShadowPush)
                     : draw.world;
                 // The clipped shader: an alpha cutout, a masked face (FaceShade.h), or both.
                 const bool clip = (draw.cutout || faceClip) && !point && cutoutProgram != nullptr;
@@ -5047,6 +5060,11 @@ void OpenGLRenderSystem::executePass(FramePassId pass)
     case FramePassId::Transparent:
         drawReactiveFogPass();
         drawLiquidPass();
+        if (m_virtualOverlay)
+        {
+            m_virtualOverlay = false;
+            drawVirtualOverlay(false);
+        }
         drawTransparentPass();
         break;
     case FramePassId::Bloom:
@@ -5528,6 +5546,7 @@ void OpenGLRenderSystem::drawMotionVectors()
         }
         glBindVertexArray(0);
     }
+
 
     glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(drawFbo));
     glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
@@ -6051,6 +6070,405 @@ void OpenGLRenderSystem::drawInstanced()
     m_instancedDraws.clear();
 }
 
+bool OpenGLRenderSystem::virtualGeometryTarget(VirtualGeometryTarget& out) const
+{
+    // The depth its shaders write is the one a clip space from 0 to 1 gives.
+    if (!m_computeReady || !m_clipZeroToOne || !m_programs || m_width <= 0 || m_height <= 0)
+    {
+        return false;
+    }
+    out.width = m_width;
+    out.height = m_height;
+    // Row 0 is the bottom of the view, and a triangle that faces it winds counter-clockwise
+    // there: a positive area.
+    out.rowsUp = -1.f;
+    out.frontSign = 1.f;
+    out.nearestIsLargest = true;
+    out.nearW = virtualGeometryNearW(m_rasterViewProj, 1.f);
+    out.pixelScale = 0.5f * static_cast<float>(m_height) * std::fabs(m_projection.m[5]);
+    static const int split = []() {
+        const char* asked = std::getenv("MH_VIRTUAL_SPLIT");
+        return asked ? std::clamp(std::atoi(asked), 0, 4096) : 12;
+    }();
+    out.hardwareSide = split;
+    out.subpixelSteps = m_subpixelSteps;
+    std::memcpy(out.clip, m_rasterViewProj.m, sizeof(out.clip));
+    // One history, the frame before, which the motion blur streaks from too
+    // (drawMotionVectors).
+    if (m_temporalValid && m_targets.motionReady())
+    {
+        const Matrix4 previous = jitteredClip(m_temporalPrev, m_taaJitterNdc[0], m_taaJitterNdc[1]);
+        out.history = true;
+        out.historyAge = 1;
+        std::memcpy(out.historyClip, previous.m, sizeof(out.historyClip));
+        out.shutter = true;
+        std::memcpy(out.shutterClip, previous.m, sizeof(out.shutterClip));
+    }
+    return true;
+}
+
+void OpenGLRenderSystem::drawShadowCaster(
+    const Mesh& mesh, const Material& material, const Matrix4& world, std::uint32_t indexOffset, std::uint32_t indexCount, float push,
+    float dissolve, float dissolveStyle)
+{
+    m_shadowOnlyNext = true;
+    m_shadowPushNext = std::max(push, 0.f);
+    drawMesh(mesh, material, world, indexOffset, indexCount, nullptr, 0, nullptr, 0, dissolve, dissolveStyle);
+    m_shadowOnlyNext = false;
+    m_shadowPushNext = 0.f;
+}
+
+// The virtual geometry that moved, into the motion target over the depth the G-buffer kept
+// (virtual_motion_body.glsl). drawMotionVectors cleared the target and drew the meshes
+// before the virtual geometry was in the G-buffer, so this comes after it, from drawVirtual,
+// which puts the state back.
+void OpenGLRenderSystem::drawVirtualMotion()
+{
+    if (!m_targets.motionReady() || m_targets.motionFbo() == 0)
+    {
+        return;
+    }
+    const OpenGLLinkedProgram* pixels = m_programs ? m_programs->get("virtual_motion") : nullptr;
+    const OpenGLLinkedProgram* hardware = m_programs ? m_programs->get("virtual_hw_motion") : nullptr;
+    const GLuint buffers[7] = {
+        m_compute.buffer(m_virtualDraw.vertices), m_compute.buffer(m_virtualDraw.clusters), m_compute.buffer(m_virtualDraw.links),
+        m_compute.buffer(m_virtualDraw.instances), m_compute.buffer(m_virtualDraw.visible), m_compute.buffer(m_virtualDraw.depth),
+        m_compute.buffer(m_virtualDraw.ids)};
+    bool ready = pixels && hardware;
+    for (const GLuint buffer : buffers)
+    {
+        ready = ready && buffer != 0;
+    }
+    if (!ready)
+    {
+        return;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, m_targets.motionFbo());
+    glDrawBuffer(GL_COLOR_ATTACHMENT0);
+    glViewport(0, 0, m_width, m_height);
+    glDisable(GL_BLEND);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_EQUAL);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_STENCIL_TEST);
+    glStencilMask(0);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    for (GLuint i = 0; i < 7; ++i)
+    {
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, buffers[i]);
+    }
+    glBindVertexArray(m_fullscreenVao);
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, buffers[4]);
+    const float params[4] = {0.f, 0.f, 0.f, -1.f};
+    const float size[4] = {
+        static_cast<float>(m_virtualDraw.width), static_cast<float>(m_virtualDraw.height), 1.f,
+        static_cast<float>(m_virtualDraw.hardwareFirst)};
+    hardware->bind();
+    hardware->setUniform4fv("uVirtualParams", params, 1);
+    hardware->setUniform4fv("uVirtualSize", size, 1);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
+    glDrawArraysIndirect(GL_TRIANGLES, reinterpret_cast<const void*>(m_virtualDraw.hardwareArgs));
+    pixels->bind();
+    pixels->setUniform4fv("uVirtualParams", params, 1);
+    pixels->setUniform4fv("uVirtualSize", size, 1);
+    glDisable(GL_CULL_FACE);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    recordPassDraw();
+    recordPassDraw();
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+    for (GLuint i = 0; i < 7; ++i)
+    {
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, 0);
+    }
+    glBindVertexArray(0);
+}
+
+// The clusters of the virtual geometry with a highlight or a dissolve's edge, added to the lit
+// picture, or of that with an outline, into the outline's mask: the rasterizer's clusters
+// again over the depth they wrote (virtual_overlay_body.glsl).
+void OpenGLRenderSystem::drawVirtualOverlay(bool mask)
+{
+    const OpenGLLinkedProgram* program = m_programs ? m_programs->get("virtual_overlay") : nullptr;
+    const GLuint buffers[5] = {
+        m_compute.buffer(m_virtualDraw.vertices), m_compute.buffer(m_virtualDraw.clusters), m_compute.buffer(m_virtualDraw.links),
+        m_compute.buffer(m_virtualDraw.instances), m_compute.buffer(m_virtualDraw.visible)};
+    bool ready = program && m_width > 0 && m_height > 0 && (!mask || m_targets.outlineReady());
+    for (const GLuint buffer : buffers)
+    {
+        ready = ready && buffer != 0;
+    }
+    if (!ready)
+    {
+        return;
+    }
+    const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    const GLboolean blend = glIsEnabled(GL_BLEND);
+    const GLboolean stencil = glIsEnabled(GL_STENCIL_TEST);
+    const GLboolean depthTest = glIsEnabled(GL_DEPTH_TEST);
+    const GLboolean cull = glIsEnabled(GL_CULL_FACE);
+    GLint cullFace = GL_BACK;
+    glGetIntegerv(GL_CULL_FACE_MODE, &cullFace);
+    GLint depthFunc = GL_GEQUAL;
+    glGetIntegerv(GL_DEPTH_FUNC, &depthFunc);
+    GLboolean depthMask = GL_TRUE;
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
+    GLint drawFbo = 0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFbo);
+    GLint viewport[4] = {0, 0, m_width, m_height};
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_STENCIL_TEST);
+    if (mask)
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, m_targets.outlineFbo());
+        glDrawBuffer(GL_COLOR_ATTACHMENT0);
+        if (!m_outlineMasked)
+        {
+            // No mesh has an outline this frame: the mask still holds the last one's.
+            GLfloat clearColor[4] = {0.f, 0.f, 0.f, 0.f};
+            glGetFloatv(GL_COLOR_CLEAR_VALUE, clearColor);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glClearColor(0.f, 0.f, 0.f, 0.f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glClearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
+        }
+        glDisable(GL_BLEND);
+    }
+    else
+    {
+        // As the transparent pass binds it: the lit picture over the scene's depth.
+        glBindFramebuffer(GL_FRAMEBUFFER, m_targets.hdrFbo());
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, m_targets.depthId(), 0);
+        glDrawBuffer(GL_COLOR_ATTACHMENT0);
+        for (int unit = 0; unit < 4; ++unit)
+        {
+            glActiveTexture(GL_TEXTURE0 + unit);
+            glBindTexture(GL_TEXTURE_2D, 0);
+        }
+        glActiveTexture(GL_TEXTURE0);
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFunc(GL_ONE, GL_ONE);
+    }
+    glViewport(0, 0, m_width, m_height);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_EQUAL);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
+    for (GLuint i = 0; i < 5; ++i)
+    {
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, buffers[i]);
+    }
+    glBindVertexArray(m_fullscreenVao);
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, buffers[4]);
+    const float params[4] = {mask ? 4.f : 10.f, 0.f, 0.f, -1.f};
+    const float size[4] = {
+        static_cast<float>(m_virtualDraw.width), static_cast<float>(m_virtualDraw.height), 1.f,
+        static_cast<float>(m_virtualDraw.hardwareFirst)};
+    program->bind();
+    program->setUniform4fv("uVirtualParams", params, 1);
+    program->setUniform4fv("uVirtualSize", size, 1);
+    glDrawArraysIndirect(GL_TRIANGLES, reinterpret_cast<const void*>(m_virtualDraw.hardwareArgs));
+    recordPassDraw();
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+    for (GLuint i = 0; i < 5; ++i)
+    {
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, 0);
+    }
+    glBindVertexArray(0);
+    if (mask)
+    {
+        m_outlineMasked = true;
+    }
+    else
+    {
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+    }
+    glDepthMask(depthMask);
+    glDepthFunc(static_cast<GLenum>(depthFunc));
+    glCullFace(static_cast<GLenum>(cullFace));
+    const auto put = [](GLenum what, GLboolean on) {
+        if (on)
+        {
+            glEnable(what);
+        }
+        else
+        {
+            glDisable(what);
+        }
+    };
+    put(GL_BLEND, blend);
+    put(GL_STENCIL_TEST, stencil);
+    put(GL_DEPTH_TEST, depthTest);
+    put(GL_CULL_FACE, cull);
+    put(GL_SCISSOR_TEST, scissor);
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(drawFbo));
+    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+}
+
+void OpenGLRenderSystem::drawVirtualGeometry(const VirtualGeometryDraw& draw)
+{
+    if (!m_computeReady || draw.materialCount == 0 || !draw.materials || draw.width != m_width || draw.height != m_height)
+    {
+        return;
+    }
+    m_virtualDraw = draw;
+    m_virtualMaterials.assign(draw.materials, draw.materials + draw.materialCount);
+    m_virtualDraw.materials = nullptr;
+    m_virtualPending = true;
+}
+
+void OpenGLRenderSystem::drawVirtual()
+{
+    m_virtualOverlay = false;
+    m_virtualOutline = false;
+    if (!m_virtualPending)
+    {
+        return;
+    }
+    m_virtualPending = false;
+    const OpenGLLinkedProgram* resolve = m_programs ? m_programs->get("virtual_resolve") : nullptr;
+    const OpenGLLinkedProgram* hardware = m_programs ? m_programs->get("virtual_hw") : nullptr;
+    const GLuint buffers[7] = {
+        m_compute.buffer(m_virtualDraw.vertices), m_compute.buffer(m_virtualDraw.clusters), m_compute.buffer(m_virtualDraw.links),
+        m_compute.buffer(m_virtualDraw.instances), m_compute.buffer(m_virtualDraw.visible), m_compute.buffer(m_virtualDraw.depth),
+        m_compute.buffer(m_virtualDraw.ids)};
+    bool ready = resolve && hardware && m_width > 0 && m_height > 0;
+    for (const GLuint buffer : buffers)
+    {
+        ready = ready && buffer != 0;
+    }
+    if (!ready)
+    {
+        m_virtualMaterials.clear();
+        return;
+    }
+    m_virtualOverlay = m_virtualDraw.overlays;
+    m_virtualOutline = m_virtualDraw.outlines;
+    // The state of the base pass, as the instanced draws set it.
+    glBindFramebuffer(GL_FRAMEBUFFER, m_targets.geometryFbo());
+    const GLenum targets[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+    glDrawBuffers(2, targets);
+    glViewport(0, 0, m_width, m_height);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDisable(GL_BLEND);
+    glEnable(GL_STENCIL_TEST);
+    glStencilMask(kStencilModelBits | kStencilSkinBit);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    glStencilFunc(GL_ALWAYS, kStencilModelLit, 0xFF);
+    const bool cullWasOn = glIsEnabled(GL_CULL_FACE) == GL_TRUE;
+    for (GLuint i = 0; i < 7; ++i)
+    {
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, buffers[i]);
+    }
+    glBindVertexArray(m_fullscreenVao);
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, buffers[4]);
+    for (const VirtualGeometryMaterial& entry : m_virtualMaterials)
+    {
+        if (!entry.material)
+        {
+            continue;
+        }
+        const Material& material = *entry.material;
+        // What the G-buffer shader of this material under this style puts beside the
+        // albedo and the normal.
+        const char* styled = visualStyleGeometryShader(visualStyle());
+        const std::string shader = styled ? styled : material.shader();
+        float mode = 0.f;
+        bool readNormal = true;
+        if (shader.find("watercolor") != std::string::npos || shader.find("comic_nonormal") != std::string::npos)
+        {
+            mode = 1.f;
+            readNormal = false;
+        }
+        else if (shader.find("toon") != std::string::npos)
+        {
+            mode = 2.f;
+        }
+        else if (shader.find("disney") != std::string::npos || shader.find("comic") != std::string::npos)
+        {
+            mode = 1.f;
+        }
+        // The alpha is the one under which a pixel is cut out, for the rasterizer's clusters.
+        const float color[4] = {material.albedoColor().x, material.albedoColor().y, material.albedoColor().z,
+                                material.cutout() ? material.alphaCutoff() : 0.f};
+        const float params[4] = {mode, readNormal && material.normal() ? 1.f : 0.f, static_cast<float>(entry.id), -1.f};
+        const float size[4] = {
+            static_cast<float>(m_virtualDraw.width), static_cast<float>(m_virtualDraw.height), 1.f,
+            static_cast<float>(m_virtualDraw.hardwareFirst)};
+        Texture* albedo = material.albedo() ? material.albedo() : m_white.get();
+        Texture* normal = material.normal() ? material.normal() : m_flatNormal.get();
+        Texture* metallic = material.metallicMap() ? material.metallicMap() : scalarTexture(material.metallic());
+        Texture* roughness = material.roughnessMap() ? material.roughnessMap() : scalarTexture(material.roughness());
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, textureId(albedo));
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, textureId(normal));
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, textureId(metallic));
+        glActiveTexture(GL_TEXTURE3);
+        glBindTexture(GL_TEXTURE_2D, textureId(roughness));
+        glActiveTexture(GL_TEXTURE0);
+        for (const OpenGLLinkedProgram* program : {hardware, resolve})
+        {
+            program->bind();
+            program->setUniform("uAlbedo", 0);
+            program->setUniform("uNormal", 1);
+            program->setUniform("uMetallic", 2);
+            program->setUniform("uRoughness", 3);
+            program->setUniform4fv("uVirtualColor", color, 1);
+            program->setUniform4fv("uVirtualParams", params, 1);
+            program->setUniform4fv("uVirtualSize", size, 1);
+            if (program == hardware)
+            {
+                // The clusters with large triangles, as any mesh of this pass.
+                glEnable(GL_CULL_FACE);
+                glDepthFunc(GL_GEQUAL);
+                glDrawArraysIndirect(GL_TRIANGLES, reinterpret_cast<const void*>(m_virtualDraw.hardwareArgs));
+            }
+            else
+            {
+                // The pixels of the others, with the depth the compute programs kept.
+                glDisable(GL_CULL_FACE);
+                glDepthFunc(GL_GREATER);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+            }
+            recordIndexedDraw(m_frameStats.drawsOpaque, 3);
+        }
+    }
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+    for (GLuint i = 0; i < 7; ++i)
+    {
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, 0);
+    }
+    glBindVertexArray(0);
+    if (m_virtualDraw.motion)
+    {
+        drawVirtualMotion();
+        glBindFramebuffer(GL_FRAMEBUFFER, m_targets.geometryFbo());
+        glDrawBuffers(2, targets);
+        glDepthMask(GL_TRUE);
+    }
+    glDepthFunc(GL_GEQUAL);
+    if (cullWasOn)
+    {
+        glEnable(GL_CULL_FACE);
+    }
+    else
+    {
+        glDisable(GL_CULL_FACE);
+    }
+    glDisable(GL_STENCIL_TEST);
+    glStencilMask(0xFF);
+    m_virtualMaterials.clear();
+}
+
 void OpenGLRenderSystem::copyDepthForLighting()
 {
     if (m_width <= 0 || m_height <= 0 || m_targets.geometryFbo() == 0 || m_targets.depthSampleFbo() == 0)
@@ -6419,9 +6837,15 @@ void OpenGLRenderSystem::endFrame()
     m_compute.execute();
     flushOpaque();
     drawInstanced();
+    drawVirtual();
     if (!debugGBuffer() && !debugOverdraw())
     {
         drawOutlineMask();
+        if (m_virtualOutline)
+        {
+            m_virtualOutline = false;
+            drawVirtualOverlay(true);
+        }
     }
     else
     {

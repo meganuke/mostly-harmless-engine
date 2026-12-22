@@ -25,6 +25,7 @@
 #include "Render/Vulkan/VulkanGpuMeshCache.h"
 #include "Render/Vulkan/VulkanPipelines.h"
 #include "Render/Vulkan/VulkanLiquidSurface.h"
+#include "Render/Vulkan/VulkanVirtualGeometry.h"
 #include "Render/Vulkan/VulkanReactiveFog.h"
 #include "Render/Vulkan/VulkanSwapchain.h"
 
@@ -94,6 +95,11 @@ public:
     void flushMeshBatch() override;
     GpuCompute* compute() override { return m_computeReady ? &m_compute : nullptr; }
     void drawLiquidSurface(const LiquidSurfaceDraw& draw) override;
+    bool virtualGeometryTarget(VirtualGeometryTarget& out) const override;
+    void drawShadowCaster(
+        const Mesh& mesh, const Material& material, const Matrix4& world, std::uint32_t indexOffset, std::uint32_t indexCount,
+        float push, float dissolve, float dissolveStyle) override;
+    void drawVirtualGeometry(const VirtualGeometryDraw& draw) override;
     Matrix4 instanceViewProjection() const override { return m_projection * m_view; }
     // Instance 0 is a single draw on the push constants (instance.inc.glsl).
     std::uint32_t indirectFirstInstance(std::uint32_t firstRecord = 1) const override { return firstRecord; }
@@ -366,6 +372,8 @@ private:
         // A face (Pushed or Masked): the face casts pushed back along each light
         // (faceShadowWorld, Render/ShadowMaps.h).
         bool facePush = false;
+        // Not 0: pushed back by this much instead (drawShadowCaster). facePush is set too.
+        float push = 0.f;
     };
 
     struct TransparentDraw
@@ -563,6 +571,23 @@ private:
     std::vector<LiquidSurfaceDraw> m_liquidDraws;
     VulkanCompute m_compute;
     bool m_computeReady = false;
+    // Virtualized geometry of this frame, made into G-buffer pixels after the meshes.
+    VulkanVirtualGeometry m_virtual;
+    VirtualGeometryDraw m_virtualDraw;
+    std::vector<VirtualGeometryMaterial> m_virtualMaterials;
+    bool m_virtualPending = false;
+    // The buffers of this frame's virtual geometry are bound to the slot's set and some
+    // instance moved: drawMotion draws their motion vectors.
+    bool m_virtualMotionReady = false;
+    // The frame's virtual geometry has highlights or dissolve edges for the transparent
+    // pass, and outlines for the mask.
+    bool m_virtualOverlay = false;
+    bool m_virtualOutline = false;
+    void pushVirtualOverlay(VkCommandBuffer commandBuffer, float what);
+    // The drawMesh being made is drawShadowCaster's.
+    bool m_shadowOnlyNext = false;
+    float m_shadowPushNext = 0.f;
+    void drawVirtual(VkCommandBuffer commandBuffer);
     // drawMeshInstances of the frame, drawn into the G-buffer after the opaque meshes.
     struct InstancedDraw
     {

@@ -116,6 +116,12 @@ MeshDrawPlan planMeshDraw(const MeshDrawInput& input, const MeshDrawView& view)
     }
     const Mesh& mesh = *input.mesh;
     const Material& material = *input.material;
+    // What only casts is a solid: a decal, water or a transparent material cast nothing.
+    if (input.shadowOnly &&
+        (isDecalShader(material.shader().c_str()) || (material.transparent() && !isTerrainShaderName(material.shader()))))
+    {
+        return plan;
+    }
 
     // submit passes the GameObject as motionObject. Null draws with no mesh effect.
     const GameObject* effectObject = static_cast<const GameObject*>(input.motionObject);
@@ -213,6 +219,12 @@ MeshDrawPlan planMeshDraw(const MeshDrawInput& input, const MeshDrawView& view)
     plan.spanCount =
         mesh.lodDraws(input.indexOffset, input.indexCount, extent, !plan.terrainShader, plan.spans);
     plan.visible = inView(view, plan.worldBounds);
+    if (input.shadowOnly)
+    {
+        plan.shadowOnly = true;
+        plan.visible = false;
+        return plan;
+    }
     plan.bucket = opaqueBucket(
         plan.alphaTested || material.doubleSided() || plan.solidAmount > 0.f,
         depthPrepassQualifies(plan.worldBounds, view.cameraPos, view.viewProj));

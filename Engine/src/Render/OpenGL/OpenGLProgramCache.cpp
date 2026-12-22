@@ -64,7 +64,7 @@ const OpenGLLinkedProgram* OpenGLProgramCache::get(const std::string& shaderName
     }
     // The scene's fog is a full-screen triangle like the screen reflection.
     else if (shaderName == "distance_fog" || shaderName == "light_shafts" || shaderName == "light_shafts_apply" ||
-             shaderName == "liquid_surface" || shaderName == "liquid_shadow")
+             shaderName == "liquid_surface" || shaderName == "liquid_shadow" || shaderName == "virtual_resolve" || shaderName == "virtual_motion")
     {
         vertName = "reflection_screen";
         fragName = shaderName;

@@ -1,0 +1,63 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Virtualized geometry: one level of the pyramid of depths (virtual_pyramid.glsl), made of
+// the depths drawn so far, in compute and of the rasterizer's clusters (level 0), or of the
+// level before it. Run once a level, after the clusters of the first phase are drawn, so the
+// second phase and the next frame's first can tell what is behind them.
+
+layout(local_size_x = 64) in;
+
+#include "virtual_types.glsl"
+#include "virtual_params.glsl"
+#include "virtual_pyramid.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Depth
+{
+    uint data[];
+} uDepth;
+
+layout(std430, set = 0, binding = 2) buffer Pyramid
+{
+    uint data[];
+} uPyramid;
+
+// Until the identifiers are written, the depths of the rasterizer's clusters.
+layout(std430, set = 0, binding = 3) buffer Ids
+{
+    uint data[];
+} uIds;
+
+void main()
+{
+    int level = uVirtual.occlusion.w;
+    ivec2 picture = ivec2(uVirtual.view.xy);
+    ivec2 size = virtualPyramidSize(picture, level);
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= uint(size.x * size.y))
+    {
+        return;
+    }
+    ivec2 at = ivec2(int(index) % size.x, int(index) / size.x);
+    uint farthest = 0xFFFFFFFFu;
+    if (level == 0)
+    {
+        for (int corner = 0; corner < 4; ++corner)
+        {
+            ivec2 from = min(at * 2 + ivec2(corner & 1, corner >> 1), picture - 1);
+            int pixel = from.y * picture.x + from.x;
+            farthest = min(farthest, max(uDepth.data[pixel], uIds.data[pixel]));
+        }
+    }
+    else
+    {
+        ivec2 below = virtualPyramidSize(picture, level - 1);
+        int first = virtualPyramidOffset(picture, level - 1);
+        for (int corner = 0; corner < 4; ++corner)
+        {
+            ivec2 from = min(at * 2 + ivec2(corner & 1, corner >> 1), below - 1);
+            farthest = min(farthest, uPyramid.data[first + from.y * below.x + from.x]);
+        }
+    }
+    uPyramid.data[virtualPyramidOffset(picture, level) + int(index)] = farthest;
+}

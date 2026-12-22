@@ -297,6 +297,12 @@ bool VulkanRenderSystem::init(Window& window)
     {
         logError("Vulkan: the liquid surface pass is not available; liquids will not draw");
     }
+    if (m_computeReady && !m_virtual.create(
+                              m_device, m_targets.geometryPass(), m_targets.motionPass(), m_targets.transparentPass(),
+                              m_targets.outlineReady() ? m_targets.outlinePass() : VK_NULL_HANDLE, m_descriptors.materialLayout(), kMaxFrames))
+    {
+        logError("Vulkan: the virtual geometry pass is not available; virtual meshes draw the usual way");
+    }
     if (!m_fog.create(m_device, m_targets.halfPass(), m_targets.transparentPass(), m_descriptors.frameLayout()))
     {
         logError("Reactive fog is unavailable on Vulkan; fog volumes will not draw");
@@ -1174,6 +1180,8 @@ void VulkanRenderSystem::drawMesh(
     input.waterColor = waterColor;
     input.skinPalette = skinPalette;
     input.skinCount = skinCount;
+    input.shadowOnly = m_shadowOnlyNext;
+    input.shadowPush = m_shadowPushNext;
     if (m_meshBatchOpen && !m_meshCommit)
     {
         // Kept for flushMeshBatch, which plans the whole run on the pool.
@@ -1186,6 +1194,17 @@ void VulkanRenderSystem::drawMesh(
     }
     const MeshDrawView view = meshDrawView();
     commitMesh(input, planMeshDraw(input, view), view.viewProj, skinPalette, skinCount, false);
+}
+
+void VulkanRenderSystem::drawShadowCaster(
+    const Mesh& mesh, const Material& material, const Matrix4& world, std::uint32_t indexOffset, std::uint32_t indexCount, float push,
+    float dissolve, float dissolveStyle)
+{
+    m_shadowOnlyNext = true;
+    m_shadowPushNext = std::max(push, 0.f);
+    drawMesh(mesh, material, world, indexOffset, indexCount, nullptr, 0, nullptr, 0, dissolve, dissolveStyle);
+    m_shadowOnlyNext = false;
+    m_shadowPushNext = 0.f;
 }
 
 MeshDrawView VulkanRenderSystem::meshDrawView() const
@@ -1285,6 +1304,166 @@ void VulkanRenderSystem::drawMeshInstances(const Mesh& mesh, const Material& mat
     draw.skinOffset = run.skinPalette && run.skinCount > 0 && mesh.hasSkin() ? uploadSkin(run.skinPalette, run.skinCount) : 0;
     draw.run.skinPalette = nullptr;
     m_instancedDraws.push_back(draw);
+}
+
+bool VulkanRenderSystem::virtualGeometryTarget(VirtualGeometryTarget& out) const
+{
+    if (!m_computeReady || !m_virtual.ready() || m_renderExtent.width == 0 || m_renderExtent.height == 0)
+    {
+        return false;
+    }
+    out.width = static_cast<int>(m_renderExtent.width);
+    out.height = static_cast<int>(m_renderExtent.height);
+    out.rowsUp = 1.f;
+    // Rows go down the picture, so a triangle that winds counter-clockwise in the view,
+    // which is the side a mesh faces, has a negative area in pixels.
+    out.frontSign = -1.f;
+    out.nearestIsLargest = true;
+    // The w of a point on the near side, where the depth is 1: for a view in perspective w
+    // is the distance along the view. A view with none has a w of 1 everywhere.
+    const float* p = m_projection.m;
+    out.nearW = 0.f;
+    if (std::fabs(p[11]) > 1.0e-6f && std::fabs(p[11] - p[10]) > 1.0e-12f)
+    {
+        const float z = p[14] / (p[11] - p[10]);
+        out.nearW = std::fabs(p[11] * z + p[15]);
+    }
+    out.pixelScale = 0.5f * static_cast<float>(m_renderExtent.height) * std::fabs(p[5]);
+    // MH_VIRTUAL_SPLIT=<pixels> moves where the rasterizer takes over; 0 leaves every
+    // cluster to compute.
+    static const int split = []() {
+        const char* asked = std::getenv("MH_VIRTUAL_SPLIT");
+        return asked ? std::clamp(std::atoi(asked), 0, 4096) : 12;
+    }();
+    out.hardwareSide = split;
+    out.subpixelSteps = m_virtual.subpixelSteps();
+    const Matrix4 clip = m_projection * m_view;
+    std::memcpy(out.clip, clip.m, sizeof(out.clip));
+    // The histories the motion pass writes against (collectMotion): under temporal
+    // anti-aliasing the frame shown last, otherwise this slot's own last frame, which is as
+    // many frames back as there are slots.
+    if (m_virtual.motionReady() && m_targets.motionReady())
+    {
+        const bool taa = taaActive();
+        out.history = taa ? m_presentedValid : m_temporal[m_frameIndex].valid;
+        out.historyAge = taa ? 1 : static_cast<int>(kMaxFrames);
+        const Matrix4 history =
+            jitteredClip(taa ? m_presentedViewProj : m_temporal[m_frameIndex].prevViewProj, m_taaJitterNdc[0], m_taaJitterNdc[1]);
+        std::memcpy(out.historyClip, history.m, sizeof(out.historyClip));
+        out.shutter = m_presentedValid;
+        const Matrix4 shutter = jitteredClip(m_presentedViewProj, m_taaJitterNdc[0], m_taaJitterNdc[1]);
+        std::memcpy(out.shutterClip, shutter.m, sizeof(out.shutterClip));
+    }
+    return true;
+}
+
+void VulkanRenderSystem::drawVirtualGeometry(const VirtualGeometryDraw& draw)
+{
+    if (!m_frameOpen || !m_virtual.ready() || draw.materialCount == 0 || !draw.materials ||
+        draw.width != static_cast<int>(m_renderExtent.width) || draw.height != static_cast<int>(m_renderExtent.height))
+    {
+        return;
+    }
+    m_virtualDraw = draw;
+    m_virtualMaterials.assign(draw.materials, draw.materials + draw.materialCount);
+    m_virtualDraw.materials = nullptr;
+    m_virtualPending = true;
+}
+
+// The buffers and the parameters of virtual_overlay.vert: what is 10 for the highlights and
+// the dissolves' edges, 4 for the outlines' mask.
+void VulkanRenderSystem::pushVirtualOverlay(VkCommandBuffer commandBuffer, float what)
+{
+    m_virtual.bind(commandBuffer, m_frameIndex);
+    VulkanVirtualGeometry::Push push{};
+    push.params[0] = what;
+    push.params[3] = 1.f;
+    push.size[0] = static_cast<float>(m_virtualDraw.width);
+    push.size[1] = static_cast<float>(m_virtualDraw.height);
+    push.size[2] = 1.f;
+    push.size[3] = static_cast<float>(m_virtualDraw.hardwareFirst);
+    vkCmdPushConstants(commandBuffer, m_virtual.layout(), VulkanVirtualGeometry::kPushStages, 0, sizeof(push), &push);
+}
+
+void VulkanRenderSystem::drawVirtual(VkCommandBuffer commandBuffer)
+{
+    m_virtualMotionReady = false;
+    m_virtualOverlay = false;
+    m_virtualOutline = false;
+    if (!m_virtualPending)
+    {
+        return;
+    }
+    m_virtualPending = false;
+    const VkBuffer buffers[7] = {
+        m_compute.buffer(m_virtualDraw.vertices), m_compute.buffer(m_virtualDraw.clusters), m_compute.buffer(m_virtualDraw.links),
+        m_compute.buffer(m_virtualDraw.instances), m_compute.buffer(m_virtualDraw.visible), m_compute.buffer(m_virtualDraw.depth),
+        m_compute.buffer(m_virtualDraw.ids)};
+    if (!m_virtual.begin(commandBuffer, m_frameIndex, buffers))
+    {
+        return;
+    }
+    m_virtualMotionReady = m_virtualDraw.motion && m_virtual.motionReady();
+    m_virtualOverlay = m_virtualDraw.overlays && m_virtual.overlayReady();
+    m_virtualOutline = m_virtualDraw.outlines && m_virtual.maskReady();
+    for (const VirtualGeometryMaterial& entry : m_virtualMaterials)
+    {
+        if (!entry.material)
+        {
+            continue;
+        }
+        const Material& material = *entry.material;
+        // What the G-buffer shader of this material under this style puts beside the
+        // albedo and the normal (gbuffer.frag, gbuffer_disney.frag, gbuffer_toon.frag).
+        const char* styled = visualStyleGeometryShader(visualStyle());
+        const std::string shader = styled ? styled : material.shader();
+        float mode = 0.f;
+        bool readNormal = true;
+        if (shader.find("watercolor") != std::string::npos || shader.find("comic_nonormal") != std::string::npos)
+        {
+            mode = 1.f;
+            readNormal = false;
+        }
+        else if (shader.find("toon") != std::string::npos)
+        {
+            mode = 2.f;
+        }
+        else if (shader.find("disney") != std::string::npos || shader.find("comic") != std::string::npos)
+        {
+            mode = 1.f;
+        }
+        Texture* albedo = material.albedo() ? material.albedo() : m_white.get();
+        Texture* normal = material.normal() ? material.normal() : m_flatNormal.get();
+        Texture* metallic = material.metallicMap() ? material.metallicMap() : scalarTexture(material.metallic());
+        Texture* roughness = material.roughnessMap() ? material.roughnessMap() : scalarTexture(material.roughness());
+        Texture* faceMask = material.faceMaskMap() ? material.faceMaskMap() : m_white.get();
+        const VkDescriptorSet textures = m_descriptors.materialSet(albedo, normal, metallic, roughness, faceMask);
+        if (!textures)
+        {
+            continue;
+        }
+        VulkanVirtualGeometry::Push push{};
+        push.color[0] = material.albedoColor().x;
+        push.color[1] = material.albedoColor().y;
+        push.color[2] = material.albedoColor().z;
+        // The alpha under which a pixel is cut out, for the rasterizer's clusters.
+        push.color[3] = material.cutout() ? material.alphaCutoff() : 0.f;
+        push.params[0] = mode;
+        push.params[1] = readNormal && material.normal() ? 1.f : 0.f;
+        push.params[2] = static_cast<float>(entry.id);
+        push.params[3] = 1.f;
+        push.size[0] = static_cast<float>(m_virtualDraw.width);
+        push.size[1] = static_cast<float>(m_virtualDraw.height);
+        push.size[2] = 1.f;
+        push.size[3] = static_cast<float>(m_virtualDraw.hardwareFirst);
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_virtual.layout(), 1, 1, &textures, 0, nullptr);
+        vkCmdPushConstants(commandBuffer, m_virtual.layout(), VulkanVirtualGeometry::kPushStages, 0, sizeof(push), &push);
+        m_virtual.drawHardware(commandBuffer, buffers[4], m_virtualDraw.hardwareArgs);
+        m_virtual.drawResolve(commandBuffer);
+        recordIndexedDraw(m_frameStats.drawsOpaque, 3);
+        recordIndexedDraw(m_frameStats.drawsOpaque, 3);
+    }
+    m_virtualMaterials.clear();
 }
 
 void VulkanRenderSystem::drawInstanced(VkCommandBuffer commandBuffer)
@@ -1538,7 +1717,10 @@ void VulkanRenderSystem::commitMesh(
     bool hidden = false;
     if (!plan.visible)
     {
-        recordFrustumCull();
+        if (!plan.shadowOnly)
+        {
+            recordFrustumCull();
+        }
     }
     else
     {
@@ -1625,7 +1807,8 @@ void VulkanRenderSystem::commitMesh(
         draw.cutout = plan.alphaTested;
         draw.alphaCutoff = material.alphaCutoff();
         draw.albedo = albedo;
-        draw.facePush = plan.faceShadow != FaceShadowCast::Full;
+        draw.facePush = plan.faceShadow != FaceShadowCast::Full || input.shadowPush > 0.f;
+        draw.push = input.shadowPush;
         if (plan.faceShadow == FaceShadowCast::Masked)
         {
             // The parts that are not the face, then the face (drawShadowPass).
@@ -2307,7 +2490,9 @@ void VulkanRenderSystem::drawShadowPass()
             const bool skipRun = lead.faceShade < 0.f && !faceClip;
             const bool pushed = lead.facePush && !(lead.faceShade > 0.f && faceClip);
             const auto casterWorld = [&](const ShadowDraw& draw) {
-                return pushed ? faceShadowWorld(light, draw.world, (draw.bounds.min + draw.bounds.max) * 0.5f)
+                return pushed ? faceShadowWorld(
+                                    light, draw.world, (draw.bounds.min + draw.bounds.max) * 0.5f,
+                                    draw.push > 0.f ? draw.push : kFaceShadowPush)
                               : draw.world;
             };
             if (skipRun)
@@ -2884,7 +3069,7 @@ void VulkanRenderSystem::drawLiquidSurface(const LiquidSurfaceDraw& draw)
 
 void VulkanRenderSystem::drawTransparentPass()
 {
-    if (!m_frameOpen || (m_transparentDraws.empty() && !m_fog.hasWork() && m_liquidDraws.empty()) ||
+    if (!m_frameOpen || (m_transparentDraws.empty() && !m_fog.hasWork() && m_liquidDraws.empty() && !m_virtualOverlay) ||
         !m_pipelines.transparent())
     {
         return;
@@ -3048,6 +3233,17 @@ void VulkanRenderSystem::drawTransparentPass()
         }
     }
 
+    if (m_virtualOverlay)
+    {
+        // The highlights and the dissolves' edges of the virtual geometry.
+        if (const VkBuffer visible = m_compute.buffer(m_virtualDraw.visible))
+        {
+            pushVirtualOverlay(frame.commandBuffer, 10.f);
+            m_virtual.drawOverlay(frame.commandBuffer, visible, m_virtualDraw.hardwareArgs);
+            recordPassDraw();
+        }
+        m_virtualOverlay = false;
+    }
     for (const TransparentDraw& draw : m_transparentDraws)
     {
         if (draw.halfConsumed || !draw.mesh)
@@ -5902,6 +6098,26 @@ void VulkanRenderSystem::drawMotion(VkCommandBuffer commandBuffer)
         drawList(m_pipelines.motion(), m_motionDraws);
         drawList(m_pipelines.motionShutter(), m_shutterDraws);
     }
+    if (m_virtualMotionReady)
+    {
+        // The virtual geometry that moved: the rasterizer's clusters again, then the pixels
+        // the compute programs drew, both pairs of the target at once.
+        if (const VkBuffer visible = m_compute.buffer(m_virtualDraw.visible))
+        {
+            m_virtual.bind(commandBuffer, m_frameIndex);
+            VulkanVirtualGeometry::Push push{};
+            push.params[3] = 1.f;
+            push.size[0] = static_cast<float>(m_virtualDraw.width);
+            push.size[1] = static_cast<float>(m_virtualDraw.height);
+            push.size[2] = 1.f;
+            push.size[3] = static_cast<float>(m_virtualDraw.hardwareFirst);
+            vkCmdPushConstants(commandBuffer, m_virtual.layout(), VulkanVirtualGeometry::kPushStages, 0, sizeof(push), &push);
+            m_virtual.drawMotion(commandBuffer, visible, m_virtualDraw.hardwareArgs);
+            recordPassDraw();
+            recordPassDraw();
+        }
+        m_virtualMotionReady = false;
+    }
     vkCmdEndRenderPass(commandBuffer);
     m_motionDraws.clear();
     m_shutterDraws.clear();
@@ -6050,7 +6266,9 @@ void VulkanRenderSystem::drawHullMotion(VkCommandBuffer commandBuffer)
 void VulkanRenderSystem::drawOutlineMask(VkCommandBuffer commandBuffer)
 {
     m_outlineMasked = false;
-    if (m_outlineDraws.empty())
+    const bool virtualOutline = m_virtualOutline;
+    m_virtualOutline = false;
+    if (m_outlineDraws.empty() && !virtualOutline)
     {
         return;
     }
@@ -6133,7 +6351,17 @@ void VulkanRenderSystem::drawOutlineMask(VkCommandBuffer commandBuffer)
             vkCmdDrawIndexed(commandBuffer, draw.indexCount, 1, draw.indexOffset, 0, 0);
             recordIndexedDraw(m_frameStats.drawsTransparent, draw.indexCount);
         }
-        m_outlineMasked = true;
+        m_outlineMasked = m_outlineMasked || !m_outlineDraws.empty();
+    }
+    if (virtualOutline)
+    {
+        if (const VkBuffer visible = m_compute.buffer(m_virtualDraw.visible))
+        {
+            pushVirtualOverlay(commandBuffer, 4.f);
+            m_virtual.drawMask(commandBuffer, visible, m_virtualDraw.hardwareArgs);
+            recordPassDraw();
+            m_outlineMasked = true;
+        }
     }
     vkCmdEndRenderPass(commandBuffer);
     m_outlineDraws.clear();
@@ -6891,6 +7119,7 @@ void VulkanRenderSystem::endFrame()
     }
     flushOpaque();
     drawInstanced(frame.commandBuffer);
+    drawVirtual(frame.commandBuffer);
     issueOcclusionQueries();
     vkCmdEndRenderPass(frame.commandBuffer);
     drawMotion(frame.commandBuffer);
@@ -7542,6 +7771,7 @@ void VulkanRenderSystem::shutdown()
     destroyWorkerCommands();
     m_fog.destroy();
     m_liquid.destroy();
+    m_virtual.destroy();
     m_compute.destroy();
     m_computeReady = false;
     m_meshes.reset();

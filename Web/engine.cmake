@@ -108,6 +108,8 @@ set(MH_ENGINE_SOURCES
     ${MH_ENGINE_DIR}/Engine/src/Video.cpp
     ${MH_ENGINE_DIR}/Engine/src/VideoPlayer.cpp
     ${MH_ENGINE_DIR}/Engine/src/MeshInstances.cpp
+    ${MH_ENGINE_DIR}/Engine/src/VirtualMesh.cpp
+    ${MH_ENGINE_DIR}/Engine/src/VirtualGeometry.cpp
     ${MH_ENGINE_DIR}/Engine/src/Navigation.cpp
     ${MH_ENGINE_DIR}/Engine/src/NavMesh.cpp
     ${MH_ENGINE_DIR}/Engine/src/DungeonBuilder.cpp

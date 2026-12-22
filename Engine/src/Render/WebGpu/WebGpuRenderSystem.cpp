@@ -56,6 +56,7 @@
 
 #include "Render/WebGpu/WebGpuCompute.h"
 #include "Render/LiquidSurfacePass.h"
+#include "VirtualGeometryPass.h"
 
 #include <algorithm>
 #include <cmath>
@@ -743,6 +744,11 @@ public:
     Matrix4 instanceViewProjection() const override { return m_projection * m_view; }
     void drawMeshInstances(const Mesh& mesh, const Material& material, const InstancedMeshDraw& run) override;
     void drawLiquidSurface(const LiquidSurfaceDraw& draw) override;
+    bool virtualGeometryTarget(VirtualGeometryTarget& out) const override;
+    void drawVirtualGeometry(const VirtualGeometryDraw& draw) override;
+    void drawShadowCaster(
+        const Mesh& mesh, const Material& material, const Matrix4& world, std::uint32_t indexOffset, std::uint32_t indexCount,
+        float push, float dissolve, float dissolveStyle) override;
     bool updateTexture(Texture* texture, const void* pixels) override;
     bool instancesCastShadows() const override { return m_shadowCopyPipeline != nullptr; }
     void drawTransparent(
@@ -1342,6 +1348,8 @@ private:
         // A face (FaceShadowCast Pushed or Masked): it casts pushed back along each light
         // (faceShadowWorld); a masked one clips its shadow by the mask (faceShade below).
         bool facePush = false;
+        // Not 0: pushed back by this much instead (drawShadowCaster). facePush is set too.
+        float push = 0.f;
         // The mesh, for the content key of the shadow tiles it reaches (ShadowKeyDraw), and
         // the LOD span's fade and invert, which its shadow dithers by too.
         const Mesh* mesh = nullptr;
@@ -1511,6 +1519,7 @@ private:
         float faceShade = 0.f;
         Texture* faceMask = nullptr;
         bool facePush = false;
+        float push = 0.f;
         std::uint32_t skinOffset = 0;
         // The pose a skinned draw casts with (shadowPoseKey), for its content key.
         std::uint64_t poseKey = 0;
@@ -1770,6 +1779,40 @@ private:
     wgpu::ShaderModule m_liquidFrag;
     wgpu::RenderPipeline m_liquidPipeline;
     std::vector<LiquidSurfaceDraw> m_liquidDraws;
+    // Virtualized geometry (VirtualGeometry.h), drawn into the G-buffer after the meshes: the
+    // clusters with large triangles by the rasterizer (virtual_hw_view), the others as pixels
+    // of what the compute programs rasterized (virtual_resolve_view).
+    wgpu::ShaderModule m_virtualVert;
+    wgpu::ShaderModule m_virtualFrag;
+    wgpu::ShaderModule m_virtualResolveFrag;
+    wgpu::RenderPipeline m_virtualHardwarePipeline;
+    wgpu::RenderPipeline m_virtualResolvePipeline;
+    VirtualGeometryDraw m_virtualDraw;
+    std::vector<VirtualGeometryMaterial> m_virtualMaterials;
+    bool m_virtualPending = false;
+    // Its motion vectors (virtual_motion_body.glsl), in the motion pass: the rasterizer's
+    // clusters again, and the pixels of the others. m_virtualDrawn: this frame's G-buffer
+    // has virtual geometry in it.
+    wgpu::ShaderModule m_virtualMotionVert;
+    wgpu::ShaderModule m_virtualMotionFrag;
+    wgpu::ShaderModule m_virtualMotionPixelFrag;
+    wgpu::RenderPipeline m_virtualMotionHardwarePipeline;
+    wgpu::RenderPipeline m_virtualMotionPipeline;
+    bool m_virtualDrawn = false;
+    // The highlights and the dissolves' edges of the virtual geometry, added to the lit
+    // picture in the transparent pass, and its outlines, into the outline's mask
+    // (virtual_overlay_body.glsl): the rasterizer's clusters again.
+    wgpu::ShaderModule m_virtualOverlayVert;
+    wgpu::ShaderModule m_virtualOverlayFrag;
+    wgpu::RenderPipeline m_virtualOverlayPipeline;
+    wgpu::RenderPipeline m_virtualMaskPipeline;
+    void drawVirtualOverlay(wgpu::RenderPassEncoder& pass, bool mask);
+    // The drawMesh being made is drawShadowCaster's.
+    bool m_shadowOnlyNext = false;
+    float m_shadowPushNext = 0.f;
+    void createVirtualPipelines();
+    void drawVirtual(wgpu::RenderPassEncoder& pass);
+    void drawVirtualMotion(wgpu::RenderPassEncoder& pass);
     // One block for each surface of a frame: a buffer written twice in a frame holds the last write.
     std::vector<wgpu::Buffer> m_liquidUniforms;
     bool m_skinQueued = false;
@@ -2443,6 +2486,7 @@ bool WebGpuRenderSystem::init(Window& window)
     createTransparentPipelines();
     createHalfPipelines();
     createOcclusionPipeline();
+    createVirtualPipelines();
     createFogPipelines();
     createUiPipeline();
     createShadowPipeline();
@@ -3395,7 +3439,7 @@ void WebGpuRenderSystem::endFrame()
             if (m_lightGroup)
             {
                 fogPass(readback);
-                if (!m_transparent.empty())
+                if (!m_transparent.empty() || (m_virtualDrawn && m_virtualDraw.overlays))
                 {
                     transparentPass(readback);
                 }
@@ -5811,6 +5855,7 @@ void WebGpuRenderSystem::geometryPass(wgpu::CommandEncoder& encoder)
     }
     drawBatches(renderPass);
     drawInstanced(renderPass);
+    drawVirtual(renderPass);
     if (m_occlusionSlot)
     {
         issueOcclusionQueries(renderPass);
@@ -5952,6 +5997,488 @@ void WebGpuRenderSystem::drawBatches(wgpu::RenderPassEncoder& pass)
         recordDraw(DrawBucket::Opaque, draw.indexCount * count);
         i = end;
     }
+}
+
+void WebGpuRenderSystem::drawShadowCaster(
+    const Mesh& mesh, const Material& material, const Matrix4& world, std::uint32_t indexOffset, std::uint32_t indexCount, float push,
+    float dissolve, float dissolveStyle)
+{
+    m_shadowOnlyNext = true;
+    m_shadowPushNext = push > 0.f ? push : 0.f;
+    drawMesh(mesh, material, world, indexOffset, indexCount, nullptr, 0, nullptr, 0, dissolve, dissolveStyle);
+    m_shadowOnlyNext = false;
+    m_shadowPushNext = 0.f;
+}
+
+void WebGpuRenderSystem::createVirtualPipelines()
+{
+    m_virtualMotionHardwarePipeline = nullptr;
+    m_virtualMotionPipeline = nullptr;
+    m_virtualMotionVert = nullptr;
+    m_virtualMotionFrag = nullptr;
+    m_virtualMotionPixelFrag = nullptr;
+    m_virtualHardwarePipeline = nullptr;
+    m_virtualResolvePipeline = nullptr;
+    m_virtualVert = nullptr;
+    m_virtualFrag = nullptr;
+    m_virtualResolveFrag = nullptr;
+    if (!m_device || !m_tonemapVert)
+    {
+        return;
+    }
+    const std::filesystem::path dir = moduleDirectory() / "shaders" / "webgpu";
+    const auto moduleFrom = [&](const char* file, const char* step) -> wgpu::ShaderModule {
+        const std::string code = readText(dir / file);
+        if (code.empty())
+        {
+            logError("WebGPU %s missing beside the DLL", file);
+            return nullptr;
+        }
+        wgpu::ShaderSourceWGSL wgsl;
+        wgsl.code = code.c_str();
+        wgpu::ShaderModuleDescriptor desc;
+        desc.nextInChain = &wgsl;
+        m_device.PushErrorScope(wgpu::ErrorFilter::Validation);
+        wgpu::ShaderModule module = m_device.CreateShaderModule(&desc);
+        return acceptShader(step) ? module : nullptr;
+    };
+    m_virtualVert = moduleFrom("virtual_hw_view.vert.wgsl", "virtual geometry vertex");
+    m_virtualFrag = moduleFrom("virtual_hw_view.frag.wgsl", "virtual geometry fragment");
+    m_virtualResolveFrag = moduleFrom("virtual_resolve_view.frag.wgsl", "virtual geometry resolve fragment");
+    if (!m_virtualVert || !m_virtualFrag || !m_virtualResolveFrag)
+    {
+        logError("WebGPU virtual geometry is missing; virtual meshes draw the usual way");
+        return;
+    }
+    // In the geometry pass: its three targets and its depth, tested and written, the nearer
+    // kept (reverse-Z).
+    wgpu::ColorTargetState targets[3];
+    targets[0].format = wgpu::TextureFormat::RGBA8UnormSrgb;
+    targets[1].format = wgpu::TextureFormat::RG11B10Ufloat;
+    targets[2].format = wgpu::TextureFormat::RG16Float;
+    wgpu::FragmentState fragmentState;
+    fragmentState.entryPoint = "main";
+    fragmentState.targetCount = 3;
+    fragmentState.targets = targets;
+    wgpu::DepthStencilState depth;
+    depth.format = wgpu::TextureFormat::Depth32Float;
+    depth.depthWriteEnabled = wgpu::OptionalBool::True;
+    wgpu::RenderPipelineDescriptor pipeline;
+    pipeline.vertex.entryPoint = "main";
+    pipeline.primitive.topology = wgpu::PrimitiveTopology::TriangleList;
+    pipeline.primitive.frontFace = wgpu::FrontFace::CCW;
+    pipeline.depthStencil = &depth;
+    pipeline.fragment = &fragmentState;
+
+    // The clusters the rasterizer draws: the side that faces the view.
+    pipeline.vertex.module = m_virtualVert;
+    fragmentState.module = m_virtualFrag;
+    pipeline.primitive.cullMode = wgpu::CullMode::Back;
+    depth.depthCompare = wgpu::CompareFunction::GreaterEqual;
+    m_device.PushErrorScope(wgpu::ErrorFilter::Validation);
+    m_virtualHardwarePipeline = m_device.CreateRenderPipeline(&pipeline);
+    if (!acceptShader("virtual geometry pipeline"))
+    {
+        m_virtualHardwarePipeline = nullptr;
+    }
+    // The pixels of the others: a triangle over the picture that writes the depth kept.
+    pipeline.vertex.module = m_tonemapVert;
+    fragmentState.module = m_virtualResolveFrag;
+    pipeline.primitive.cullMode = wgpu::CullMode::None;
+    depth.depthCompare = wgpu::CompareFunction::Greater;
+    m_device.PushErrorScope(wgpu::ErrorFilter::Validation);
+    m_virtualResolvePipeline = m_device.CreateRenderPipeline(&pipeline);
+    if (!acceptShader("virtual geometry resolve pipeline"))
+    {
+        m_virtualResolvePipeline = nullptr;
+    }
+    if (!m_virtualHardwarePipeline || !m_virtualResolvePipeline)
+    {
+        m_virtualHardwarePipeline = nullptr;
+        m_virtualResolvePipeline = nullptr;
+        logError("WebGPU virtual geometry is missing; virtual meshes draw the usual way");
+        return;
+    }
+
+    // Its motion vectors, in the motion pass: the velocity target over the G-buffer's depth,
+    // tested and not written. The clusters pass as the meshes' motion does, at or in front
+    // of the depth with a few steps of bias, since these shaders are not invariant; the
+    // pixels write the very depth the resolve wrote.
+    m_virtualMotionVert = moduleFrom("virtual_hw_motion_view.vert.wgsl", "virtual geometry motion vertex");
+    m_virtualMotionFrag = moduleFrom("virtual_hw_motion.frag.wgsl", "virtual geometry motion fragment");
+    m_virtualMotionPixelFrag = moduleFrom("virtual_motion_view.frag.wgsl", "virtual geometry motion pixels");
+    if (m_virtualMotionVert && m_virtualMotionFrag && m_virtualMotionPixelFrag)
+    {
+        wgpu::ColorTargetState velocity;
+        velocity.format = wgpu::TextureFormat::RGBA16Float;
+        wgpu::FragmentState motionFragment;
+        motionFragment.entryPoint = "main";
+        motionFragment.targetCount = 1;
+        motionFragment.targets = &velocity;
+        wgpu::DepthStencilState motionDepth;
+        motionDepth.format = wgpu::TextureFormat::Depth32Float;
+        motionDepth.depthWriteEnabled = wgpu::OptionalBool::False;
+        motionDepth.depthCompare = wgpu::CompareFunction::GreaterEqual;
+        wgpu::RenderPipelineDescriptor motion;
+        motion.vertex.entryPoint = "main";
+        motion.primitive.topology = wgpu::PrimitiveTopology::TriangleList;
+        motion.primitive.frontFace = wgpu::FrontFace::CCW;
+        motion.depthStencil = &motionDepth;
+        motion.fragment = &motionFragment;
+
+        motion.vertex.module = m_tonemapVert;
+        motionFragment.module = m_virtualMotionPixelFrag;
+        motion.primitive.cullMode = wgpu::CullMode::None;
+        m_device.PushErrorScope(wgpu::ErrorFilter::Validation);
+        m_virtualMotionPipeline = m_device.CreateRenderPipeline(&motion);
+        if (!acceptShader("virtual geometry motion pixels pipeline"))
+        {
+            m_virtualMotionPipeline = nullptr;
+        }
+        motion.vertex.module = m_virtualMotionVert;
+        motionFragment.module = m_virtualMotionFrag;
+        motion.primitive.cullMode = wgpu::CullMode::Back;
+        motionDepth.depthBias = 4;
+        motionDepth.depthBiasSlopeScale = 1.f;
+        m_device.PushErrorScope(wgpu::ErrorFilter::Validation);
+        m_virtualMotionHardwarePipeline = m_device.CreateRenderPipeline(&motion);
+        if (!acceptShader("virtual geometry motion pipeline"))
+        {
+            m_virtualMotionHardwarePipeline = nullptr;
+        }
+    }
+    if (!m_virtualMotionPipeline || !m_virtualMotionHardwarePipeline)
+    {
+        m_virtualMotionPipeline = nullptr;
+        m_virtualMotionHardwarePipeline = nullptr;
+        logError("WebGPU virtual geometry has no motion vectors; a virtual mesh that moves smears under temporal anti-aliasing");
+    }
+
+    // Its highlights, dissolve edges and outlines: the rasterizer's clusters again, in the
+    // passes a mesh's are drawn in, whose rows are the other way up (the shader turns them,
+    // so the side that faces the view winds the other way). At or in front of the depth with
+    // a few steps of bias, as those passes draw a mesh over its own depth.
+    m_virtualOverlayPipeline = nullptr;
+    m_virtualMaskPipeline = nullptr;
+    m_virtualOverlayVert = moduleFrom("virtual_overlay_view.vert.wgsl", "virtual geometry overlay vertex");
+    m_virtualOverlayFrag = moduleFrom("virtual_overlay.frag.wgsl", "virtual geometry overlay fragment");
+    if (m_virtualOverlayVert && m_virtualOverlayFrag)
+    {
+        wgpu::BlendState add;
+        add.color.operation = wgpu::BlendOperation::Add;
+        add.color.srcFactor = wgpu::BlendFactor::One;
+        add.color.dstFactor = wgpu::BlendFactor::One;
+        add.alpha.operation = wgpu::BlendOperation::Add;
+        add.alpha.srcFactor = wgpu::BlendFactor::Zero;
+        add.alpha.dstFactor = wgpu::BlendFactor::One;
+        wgpu::ColorTargetState target;
+        target.format = wgpu::TextureFormat::RGBA16Float;
+        wgpu::FragmentState overlayFragment;
+        overlayFragment.module = m_virtualOverlayFrag;
+        overlayFragment.entryPoint = "main";
+        overlayFragment.targetCount = 1;
+        overlayFragment.targets = &target;
+        wgpu::DepthStencilState overlayDepth;
+        overlayDepth.format = wgpu::TextureFormat::Depth32Float;
+        overlayDepth.depthWriteEnabled = wgpu::OptionalBool::False;
+        overlayDepth.depthCompare = wgpu::CompareFunction::GreaterEqual;
+        overlayDepth.depthBias = 4;
+        overlayDepth.depthBiasSlopeScale = 1.f;
+        wgpu::RenderPipelineDescriptor overlay;
+        overlay.vertex.module = m_virtualOverlayVert;
+        overlay.vertex.entryPoint = "main";
+        overlay.primitive.topology = wgpu::PrimitiveTopology::TriangleList;
+        overlay.primitive.frontFace = wgpu::FrontFace::CCW;
+        overlay.primitive.cullMode = wgpu::CullMode::Front;
+        overlay.depthStencil = &overlayDepth;
+        overlay.fragment = &overlayFragment;
+        m_device.PushErrorScope(wgpu::ErrorFilter::Validation);
+        m_virtualMaskPipeline = m_device.CreateRenderPipeline(&overlay);
+        if (!acceptShader("virtual geometry outline mask pipeline"))
+        {
+            m_virtualMaskPipeline = nullptr;
+        }
+        target.blend = &add;
+        m_device.PushErrorScope(wgpu::ErrorFilter::Validation);
+        m_virtualOverlayPipeline = m_device.CreateRenderPipeline(&overlay);
+        if (!acceptShader("virtual geometry overlay pipeline"))
+        {
+            m_virtualOverlayPipeline = nullptr;
+        }
+    }
+    if (!m_virtualOverlayPipeline || !m_virtualMaskPipeline)
+    {
+        logError("WebGPU virtual geometry draws no highlight, dissolve edge or outline");
+    }
+}
+
+void WebGpuRenderSystem::drawVirtualOverlay(wgpu::RenderPassEncoder& pass, bool mask)
+{
+    const wgpu::RenderPipeline& pipeline = mask ? m_virtualMaskPipeline : m_virtualOverlayPipeline;
+    if (!m_virtualDrawn || !pipeline)
+    {
+        return;
+    }
+    const std::uint32_t ids[5] = {m_virtualDraw.vertices, m_virtualDraw.clusters, m_virtualDraw.links, m_virtualDraw.instances,
+                                  m_virtualDraw.visible};
+    // virtual_resolve_view.frag's block: the shader reads which instances the draw is of
+    // and where the rasterizer's part starts.
+    struct VirtualBlock
+    {
+        float color[4];
+        float params[4];
+        float size[4];
+    };
+    VirtualBlock block{};
+    block.params[0] = mask ? 4.f : 10.f;
+    block.params[3] = -1.f;
+    block.size[0] = static_cast<float>(m_virtualDraw.width);
+    block.size[1] = static_cast<float>(m_virtualDraw.height);
+    block.size[2] = 1.f;
+    block.size[3] = static_cast<float>(m_virtualDraw.hardwareFirst);
+    const wgpu::Buffer uniform = frameUniformWith(&block, sizeof(block));
+    if (!uniform)
+    {
+        return;
+    }
+    wgpu::BindGroupEntry entries[6];
+    entries[0] = bufferEntry(0, uniform, sizeof(block));
+    for (int i = 0; i < 5; ++i)
+    {
+        const wgpu::Buffer buffer = m_compute.buffer(ids[i]);
+        if (!buffer)
+        {
+            return;
+        }
+        entries[i + 1] = bufferEntry(static_cast<std::uint32_t>(i + 1), buffer, m_compute.bufferBytes(ids[i]));
+    }
+    wgpu::BindGroupDescriptor desc;
+    desc.layout = layoutOf(pipeline, 0);
+    desc.entryCount = 6;
+    desc.entries = entries;
+    if (const wgpu::BindGroup group = cachedGroup(desc))
+    {
+        pass.SetPipeline(pipeline);
+        pass.SetBindGroup(0, group);
+        pass.DrawIndirect(m_compute.buffer(m_virtualDraw.visible), m_virtualDraw.hardwareArgs);
+        recordDraw(DrawBucket::Pass, 3);
+    }
+}
+
+bool WebGpuRenderSystem::virtualGeometryTarget(VirtualGeometryTarget& out) const
+{
+    if (!m_compute.ready() || !m_virtualHardwarePipeline || !m_virtualResolvePipeline || m_renderWidth <= 0 || m_renderHeight <= 0)
+    {
+        return false;
+    }
+    out.width = m_renderWidth;
+    out.height = m_renderHeight;
+    // The G-buffer's own matrix. The vertex stage negates clip Y, so in that matrix's space
+    // row 0 is the bottom, and a triangle that faces the view winds clockwise in pixels.
+    const Matrix4 clip = screenClip(m_projection) * m_view;
+    std::memcpy(out.clip, clip.m, sizeof(out.clip));
+    out.rowsUp = -1.f;
+    out.frontSign = -1.f;
+    out.nearestIsLargest = true;
+    out.nearW = virtualGeometryNearW(clip, 1.f);
+    out.pixelScale = 0.5f * static_cast<float>(m_renderHeight) * std::fabs(m_projection.m[5]);
+    // MH_VIRTUAL_SPLIT=<pixels> moves where the rasterizer takes over; 0 leaves every
+    // cluster to compute.
+    static const int split = []() {
+        const char* asked = std::getenv("MH_VIRTUAL_SPLIT");
+        return asked ? std::clamp(std::atoi(asked), 0, 4096) : 12;
+    }();
+    out.hardwareSide = split;
+    out.subpixelSteps = 256;
+    // One history, the frame shown last (collectMotion), through the clip that pass gives a
+    // previous position.
+    if (m_virtualMotionPipeline && m_virtualMotionHardwarePipeline && m_motionView && m_presentedValid)
+    {
+        const Matrix4 previous = jitteredClip(m_presentedViewProj, m_taaJitterNdc[0], m_taaJitterNdc[1]);
+        out.history = true;
+        out.historyAge = 1;
+        std::memcpy(out.historyClip, previous.m, sizeof(out.historyClip));
+        out.shutter = true;
+        std::memcpy(out.shutterClip, previous.m, sizeof(out.shutterClip));
+    }
+    return true;
+}
+
+void WebGpuRenderSystem::drawVirtualGeometry(const VirtualGeometryDraw& draw)
+{
+    if (!m_frameOpen || !m_virtualResolvePipeline || draw.materialCount == 0 || !draw.materials || draw.width != m_renderWidth ||
+        draw.height != m_renderHeight)
+    {
+        return;
+    }
+    m_virtualDraw = draw;
+    m_virtualMaterials.assign(draw.materials, draw.materials + draw.materialCount);
+    m_virtualDraw.materials = nullptr;
+    m_virtualPending = true;
+}
+
+void WebGpuRenderSystem::drawVirtualMotion(wgpu::RenderPassEncoder& pass)
+{
+    if (!m_virtualDrawn || !m_virtualDraw.motion || !m_virtualMotionPipeline || !m_virtualMotionHardwarePipeline)
+    {
+        return;
+    }
+    const std::uint32_t ids[7] = {m_virtualDraw.vertices, m_virtualDraw.clusters, m_virtualDraw.links, m_virtualDraw.instances,
+                                  m_virtualDraw.visible,  m_virtualDraw.depth,    m_virtualDraw.ids};
+    // virtual_resolve_view.frag's block: the motion shaders read its rows and its size.
+    struct VirtualBlock
+    {
+        float color[4];
+        float params[4];
+        float size[4];
+    };
+    VirtualBlock block{};
+    block.params[3] = -1.f;
+    block.size[0] = static_cast<float>(m_virtualDraw.width);
+    block.size[1] = static_cast<float>(m_virtualDraw.height);
+    block.size[2] = 1.f;
+    block.size[3] = static_cast<float>(m_virtualDraw.hardwareFirst);
+    const wgpu::Buffer uniform = frameUniformWith(&block, sizeof(block));
+    if (!uniform)
+    {
+        return;
+    }
+    wgpu::BindGroupEntry entries[8];
+    entries[0] = bufferEntry(0, uniform, sizeof(block));
+    for (int i = 0; i < 7; ++i)
+    {
+        const wgpu::Buffer buffer = m_compute.buffer(ids[i]);
+        if (!buffer)
+        {
+            return;
+        }
+        entries[i + 1] = bufferEntry(static_cast<std::uint32_t>(i + 1), buffer, m_compute.bufferBytes(ids[i]));
+    }
+    wgpu::BindGroupDescriptor hardwareDesc;
+    hardwareDesc.layout = layoutOf(m_virtualMotionHardwarePipeline, 0);
+    hardwareDesc.entryCount = 6;
+    hardwareDesc.entries = entries;
+    if (const wgpu::BindGroup group = cachedGroup(hardwareDesc))
+    {
+        pass.SetPipeline(m_virtualMotionHardwarePipeline);
+        pass.SetBindGroup(0, group);
+        pass.DrawIndirect(m_compute.buffer(m_virtualDraw.visible), m_virtualDraw.hardwareArgs);
+        recordDraw(DrawBucket::Pass, 3);
+    }
+    wgpu::BindGroupDescriptor pixelDesc;
+    pixelDesc.layout = layoutOf(m_virtualMotionPipeline, 0);
+    pixelDesc.entryCount = 8;
+    pixelDesc.entries = entries;
+    if (const wgpu::BindGroup group = cachedGroup(pixelDesc))
+    {
+        pass.SetPipeline(m_virtualMotionPipeline);
+        pass.SetBindGroup(0, group);
+        pass.Draw(3);
+        recordDraw(DrawBucket::Pass, 3);
+    }
+}
+
+void WebGpuRenderSystem::drawVirtual(wgpu::RenderPassEncoder& pass)
+{
+    m_virtualDrawn = false;
+    if (!m_virtualPending)
+    {
+        return;
+    }
+    m_virtualPending = false;
+    const std::uint32_t ids[7] = {m_virtualDraw.vertices, m_virtualDraw.clusters, m_virtualDraw.links, m_virtualDraw.instances,
+                                  m_virtualDraw.visible,  m_virtualDraw.depth,    m_virtualDraw.ids};
+    wgpu::Buffer buffers[7];
+    for (int i = 0; i < 7; ++i)
+    {
+        buffers[i] = m_compute.buffer(ids[i]);
+        if (!buffers[i])
+        {
+            m_virtualMaterials.clear();
+            return;
+        }
+    }
+    m_virtualDrawn = true;
+    // virtual_resolve_view.frag's block, which virtual_hw_view shares.
+    struct VirtualBlock
+    {
+        float color[4];
+        float params[4];
+        float size[4];
+        float surface[4];
+    };
+    const char* styled = visualStyleGeometryShader(m_notedStyle);
+    for (const VirtualGeometryMaterial& entry : m_virtualMaterials)
+    {
+        if (!entry.material)
+        {
+            continue;
+        }
+        MaterialDrawInfo surface;
+        mhMaterialDrawInfo(entry.material, &surface);
+        // What the G-buffer shader of this style, or the material's own under a style that
+        // has none, puts beside the albedo and the normal.
+        bool readNormalMap = true;
+        const int mode = surfaceStyleMode(styled ? styled : entry.shader, readNormalMap);
+        VirtualBlock block{};
+        block.color[0] = surface.albedoColor.x;
+        block.color[1] = surface.albedoColor.y;
+        block.color[2] = surface.albedoColor.z;
+        // The alpha under which a pixel is cut out, for the rasterizer's clusters.
+        block.color[3] = entry.material->cutout() ? surface.alphaCutoff : 0.f;
+        block.params[0] = static_cast<float>(mode == 3 ? 1 : mode);
+        block.params[1] = readNormalMap && surface.normal && surface.normal->gpu() ? 1.f : 0.f;
+        block.params[2] = static_cast<float>(entry.id);
+        block.params[3] = -1.f;
+        block.size[0] = static_cast<float>(m_virtualDraw.width);
+        block.size[1] = static_cast<float>(m_virtualDraw.height);
+        block.size[2] = 1.f;
+        block.size[3] = static_cast<float>(m_virtualDraw.hardwareFirst);
+        // A map replaces the scalar; without one the white texture is 1 (fillSurfaceParams).
+        block.surface[0] = surface.metallicMap ? 1.f : surface.metallic;
+        block.surface[1] = surface.roughnessMap ? 1.f : surface.roughness;
+        const wgpu::Buffer uniform = frameUniformWith(&block, sizeof(block));
+        if (!uniform)
+        {
+            continue;
+        }
+        wgpu::BindGroupEntry entries[8];
+        entries[0] = bufferEntry(0, uniform, sizeof(block));
+        for (int i = 0; i < 7; ++i)
+        {
+            entries[i + 1] = bufferEntry(static_cast<std::uint32_t>(i + 1), buffers[i], m_compute.bufferBytes(ids[i]));
+        }
+        // The rasterizer's part reads five of the buffers; the resolve reads the seven.
+        wgpu::BindGroupDescriptor hardwareDesc;
+        hardwareDesc.layout = layoutOf(m_virtualHardwarePipeline, 0);
+        hardwareDesc.entryCount = 6;
+        hardwareDesc.entries = entries;
+        const wgpu::BindGroup hardwareGroup = cachedGroup(hardwareDesc);
+        const wgpu::BindGroup hardwareTextures = makeSurfaceBindGroup(m_virtualHardwarePipeline, surface);
+        if (hardwareGroup && hardwareTextures)
+        {
+            pass.SetPipeline(m_virtualHardwarePipeline);
+            pass.SetBindGroup(0, hardwareGroup);
+            pass.SetBindGroup(1, hardwareTextures);
+            pass.DrawIndirect(buffers[4], m_virtualDraw.hardwareArgs);
+            recordDraw(DrawBucket::Opaque, 3);
+        }
+        wgpu::BindGroupDescriptor resolveDesc;
+        resolveDesc.layout = layoutOf(m_virtualResolvePipeline, 0);
+        resolveDesc.entryCount = 8;
+        resolveDesc.entries = entries;
+        const wgpu::BindGroup resolveGroup = cachedGroup(resolveDesc);
+        const wgpu::BindGroup resolveTextures = makeSurfaceBindGroup(m_virtualResolvePipeline, surface);
+        if (resolveGroup && resolveTextures)
+        {
+            pass.SetPipeline(m_virtualResolvePipeline);
+            pass.SetBindGroup(0, resolveGroup);
+            pass.SetBindGroup(1, resolveTextures);
+            pass.Draw(3);
+            recordDraw(DrawBucket::Opaque, 3);
+        }
+    }
+    m_virtualMaterials.clear();
 }
 
 void WebGpuRenderSystem::createOcclusionPipeline()
@@ -7300,6 +7827,7 @@ void WebGpuRenderSystem::shadowPass(wgpu::CommandEncoder& encoder)
         key.alphaCutoff = draw.alphaCutoff;
         key.albedo = draw.albedoTex;
         key.facePush = draw.facePush;
+        key.push = draw.push;
         // A skeleton: its pose is in the key, so a tile it reaches is drawn again when it moves.
         key.skinOffset = draw.skinned ? 1u : 0u;
         key.poseKey = draw.poseKey;
@@ -7844,7 +8372,7 @@ bool WebGpuRenderSystem::queueShadowDraw(
     {
         const vector3 center = draw.bounds.empty ? vector3{draw.world.m[12], draw.world.m[13], draw.world.m[14]}
                                                  : (draw.bounds.min + draw.bounds.max) * 0.5f;
-        world = faceShadowWorld(light, draw.world, center);
+        world = faceShadowWorld(light, draw.world, center, draw.push > 0.f ? draw.push : kFaceShadowPush);
     }
     const Matrix4 mvp = faceClip * world;
     std::memcpy(block.mvp, mvp.m, sizeof(block.mvp));
@@ -9799,6 +10327,8 @@ void WebGpuRenderSystem::collectMotion()
         }
     }
     m_presentedPoses.sweep(m_motionStamp);
+    // A virtual mesh that moved streaks too.
+    m_motionShutter = m_motionShutter || (m_virtualDrawn && m_virtualDraw.motion);
     m_presentedViewProj = m_viewProjPlain;
     m_presentedValid = true;
 }
@@ -9886,6 +10416,7 @@ void WebGpuRenderSystem::motionPass(wgpu::CommandEncoder& encoder)
         renderPass.DrawIndexed(draw.indexCount, 1, draw.firstIndex);
         recordDraw(DrawBucket::Pass, draw.indexCount);
     }
+    drawVirtualMotion(renderPass);
     renderPass.End();
     m_motionItems.clear();
     m_motionDrawn = true;
@@ -10516,6 +11047,8 @@ void WebGpuRenderSystem::drawMesh(
     planInput.waterColor = waterColor;
     planInput.skinPalette = skinPalette;
     planInput.skinCount = skinCount;
+    planInput.shadowOnly = m_shadowOnlyNext;
+    planInput.shadowPush = m_shadowPushNext;
     MeshDrawView planView;
     planView.frustum = m_hasFrustum ? &m_frustum : nullptr;
     planView.viewProj = m_projection * m_view;
@@ -10531,7 +11064,10 @@ void WebGpuRenderSystem::drawMesh(
     bool onScreen = plan.visible;
     if (!onScreen)
     {
-        recordFrustumCull();
+        if (!plan.shadowOnly)
+        {
+            recordFrustumCull();
+        }
         if (plan.route != MeshRoute::Surface)
         {
             return;
@@ -10799,7 +11335,7 @@ void WebGpuRenderSystem::queueSurfaceSpan(
     std::uint32_t motionSlot)
 {
     // A face casts pushed back along the light (FaceShade.h): it does not shade itself.
-    const bool facePush = plan.faceShadow != FaceShadowCast::Full;
+    const bool facePush = plan.faceShadow != FaceShadowCast::Full || m_shadowPushNext > 0.f;
     struct CubeBlock
     {
         float mvp[16];
@@ -10915,6 +11451,7 @@ void WebGpuRenderSystem::queueSurfaceSpan(
                 draw.poseKey = poseKey;
                 draw.visible = onScreen;
                 draw.facePush = facePush;
+        draw.push = m_shadowPushNext;
                 draw.motionObject = object;
                 draw.motionSlot = motionSlot;
                 draw.clipMvp = mvp;
@@ -10944,6 +11481,7 @@ void WebGpuRenderSystem::queueSurfaceSpan(
         draw.dissolve[3] = cube.surface2[3];
         draw.visible = false;
         draw.facePush = facePush;
+        draw.push = m_shadowPushNext;
         draw.mesh = &mesh;
         draw.lodFade = span.fade;
         draw.lodInvert = span.invert;
@@ -11015,6 +11553,7 @@ void WebGpuRenderSystem::queueSurfaceSpan(
     draw.dissolve[2] = cube.surface2[2];
     draw.dissolve[3] = cube.surface2[3];
     draw.facePush = facePush;
+        draw.push = m_shadowPushNext;
     draw.mesh = &mesh;
     draw.lodFade = span.fade;
     draw.lodInvert = span.invert;
@@ -11618,7 +12157,8 @@ void WebGpuRenderSystem::outlinePass(wgpu::CommandEncoder& encoder)
 {
     // After the tonemap: the mask of the outlined meshes against the scene depth, then a
     // two-pixel ring around it on the finished picture.
-    if (m_outlineItems.empty())
+    const bool virtualOutline = m_virtualDrawn && m_virtualDraw.outlines && m_virtualMaskPipeline;
+    if (m_outlineItems.empty() && !virtualOutline)
     {
         return;
     }
@@ -11665,6 +12205,10 @@ void WebGpuRenderSystem::outlinePass(wgpu::CommandEncoder& encoder)
             renderPass.SetIndexBuffer(draw.indices, wgpu::IndexFormat::Uint32);
             renderPass.DrawIndexed(draw.indexCount, 1, draw.firstIndex);
             recordDraw(DrawBucket::Pass, draw.indexCount);
+        }
+        if (virtualOutline)
+        {
+            drawVirtualOverlay(renderPass, true);
         }
         renderPass.End();
     }
@@ -12710,7 +13254,8 @@ void WebGpuRenderSystem::fogPass(wgpu::CommandEncoder& encoder)
 
 void WebGpuRenderSystem::transparentPass(wgpu::CommandEncoder& encoder)
 {
-    if (m_transparent.empty() || !m_hdrView || !m_depthView)
+    const bool virtualOverlay = m_virtualDrawn && m_virtualDraw.overlays && m_virtualOverlayPipeline;
+    if ((m_transparent.empty() && !virtualOverlay) || !m_hdrView || !m_depthView)
     {
         return;
     }
@@ -12814,6 +13359,10 @@ void WebGpuRenderSystem::transparentPass(wgpu::CommandEncoder& encoder)
         renderPass.SetBindGroup(0, halfGroup);
         renderPass.Draw(3);
         recordPassDraw();
+    }
+    if (virtualOverlay)
+    {
+        drawVirtualOverlay(renderPass, false);
     }
     // As in geometryPass: only what changes from one draw to the next is set.
     PassState state;

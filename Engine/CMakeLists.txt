@@ -174,6 +174,9 @@ set(MH_SOURCES
     src/AnimCurve.cpp
     src/ParticleEmitter.cpp
     src/Import/EffekseerImport.cpp
+    src/Import/VirtualMeshBuild.cpp
+    src/VirtualMesh.cpp
+    src/VirtualGeometry.cpp
     src/Physics/JoltContext.cpp
     src/Physics/JoltDebugRenderer.cpp
     src/Physics/JoltLayers.cpp
@@ -236,6 +239,7 @@ set(MH_SOURCES
     src/Render/Vulkan/VulkanPipelines.cpp
     src/Render/Vulkan/VulkanReactiveFog.cpp
     src/Render/Vulkan/VulkanLiquidSurface.cpp
+    src/Render/Vulkan/VulkanVirtualGeometry.cpp
     src/Render/Vulkan/VulkanProgram.cpp
     src/Render/Vulkan/VulkanSwapchain.cpp
     src/Render/Vulkan/VulkanRenderSystem.cpp
@@ -292,6 +296,7 @@ target_link_libraries(MostlyHarmless
         ${MH_VULKAN_TARGET}
         freetype
         harfbuzz
+        meshoptimizer
 )
 
 if (WIN32)
@@ -326,11 +331,11 @@ set(MH_VK_SPV_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders/vulkan CACHE INTERNAL "Com
 file(MAKE_DIRECTORY ${MH_VK_SPV_DIR})
 
 set(MH_SPV_FILES)
-foreach(shader gbuffer.vert gbuffer.frag gbuffer_disney.vert gbuffer_disney.frag gbuffer_cutout.vert gbuffer_cutout.frag gbuffer_disney_cutout.vert gbuffer_disney_cutout.frag gbuffer_terrain.vert gbuffer_terrain.frag gbuffer_terrain_disney.vert gbuffer_terrain_disney.frag gbuffer_terrain_toon.vert gbuffer_terrain_toon.frag gbuffer_terrain_comic.vert gbuffer_terrain_comic.frag gbuffer_terrain_comic_nonormal.vert gbuffer_terrain_comic_nonormal.frag gbuffer_terrain_watercolor.vert gbuffer_terrain_watercolor.frag gbuffer_toon.vert gbuffer_toon.frag gbuffer_comic.vert gbuffer_comic.frag gbuffer_comic_nonormal.vert gbuffer_comic_nonormal.frag gbuffer_toon_cutout.vert gbuffer_toon_cutout.frag gbuffer_comic_cutout.vert gbuffer_comic_cutout.frag gbuffer_comic_nonormal_cutout.vert gbuffer_comic_nonormal_cutout.frag gbuffer_watercolor.vert gbuffer_watercolor.frag gbuffer_watercolor_cutout.vert gbuffer_watercolor_cutout.frag gbuffer_debug.vert gbuffer_debug.frag deferred_light.vert deferred_light.frag lighting_disney.frag lighting_toon.frag lighting_soft_toon.frag lighting_comic.frag lighting_watercolor.frag transparent.vert transparent.frag particle.vert particle.frag particle_multiply.vert particle_multiply.frag sprite_fx.vert sprite_fx.frag water.vert water.frag reactive_fog.vert reactive_fog.frag reactive_fog_column.frag particle_distortion.vert particle_distortion.frag particle_distortion_additive.vert particle_distortion_additive.frag tonemap.vert tonemap.frag smaa.frag temporal.frag taa_resolve.frag taa_present.frag motion.vert motion.frag motion_hull.vert motion_hull.frag motion_blur.frag depth_of_field.frag exposure_meter.frag bloom_prefilter.vert bloom_prefilter.frag bloom_downsample.vert bloom_downsample.frag bloom_upsample.vert bloom_upsample.frag bloom_combine.vert bloom_combine.frag shadow.vert shadow.frag shadow_cutout.vert shadow_cutout.frag shadow_point.frag depth_prepass.vert depth_prepass.frag occlusion_box.vert occlusion_box.frag shadow_mask.vert shadow_mask.frag screen_occlusion.frag contact_shadow.frag ui.vert ui.frag light_volume.vert light_volume.frag light_mark.vert light_mark.frag light_restore.vert light_restore.frag depth_resolve.frag decal.vert decal.frag decal_normal.vert decal_normal.frag half_minmax.vert half_minmax.frag half_scene.vert half_scene.frag half_composite.vert half_composite.frag particle_half.vert particle_half.frag transparent_half.vert transparent_half.frag particle_distortion_half.vert particle_distortion_half.frag particle_distortion_additive_half.vert particle_distortion_additive_half.frag indirect_screen.vert indirect_screen.frag indirect_trace.vert indirect_trace.frag indirect_apply.vert indirect_apply.frag reflection_screen.vert reflection_screen.frag distance_fog.frag light_shafts.frag light_shafts_apply.frag skin_scatter.vert skin_scatter.frag overdraw.vert overdraw.frag overdraw_view.frag fresnel.vert fresnel.frag ghost.vert ghost.frag dissolve_edge.vert dissolve_edge.frag highlight.vert highlight.frag outline_hull.vert outline_hull.frag outline_mask.vert outline_mask.frag outline_ring.frag triangle.vert triangle.frag sample.vert sample.frag gbuffer_cube.vert gbuffer_cube.frag liquid_surface.frag liquid_shadow.frag)
+foreach(shader gbuffer.vert gbuffer.frag gbuffer_disney.vert gbuffer_disney.frag gbuffer_cutout.vert gbuffer_cutout.frag gbuffer_disney_cutout.vert gbuffer_disney_cutout.frag gbuffer_terrain.vert gbuffer_terrain.frag gbuffer_terrain_disney.vert gbuffer_terrain_disney.frag gbuffer_terrain_toon.vert gbuffer_terrain_toon.frag gbuffer_terrain_comic.vert gbuffer_terrain_comic.frag gbuffer_terrain_comic_nonormal.vert gbuffer_terrain_comic_nonormal.frag gbuffer_terrain_watercolor.vert gbuffer_terrain_watercolor.frag gbuffer_toon.vert gbuffer_toon.frag gbuffer_comic.vert gbuffer_comic.frag gbuffer_comic_nonormal.vert gbuffer_comic_nonormal.frag gbuffer_toon_cutout.vert gbuffer_toon_cutout.frag gbuffer_comic_cutout.vert gbuffer_comic_cutout.frag gbuffer_comic_nonormal_cutout.vert gbuffer_comic_nonormal_cutout.frag gbuffer_watercolor.vert gbuffer_watercolor.frag gbuffer_watercolor_cutout.vert gbuffer_watercolor_cutout.frag gbuffer_debug.vert gbuffer_debug.frag deferred_light.vert deferred_light.frag lighting_disney.frag lighting_toon.frag lighting_soft_toon.frag lighting_comic.frag lighting_watercolor.frag transparent.vert transparent.frag particle.vert particle.frag particle_multiply.vert particle_multiply.frag sprite_fx.vert sprite_fx.frag water.vert water.frag reactive_fog.vert reactive_fog.frag reactive_fog_column.frag particle_distortion.vert particle_distortion.frag particle_distortion_additive.vert particle_distortion_additive.frag tonemap.vert tonemap.frag smaa.frag temporal.frag taa_resolve.frag taa_present.frag motion.vert motion.frag motion_hull.vert motion_hull.frag motion_blur.frag depth_of_field.frag exposure_meter.frag bloom_prefilter.vert bloom_prefilter.frag bloom_downsample.vert bloom_downsample.frag bloom_upsample.vert bloom_upsample.frag bloom_combine.vert bloom_combine.frag shadow.vert shadow.frag shadow_cutout.vert shadow_cutout.frag shadow_point.frag depth_prepass.vert depth_prepass.frag occlusion_box.vert occlusion_box.frag shadow_mask.vert shadow_mask.frag screen_occlusion.frag contact_shadow.frag ui.vert ui.frag light_volume.vert light_volume.frag light_mark.vert light_mark.frag light_restore.vert light_restore.frag depth_resolve.frag decal.vert decal.frag decal_normal.vert decal_normal.frag half_minmax.vert half_minmax.frag half_scene.vert half_scene.frag half_composite.vert half_composite.frag particle_half.vert particle_half.frag transparent_half.vert transparent_half.frag particle_distortion_half.vert particle_distortion_half.frag particle_distortion_additive_half.vert particle_distortion_additive_half.frag indirect_screen.vert indirect_screen.frag indirect_trace.vert indirect_trace.frag indirect_apply.vert indirect_apply.frag reflection_screen.vert reflection_screen.frag distance_fog.frag light_shafts.frag light_shafts_apply.frag skin_scatter.vert skin_scatter.frag overdraw.vert overdraw.frag overdraw_view.frag fresnel.vert fresnel.frag ghost.vert ghost.frag dissolve_edge.vert dissolve_edge.frag highlight.vert highlight.frag outline_hull.vert outline_hull.frag outline_mask.vert outline_mask.frag outline_ring.frag triangle.vert triangle.frag sample.vert sample.frag gbuffer_cube.vert gbuffer_cube.frag liquid_surface.frag liquid_shadow.frag virtual_resolve.frag virtual_hw.vert virtual_hw.frag virtual_motion.frag virtual_hw_motion.vert virtual_hw_motion.frag virtual_overlay.vert virtual_overlay.frag)
     add_custom_command(
         OUTPUT ${MH_VK_SPV_DIR}/${shader}.spv
         COMMAND ${GLSLANG_VALIDATOR} -V "-I${CMAKE_CURRENT_SOURCE_DIR}/shaders" ${MH_VK_SHADER_DIR}/${shader} -o ${MH_VK_SPV_DIR}/${shader}.spv
-        DEPENDS ${MH_VK_SHADER_DIR}/${shader} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/skinning.inc.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/liquid_surface.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/liquid_surface_body.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/liquid_density.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/liquid_shadow.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/liquid_shadow_body.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/instance.inc.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/directional_cascade.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/normal_pack.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/half_coverage.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/shadow_bounce.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/probe_grid.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/reflection_fallback.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sky.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/reflection_trace.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_bounce.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/indirect_gi.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/indirect_filter.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/skin_scatter.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/gt_tonemap.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/particle_surface.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/water_surface.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/exposure_meter.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/grade_lut.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/smaa_blend.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/temporal_resolve.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/taa_resolve.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/motion_uv.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/motion_prev_skin.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/motion_blur.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lod_dither.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/dissolve.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sprite_fx.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui_fx.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/cube_shadow.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/light_shadow.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/light_shadow_vulkan.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tangent_normal.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/light_vector.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/world_from_depth.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_occlusion.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/contact_shadow.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/terrain_blend.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sky_visibility.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/light_clusters.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/soft_toon.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/watercolor.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/watercolor_paper.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/watercolor_surface.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/outline_hull.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/depth_of_field.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vignette.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog_frame_vulkan.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/face_shade.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/light_shafts.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/light_shafts_upsample.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/comic_style.glsl
+        DEPENDS ${MH_VK_SHADER_DIR}/${shader} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/skinning.inc.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/liquid_surface.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/liquid_surface_body.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/liquid_density.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/liquid_shadow.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/liquid_shadow_body.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/instance.inc.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/directional_cascade.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/normal_pack.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/half_coverage.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/shadow_bounce.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/probe_grid.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/reflection_fallback.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sky.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/reflection_trace.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_bounce.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/indirect_gi.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/indirect_filter.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/skin_scatter.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/gt_tonemap.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/particle_surface.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/water_surface.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/exposure_meter.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/grade_lut.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/smaa_blend.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/temporal_resolve.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/taa_resolve.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/motion_uv.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/motion_prev_skin.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/motion_blur.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lod_dither.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/dissolve.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sprite_fx.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui_fx.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/cube_shadow.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/light_shadow.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/light_shadow_vulkan.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tangent_normal.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/light_vector.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/world_from_depth.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_occlusion.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/contact_shadow.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/terrain_blend.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sky_visibility.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/light_clusters.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/soft_toon.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/watercolor.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/watercolor_paper.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/watercolor_surface.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/outline_hull.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/depth_of_field.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vignette.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog_frame_vulkan.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/face_shade.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/light_shafts.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/light_shafts_upsample.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/comic_style.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_types.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_fetch.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_pack.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_resolve_body.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_hw_body.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_surface_body.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_overlay_body.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_motion_body.glsl
         COMMENT "Compiling ${shader} to SPIR-V"
     )
     list(APPEND MH_SPV_FILES ${MH_VK_SPV_DIR}/${shader}.spv)
@@ -339,8 +344,8 @@ endforeach()
 # Compute programs (GpuCompute.h): written once here, built to SPIR-V for Vulkan and, from
 # that, to each other backend's form. Add a new one to this list, and a new include it
 # takes to MH_COMPUTE_INCLUDES.
-set(MH_COMPUTE_SHADERS compute_test.comp swarm_clear.comp swarm_grid.comp swarm_step.comp swarm_draw.comp swarm_spawn.comp swarm_probe.comp swarm_hit.comp swarm_report.comp swarm_doll_start.comp swarm_doll_step.comp swarm_doll_draw.comp liquid_clear.comp liquid_p2g.comp liquid_force.comp liquid_grid.comp liquid_g2p.comp liquid_emit.comp liquid_present.comp liquid_report.comp surface_step.comp surface_report.comp)
-set(MH_COMPUTE_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/swarm_common.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/swarm_ragdoll.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/liquid_common.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/surface_common.glsl)
+set(MH_COMPUTE_SHADERS compute_test.comp swarm_clear.comp swarm_grid.comp swarm_step.comp swarm_draw.comp swarm_spawn.comp swarm_probe.comp swarm_hit.comp swarm_report.comp swarm_doll_start.comp swarm_doll_step.comp swarm_doll_draw.comp liquid_clear.comp liquid_p2g.comp liquid_force.comp liquid_grid.comp liquid_g2p.comp liquid_emit.comp liquid_present.comp liquid_report.comp surface_step.comp surface_report.comp virtual_clear.comp virtual_cull.comp virtual_raster.comp virtual_pyramid.comp)
+set(MH_COMPUTE_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/swarm_common.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/swarm_ragdoll.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/liquid_common.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/surface_common.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_types.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_params.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_fetch.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_pyramid.glsl)
 foreach(shader ${MH_COMPUTE_SHADERS})
     add_custom_command(
         OUTPUT ${MH_VK_SPV_DIR}/${shader}.spv
@@ -875,6 +880,34 @@ if (TARGET MostlyHarmlessWebGpu)
         DEPENDS "${MH_VK_SHADER_DIR}/occlusion_box_view.frag"
         COMMENT "Compiling occlusion_box_view.frag to WGSL"
     )
+    # Virtualized geometry (VirtualGeometry.h): the clusters the rasterizer draws, and the
+    # pass that makes pixels of those drawn in compute.
+    foreach(shader virtual_hw_view virtual_hw_motion_view virtual_overlay_view)
+        add_custom_command(
+            OUTPUT "${MH_WGSL_DIR}/${shader}.vert.wgsl"
+            COMMAND ${CMAKE_COMMAND}
+                "-DSOURCE=${MH_VK_SHADER_DIR}/${shader}.vert"
+                "-DOUTPUT=${MH_WGSL_DIR}/${shader}.webgpu.vert"
+                -P "${MH_WEBGPU_VERTEX_SCRIPT}"
+            COMMAND ${GLSLANG_VALIDATOR} -V "-I${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+                "${MH_WGSL_DIR}/${shader}.webgpu.vert" -o "${MH_WGSL_DIR}/${shader}.vert.spv"
+            COMMAND ${MH_TINT} --format wgsl --output-name "${MH_WGSL_DIR}/${shader}.vert.wgsl"
+                "${MH_WGSL_DIR}/${shader}.vert.spv"
+            DEPENDS "${MH_VK_SHADER_DIR}/${shader}.vert" "${MH_WEBGPU_VERTEX_SCRIPT}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_types.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_fetch.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_pack.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_resolve_body.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_hw_body.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_surface_body.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_motion_body.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_overlay_body.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/dissolve.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/motion_uv.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/normal_pack.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/tangent_normal.glsl"
+            COMMENT "Compiling ${shader}.vert to WGSL"
+        )
+    endforeach()
+    foreach(shader virtual_hw_view.frag virtual_resolve_view.frag virtual_motion_view.frag virtual_hw_motion.frag virtual_overlay.frag)
+        add_custom_command(
+            OUTPUT "${MH_WGSL_DIR}/${shader}.wgsl"
+            COMMAND ${GLSLANG_VALIDATOR} -V "-I${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+                "${MH_VK_SHADER_DIR}/${shader}" -o "${MH_WGSL_DIR}/${shader}.spv"
+            COMMAND ${MH_TINT} --format wgsl --output-name "${MH_WGSL_DIR}/${shader}.wgsl"
+                "${MH_WGSL_DIR}/${shader}.spv"
+            DEPENDS "${MH_VK_SHADER_DIR}/${shader}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_types.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_fetch.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_pack.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_resolve_body.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_hw_body.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_surface_body.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_motion_body.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_overlay_body.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/dissolve.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/motion_uv.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/normal_pack.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/tangent_normal.glsl"
+            COMMENT "Compiling ${shader} to WGSL"
+        )
+    endforeach()
     add_custom_command(
         OUTPUT "${MH_WGSL_DIR}/tonemap_view.frag.wgsl"
         COMMAND ${GLSLANG_VALIDATOR} -V "-I${CMAKE_CURRENT_SOURCE_DIR}/shaders"
@@ -1663,6 +1696,14 @@ if (TARGET MostlyHarmlessWebGpu)
         "${MH_WGSL_DIR}/shadow_clip_view.frag.wgsl"
         "${MH_WGSL_DIR}/occlusion_box_view.vert.wgsl"
         "${MH_WGSL_DIR}/occlusion_box_view.frag.wgsl"
+        "${MH_WGSL_DIR}/virtual_hw_view.vert.wgsl"
+        "${MH_WGSL_DIR}/virtual_hw_view.frag.wgsl"
+        "${MH_WGSL_DIR}/virtual_resolve_view.frag.wgsl"
+        "${MH_WGSL_DIR}/virtual_motion_view.frag.wgsl"
+        "${MH_WGSL_DIR}/virtual_hw_motion_view.vert.wgsl"
+        "${MH_WGSL_DIR}/virtual_hw_motion.frag.wgsl"
+        "${MH_WGSL_DIR}/virtual_overlay_view.vert.wgsl"
+        "${MH_WGSL_DIR}/virtual_overlay.frag.wgsl"
         "${MH_WGSL_DIR}/tonemap_view.frag.wgsl"
         "${MH_WGSL_DIR}/smaa_view.frag.wgsl"
         "${MH_WGSL_DIR}/screen_masks_view.frag.wgsl"
@@ -1969,6 +2010,14 @@ if (TARGET MostlyHarmlessWebGpu)
         shadow_clip_view.frag.wgsl
         occlusion_box_view.vert.wgsl
         occlusion_box_view.frag.wgsl
+        virtual_hw_view.vert.wgsl
+        virtual_hw_view.frag.wgsl
+        virtual_resolve_view.frag.wgsl
+        virtual_motion_view.frag.wgsl
+        virtual_hw_motion_view.vert.wgsl
+        virtual_hw_motion.frag.wgsl
+        virtual_overlay_view.vert.wgsl
+        virtual_overlay.frag.wgsl
         decal_view.vert.wgsl
         decal_view.frag.wgsl
         decal_normal_view.frag.wgsl

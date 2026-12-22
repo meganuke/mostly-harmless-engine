@@ -85,6 +85,11 @@ public:
     GpuCompute* compute() override { return m_computeReady ? &m_compute : nullptr; }
     void drawLiquidSurface(const LiquidSurfaceDraw& draw) override;
     Matrix4 instanceViewProjection() const override { return m_rasterViewProj; }
+    bool virtualGeometryTarget(VirtualGeometryTarget& out) const override;
+    void drawVirtualGeometry(const VirtualGeometryDraw& draw) override;
+    void drawShadowCaster(
+        const Mesh& mesh, const Material& material, const Matrix4& world, std::uint32_t indexOffset, std::uint32_t indexCount,
+        float push, float dissolve, float dissolveStyle) override;
     void drawMeshInstances(const Mesh& mesh, const Material& material, const InstancedMeshDraw& draw) override;
     bool instancesCastShadows() const override { return m_computeReady; }
     void drawTransparent(
@@ -326,6 +331,21 @@ private:
     std::vector<LiquidShadowCast> m_liquidShadows;
     unsigned int m_liquidShadowBlock = 0;
     void drawLiquidPass();
+    // Virtualized geometry of this frame, made into G-buffer pixels after the meshes.
+    VirtualGeometryDraw m_virtualDraw;
+    std::vector<VirtualGeometryMaterial> m_virtualMaterials;
+    bool m_virtualPending = false;
+    void drawVirtualMotion();
+    // The frame's virtual geometry has highlights or dissolve edges to add to the lit
+    // picture, and outlines for the mask (virtual_overlay_body.glsl).
+    bool m_virtualOverlay = false;
+    bool m_virtualOutline = false;
+    void drawVirtualOverlay(bool mask);
+
+    // The drawMesh being made is drawShadowCaster's.
+    bool m_shadowOnlyNext = false;
+    float m_shadowPushNext = 0.f;    int m_subpixelSteps = 256;
+    void drawVirtual();
     OpenGLCompute m_compute;
     bool m_computeReady = false;
     void drawMotionVectors();
@@ -377,6 +397,8 @@ private:
         // A face (Pushed or Masked): the face casts pushed back along each light
         // (faceShadowWorld, Render/ShadowMaps.h).
         bool facePush = false;
+        // Not 0: pushed back by this much instead (drawShadowCaster). facePush is set too.
+        float push = 0.f;
     };
 
     struct TransparentDraw

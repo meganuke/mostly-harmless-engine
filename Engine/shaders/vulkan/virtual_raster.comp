@@ -1,0 +1,278 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Virtualized geometry, the rasterizer: every triangle of every visible cluster is
+// drawn here, with no rasterizer: most of them are smaller than a pixel. A thread takes one
+// triangle: its place in the visible list along x and the triangle along y. (A thread for a
+// whole cluster leaves the GPU nearly idle, a few long threads each waiting for the largest
+// triangle beside it.) The first time each pixel keeps the nearest depth that reaches it (an atomic
+// maximum of the depth's bits: there are atomics on 32 bits only, so the identifier cannot go
+// with it). The second time, drawn again the same, a pixel takes the identifier of the
+// triangle whose depth is the one it kept. With a cull in two phases the depths are drawn in
+// two runs, the second of the clusters the second phase added, and between them the triangles
+// of the clusters the rasterizer draws are drawn here too, depths only and into the buffer of
+// identifiers, which nothing reads yet: they are in the pyramid the second phase looks into.
+// Only those of a small box are: a large triangle costs a thread too long.
+
+layout(local_size_x = 8, local_size_y = 16) in;
+
+#include "virtual_types.glsl"
+#include "virtual_params.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Vertices
+{
+    float data[];
+} uVertices;
+
+layout(std430, set = 0, binding = 2) buffer Clusters
+{
+    VirtualCluster items[];
+} uClusters;
+
+layout(std430, set = 0, binding = 3) buffer Links
+{
+    uint data[];
+} uLinks;
+
+layout(std430, set = 0, binding = 4) buffer Instances
+{
+    uint data[];
+} uInstances;
+
+layout(std430, set = 0, binding = 5) buffer Visible
+{
+    uint data[];
+} uVisible;
+
+layout(std430, set = 0, binding = 6) buffer Depth
+{
+    uint data[];
+} uDepth;
+
+layout(std430, set = 0, binding = 7) buffer Ids
+{
+    uint data[];
+} uIds;
+
+#include "virtual_fetch.glsl"
+
+// Which side of the line from a to b the point is on, times twice the area. Two triangles
+// that share an edge give it in opposite orders, and have to get the same number with the
+// opposite sign, to the bit, or a pixel on the edge is drawn by both or by neither: so it is
+// always worked out from the same end.
+float edgeSide(vec2 a, vec2 b, vec2 point)
+{
+    bool turned = a.x > b.x || (a.x == b.x && a.y > b.y);
+    vec2 from = turned ? b : a;
+    vec2 to = turned ? a : b;
+    precise float side = (to.x - from.x) * (point.y - from.y) - (to.y - from.y) * (point.x - from.x);
+    return turned ? -side : side;
+}
+
+// A pixel exactly on an edge belongs to one of the two triangles that share it: the one
+// whose left or top edge it is, as the rasterizer has it, since some of the clusters beside
+// this one are drawn by it. With the inside on the positive side, an edge is a left one
+// when it goes up the picture and a top one when it is level and goes right.
+bool edgeOwns(vec2 a, vec2 b)
+{
+    vec2 along = b - a;
+    return along.y < 0.0 || (along.y == 0.0 && along.x > 0.0);
+}
+
+bool covered(float side, vec2 a, vec2 b)
+{
+    return side > 0.0 || (side == 0.0 && edgeOwns(a, b));
+}
+
+// A triangle in clip space with every corner in front of the near side.
+void drawTriangle(vec4 a, vec4 b, vec4 c, uint id)
+{
+    vec2 size = uVirtual.view.xy;
+    vec3 na = a.xyz / a.w;
+    vec3 nb = b.xyz / b.w;
+    vec3 nc = c.xyz / c.w;
+    // Where each corner is in the picture, as the rasterizer works it out, and snapped as it
+    // snaps it: to a step of a pixel. From here on a length is counted in those steps, so the
+    // numbers are whole and, for a triangle a few pixels across, the sides are exact.
+    float steps = float(max(uVirtual.split.y, 1));
+    vec2 middle = size * 0.5;
+    vec2 flip = vec2(1.0, -uVirtual.view.w);
+    vec2 pa = round((na.xy * flip * middle + middle) * steps);
+    vec2 pb = round((nb.xy * flip * middle + middle) * steps);
+    vec2 pc = round((nc.xy * flip * middle + middle) * steps);
+    size *= steps;
+    float za = na.z;
+    float zb = nb.z;
+    float zc = nc.z;
+
+    float area = (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x);
+    float facing = float(uVirtual.more.y);
+    if (area * facing <= 0.0)
+    {
+        return;
+    }
+    if (facing < 0.0)
+    {
+        // The other way round, so that inside is the positive side of every edge.
+        vec2 keptPoint = pb;
+        pb = pc;
+        pc = keptPoint;
+        float keptDepth = zb;
+        zb = zc;
+        zc = keptDepth;
+    }
+
+    vec2 least = min(pa, min(pb, pc));
+    vec2 most = max(pa, max(pb, pc));
+    if (most.x < 0.0 || most.y < 0.0 || least.x >= size.x || least.y >= size.y)
+    {
+        return;
+    }
+    // The pixels whose centres the box holds.
+    ivec2 first = ivec2(max(ceil(least / steps - 0.5), vec2(0.0)));
+    ivec2 last = ivec2(min(floor(most / steps - 0.5), uVirtual.view.xy - 1.0));
+    if (uVirtual.counts.w == 3 && (last.x - first.x + 1) * (last.y - first.y + 1) > uVirtual.split.z)
+    {
+        // Too large to walk here: it hides nothing.
+        return;
+    }
+    int width = int(uVirtual.view.x);
+    for (int y = first.y; y <= last.y; ++y)
+    {
+        for (int x = first.x; x <= last.x; ++x)
+        {
+            vec2 point = vec2(float(x) + 0.5, float(y) + 0.5) * steps;
+            float sa = edgeSide(pb, pc, point);
+            float sb = edgeSide(pc, pa, point);
+            float sc = edgeSide(pa, pb, point);
+            if (!covered(sa, pb, pc) || !covered(sb, pc, pa) || !covered(sc, pa, pb))
+            {
+                continue;
+            }
+            float sum = sa + sb + sc;
+            if (sum <= 0.0)
+            {
+                continue;
+            }
+            precise float depth = (sa * za + sb * zb + sc * zc) / sum;
+            // The bits of a positive float sort as the float does. Nothing is kept at 0:
+            // that is a pixel no triangle reached.
+            float stored = uVirtual.more.z != 0 ? depth : 1.0 - depth;
+            uint bits = floatBitsToUint(clamp(stored, 1.0e-30, 1.0));
+            int at = y * width + x;
+            if (uVirtual.counts.w == 3)
+            {
+                atomicMax(uIds.data[at], bits);
+            }
+            else if (uVirtual.counts.w != 1)
+            {
+                atomicMax(uDepth.data[at], bits);
+            }
+            else if (uDepth.data[at] == bits)
+            {
+                uIds.data[at] = id;
+            }
+        }
+    }
+}
+
+// Where the edge from one corner to another crosses the near side. Worked out from the
+// same end whichever triangle asks, as edgeSide is.
+vec4 nearCrossing(vec4 a, vec4 b, float near)
+{
+    bool turned = a.w > b.w;
+    vec4 from = turned ? b : a;
+    vec4 to = turned ? a : b;
+    float along = (near - from.w) / (to.w - from.w);
+    vec4 crossing = mix(from, to, along);
+    crossing.w = near;
+    return crossing;
+}
+
+void main()
+{
+    uint slot = gl_GlobalInvocationID.x;
+    // The first part of the list: the first phase's clusters, and at its end the second's.
+    uint firstRoom = uint(uVirtual.counts.z - uVirtual.split.w);
+    if (uVirtual.counts.w == 2)
+    {
+        slot += firstRoom;
+    }
+    uint held = slot < firstRoom ? min(uVisible.data[0], firstRoom)
+                                 : firstRoom + min(uVisible.data[kVirtualSecondCount], uint(uVirtual.split.w));
+    uint entry = kVirtualVisibleHeader + slot * 2u;
+    if (uVirtual.counts.w == 3)
+    {
+        // The rasterizer's clusters, for what they hide.
+        held = min(uVisible.data[kVirtualHardwareCount], uint(uVirtual.more.w));
+        entry += uint(uVirtual.counts.z) * 2u;
+    }
+    if (slot >= held)
+    {
+        return;
+    }
+    uint instance = uVisible.data[entry];
+    VirtualCluster cluster = uClusters.items[uVisible.data[entry + 1u]];
+    if (uVirtual.counts.w == 3 &&
+        ((virtualInstanceWord(instance, 76u) & 1u) != 0u ||
+         (uInstances.data[virtualInstanceWord(instance, 41u) + cluster.material] & kVirtualMaterialCuts) != 0u))
+    {
+        // Pixels of it may be left out: it hides nothing for sure.
+        return;
+    }
+    mat4 clip = virtualInstanceMatrix(instance, 0u);
+    float near = uVirtual.view.z;
+
+    uint triangle = gl_GlobalInvocationID.y;
+    if (triangle >= cluster.triangleCount)
+    {
+        return;
+    }
+    {
+        uvec3 corners = virtualTriangle(cluster.vertexOffset, cluster.triangleOffset, triangle);
+        vec4 corner[3];
+        corner[0] = clip * vec4(virtualPosition(corners.x), 1.0);
+        corner[1] = clip * vec4(virtualPosition(corners.y), 1.0);
+        corner[2] = clip * vec4(virtualPosition(corners.z), 1.0);
+        uint id = ((slot << kVirtualTriangleBits) | triangle) + 1u;
+
+        bool inFront0 = corner[0].w >= near;
+        bool inFront1 = corner[1].w >= near;
+        bool inFront2 = corner[2].w >= near;
+        if (inFront0 && inFront1 && inFront2)
+        {
+            drawTriangle(corner[0], corner[1], corner[2], id);
+            return;
+        }
+        if (!inFront0 && !inFront1 && !inFront2)
+        {
+            return;
+        }
+        // Cut by the near side: what is left has three or four corners.
+        vec4 kept[4];
+        int count = 0;
+        for (int i = 0; i < 3; ++i)
+        {
+            vec4 here = corner[i];
+            vec4 next = corner[(i + 1) % 3];
+            bool hereIn = here.w >= near;
+            bool nextIn = next.w >= near;
+            if (hereIn)
+            {
+                kept[count++] = here;
+            }
+            if (hereIn != nextIn)
+            {
+                kept[count++] = nearCrossing(here, next, near);
+            }
+        }
+        if (count >= 3)
+        {
+            drawTriangle(kept[0], kept[1], kept[2], id);
+        }
+        if (count == 4)
+        {
+            drawTriangle(kept[0], kept[2], kept[3], id);
+        }
+    }
+}

@@ -75,6 +75,10 @@ struct MeshDrawInput
     // box, inflated).
     const Matrix4* skinPalette = nullptr;
     std::uint32_t skinCount = 0;
+    // RenderSystem::drawShadowCaster: the mesh goes into the shadow maps and nowhere else.
+    bool shadowOnly = false;
+    // How far it casts pushed back along each light (drawShadowCaster). 0: where it is.
+    float shadowPush = 0.f;
 };
 
 // The camera the backend set for this frame.
@@ -128,6 +132,9 @@ struct MeshDrawPlan
 
     MeshRoute route = MeshRoute::Skip;
     bool visible = false;
+    // Not visible because it only casts (MeshDrawInput::shadowOnly), not because the view
+    // leaves it out: it is not counted as culled.
+    bool shadowOnly = false;
     Aabb worldBounds;
 
     // Decal

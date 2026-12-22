@@ -149,6 +149,85 @@ struct InstancedMeshDraw
     std::uint64_t stillKey = 0;
 };
 
+// The picture virtualized geometry is rasterized for (RenderSystem::virtualGeometryTarget),
+// and how the renderer lays a picture out, which the compute programs have to match.
+struct VirtualGeometryTarget
+{
+    // The G-buffer's size in pixels.
+    int width = 0;
+    int height = 0;
+    // 1 when the top row of the picture is the top of the view, -1 when the bottom.
+    float rowsUp = 1.f;
+    // 1 or -1: the sign of the area, in pixels, of a triangle that faces the view.
+    float frontSign = 1.f;
+    // True when the nearest depth is the largest.
+    bool nearestIsLargest = true;
+    // The w, in clip space, of a point on the near side of the view. 0 for a view with no
+    // perspective.
+    float nearW = 0.f;
+    // How many pixels a length of 1 covers at a distance of 1.
+    float pixelScale = 1.f;
+    // A cluster whose triangles' sides are longer than this many pixels is drawn by the
+    // renderer's own rasterizer, which is faster at large triangles. 0: the renderer draws
+    // none that way, and every cluster is drawn in compute.
+    int hardwareSide = 0;
+    // How many steps the rasterizer cuts a pixel into along each axis.
+    int subpixelSteps = 256;
+    // What takes the world to the clip space the picture is rasterized in: the renderer's
+    // own matrix for the G-buffer, a column after another.
+    float clip[16] = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+    // Motion vectors, for an instance that moved. history: the renderer has a picture from an
+    // earlier frame that this frame's is blended into, historyAge frames ago (1 to 3), and
+    // historyClip takes the world to that frame's clip space, with this frame's jitter on it,
+    // as the renderer's motion pass wants a previous position. shutter and shutterClip are
+    // the same for the frame shown last, which the motion blur streaks from.
+    bool history = false;
+    int historyAge = 1;
+    float historyClip[16] = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+    bool shutter = false;
+    float shutterClip[16] = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+};
+
+// A material of the frame's virtualized geometry and the number the instances know it by.
+struct VirtualGeometryMaterial
+{
+    const Material* material = nullptr;
+    std::uint32_t id = 0;
+    // The material's shader name (Material::shader), as plain characters: a renderer may be
+    // another module. Null for no material.
+    const char* shader = nullptr;
+};
+
+// What RenderSystem::drawVirtualGeometry reads: the compute buffers of the frame
+// (VirtualGeometryPass.h, virtual_types.glsl) and the materials to make pixels of.
+struct VirtualGeometryDraw
+{
+    std::uint32_t vertices = 0;
+    std::uint32_t clusters = 0;
+    std::uint32_t links = 0;
+    std::uint32_t instances = 0;
+    std::uint32_t visible = 0;
+    std::uint32_t depth = 0;
+    std::uint32_t ids = 0;
+    int width = 0;
+    int height = 0;
+    // The clusters the rasterizer draws: the word of the visible list where they start, and
+    // the byte where the four words of an indirect draw of them are (vertices, instances,
+    // first vertex, first instance), the count of instances being the GPU's.
+    std::uint32_t hardwareFirst = 0;
+    std::size_t hardwareArgs = 0;
+    const VirtualGeometryMaterial* materials = nullptr;
+    std::uint32_t materialCount = 0;
+    // Some instance moved since the history's frame or the one shown last: the renderer
+    // draws their motion vectors (virtual_motion_body.glsl).
+    bool motion = false;
+    // Some instance has a highlight or a dissolve with an edge: the renderer draws them over
+    // the lit picture, with its transparent draws (virtual_overlay_body.glsl). Some instance
+    // has an outline: it draws them into its outline mask.
+    bool overlays = false;
+    bool outlines = false;
+};
+
 class MH_API RenderSystem
 {
 public:
@@ -491,6 +570,35 @@ public:
     // as after requestPresentedCapture. The caller still ends that frame with endFrame and
     // present. False when the renderer cannot: nothing is armed and the frame would show.
     virtual bool requestHiddenCapture() { return false; }
+    // Appended. Virtualized geometry (VirtualGeometry.h): the picture its clusters are
+    // rasterized for in this frame. False from a renderer that does not draw it: the
+    // meshes are then drawn the usual way. Valid once the frame's camera is set.
+    virtual bool virtualGeometryTarget(VirtualGeometryTarget& out) const
+    {
+        (void)out;
+        return false;
+    }
+    // Appended. Makes the G-buffer of what the compute programs rasterized this frame.
+    virtual void drawVirtualGeometry(const VirtualGeometryDraw& draw) { (void)draw; }
+    // Appended. A mesh that only casts shadows: it goes into the shadow maps as drawMesh
+    // would put it, and into nothing else. For what is drawn some other way than as this
+    // mesh (VirtualGeometry casts the coarse form of its mesh). push moves it that far away
+    // from each light, in the world's units, along the light: its shadow falls where it
+    // would, and what lies within that of it on the light's side is not shaded by it.
+    // dissolve and dissolveStyle are drawMesh's.
+    virtual void drawShadowCaster(
+        const Mesh& mesh, const Material& material, const Matrix4& world, std::uint32_t indexOffset, std::uint32_t indexCount,
+        float push = 0.f, float dissolve = 0.f, float dissolveStyle = 0.f)
+    {
+        (void)dissolve;
+        (void)dissolveStyle;
+        (void)mesh;
+        (void)material;
+        (void)world;
+        (void)indexOffset;
+        (void)indexCount;
+        (void)push;
+    }
     const vector3& clearColor() const { return m_clearColor; }
     void setCullingMask(std::uint32_t mask) { m_cullingMask = mask; }
     std::uint32_t cullingMask() const { return m_cullingMask; }

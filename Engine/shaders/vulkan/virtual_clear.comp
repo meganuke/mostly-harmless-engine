@@ -1,0 +1,40 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Virtualized geometry, first pass of a frame: no pixel has a depth, and none has one of the
+// rasterizer's clusters, which the buffer of identifiers holds until it is written. And no
+// page is wanted yet.
+
+layout(local_size_x = 256) in;
+
+#include "virtual_types.glsl"
+#include "virtual_params.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Depth
+{
+    uint data[];
+} uDepth;
+
+layout(std430, set = 0, binding = 2) buffer Ids
+{
+    uint data[];
+} uIds;
+
+layout(std430, set = 0, binding = 3) buffer Wanted
+{
+    uint data[];
+} uWanted;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index < uint(uVirtual.view.x) * uint(uVirtual.view.y))
+    {
+        uDepth.data[index] = 0u;
+        uIds.data[index] = 0u;
+    }
+    if (index < uint(uVirtual.stream.x))
+    {
+        uWanted.data[index] = 0u;
+    }
+}
