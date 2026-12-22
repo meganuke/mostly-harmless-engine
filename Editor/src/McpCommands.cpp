@@ -47,6 +47,7 @@
 #include "MostlyHarmless/Video.h"
 #include "MostlyHarmless/VideoPlayer.h"
 #include "MostlyHarmless/MeshInstances.h"
+#include "MostlyHarmless/VirtualGeometry.h"
 #include "MostlyHarmless/Navigation.h"
 #include "MostlyHarmless/DungeonBuilder.h"
 #include "MostlyHarmless/CityBuilder.h"
@@ -747,6 +748,10 @@ void appendObjectKinds(const mh::Node& node, nlohmann::json& kinds)
         else if (object->asMeshInstances())
         {
             kinds.push_back("meshInstances");
+        }
+        else if (object->asVirtualGeometry())
+        {
+            kinds.push_back("virtualGeometry");
         }
         else if (object->asNavigation())
         {
@@ -1577,6 +1582,10 @@ void appendNodeDetailProps(const mh::Scene& scene, const mh::Node& node, nlohman
         {
             kinds.push_back("meshInstances");
         }
+        else if (object->asVirtualGeometry())
+        {
+            kinds.push_back("virtualGeometry");
+        }
         else if (object->asNavigation())
         {
             kinds.push_back("navigation");
@@ -2084,6 +2093,10 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         else if (kind == "meshInstances" || kind == "meshinstances")
         {
             created = scene().createMeshInstancesNode(parent, name.empty() ? "Mesh Instances" : name);
+        }
+        else if (kind == "virtualGeometry" || kind == "virtualgeometry")
+        {
+            created = scene().createVirtualGeometryNode(parent, name.empty() ? "Virtual Geometry" : name);
         }
         else if (kind == "navigation")
         {
@@ -7638,6 +7651,205 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"count", copies->count()}});
     }
 
+    if (type == "set_virtual_geometry")
+    {
+        std::string nodeResolveError;
+        mh::Node* node = resolveNode(scene(), params.value("name", ""), &nodeResolveError);
+        if (!node)
+        {
+            return errResult(request, nodeResolveError.empty() ? "node_not_found" : nodeResolveError);
+        }
+        mh::VirtualGeometry* drawn = nullptr;
+        for (const auto& object : node->objects())
+        {
+            drawn = drawn ? drawn : (object ? object->asVirtualGeometry() : nullptr);
+        }
+        if (!drawn)
+        {
+            return errResult(request, "no_virtual_geometry_on_node");
+        }
+        // Refusals first, so a call that is refused changes nothing.
+        std::string meshId = drawn->meshId();
+        std::vector<std::string> materials = drawn->materialIds();
+        if (params.contains("like"))
+        {
+            // The mesh and the materials of a mesh node, so a model set out as a mesh is taken.
+            std::string likeError;
+            mh::Node* like = params["like"].is_string() ? resolveNode(scene(), params["like"].get<std::string>(), &likeError) : nullptr;
+            if (!like)
+            {
+                return errResult(request, "like_not_found");
+            }
+            const mh::GameObject* source = nullptr;
+            for (const auto& object : like->objects())
+            {
+                source = source ? source : (object ? object->asGameObject() : nullptr);
+            }
+            if (!source || !source->mesh() || scene().idOf(source->mesh()).empty())
+            {
+                return errResult(request, "like_has_no_mesh");
+            }
+            meshId = scene().idOf(source->mesh());
+            materials.clear();
+            for (const mh::Material* material : source->materials())
+            {
+                materials.push_back(material ? scene().idOf(material) : std::string());
+            }
+        }
+        if (params.contains("mesh"))
+        {
+            if (!params["mesh"].is_string())
+            {
+                return errResult(request, "bad_mesh");
+            }
+            meshId = params["mesh"].get<std::string>();
+        }
+        if (params.contains("materials"))
+        {
+            if (!params["materials"].is_array())
+            {
+                return errResult(request, "bad_materials");
+            }
+            materials.clear();
+            for (const auto& entry : params["materials"])
+            {
+                if (!entry.is_string())
+                {
+                    return errResult(request, "bad_materials");
+                }
+                materials.push_back(entry.get<std::string>());
+            }
+        }
+        for (const char* key : {"pixelError", "dissolve", "highlight"})
+        {
+            if (params.contains(key) && !params[key].is_number())
+            {
+                return errResult(request, std::string("bad_") + key);
+            }
+        }
+        for (const char* key : {"castShadows", "outline"})
+        {
+            if (params.contains(key) && !params[key].is_boolean())
+            {
+                return errResult(request, std::string("bad_") + key);
+            }
+        }
+        mh::DissolveStyle dissolveStyle = drawn->dissolveStyle();
+        if (params.contains("dissolveStyle"))
+        {
+            const std::string style = params["dissolveStyle"].is_string() ? params["dissolveStyle"].get<std::string>() : std::string();
+            if (style == "points")
+            {
+                dissolveStyle = mh::DissolveStyle::Points;
+            }
+            else if (style == "edge")
+            {
+                dissolveStyle = mh::DissolveStyle::Edge;
+            }
+            else if (style == "chunks")
+            {
+                dissolveStyle = mh::DissolveStyle::Chunks;
+            }
+            else if (style == "sweep")
+            {
+                dissolveStyle = mh::DissolveStyle::Sweep;
+            }
+            else if (style == "noise")
+            {
+                dissolveStyle = mh::DissolveStyle::Noise;
+            }
+            else
+            {
+                return errResult(request, "bad_dissolveStyle");
+            }
+        }
+        mh::vector3 dissolveEdgeColor = drawn->dissolveEdgeColor();
+        mh::vector3 highlightColor = drawn->highlightColor();
+        mh::vector3 outlineColor = drawn->outlineColor();
+        const std::pair<const char*, mh::vector3*> colors[] = {
+            {"dissolveEdgeColor", &dissolveEdgeColor}, {"highlightColor", &highlightColor}, {"outlineColor", &outlineColor}};
+        for (const auto& entry : colors)
+        {
+            if (params.contains(entry.first) && !parseColor3(params[entry.first], *entry.second))
+            {
+                return errResult(request, std::string("bad_") + entry.first);
+            }
+        }
+        // It takes no pose: a mesh with a skin is refused, as its cook is.
+        const LibraryAsset* meshAsset = meshId.empty() ? nullptr : libraryAsset(meshId, "mesh");
+        if (meshAsset && !meshAsset->parts.empty())
+        {
+            return errResult(request, "skinned_mesh");
+        }
+        if (!meshId.empty() && !ensureMeshInScene(meshId))
+        {
+            return errResult(request, "mesh_not_found");
+        }
+        for (const std::string& id : materials)
+        {
+            if (!id.empty() && !ensureMaterialInScene(id))
+            {
+                return errResult(request, "material_not_found");
+            }
+        }
+        while (!materials.empty() && materials.back().empty())
+        {
+            materials.pop_back();
+        }
+        if (drawn->meshId() != meshId)
+        {
+            drawn->setMeshId(meshId);
+        }
+        drawn->setMaterialIds(materials);
+        if (params.contains("pixelError"))
+        {
+            drawn->setPixelError(params["pixelError"].get<float>());
+        }
+        if (params.contains("castShadows"))
+        {
+            drawn->setCastShadows(params["castShadows"].get<bool>());
+        }
+        if (params.contains("dissolve"))
+        {
+            drawn->setDissolve(params["dissolve"].get<float>());
+        }
+        drawn->setDissolveStyle(dissolveStyle);
+        drawn->setDissolveEdgeColor(dissolveEdgeColor);
+        if (params.contains("highlight"))
+        {
+            drawn->setHighlight(params["highlight"].get<float>());
+        }
+        drawn->setHighlightColor(highlightColor);
+        if (params.contains("outline"))
+        {
+            drawn->setOutline(params["outline"].get<bool>());
+        }
+        drawn->setOutlineColor(outlineColor);
+        const mh::Mesh* mesh = meshId.empty() ? nullptr : scene().mesh(meshId);
+        const char* styleName = drawn->dissolveStyle() == mh::DissolveStyle::Edge     ? "edge"
+                                : drawn->dissolveStyle() == mh::DissolveStyle::Chunks ? "chunks"
+                                : drawn->dissolveStyle() == mh::DissolveStyle::Sweep  ? "sweep"
+                                : drawn->dissolveStyle() == mh::DissolveStyle::Noise  ? "noise"
+                                                                                      : "points";
+        return okResult(
+            request,
+            {{"name", node->name()},
+             {"mesh", drawn->meshId()},
+             {"materials", drawn->materialIds()},
+             {"parts", mesh ? static_cast<int>(mesh->subMeshes().empty() ? 1 : mesh->subMeshes().size()) : 0},
+             // Whether the mesh has its clusters cooked: without them it is drawn whole.
+             {"virtual", meshAsset != nullptr && meshAsset->virtualGeometry},
+             {"pixelError", drawn->pixelError()},
+             {"castShadows", drawn->castShadows()},
+             {"dissolve", drawn->dissolve()},
+             {"dissolveStyle", styleName},
+             {"dissolveEdgeColor", vec3Json(drawn->dissolveEdgeColor())},
+             {"highlight", drawn->highlight()},
+             {"highlightColor", vec3Json(drawn->highlightColor())},
+             {"outline", drawn->outline()},
+             {"outlineColor", vec3Json(drawn->outlineColor())}});
+    }
+
     if (type == "set_navigation")
     {
         std::string nodeResolveError;
@@ -9103,6 +9315,20 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 return errResult(request, "bad_shape");
             }
         }
+        if (params.contains("meshCoarse"))
+        {
+            if (!params["meshCoarse"].is_boolean())
+            {
+                return errResult(request, "bad_mesh_coarse");
+            }
+            collider->setCollisionMeshCoarse(params["meshCoarse"].get<bool>());
+            // The mesh it has is taken again, in the form asked for.
+            const std::string meshId = collider->collisionMeshId();
+            if (!meshId.empty() && !(params.contains("mesh") && params["mesh"].is_string()))
+            {
+                collider->setCollisionMesh(meshId, scene().colliderMesh(meshId, collider->collisionMeshCoarse()));
+            }
+        }
         if (params.contains("mesh") && params["mesh"].is_string())
         {
             const std::string meshId = params["mesh"].get<std::string>();
@@ -9110,7 +9336,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             {
                 return errResult(request, "unknown_mesh");
             }
-            collider->setCollisionMesh(meshId, meshId.empty() ? nullptr : scene().mesh(meshId));
+            collider->setCollisionMesh(meshId, scene().colliderMesh(meshId, collider->collisionMeshCoarse()));
         }
         if (params.contains("mass"))
         {
@@ -9277,6 +9503,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 {"center", vec3Json(collider->center())},
                 {"rotation", vec3Json(collider->eulerDegrees())},
                 {"mesh", collider->collisionMeshId()},
+                {"meshCoarse", collider->collisionMeshCoarse()},
                 {"mass", mass},
                 {"ccd", collider->ccd()},
                 {"lockRotationX", collider->lockRotation(0)},
@@ -11976,9 +12203,41 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 reuseMaterialId = params["materialId"].get<std::string>();
                 reuseMaterial = &reuseMaterialId;
             }
+            if (params.contains("virtual") && !params["virtual"].is_boolean())
+            {
+                return errResult(request, "virtual_invalid");
+            }
             if (!importModelFromPath(source, imported, error, scale, fitOversized, reuseMaterial))
             {
                 return errResult(request, error.empty() ? "import_failed" : error);
+            }
+            if (params.value("virtual", false))
+            {
+                // Every mesh this file gave that has no skin.
+                const std::string from = imported.value("source", "");
+                std::vector<std::string> ids;
+                for (const LibraryAsset& asset : m_library.assets())
+                {
+                    if (asset.type == "mesh" && !from.empty() && asset.source == from && asset.parts.empty())
+                    {
+                        ids.push_back(asset.id);
+                    }
+                }
+                nlohmann::json made = nlohmann::json::array();
+                for (const std::string& id : ids)
+                {
+                    nlohmann::json cooked;
+                    std::string why;
+                    if (setMeshVirtual(id, true, cooked, why))
+                    {
+                        made.push_back(std::move(cooked));
+                    }
+                    else
+                    {
+                        made.push_back({{"id", id}, {"virtual", false}, {"error", why}});
+                    }
+                }
+                imported["virtual"] = std::move(made);
             }
         }
         else
@@ -12012,6 +12271,25 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             }
         }
         return okResult(request, std::move(imported));
+    }
+
+    if (type == "set_mesh_virtual")
+    {
+        if (m_prefabEdit)
+        {
+            return errResult(request, "prefab_edit_active");
+        }
+        if (!params.contains("virtual") || !params["virtual"].is_boolean())
+        {
+            return errResult(request, "virtual_invalid");
+        }
+        nlohmann::json cooked;
+        std::string error;
+        if (!setMeshVirtual(params.value("id", ""), params["virtual"].get<bool>(), cooked, error))
+        {
+            return errResult(request, error.empty() ? "virtual_failed" : error);
+        }
+        return okResult(request, std::move(cooked));
     }
 
     if (type == "delete_asset")
@@ -12347,10 +12625,15 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         const bool hasGrade = params.contains("grade");
         const bool hasDisney = params.contains("disney");
         const bool hasShafts = params.contains("lightShafts");
+        const bool hasVirtualMemory = params.contains("virtualGeometryMemory");
         if (!hasAmbient && !hasPhysics && !backgroundJson && !hasFog && !hasSky && !hasSoftToon && !hasWatercolor &&
-            !hasPencil && !hasComic && !hasToon && !hasGrade && !hasDisney && !hasShafts)
+            !hasPencil && !hasComic && !hasToon && !hasGrade && !hasDisney && !hasShafts && !hasVirtualMemory)
         {
             return errResult(request, "settings_required");
+        }
+        if (hasVirtualMemory && !params["virtualGeometryMemory"].is_number())
+        {
+            return errResult(request, "bad_virtual_geometry_memory");
         }
 
         mh::vector3 ambient{};
@@ -12947,6 +13230,12 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             // The scene hands it to the renderer every frame.
             scene().setIndirectBounces(indirectBounces);
         }
+        if (hasVirtualMemory)
+        {
+            // In megabytes; the scene keeps it between 8 and 160.
+            const double megabytes = params["virtualGeometryMemory"].get<double>();
+            scene().setVirtualGeometryMemory(megabytes > 0.0 ? static_cast<std::size_t>(std::min(megabytes, 4096.0) + 0.5) : 0);
+        }
         if (hasGrade)
         {
             scene().lighting().grade = grade;
@@ -13008,6 +13297,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             result["fog"] = fogOut;
         }
         result["physicsEnabled"] = scene().physicsEnabled();
+        result["virtualGeometryMemory"] = scene().virtualGeometryMemory();
         result["ambient"] = vec3Json(scene().lighting().ambient);
         {
             const mh::SkySettings& live = scene().lighting().sky;
@@ -13349,6 +13639,8 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             path = genericUtf8Path(scene().sourcePath());
         }
+        // What the view's virtual geometry came to in the last frames (VirtualGeometryStats).
+        const mh::VirtualGeometryStats virtualStats = scene().virtualGeometryStats();
         return okResult(
             request,
             {{"dirty", openSceneIsDirty()},
@@ -13356,7 +13648,16 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"prefabEdit", m_prefabEdit},
              {"visualStyle", mh::visualStyleJsonId(scene().visualStyle())},
              {"levelScript", scene().levelScript()},
-             {"pools", scene().scenePoolsJson()}});
+             {"pools", scene().scenePoolsJson()},
+             {"virtualGeometry",
+              {{"memory", scene().virtualGeometryMemory()},
+               {"instances", virtualStats.instances},
+               {"clusters", virtualStats.visibleClusters},
+               {"rasterizerClusters", virtualStats.hardwareClusters},
+               {"hiddenClusters", virtualStats.hiddenClusters},
+               {"pages", virtualStats.pages},
+               {"pagesHere", virtualStats.pagesHere},
+               {"pageBytes", virtualStats.pageBytes}}}});
     }
 
     if (type == "get_asset")
@@ -13383,6 +13684,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             {"name", asset->name.empty() ? asset->id : asset->name},
             {"source", asset->source},
             {"importScale", asset->importScale},
+            {"virtual", asset->virtualGeometry},
             {"materialId", asset->materialId},
             {"axis", asset->axis},
             {"shader", asset->shader},

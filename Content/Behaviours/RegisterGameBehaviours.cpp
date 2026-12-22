@@ -6,6 +6,7 @@
 #include "Behaviours/PauseMenu.h"
 #include "Behaviours/DevCommands.h"
 #include "Behaviours/CameraCycler.h"
+#include "Behaviours/VirtualShow.h"
 // <mh-behaviour-includes>
 #include "MostlyHarmless/BehaviourRegistry.h"
 #include "MostlyHarmless/InputMap.h"
@@ -251,6 +252,14 @@ bool g_registered = false;
 
 } // namespace
 
+namespace
+{
+mh::Behaviour* createVirtualShow(const mh::BehaviourCreateContext& ctx)
+{
+    return ctx.scene ? new VirtualShow(*ctx.scene, ctx.session) : nullptr;
+}
+} // namespace
+
 extern "C" void registerGameBehaviours()
 {
     if (g_registered)
@@ -313,6 +322,15 @@ extern "C" void registerGameBehaviours()
         desc.create = createCameraCycler;
         desc.fields = kCameraCyclerFields;
         desc.fieldCount = sizeof(kCameraCyclerFields) / sizeof(kCameraCyclerFields[0]);
+        mh::BehaviourRegistry::instance().registerType(desc);
+    }
+    {
+        mh::BehaviourDesc desc;
+        desc.typeId = "VirtualShow";
+        desc.displayName = "Virtual Show";
+        desc.create = createVirtualShow;
+        desc.fields = nullptr;
+        desc.fieldCount = 0;
         mh::BehaviourRegistry::instance().registerType(desc);
     }
     // <mh-behaviour-register>

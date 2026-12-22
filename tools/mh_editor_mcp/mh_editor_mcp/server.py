@@ -148,6 +148,8 @@ def create_node(
     kind=swarm creates a Swarm (a crowd simulated on the GPU; configure with set_swarm) and kind=swarmSpawner a Swarm
     spawner (parent = the swarm's node or one under it; configure with set_swarm_spawner).
     kind=meshInstances creates Mesh instances (one mesh drawn many times in one call; fill with set_mesh_instances).
+    kind=virtualGeometry creates a Virtual geometry (a dense mesh drawn by clusters, at the detail the view needs;
+    configure with set_virtual_geometry; its mesh needs set_mesh_virtual first).
     kind=navigation creates a Navigation (the walkable floor of the scene, measured from its colliders; configure
     with set_navigation) and kind=dungeonBuilder a Dungeon builder (a level built out of room prefabs; configure
     and generate with set_dungeon_builder). kind=cityBuilder creates a City builder (a city seen from above
@@ -2286,6 +2288,73 @@ def set_mesh_instances(
 
 
 @mcp.tool()
+def set_virtual_geometry(
+    name: str,
+    mesh: str | None = None,
+    materials: list[str] | None = None,
+    like: str = "",
+    pixelError: float | None = None,
+    castShadows: bool | None = None,
+    dissolve: float | None = None,
+    dissolveStyle: str | None = None,
+    dissolveEdgeColor: list[float] | None = None,
+    highlight: float | None = None,
+    highlightColor: list[float] | None = None,
+    outline: bool | None = None,
+    outlineColor: list[float] | None = None,
+) -> str:
+    """Virtual geometry on a node (create one with create_node kind=virtualGeometry): a dense mesh,
+    hundreds of thousands of triangles and up, drawn by clusters at the detail each part of it needs
+    from where it is seen. For static scenery and rigid props that move as a whole; the node places
+    it, and several nodes may draw the same mesh. It takes no pose (a mesh with a skin is refused), and
+    its materials are single-sided and not transparent (a cutout material cuts as usual).
+
+    The mesh must have its virtualized form cooked: set_mesh_virtual(id, True), or
+    import_asset(virtual=True). The reply's virtual says whether it has; with false the mesh is drawn
+    whole, as a mesh node draws it, until it is cooked.
+
+    mesh is a library mesh id and materials one library material id for each part of the mesh (a part
+    with none takes the first; none at all draws untextured). like = the name of a mesh node takes its
+    mesh and materials instead, so a model set out as a mesh node is drawn this way: delete or
+    deactivate that node after.
+    pixelError (0.25 to 64, default 1) is how large an error is let go, in pixels on the screen: a
+    larger one draws fewer triangles. castShadows (default true): the coarse form of the mesh casts
+    its shadow.
+    dissolve (0 none to 1 all of it), dissolveStyle ("points", "edge", "chunks", "sweep", "noise") and
+    dissolveEdgeColor ([r, g, b], the fringe of edge, sweep and noise); highlight (0 to 1, a rim of
+    light) and highlightColor; outline (bool, a border outside its silhouette) and outlineColor. A
+    node with one of them on costs more: the rasterizer draws every cluster of it.
+    A collider on the node can be made of the coarse form: set_collider(shape="mesh", meshCoarse=True).
+    get_scene_state reports what the view's virtual geometry came to (virtualGeometry).
+    Returns mesh, materials, parts (how many materials the mesh takes), virtual, pixelError,
+    castShadows and the effects.
+    Errors: no_virtual_geometry_on_node, like_not_found, like_has_no_mesh, bad_mesh, bad_materials,
+    bad_pixelError, bad_castShadows, bad_dissolve, bad_dissolveStyle, bad_dissolveEdgeColor,
+    bad_highlight, bad_highlightColor, bad_outline, bad_outlineColor, skinned_mesh, mesh_not_found,
+    material_not_found; nothing changes on an error.
+    """
+    params: dict[str, Any] = {"name": name}
+    for key, val in (
+        ("mesh", mesh),
+        ("materials", materials),
+        ("pixelError", pixelError),
+        ("castShadows", castShadows),
+        ("dissolve", dissolve),
+        ("dissolveStyle", dissolveStyle),
+        ("dissolveEdgeColor", dissolveEdgeColor),
+        ("highlight", highlight),
+        ("highlightColor", highlightColor),
+        ("outline", outline),
+        ("outlineColor", outlineColor),
+    ):
+        if val is not None:
+            params[key] = val
+    if like:
+        params["like"] = like
+    return _call("set_virtual_geometry", params)
+
+
+@mcp.tool()
 def set_swarm_spawner(
     name: str,
     rate: float | None = None,
@@ -2910,8 +2979,16 @@ def set_collider(
     mass: float | None = None,
     center: list[float] | None = None,
     ccd: bool | None = None,
+    mesh: str | None = None,
+    meshCoarse: bool | None = None,
 ) -> str:
-    """Set Collider shape/size/trigger. shape: box|sphere|capsule. halfExtents=[x,y,z]. HeightField (terrain) refused.
+    """Set Collider shape/size/trigger. shape: box|sphere|capsule|mesh. halfExtents=[x,y,z]. HeightField (terrain) refused.
+
+    shape="mesh" is a static collider made of the triangles of a library mesh: mesh is its id
+    (unknown_mesh), "" for none. Up to 100000 triangles. meshCoarse true makes it of the coarse form
+    of the mesh's virtualized file (set_mesh_virtual), a few thousand triangles, in place of the
+    authored mesh: for a dense mesh drawn as Virtual geometry. A mesh with no such file keeps the
+    authored one. Not a bool is bad_mesh_coarse.
 
     motionType: static|kinematic|dynamic.
     mass: kilograms of a dynamic body, in place of the mass its size gives it (a box weighs 1000 kg per
@@ -2951,6 +3028,10 @@ def set_collider(
         params["center"] = center
     if ccd is not None:
         params["ccd"] = ccd
+    if mesh is not None:
+        params["mesh"] = mesh
+    if meshCoarse is not None:
+        params["meshCoarse"] = meshCoarse
     return _call("set_collider", params)
 
 
@@ -2964,7 +3045,9 @@ def list_assets(type: str = "") -> str:
 
 
 @mcp.tool()
-def import_asset(path: str, scale: float | None = None, materialId: str | None = None) -> str:
+def import_asset(
+    path: str, scale: float | None = None, materialId: str | None = None, virtual: bool | None = None
+) -> str:
     """Import a model into the open project, same as File → Import Asset. No file dialog.
 
     path is absolute, or relative to the project folder (the scene file's parent).
@@ -3003,13 +3086,47 @@ def import_asset(path: str, scale: float | None = None, materialId: str | None =
     library material id to put that material on every piece and skip map
     extraction. An unknown id is material_not_found and nothing is cooked.
     An empty string is material_required.
+
+    virtual true also cooks the virtualized form of every mesh of the file that has no
+    skin (see set_mesh_virtual). The reply then holds virtual, one entry a mesh: what
+    set_mesh_virtual returns, or its id with virtual false and an error. Default false.
+    A value that is not a bool is virtual_invalid.
     """
     params: dict[str, Any] = {"path": path}
     if scale is not None:
         params["scale"] = scale
     if materialId is not None:
         params["materialId"] = materialId
+    if virtual is not None:
+        params["virtual"] = virtual
     return _call("import_asset", params, timeout=IMPORT_CALL_TIMEOUT_S)
+
+
+@mcp.tool()
+def set_mesh_virtual(id: str, virtual: bool) -> str:
+    """Cook, or remove, the virtualized form of a library mesh.
+
+    A virtualized mesh is the mesh cut into clusters of up to 128 triangles, with coarser
+    clusters over them level after level, so that a view can draw each part at the detail
+    it needs. It is meant for dense static models: hundreds of thousands of triangles and up.
+
+    virtual true cooks <mesh file>.mhvmesh beside the cooked mesh, from the cooked mesh (no
+    source file is needed), and records it on the asset in project.json: a reimport cooks
+    it again. Returns file, sourceTriangles, clusters, levels, triangles (of every level
+    together), proxyTriangles (the coarse form kept for shadows and for renderers that do
+    not compute) and bytes. virtual false deletes the file and clears the record.
+
+    The file is what a Virtual geometry draws (create_node kind=virtualGeometry, then
+    set_virtual_geometry), and what a mesh collider with meshCoarse takes its coarse form
+    from. Cooking or removing it while the open scene draws the mesh is fine: the scene's
+    nodes take the new state at once.
+
+    Errors: asset_not_found, skinned_mesh (a mesh with a skin cannot be virtualized),
+    mesh_load_failed, virtual_build_failed, virtual_write_failed, virtual_remove_failed (the
+    file is open in another program, a running game for one; nothing changes),
+    virtual_invalid. Refuses while prefab edit is open.
+    """
+    return _call("set_mesh_virtual", {"id": id, "virtual": virtual}, timeout=IMPORT_CALL_TIMEOUT_S)
 
 
 @mcp.tool()
@@ -3203,8 +3320,15 @@ def set_scene_settings(
     disney: dict[str, Any] | None = None,
     lightShafts: dict[str, Any] | None = None,
     uiFile: str | None = None,
+    virtualGeometryMemory: float | None = None,
 ) -> str:
     """Set scene ambient, the saved physics flag, and the active camera background.
+
+    virtualGeometryMemory is how much GPU memory the pages of the scene's virtual meshes
+    (set_virtual_geometry) may take, in megabytes: 128 by default, from 8 to 160 (a number
+    outside is brought in). A view that needs more than fits is drawn coarser where it does
+    not fit. Another size lets go of every page; they come back as they are asked for. Saved
+    in the scene. Not a number is bad_virtual_geometry_memory.
 
     uiFile ("ui/faces_hud.json", from the project's folder) gives the scene a UI document of its own; a
     new scene starts on the shared ui/scene_hud.json. A file that is not there starts empty and is written
@@ -3413,6 +3537,8 @@ def set_scene_settings(
         params["lightShafts"] = lightShafts
     if uiFile is not None:
         params["uiFile"] = uiFile
+    if virtualGeometryMemory is not None:
+        params["virtualGeometryMemory"] = virtualGeometryMemory
     return _call("set_scene_settings", params)
 
 
@@ -3523,13 +3649,23 @@ def set_build_settings(
 
 @mcp.tool()
 def get_scene_state() -> str:
-    """Whether the open scene has unsaved changes, plus its path, visual style, level script, and pools."""
+    """Whether the open scene has unsaved changes, plus its path, visual style, level script, and pools.
+
+    virtualGeometry is what the view's virtual geometry (set_virtual_geometry) came to in the last
+    frames: memory (megabytes its pages may take, set_scene_settings), instances (nodes in view),
+    clusters (drawn in compute), rasterizerClusters (drawn by the rasterizer: seen near, or with a
+    cutout material or an effect), hiddenClusters (behind others, not drawn), pages and pagesHere (how
+    many the meshes drawn have, and how many are on the GPU) and pageBytes. All 0 with none in view, on
+    a renderer that draws it whole, and in the first frames after it comes into view.
+    """
     return _call("get_scene_state")
 
 
 @mcp.tool()
 def get_asset(id: str) -> str:
     """One library asset, including importScale, materialId, materialIds, source, shader, and textures.
+
+    A mesh also reports virtual: true when it has a virtualized form (set_mesh_virtual).
 
     A material also reports transparent, opacity, cutout, alphaCutoff, doubleSided, and
     lineWidth (its share of the Soft toon ink line, 1 the scene's).

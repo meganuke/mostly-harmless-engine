@@ -424,6 +424,7 @@ bool ProjectLibrary::load(const std::filesystem::path& path)
             {
                 asset.importScale = 1.f;
             }
+            asset.virtualGeometry = entry.value("virtual", false);
             asset.sourceNode = entry.value("sourceNode", "");
             asset.sourceMaterial = entry.value("sourceMaterial", -1);
             if (entry.contains("materialIds") && entry["materialIds"].is_array())
@@ -792,6 +793,10 @@ bool ProjectLibrary::save() const
         if (asset.type == "mesh" && std::fabs(asset.importScale - 1.f) > 1.0e-8f)
         {
             entry["importScale"] = asset.importScale;
+        }
+        if (asset.type == "mesh" && asset.virtualGeometry)
+        {
+            entry["virtual"] = true;
         }
         if (asset.type == "mesh" && !asset.sourceNode.empty())
         {

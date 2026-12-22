@@ -45,6 +45,9 @@ struct LibraryAsset
     bool sharedMaterial = false;
     // Mesh assets: uniform scale baked into cooked positions. 1 leaves the file size unchanged.
     float importScale = 1.f;
+    // Mesh assets: a virtualized form is cooked beside the mesh (<file>.mhvmesh, VirtualMesh.h)
+    // and cooked again with it.
+    bool virtualGeometry = false;
     // Hierarchy piece: Assimp path under the file root. "." is the file root.
     // Empty cooks the file flattened.
     std::string sourceNode;

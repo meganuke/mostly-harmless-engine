@@ -56,6 +56,11 @@ CaseResult runT40(Session* session);
 CaseResult runT41(Session* session);
 CaseResult runT42(Session* session);
 CaseResult runT43(Session* session);
+CaseResult runT44(Session* session);
+CaseResult runT45(Session* session);
+CaseResult runT46(Session* session);
+CaseResult runT47(Session* session);
+CaseResult runT48(Session* session);
 
 namespace
 {
@@ -112,6 +117,11 @@ const CaseDesc kCases[] = {
     {"T41", "Particles: a ring instead of the card (hollow, inner radius, arc, colours, lying flat), measured in the image.", true, true, runT41},
     {"T42", "Particles: emitter tree (an emitter fed by the particles of the one above), measured in the image.", true, true, runT42},
     {"T43", "Swarm jam: a crowd at a wall with two gaps; with a patience those held up at one gap take the other, and those held up there go over the wall.", true, true, runT43},
+    {"T44", "Virtualized geometry: balls of 327 680 triangles drawn from their clusters in compute, against the same meshes drawn whole.", true, true, runT44},
+    {"T45", "Virtualized geometry that casts a shadow and moves: the coarse form's shadow against the whole mesh's, and a ball sliding under temporal anti-aliasing against the same ball as a mesh.", true, true, runT45},
+    {"T48", "Virtualized geometry by the page: two balls whose pages are read from their file into less memory than one of them takes whole, seen from afar and then each from near, against the same balls as meshes.", true, true, runT48},
+    {"T47", "Virtualized geometry with what a mesh has: a material that cuts pixels out, a dissolve with its edge, a highlight and an outline, each on a ball, and the ink line of the Soft toon style, against the same balls as meshes.", true, true, runT47},
+    {"T46", "Virtualized geometry behind other virtualized geometry: the clusters left out behind a large ball, and the picture of the frame the camera steps aside against the meshes drawn whole.", true, true, runT46},
 };
 
 } // namespace

@@ -167,6 +167,82 @@ The editor's cookers (`BlendImport`, `PrimitiveMesh`) write `.mhmesh` through th
 | `tools/gen_cube_mhmesh.py` | Writes the cube. It is a thin wrapper over the converter. |
 | `tools/verify_mhmesh.py` | Checks a format 1 file against the JSON mesh it came from. It does not read format 2. |
 
+## Virtualized mesh (`.mhvmesh` v2)
+
+A mesh with a virtualized form has a second file beside its `.mhmesh`, with the same name and the extension `.mhvmesh`: the mesh cut into clusters of triangles with coarser clusters over them, in pages (`VirtualMesh.h`, and Virtualized geometry in `ARCHITECTURE.md`). The editor cooks it from the `.mhmesh` (`buildVirtualMesh`, `writeVirtualMesh`) when the asset asks for it. `openVirtualMesh` reads everything before the pages through `mh::files` and keeps the file open; `readVirtualPage` then reads one page. `readVirtualMesh` reads all of it. A `VirtualGeometry` node object draws it.
+
+Little-endian, with no padding between the blocks, which follow the header in this order. A pack stores the file as it is, not deflated, so that a page can be read from the pack by itself.
+
+### Header (88 bytes)
+
+| Offset | Size | Field | Notes |
+| ---: | ---: | --- | --- |
+| 0 | 4 | `magic` | bytes `M H V M` |
+| 4 | 4 | `version` | `2` |
+| 8 | 4 | `flags` | `0` |
+| 12 | 4 | `sourceTriangles` | triangles of the authored mesh |
+| 16 | 4 | `materialCount` | |
+| 20 | 4 | `clusterCount` | |
+| 24 | 4 | `pageCount` | |
+| 28 | 4 | `vertexCount` | of every page together |
+| 32 | 4 | `clusterVertexCount` | of every page together |
+| 36 | 4 | `triangleCount` | of every page together |
+| 40 | 4 | `proxyVertexCount` | |
+| 44 | 4 | `proxyIndexCount` | |
+| 48 | 4 | `proxySubMeshCount` | |
+| 52 | 4 | `materialBytes` | size of the material names block |
+| 56 | 24 | `boundsMin`, `boundsMax` | 2 × `f32` xyz |
+| 80 | 4 | `proxyError` | `f32`: how far the coarse form stands out of the authored mesh at most, in the mesh's units |
+| 84 | 4 | `reserved` | `0` |
+
+### Blocks
+
+| Block | Size | Content |
+| --- | --- | --- |
+| Material names | `materialBytes` | For each material: `u16` length, then that many UTF-8 bytes. The names are the authored mesh's sub-meshes, in their order. Zeros to a multiple of four at the end. |
+| Clusters | `clusterCount × 80` | See below. A page's clusters, then the next page's. |
+| Cluster sources | `clusterCount × 4` | `u32`: for each cluster, the page whose clusters it replaces. `0xFFFFFFFF` for a cluster of the authored mesh. |
+| Pages | `pageCount × 32` | See below. |
+| Coarse vertices | `proxyVertexCount × 48` | The vertices of a coarse form of the whole mesh, as a page's. |
+| Coarse indices | `proxyIndexCount × 4` | `u32` into the coarse vertices. |
+| Coarse ranges | `proxySubMeshCount × 12` | `u32` material, `u32` first index, `u32` index count. |
+| Page data | | For each page, in order: its vertices, its cluster vertices, its triangles. |
+
+A page is the clusters of one group, which the group's coarser form replaces together. Page 0 holds the clusters nothing replaces. A page's record:
+
+| Offset | Size | Field | Notes |
+| ---: | ---: | --- | --- |
+| 0 | 8 | `clusterFirst`, `clusterCount` | its clusters |
+| 8 | 8 | `vertexFirst`, `vertexCount` | its vertices, counted over every page's |
+| 16 | 8 | `clusterVertexFirst`, `clusterVertexCount` | its cluster vertices |
+| 24 | 8 | `triangleFirst`, `triangleCount` | its triangles |
+
+Each range starts where the page before it ends, so a page's data starts `vertexFirst × 48 + (clusterVertexFirst + triangleFirst) × 4` bytes into the page data. Its parts:
+
+| Part | Size | Content |
+| --- | --- | --- |
+| Vertices | `vertexCount × 48` | Twelve `f32`: position xyz, normal xyz, uv, tangent xyz, bitangent sign. A vertex that two pages or two materials use is there once for each. |
+| Cluster vertices | `clusterVertexCount × 4` | `u32`: for each cluster, the vertices it uses, counted over every page's vertices (less `vertexFirst`, a place in this page's). |
+| Triangles | `triangleCount × 4` | `u32`: three places in the cluster's vertices, eight bits each, the first in the low bits. |
+
+A cluster record:
+
+| Offset | Size | Field | Notes |
+| ---: | ---: | --- | --- |
+| 0 | 16 | `bounds` | `f32` centre xyz and radius, around its own triangles |
+| 16 | 16 | `lodBounds` | the sphere of the group it was made from |
+| 32 | 16 | `parentBounds` | the sphere of the group that replaces it |
+| 48 | 4 | `lodError` | `f32`, in the mesh's units. `0` for the authored mesh |
+| 52 | 4 | `parentError` | `f32`. `3e38` when nothing replaces it |
+| 56 | 4 | `vertexOffset` | into the cluster vertices, within its page's |
+| 60 | 4 | `triangleOffset` | into the triangles, within its page's |
+| 64 | 4 | `vertexCount` | 192 at most |
+| 68 | 4 | `triangleCount` | 128 at most |
+| 72 | 4 | `material` | one material a cluster |
+| 76 | 4 | `level` | `0` for the authored mesh |
+
+The loader rejects a file with another magic or version (a version 1 file has to be cooked again), one that is cut short, and one that fails `checkVirtualMesh`: pages that do not follow one another or do not cover the clusters, a cluster outside its page or over its limits, a cluster in page 0 that something replaces or the other way round, an error that falls toward the root, or a parent's sphere that does not hold its cluster's. A page read by itself is refused when a place in it names a vertex the page does not have.
+
 ## What mesh import writes
 
 The editor's mesh import writes the cooked `.mhmesh`, and PNG textures, next to the scene.

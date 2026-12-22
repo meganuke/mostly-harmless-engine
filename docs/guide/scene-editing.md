@@ -107,6 +107,10 @@ A metallic-roughness map is split into two single-channel PNG files:
 
 `reimport_asset` recooks from `Source/`. The source file must still be in the project.
 
+### Virtualized geometry
+
+`set_mesh_virtual(id, virtual)` cooks the virtualized form of a mesh with no skin: the mesh cut into clusters with levels of detail, in `<mesh file>.mhvmesh` beside the cooked mesh. It is for dense static models, hundreds of thousands of triangles and up. `import_asset(..., virtual=true)` does it for every mesh of the file. A reimport cooks it again. A Virtual geometry node draws the file (`create_node(kind="virtualGeometry")` and `set_virtual_geometry`), and a mesh placed the usual way draws as before. See `guide(topic="virtual-geometry")`.
+
 - On a static piece, it recooks only that piece. On a skinned asset, it keeps the tree.
 - `scale` (1e-6 to 1000) applies to a mesh only: it is stored and baked, and the automatic shrink is not used. Omit it to rebake the stored import scale. A texture rejects `scale`.
 - A material that already exists keeps its shader, colour, metallic, roughness, cutout and double-sided setting, and updates albedo and normal.

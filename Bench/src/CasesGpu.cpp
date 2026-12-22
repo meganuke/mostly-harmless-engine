@@ -18,6 +18,7 @@
 #include "MostlyHarmless/LiquidVolume.h"
 #include "MostlyHarmless/Material.h"
 #include "MostlyHarmless/MeshInstances.h"
+#include "MostlyHarmless/VirtualGeometry.h"
 #include "MostlyHarmless/ParticleEmitter.h"
 #include "MostlyHarmless/Paths.h"
 #include "MostlyHarmless/Scene.h"
@@ -35,6 +36,7 @@
 #include "SwarmRagdoll.h"
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <cmath>
 #include <cstdio>
@@ -42,6 +44,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #ifndef MH_SOURCE_DIR
@@ -7028,6 +7031,1354 @@ CaseResult runT43(Session* session)
     }
     const float away = patient.sightings > 0 ? static_cast<float>(patient.away) / static_cast<float>(patient.sightings) : 1.f;
     result.check(steady && away < 0.1f, "steady", "the three ways in use from 30 s to 70 s, " + num(away * 100.f) + "% walking away from the wall");
+    return result;
+}
+
+// A bumpy ball of 20 * 4^passes triangles, closed, its upper half one sub-mesh and its
+// lower half another.
+std::unique_ptr<mh::Mesh> makeBumpyBall(int passes)
+{
+    const float t = (1.f + std::sqrt(5.f)) * 0.5f;
+    const float corners[12][3] = {{-1, t, 0}, {1, t, 0}, {-1, -t, 0}, {1, -t, 0}, {0, -1, t}, {0, 1, t},
+                                  {0, -1, -t}, {0, 1, -t}, {t, 0, -1}, {t, 0, 1}, {-t, 0, -1}, {-t, 0, 1}};
+    std::vector<mh::vector3> points;
+    for (const auto& corner : corners)
+    {
+        points.push_back(mh::vector3{corner[0], corner[1], corner[2]}.normalized());
+    }
+    std::vector<std::uint32_t> indices = {0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8,
+                                          3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1};
+    for (int pass = 0; pass < passes; ++pass)
+    {
+        std::unordered_map<std::uint64_t, std::uint32_t> middles;
+        const auto middle = [&](std::uint32_t a, std::uint32_t b) {
+            const std::uint64_t key = (static_cast<std::uint64_t>(std::min(a, b)) << 32) | std::max(a, b);
+            const auto found = middles.emplace(key, static_cast<std::uint32_t>(points.size()));
+            if (found.second)
+            {
+                points.push_back(((points[a] + points[b]) * 0.5f).normalized());
+            }
+            return found.first->second;
+        };
+        std::vector<std::uint32_t> finer;
+        finer.reserve(indices.size() * 4);
+        for (std::size_t i = 0; i < indices.size(); i += 3)
+        {
+            const std::uint32_t a = indices[i];
+            const std::uint32_t b = indices[i + 1];
+            const std::uint32_t c = indices[i + 2];
+            const std::uint32_t ab = middle(a, b);
+            const std::uint32_t bc = middle(b, c);
+            const std::uint32_t ca = middle(c, a);
+            finer.insert(finer.end(), {a, ab, ca, b, bc, ab, c, ca, bc, ab, bc, ca});
+        }
+        indices.swap(finer);
+    }
+    std::vector<mh::Vertex> vertices;
+    vertices.reserve(points.size());
+    for (const mh::vector3& point : points)
+    {
+        const float bump = 1.f + 0.05f * std::sin(9.f * point.x) * std::sin(11.f * point.y + 1.f) * std::sin(7.f * point.z + 2.f) +
+                           0.01f * std::sin(41.f * point.x + 37.f * point.y) * std::sin(43.f * point.z);
+        mh::Vertex vertex;
+        vertex.position = point * bump;
+        vertex.normal = point;
+        vertex.texCoord = {point.x * 0.5f + 0.5f, point.y * 0.5f + 0.5f};
+        vertex.tangent = {1.f, 0.f, 0.f};
+        vertices.push_back(vertex);
+    }
+    std::vector<std::uint32_t> upper;
+    std::vector<std::uint32_t> lower;
+    for (std::size_t i = 0; i < indices.size(); i += 3)
+    {
+        const float height = vertices[indices[i]].position.y + vertices[indices[i + 1]].position.y + vertices[indices[i + 2]].position.y;
+        std::vector<std::uint32_t>& half = height > 0.f ? upper : lower;
+        half.insert(half.end(), indices.begin() + static_cast<std::ptrdiff_t>(i), indices.begin() + static_cast<std::ptrdiff_t>(i) + 3);
+    }
+    auto mesh = std::make_unique<mh::Mesh>();
+    const std::uint32_t upperCount = static_cast<std::uint32_t>(upper.size());
+    const std::uint32_t lowerCount = static_cast<std::uint32_t>(lower.size());
+    upper.insert(upper.end(), lower.begin(), lower.end());
+    mesh->setVertices(std::move(vertices));
+    mesh->setIndices(std::move(upper));
+    mesh->addSubMesh({"upper", 0, upperCount});
+    mesh->addSubMesh({"lower", upperCount, lowerCount});
+    mesh->recalculateNormalsAndTangents();
+    return mesh;
+}
+
+CaseResult runT44(Session* session)
+{
+    CaseResult result;
+    result.id = "T44";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+    // MH_BENCH_VIRTUAL_PASSES: 7 is 327 680 triangles a ball, 8 is 1 310 720.
+    int passes = 7;
+    if (const char* asked = std::getenv("MH_BENCH_VIRTUAL_PASSES"))
+    {
+        passes = std::clamp(std::atoi(asked), 4, 9);
+    }
+
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    mh::Material upperMaterial;
+    prepareLit(upperMaterial);
+    upperMaterial.setAlbedoColor({0.8f, 0.35f, 0.2f});
+    mh::Material lowerMaterial;
+    prepareLit(lowerMaterial);
+    lowerMaterial.setAlbedoColor({0.2f, 0.45f, 0.8f});
+    mh::Material groundMaterial;
+    prepareLit(groundMaterial);
+    groundMaterial.setAlbedoColor({0.35f, 0.35f, 0.35f});
+    mh::Material postMaterial;
+    prepareLit(postMaterial);
+    postMaterial.setAlbedoColor({0.2f, 0.7f, 0.25f});
+    auto box = makeBox(0.f);
+    addSun(scene, false);
+    mh::vector3 eye{0.f, 1.6f, 6.5f};
+    mh::vector3 pitchYaw{-8.f, 0.f, 0.f};
+    if (const char* view = std::getenv("MH_BENCH_SWARM_VIEW"))
+    {
+        float values[5] = {eye.x, eye.y, eye.z, pitchYaw.x, pitchYaw.y};
+        std::sscanf(view, "%f,%f,%f,%f,%f", &values[0], &values[1], &values[2], &values[3], &values[4]);
+        eye = {values[0], values[1], values[2]};
+        pitchYaw = {values[3], values[4], 0.f};
+    }
+    if (mh::Camera* camera = addCamera(scene, eye, 60.f, 300.f))
+    {
+        camera->node()->setEulerDegrees(pitchYaw);
+    }
+
+    const std::unique_ptr<mh::Mesh> ball = makeBumpyBall(passes);
+    const std::uint32_t ballTriangles = ball->indexCount() / 3;
+    auto data = std::make_shared<mh::VirtualMeshData>();
+    const auto cookStart = std::chrono::steady_clock::now();
+    const bool cooked = mh::buildVirtualMesh(*ball, {}, *data);
+    const float cookSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - cookStart).count();
+    result.check(cooked, "cook", std::to_string(ballTriangles) + " triangles into " + std::to_string(data->clusters.size()) +
+                                     " clusters in " + num(cookSeconds) + " s");
+    if (!cooked)
+    {
+        return result;
+    }
+    result.extra["sourceTriangles"] = ballTriangles;
+    result.extra["clusters"] = static_cast<std::uint32_t>(data->clusters.size());
+
+    // A near ball, one further off half behind a post, and a row far away.
+    std::vector<mh::Matrix4> places;
+    places.push_back(mh::Matrix4::translation({-1.2f, 1.2f, 2.5f}));
+    places.push_back(mh::Matrix4::translation({1.8f, 1.2f, -1.f}));
+    for (int i = 0; i < 6; ++i)
+    {
+        places.push_back(mh::Matrix4::translation({-10.f + 4.f * static_cast<float>(i), 1.2f, -30.f}) * mh::Matrix4::scale({1.5f, 1.5f, 1.5f}));
+    }
+    std::vector<mh::Node*> nodes;
+    for (std::size_t i = 0; i < places.size(); ++i)
+    {
+        mh::Node* node = scene.createVirtualGeometryNode(&scene.root(), "ball");
+        const mh::MeshInstance placed = mh::meshInstanceFrom(places[i]);
+        node->setPosition(placed.position);
+        node->setScale(placed.scale);
+        for (const auto& object : node->objects())
+        {
+            if (mh::VirtualGeometry* virtualGeometry = object ? object->asVirtualGeometry() : nullptr)
+            {
+                virtualGeometry->setData(data);
+                virtualGeometry->setMaterials({&upperMaterial, &lowerMaterial});
+            }
+        }
+        nodes.push_back(node);
+    }
+
+    const mh::Matrix4 groundWorld = mh::Matrix4::translation({0.f, -0.5f, -10.f}) * mh::Matrix4::scale({60.f, 1.f, 80.f});
+    const mh::Matrix4 postWorld = mh::Matrix4::translation({1.3f, 1.5f, 1.f}) * mh::Matrix4::scale({0.5f, 3.f, 0.5f});
+    bool whole = false;
+    session->onDraw = [&]() {
+        renderer.drawMesh(*box, groundMaterial, groundWorld, 0, box->indexCount());
+        renderer.drawMesh(*box, postMaterial, postWorld, 0, box->indexCount());
+        if (whole)
+        {
+            // The same balls as meshes, every triangle of them.
+            for (const mh::Matrix4& place : places)
+            {
+                renderer.drawMesh(*ball, upperMaterial, place, ball->subMeshes()[0].indexOffset, ball->subMeshes()[0].indexCount);
+                renderer.drawMesh(*ball, lowerMaterial, place, ball->subMeshes()[1].indexOffset, ball->subMeshes()[1].indexCount);
+            }
+        }
+    };
+    // The scene has no library: the materials are given to the pass by hand, through the
+    // scene's own (a VirtualGeometry with no material ids draws the untextured one).
+    const auto setWhole = [&](bool on) {
+        whole = on;
+        for (mh::Node* node : nodes)
+        {
+            node->setActive(!on);
+        }
+    };
+    const auto shoot = [&](mh::Image& shot, const char* name) {
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        const bool taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+        const char* dump = std::getenv("MH_BENCH_DUMP");
+        if (dump && taken)
+        {
+            const std::filesystem::path file = std::filesystem::path(dump) /
+                (std::string(session->rendererName()) + "-t44-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+            if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+            {
+                std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                std::fclose(out);
+            }
+        }
+        return taken;
+    };
+
+    mh::VirtualGeometryTarget target;
+    const bool drawsVirtual = [&]() {
+        session->frame(scene, kDt, true, nullptr);
+        return renderer.virtualGeometryTarget(target);
+    }();
+    if (!drawsVirtual)
+    {
+        result.check(true, "virtual", "this backend does not draw virtualized geometry: the meshes are drawn whole");
+        return result;
+    }
+
+    // The whole meshes first: what the picture should be, and what it costs.
+    setWhole(true);
+    MeasureOptions options;
+    options.warmup = 30;
+    options.frames = 200;
+    options.dt = kDt;
+    options.onDraw = session->onDraw;
+    const TimedRun wholeRun = session->measure(scene, options);
+    session->onDraw = options.onDraw;
+    mh::Image wholeShot;
+    const bool wholeTaken = shoot(wholeShot, "whole");
+
+    setWhole(false);
+    const TimedRun run = session->measure(scene, options);
+    takeRun(result, run);
+    session->onDraw = options.onDraw;
+    mh::Image shot;
+    const bool taken = shoot(shot, "virtual");
+    result.extra["wholeMedianWallMs"] = wholeRun.medianWall;
+    result.extra["wholeMedianGpuMs"] = wholeRun.medianGpu;
+
+    // How much was drawn: the count comes back from the GPU some frames later.
+    mh::VirtualGeometryStats stats;
+    for (int i = 0; i < 200; ++i)
+    {
+        session->frame(scene, kDt, true, nullptr);
+        stats = scene.virtualGeometryStats();
+        if (stats.visibleClusters + stats.hardwareClusters > 0)
+        {
+            break;
+        }
+    }
+    result.extra["instances"] = stats.instances;
+    result.extra["candidates"] = stats.candidates;
+    result.extra["visibleClusters"] = stats.visibleClusters;
+    result.extra["hardwareClusters"] = stats.hardwareClusters;
+    result.check(
+        stats.instances == places.size() && stats.visibleClusters + stats.hardwareClusters > 0 &&
+            stats.visibleClusters + stats.hardwareClusters < stats.candidates / 4 &&
+            stats.visibleClusters < stats.visibleCapacity,
+        "clusters",
+        std::to_string(stats.visibleClusters) + " clusters drawn in compute and " + std::to_string(stats.hardwareClusters) +
+            " by the rasterizer, of " + std::to_string(stats.candidates) + " in " +
+            std::to_string(stats.instances) + " balls of " + std::to_string(ballTriangles) + " triangles");
+
+    // The two pictures: the same but for the last pixel of an outline and of a level's error.
+    int ballPixels = 0;
+    int apart = 0;
+    double difference = 0.0;
+    const bool comparable = taken && wholeTaken && shot.width == wholeShot.width && shot.height == wholeShot.height;
+    if (comparable)
+    {
+        for (std::size_t i = 0; i + 3 < shot.pixels.size(); i += 4)
+        {
+            const int dr = std::abs(static_cast<int>(shot.pixels[i]) - static_cast<int>(wholeShot.pixels[i]));
+            const int dg = std::abs(static_cast<int>(shot.pixels[i + 1]) - static_cast<int>(wholeShot.pixels[i + 1]));
+            const int db = std::abs(static_cast<int>(shot.pixels[i + 2]) - static_cast<int>(wholeShot.pixels[i + 2]));
+            difference += dr + dg + db;
+            apart += dr + dg + db > 90 ? 1 : 0;
+            // The balls' two colours: redder than blue by far, or bluer than red.
+            const int red = wholeShot.pixels[i];
+            const int blue = wholeShot.pixels[i + 2];
+            ballPixels += std::abs(red - blue) > 40 && wholeShot.pixels[i + 1] < std::max(red, blue) ? 1 : 0;
+        }
+    }
+    const int pixels = comparable ? shot.width * shot.height : 0;
+    const double mean = pixels > 0 ? difference / (3.0 * pixels) : 255.0;
+    result.extra["meanDifference"] = static_cast<float>(mean);
+    result.extra["pixelsApart"] = apart;
+    result.check(comparable && ballPixels > pixels / 20, "balls", std::to_string(ballPixels) + " pixels of the balls of " + std::to_string(pixels));
+    result.check(
+        comparable && mean < 1.5 && apart < ballPixels / 50,
+        "picture",
+        "mean difference " + num(static_cast<float>(mean)) + " of 255 from the meshes drawn whole, " + std::to_string(apart) +
+            " pixels far apart");
+    result.check(
+        true, "cost",
+        "virtual " + num(run.medianWall) + " ms a frame (GPU " + num(run.medianGpu) + "), whole " + num(wholeRun.medianWall) + " ms (GPU " +
+            num(wholeRun.medianGpu) + ")");
+    return result;
+}
+
+// Virtualized geometry that casts a shadow and moves: two balls over a floor under a sun.
+// The shadow of the coarse form against the shadow the whole mesh casts, and a ball that
+// slides sideways under temporal anti-aliasing against the same ball standing where it ends.
+CaseResult runT45(Session* session)
+{
+    CaseResult result;
+    result.id = "T45";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+    // MH_BENCH_VIRTUAL_PASSES: 6 is 81 920 triangles a ball, 7 is 327 680.
+    int passes = 6;
+    if (const char* asked = std::getenv("MH_BENCH_VIRTUAL_PASSES"))
+    {
+        passes = std::clamp(std::atoi(asked), 4, 9);
+    }
+
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    mh::Material upperMaterial;
+    prepareLit(upperMaterial);
+    upperMaterial.setAlbedoColor({0.8f, 0.35f, 0.2f});
+    mh::Material lowerMaterial;
+    prepareLit(lowerMaterial);
+    lowerMaterial.setAlbedoColor({0.2f, 0.45f, 0.8f});
+    mh::Material groundMaterial;
+    prepareLit(groundMaterial);
+    groundMaterial.setAlbedoColor({0.6f, 0.6f, 0.6f});
+    // makeBox winds its faces inward: the floor is looked at and shadows fall on it, so its
+    // faces are turned out.
+    auto box = makeBox(0.f);
+    {
+        std::vector<std::uint32_t> outward(box->indices(), box->indices() + box->indexCount());
+        for (std::size_t at = 0; at + 2 < outward.size(); at += 3)
+        {
+            std::swap(outward[at + 1], outward[at + 2]);
+        }
+        box->setIndices(std::move(outward));
+    }
+    if (mh::Node* sun = scene.createLightNode(&scene.root(), "Sun"))
+    {
+        for (const auto& object : sun->objects())
+        {
+            if (mh::Light* light = object ? object->asLight() : nullptr)
+            {
+                light->setType(mh::LightType::Directional);
+                light->setCastShadows(true);
+                light->setIntensity(1.5f);
+            }
+        }
+        // From above, the left and the camera's side: the lit side of each ball is the one seen,
+        // where a coarse form that shaded its own mesh would show, and its shadow falls on the
+        // floor beside it.
+        sun->setPosition({0.f, 8.f, 2.f});
+        sun->setEulerDegrees({-50.f, -40.f, 0.f});
+    }
+    if (mh::Camera* camera = addCamera(scene, {0.f, 2.6f, 7.f}, 60.f, 200.f))
+    {
+        camera->node()->setEulerDegrees({-14.f, 0.f, 0.f});
+    }
+
+    const std::unique_ptr<mh::Mesh> ball = makeBumpyBall(passes);
+    auto data = std::make_shared<mh::VirtualMeshData>();
+    if (!mh::buildVirtualMesh(*ball, {}, *data))
+    {
+        result.check(false, "cook", "the ball could not be cooked");
+        return result;
+    }
+    result.check(
+        !data->proxyIndices.empty(), "coarse",
+        std::to_string(data->proxyIndices.size() / 3) + " triangles in the coarse form of " + std::to_string(ball->indexCount() / 3));
+
+    // Each ball twice: as virtual geometry, and as a mesh for the picture to compare with.
+    const mh::vector3 stillPlace{-1.7f, 1.35f, 1.5f};
+    const mh::vector3 moverStart{0.4f, 1.35f, 0.f};
+    const mh::vector3 moverEnd{1.9f, 1.35f, 0.f};
+    std::vector<mh::Node*> virtualNodes;
+    std::vector<mh::Node*> meshNodes;
+    std::vector<mh::VirtualGeometry*> virtualObjects;
+    for (const mh::vector3& place : {stillPlace, moverEnd})
+    {
+        mh::Node* node = scene.createVirtualGeometryNode(&scene.root(), "ball");
+        node->setPosition(place);
+        for (const auto& object : node->objects())
+        {
+            if (mh::VirtualGeometry* virtualGeometry = object ? object->asVirtualGeometry() : nullptr)
+            {
+                virtualGeometry->setData(data);
+                virtualGeometry->setMaterials({&upperMaterial, &lowerMaterial});
+                virtualObjects.push_back(virtualGeometry);
+            }
+        }
+        virtualNodes.push_back(node);
+        mh::Node* meshNode = scene.createEmptyNode(&scene.root(), "ball mesh");
+        auto object = std::make_unique<mh::GameObject>();
+        object->setMesh(ball.get());
+        object->addMaterial(&upperMaterial);
+        object->addMaterial(&lowerMaterial);
+        meshNode->attach(std::move(object));
+        meshNode->setPosition(place);
+        meshNode->setActive(false);
+        meshNodes.push_back(meshNode);
+    }
+    const mh::Matrix4 groundWorld = mh::Matrix4::translation({0.f, -0.5f, -10.f}) * mh::Matrix4::scale({60.f, 1.f, 80.f});
+    session->onDraw = [&]() { renderer.drawMesh(*box, groundMaterial, groundWorld, 0, box->indexCount()); };
+    const auto setWhole = [&](bool on) {
+        for (mh::Node* node : virtualNodes)
+        {
+            node->setActive(!on);
+        }
+        for (mh::Node* node : meshNodes)
+        {
+            node->setActive(on);
+        }
+    };
+    const auto placeMover = [&](const mh::vector3& place) {
+        virtualNodes[1]->setPosition(place);
+        meshNodes[1]->setPosition(place);
+    };
+    const auto settle = [&](int frames) {
+        for (int i = 0; i < frames; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+        }
+    };
+    const auto shoot = [&](mh::Image& shot, const char* name) {
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        const bool taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+        const char* dump = std::getenv("MH_BENCH_DUMP");
+        if (dump && taken)
+        {
+            const std::filesystem::path file = std::filesystem::path(dump) /
+                (std::string(session->rendererName()) + "-t45-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+            if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+            {
+                std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                std::fclose(out);
+            }
+        }
+        return taken;
+    };
+    struct Compared
+    {
+        bool ok = false;
+        double mean = 255.0;
+        int apart = 0;
+        // Pixels a good deal darker in the first picture than in the second.
+        int darker = 0;
+        int pixels = 0;
+    };
+    const auto compare = [](const mh::Image& a, const mh::Image& b) {
+        Compared out;
+        if (a.empty() || b.empty() || a.width != b.width || a.height != b.height)
+        {
+            return out;
+        }
+        double difference = 0.0;
+        for (std::size_t i = 0; i + 3 < a.pixels.size(); i += 4)
+        {
+            const int dr = static_cast<int>(a.pixels[i]) - static_cast<int>(b.pixels[i]);
+            const int dg = static_cast<int>(a.pixels[i + 1]) - static_cast<int>(b.pixels[i + 1]);
+            const int db = static_cast<int>(a.pixels[i + 2]) - static_cast<int>(b.pixels[i + 2]);
+            const int sum = std::abs(dr) + std::abs(dg) + std::abs(db);
+            difference += sum;
+            out.apart += sum > 90 ? 1 : 0;
+            out.darker += dr + dg + db < -45 ? 1 : 0;
+        }
+        out.pixels = a.width * a.height;
+        out.mean = difference / (3.0 * out.pixels);
+        out.ok = true;
+        return out;
+    };
+
+    mh::VirtualGeometryTarget target;
+    settle(2);
+    if (!renderer.virtualGeometryTarget(target))
+    {
+        result.check(true, "virtual", "this backend does not draw virtualized geometry: the meshes are drawn whole");
+        return result;
+    }
+
+    // Shadows: the coarse form's, none, and the whole mesh's.
+    mh::Image castShot;
+    mh::Image bareShot;
+    mh::Image wholeShot;
+    settle(30);
+    const bool castTaken = shoot(castShot, "cast");
+    for (mh::VirtualGeometry* object : virtualObjects)
+    {
+        object->setCastShadows(false);
+    }
+    settle(30);
+    const bool bareTaken = shoot(bareShot, "bare");
+    for (mh::VirtualGeometry* object : virtualObjects)
+    {
+        object->setCastShadows(true);
+    }
+    setWhole(true);
+    settle(30);
+    const bool wholeTaken = shoot(wholeShot, "whole");
+    setWhole(false);
+    const Compared shadow = compare(castShot, bareShot);
+    const Compared wholeShadow = compare(wholeShot, bareShot);
+    const Compared castPicture = compare(castShot, wholeShot);
+    result.extra["shadowPixels"] = shadow.darker;
+    result.extra["wholeShadowPixels"] = wholeShadow.darker;
+    result.extra["shadowMeanDifference"] = static_cast<float>(castPicture.mean);
+    result.extra["shadowPixelsApart"] = castPicture.apart;
+    result.check(
+        castTaken && bareTaken && wholeTaken && shadow.ok && shadow.darker > shadow.pixels / 400 &&
+            std::abs(shadow.darker - wholeShadow.darker) < wholeShadow.darker / 10,
+        "shadow",
+        std::to_string(shadow.darker) + " pixels in the shadow of the coarse form, " + std::to_string(wholeShadow.darker) +
+            " in the whole mesh's");
+    result.check(
+        castPicture.ok && castPicture.mean < 1.5 && castPicture.apart < castPicture.pixels / 500,
+        "shadowed picture",
+        "mean difference " + num(static_cast<float>(castPicture.mean)) + " of 255 from the meshes drawn whole, " +
+            std::to_string(castPicture.apart) + " pixels far apart");
+
+    // Motion: a ball that slides, shot as it arrives, as virtual geometry and as a mesh. A
+    // mesh that moves has motion vectors: the anti-aliasing follows it and the motion blur
+    // streaks it. The virtual ball has to come out the same, as near as the two are when
+    // both stand still.
+    const mh::AntiAliasing before = renderer.antiAliasing();
+    // MH_BENCH_T45_SMAA keeps the anti-aliasing the session has, to try the other history.
+    if (!std::getenv("MH_BENCH_T45_SMAA"))
+    {
+        renderer.setAntiAliasing(mh::AntiAliasing::Taa);
+    }
+    constexpr int kSteps = 30;
+    const auto slide = [&](mh::Image& standing, mh::Image& arriving, const char* name) {
+        placeMover(moverEnd);
+        settle(60);
+        const bool stood = shoot(standing, (std::string(name) + "-standing").c_str());
+        placeMover(moverStart);
+        settle(40);
+        for (int step = 1; step < kSteps; ++step)
+        {
+            placeMover(moverStart + (moverEnd - moverStart) * (static_cast<float>(step) / static_cast<float>(kSteps)));
+            session->frame(scene, kDt, true, nullptr);
+        }
+        placeMover(moverEnd);
+        return shoot(arriving, (std::string(name) + "-arriving").c_str()) && stood;
+    };
+    mh::Image standing;
+    mh::Image arriving;
+    const bool virtualSlid = slide(standing, arriving, "virtual");
+    setWhole(true);
+    mh::Image wholeStanding;
+    mh::Image wholeArriving;
+    const bool wholeSlid = slide(wholeStanding, wholeArriving, "mesh");
+    setWhole(false);
+    renderer.setAntiAliasing(before);
+    const Compared still = compare(standing, wholeStanding);
+    const Compared moving = compare(arriving, wholeArriving);
+    // The mesh did change as it moved: otherwise the comparison says nothing.
+    const Compared streak = compare(wholeArriving, wholeStanding);
+    result.extra["stillMeanDifference"] = static_cast<float>(still.mean);
+    result.extra["stillPixelsApart"] = still.apart;
+    result.extra["movingMeanDifference"] = static_cast<float>(moving.mean);
+    result.extra["movingPixelsApart"] = moving.apart;
+    // Without its motion vectors the virtual ball is 2.6 times as far from the mesh as this.
+    result.check(
+        virtualSlid && wholeSlid && still.ok && moving.ok && streak.apart > still.pixels / 2000 &&
+            moving.apart <= still.apart * 3 / 2 + still.pixels / 5000 && moving.mean <= still.mean * 1.4 + 0.03,
+        "motion",
+        "sliding, the virtual ball against the mesh: mean " + num(static_cast<float>(moving.mean)) + " of 255 and " +
+            std::to_string(moving.apart) + " pixels far apart; standing, " + num(static_cast<float>(still.mean)) + " and " +
+            std::to_string(still.apart));
+    return result;
+}
+
+// Virtualized geometry behind other virtualized geometry: a large ball with sixteen balls
+// behind it. Their clusters are left out while they are hidden, and all of them are in the
+// picture in the frame the camera steps aside.
+CaseResult runT46(Session* session)
+{
+    CaseResult result;
+    result.id = "T46";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+    // MH_BENCH_VIRTUAL_PASSES: 7 is 327 680 triangles a ball, 8 is 1 310 720.
+    int passes = 7;
+    if (const char* asked = std::getenv("MH_BENCH_VIRTUAL_PASSES"))
+    {
+        passes = std::clamp(std::atoi(asked), 4, 9);
+    }
+
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    mh::Material upperMaterial;
+    prepareLit(upperMaterial);
+    upperMaterial.setAlbedoColor({0.8f, 0.35f, 0.2f});
+    mh::Material lowerMaterial;
+    prepareLit(lowerMaterial);
+    lowerMaterial.setAlbedoColor({0.2f, 0.45f, 0.8f});
+    mh::Material groundMaterial;
+    prepareLit(groundMaterial);
+    groundMaterial.setAlbedoColor({0.35f, 0.35f, 0.35f});
+    auto box = makeBox(0.f);
+    addSun(scene, false);
+    const mh::vector3 behind{0.f, 2.f, 14.f};
+    const mh::vector3 aside{12.f, 2.f, 14.f};
+    mh::Camera* camera = addCamera(scene, behind, 60.f, 300.f);
+    if (!camera)
+    {
+        result.check(false, "camera", "no camera");
+        return result;
+    }
+
+    const std::unique_ptr<mh::Mesh> ball = makeBumpyBall(passes);
+    auto data = std::make_shared<mh::VirtualMeshData>();
+    if (!mh::buildVirtualMesh(*ball, {}, *data))
+    {
+        result.check(false, "cook", "the ball could not be cooked");
+        return result;
+    }
+
+    // The large ball, and behind it rows of balls it covers from where the camera starts.
+    // MH_BENCH_T46_ROWS: how many rows of eight, 2 by default.
+    int rows = 2;
+    if (const char* asked = std::getenv("MH_BENCH_T46_ROWS"))
+    {
+        rows = std::clamp(std::atoi(asked), 1, 200);
+    }
+    std::vector<mh::Matrix4> places;
+    places.push_back(mh::Matrix4::translation({0.f, 2.f, 0.f}) * mh::Matrix4::scale({3.5f, 3.5f, 3.5f}));
+    for (int row = 0; row < rows; ++row)
+    {
+        for (int column = 0; column < 4; ++column)
+        {
+            for (int floor = 0; floor < 2; ++floor)
+            {
+                places.push_back(mh::Matrix4::translation(
+                    {-2.4f + 1.6f * static_cast<float>(column), 1.2f + 1.6f * static_cast<float>(floor), -10.f - (rows > 2 ? 1.5f : 4.f) * static_cast<float>(row)}) *
+                                 mh::Matrix4::scale({0.7f, 0.7f, 0.7f}));
+            }
+        }
+    }
+    std::vector<mh::Node*> nodes;
+    for (const mh::Matrix4& place : places)
+    {
+        mh::Node* node = scene.createVirtualGeometryNode(&scene.root(), "ball");
+        const mh::MeshInstance placed = mh::meshInstanceFrom(place);
+        node->setPosition(placed.position);
+        node->setScale(placed.scale);
+        for (const auto& object : node->objects())
+        {
+            if (mh::VirtualGeometry* virtualGeometry = object ? object->asVirtualGeometry() : nullptr)
+            {
+                virtualGeometry->setData(data);
+                virtualGeometry->setMaterials({&upperMaterial, &lowerMaterial});
+            }
+        }
+        nodes.push_back(node);
+    }
+    const mh::Matrix4 groundWorld = mh::Matrix4::translation({0.f, -2.f, -10.f}) * mh::Matrix4::scale({80.f, 1.f, 80.f});
+    bool whole = false;
+    session->onDraw = [&]() {
+        renderer.drawMesh(*box, groundMaterial, groundWorld, 0, box->indexCount());
+        if (whole)
+        {
+            for (const mh::Matrix4& place : places)
+            {
+                renderer.drawMesh(*ball, upperMaterial, place, ball->subMeshes()[0].indexOffset, ball->subMeshes()[0].indexCount);
+                renderer.drawMesh(*ball, lowerMaterial, place, ball->subMeshes()[1].indexOffset, ball->subMeshes()[1].indexCount);
+            }
+        }
+    };
+    const auto setWhole = [&](bool on) {
+        whole = on;
+        for (mh::Node* node : nodes)
+        {
+            node->setActive(!on);
+        }
+    };
+    const auto settle = [&](int frames) {
+        for (int i = 0; i < frames; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+        }
+    };
+    const auto shoot = [&](mh::Image& shot, const char* name) {
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        const bool taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+        const char* dump = std::getenv("MH_BENCH_DUMP");
+        if (dump && taken)
+        {
+            const std::filesystem::path file = std::filesystem::path(dump) /
+                (std::string(session->rendererName()) + "-t46-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+            if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+            {
+                std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                std::fclose(out);
+            }
+        }
+        return taken;
+    };
+    struct Compared
+    {
+        bool ok = false;
+        double mean = 255.0;
+        int apart = 0;
+        // Pixels of the second picture in the balls' two colours.
+        int balls = 0;
+        int pixels = 0;
+    };
+    const auto compare = [](const mh::Image& a, const mh::Image& b) {
+        Compared out;
+        if (a.empty() || b.empty() || a.width != b.width || a.height != b.height)
+        {
+            return out;
+        }
+        double difference = 0.0;
+        for (std::size_t i = 0; i + 3 < a.pixels.size(); i += 4)
+        {
+            const int sum = std::abs(static_cast<int>(a.pixels[i]) - static_cast<int>(b.pixels[i])) +
+                            std::abs(static_cast<int>(a.pixels[i + 1]) - static_cast<int>(b.pixels[i + 1])) +
+                            std::abs(static_cast<int>(a.pixels[i + 2]) - static_cast<int>(b.pixels[i + 2]));
+            difference += sum;
+            out.apart += sum > 90 ? 1 : 0;
+            const int red = b.pixels[i];
+            const int blue = b.pixels[i + 2];
+            out.balls += std::abs(red - blue) > 40 && b.pixels[i + 1] < std::max(red, blue) ? 1 : 0;
+        }
+        out.pixels = a.width * a.height;
+        out.mean = difference / (3.0 * out.pixels);
+        out.ok = true;
+        return out;
+    };
+
+    mh::VirtualGeometryTarget target;
+    settle(2);
+    if (!renderer.virtualGeometryTarget(target))
+    {
+        result.check(true, "virtual", "this backend does not draw virtualized geometry: the meshes are drawn whole");
+        return result;
+    }
+
+    // The whole meshes from both places: what each picture should be.
+    setWhole(true);
+    mh::Image wholeBehind;
+    mh::Image wholeAside;
+    camera->node()->setPosition(aside);
+    settle(10);
+    const bool wholeAsideTaken = shoot(wholeAside, "whole-aside");
+    camera->node()->setPosition(behind);
+    MeasureOptions options;
+    options.warmup = 30;
+    options.frames = 200;
+    options.dt = kDt;
+    options.onDraw = session->onDraw;
+    const TimedRun wholeRun = session->measure(scene, options);
+    session->onDraw = options.onDraw;
+    const bool wholeBehindTaken = shoot(wholeBehind, "whole-behind");
+
+    // From behind the large ball: the balls it covers are left out.
+    setWhole(false);
+    const TimedRun run = session->measure(scene, options);
+    takeRun(result, run);
+    session->onDraw = options.onDraw;
+    mh::Image shotBehind;
+    const bool behindTaken = shoot(shotBehind, "behind");
+    mh::VirtualGeometryStats stats;
+    for (int i = 0; i < 200; ++i)
+    {
+        session->frame(scene, kDt, true, nullptr);
+        stats = scene.virtualGeometryStats();
+        if (stats.visibleClusters + stats.hardwareClusters > 0)
+        {
+            break;
+        }
+    }
+    result.extra["visibleClusters"] = stats.visibleClusters;
+    result.extra["hardwareClusters"] = stats.hardwareClusters;
+    result.extra["hiddenClusters"] = stats.hiddenClusters;
+    result.extra["wholeMedianWallMs"] = wholeRun.medianWall;
+    result.extra["wholeMedianGpuMs"] = wholeRun.medianGpu;
+    result.check(
+        stats.hiddenClusters > stats.visibleClusters + stats.hardwareClusters, "hidden",
+        std::to_string(stats.hiddenClusters) + " clusters left out behind others, " + std::to_string(stats.visibleClusters) +
+            " drawn in compute and " + std::to_string(stats.hardwareClusters) + " by the rasterizer");
+    const Compared fromBehind = compare(shotBehind, wholeBehind);
+    result.check(
+        behindTaken && wholeBehindTaken && fromBehind.ok && fromBehind.mean < 1.5 && fromBehind.apart < fromBehind.balls / 50 + 50,
+        "picture",
+        "mean difference " + num(static_cast<float>(fromBehind.mean)) + " of 255 from the meshes drawn whole, " +
+            std::to_string(fromBehind.apart) + " pixels far apart");
+
+    // The camera steps aside between one frame and the next: the balls that were hidden are
+    // in the first picture from there.
+    camera->node()->setPosition(aside);
+    mh::Image shotAside;
+    const bool asideTaken = shoot(shotAside, "aside");
+    const Compared fromAside = compare(shotAside, wholeAside);
+    result.extra["asideMeanDifference"] = static_cast<float>(fromAside.mean);
+    result.extra["asidePixelsApart"] = fromAside.apart;
+    result.check(
+        asideTaken && wholeAsideTaken && fromAside.ok && fromAside.balls > fromAside.pixels / 100 && fromAside.mean < 1.5 &&
+            fromAside.apart < fromAside.balls / 50 + 50,
+        "into sight",
+        "the frame the camera steps aside: mean difference " + num(static_cast<float>(fromAside.mean)) + " of 255 from the meshes drawn whole, " +
+            std::to_string(fromAside.apart) + " pixels far apart, " + std::to_string(fromAside.balls) + " pixels of balls");
+    result.check(
+        true, "cost",
+        "virtual " + num(run.medianWall) + " ms a frame (GPU " + num(run.medianGpu) + "), whole " + num(wholeRun.medianWall) + " ms (GPU " +
+            num(wholeRun.medianGpu) + ")");
+    return result;
+}
+
+// Virtualized geometry with the effects of a mesh. Four balls in a row: one whose material
+// cuts pixels out, one half dissolved with a coloured edge, one with a highlight and one
+// with an outline. Shot as virtual geometry and as meshes with the same settings, and as
+// meshes with none of them, so each quarter of the picture says whether its effect is there
+// and whether it is the mesh's. Then the same balls plain under the Soft toon style, for the
+// ink line.
+CaseResult runT47(Session* session)
+{
+    CaseResult result;
+    result.id = "T47";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+    int passes = 6;
+    if (const char* asked = std::getenv("MH_BENCH_VIRTUAL_PASSES"))
+    {
+        passes = std::clamp(std::atoi(asked), 4, 9);
+    }
+
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    // A texture of squares, every other one with no alpha.
+    mh::Image squares;
+    squares.width = 64;
+    squares.height = 64;
+    squares.pixels.resize(64 * 64 * 4);
+    for (int y = 0; y < 64; ++y)
+    {
+        for (int x = 0; x < 64; ++x)
+        {
+            const bool solid = ((x / 8) + (y / 8)) % 2 == 0;
+            std::uint8_t* pixel = &squares.pixels[static_cast<std::size_t>(y * 64 + x) * 4];
+            pixel[0] = pixel[1] = pixel[2] = 255;
+            pixel[3] = solid ? 255 : 0;
+        }
+    }
+    const std::unique_ptr<mh::Texture> squaresTexture = renderer.createTexture(squares, mh::GpuSamplerMode::ClampNearest);
+    mh::Material cutMaterial;
+    prepareLit(cutMaterial);
+    cutMaterial.setAlbedoColor({0.85f, 0.75f, 0.2f});
+    cutMaterial.setAlbedo(squaresTexture.get());
+    cutMaterial.setCutout(true);
+    mh::Material upperMaterial;
+    prepareLit(upperMaterial);
+    upperMaterial.setAlbedoColor({0.8f, 0.35f, 0.2f});
+    mh::Material lowerMaterial;
+    prepareLit(lowerMaterial);
+    lowerMaterial.setAlbedoColor({0.2f, 0.45f, 0.8f});
+    mh::Material groundMaterial;
+    prepareLit(groundMaterial);
+    groundMaterial.setAlbedoColor({0.3f, 0.3f, 0.3f});
+    auto box = makeBox(0.f);
+    addSun(scene, false);
+    if (mh::Camera* camera = addCamera(scene, {0.f, 1.4f, 8.f}, 60.f, 200.f))
+    {
+        camera->node()->setEulerDegrees({-4.f, 0.f, 0.f});
+    }
+
+    const std::unique_ptr<mh::Mesh> ball = makeBumpyBall(passes);
+    auto data = std::make_shared<mh::VirtualMeshData>();
+    if (!mh::buildVirtualMesh(*ball, {}, *data))
+    {
+        result.check(false, "cook", "the ball could not be cooked");
+        return result;
+    }
+
+    constexpr int kBalls = 4;
+    static const char* const kNames[kBalls] = {"cutout", "dissolve", "highlight", "outline"};
+    std::vector<mh::VirtualGeometry*> virtualObjects;
+    std::vector<mh::GameObject*> meshObjects;
+    std::vector<mh::Node*> virtualNodes;
+    std::vector<mh::Node*> meshNodes;
+    for (int i = 0; i < kBalls; ++i)
+    {
+        const mh::vector3 place{-4.2f + 2.8f * static_cast<float>(i), 1.2f, 0.f};
+        mh::Material* upper = i == 0 ? &cutMaterial : &upperMaterial;
+        mh::Material* lower = i == 0 ? &cutMaterial : &lowerMaterial;
+        mh::Node* node = scene.createVirtualGeometryNode(&scene.root(), "ball");
+        node->setPosition(place);
+        for (const auto& object : node->objects())
+        {
+            if (mh::VirtualGeometry* virtualGeometry = object ? object->asVirtualGeometry() : nullptr)
+            {
+                virtualGeometry->setData(data);
+                virtualGeometry->setMaterials({upper, lower});
+                virtualObjects.push_back(virtualGeometry);
+            }
+        }
+        virtualNodes.push_back(node);
+        mh::Node* meshNode = scene.createEmptyNode(&scene.root(), "ball mesh");
+        auto object = std::make_unique<mh::GameObject>();
+        object->setMesh(ball.get());
+        object->addMaterial(upper);
+        object->addMaterial(lower);
+        meshObjects.push_back(object.get());
+        meshNode->attach(std::move(object));
+        meshNode->setPosition(place);
+        meshNode->setActive(false);
+        meshNodes.push_back(meshNode);
+    }
+    if (virtualObjects.size() != kBalls)
+    {
+        result.check(false, "nodes", "the virtual geometry nodes were not made");
+        return result;
+    }
+    const mh::vector3 edgeColour{1.f, 0.5f, 0.1f};
+    const mh::vector3 highlightColour{0.2f, 1.f, 0.4f};
+    const mh::vector3 outlineColour{1.f, 0.2f, 0.9f};
+    const auto setEffects = [&](bool on) {
+        cutMaterial.setCutout(on);
+        for (int which = 0; which < 2; ++which)
+        {
+            // The same calls on the virtual geometry and on the mesh.
+            const auto apply = [&](auto* dissolving, auto* highlighted, auto* outlined) {
+                dissolving->setDissolve(on ? 0.45f : 0.f);
+                dissolving->setDissolveStyle(mh::DissolveStyle::Edge);
+                dissolving->setDissolveEdgeColor(edgeColour);
+                highlighted->setHighlight(on ? 1.f : 0.f);
+                highlighted->setHighlightColor(highlightColour);
+                outlined->setOutline(on);
+                outlined->setOutlineColor(outlineColour);
+            };
+            if (which == 0)
+            {
+                apply(virtualObjects[1], virtualObjects[2], virtualObjects[3]);
+            }
+            else
+            {
+                apply(meshObjects[1], meshObjects[2], meshObjects[3]);
+            }
+        }
+    };
+    const mh::Matrix4 groundWorld = mh::Matrix4::translation({0.f, -0.5f, -10.f}) * mh::Matrix4::scale({60.f, 1.f, 80.f});
+    session->onDraw = [&]() { renderer.drawMesh(*box, groundMaterial, groundWorld, 0, box->indexCount()); };
+    const auto setWhole = [&](bool on) {
+        for (mh::Node* node : virtualNodes)
+        {
+            node->setActive(!on);
+        }
+        for (mh::Node* node : meshNodes)
+        {
+            node->setActive(on);
+        }
+    };
+    const auto shoot = [&](mh::Image& shot, const char* name) {
+        for (int i = 0; i < 20; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+        }
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        const bool taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+        const char* dump = std::getenv("MH_BENCH_DUMP");
+        if (dump && taken)
+        {
+            const std::filesystem::path file = std::filesystem::path(dump) /
+                (std::string(session->rendererName()) + "-t47-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+            if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+            {
+                std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                std::fclose(out);
+            }
+        }
+        return taken;
+    };
+    // The pixels far apart between two pictures, in the columns from first to last of count.
+    const auto apart = [](const mh::Image& a, const mh::Image& b, int first, int last, int count) {
+        if (a.empty() || b.empty() || a.width != b.width || a.height != b.height)
+        {
+            return -1;
+        }
+        int far = 0;
+        const int from = a.width * first / count;
+        const int to = a.width * last / count;
+        for (int y = 0; y < a.height; ++y)
+        {
+            for (int x = from; x < to; ++x)
+            {
+                const std::size_t i = (static_cast<std::size_t>(y) * static_cast<std::size_t>(a.width) + static_cast<std::size_t>(x)) * 4;
+                const int sum = std::abs(static_cast<int>(a.pixels[i]) - static_cast<int>(b.pixels[i])) +
+                                std::abs(static_cast<int>(a.pixels[i + 1]) - static_cast<int>(b.pixels[i + 1])) +
+                                std::abs(static_cast<int>(a.pixels[i + 2]) - static_cast<int>(b.pixels[i + 2]));
+                far += sum > 90 ? 1 : 0;
+            }
+        }
+        return far;
+    };
+
+    mh::VirtualGeometryTarget target;
+    session->frame(scene, kDt, true, nullptr);
+    session->frame(scene, kDt, true, nullptr);
+    if (!renderer.virtualGeometryTarget(target))
+    {
+        result.check(true, "virtual", "this backend does not draw virtualized geometry: the meshes are drawn whole");
+        return result;
+    }
+
+    mh::Image plain;
+    mh::Image meshes;
+    mh::Image virtuals;
+    mh::Image virtualPlain;
+    setWhole(true);
+    setEffects(false);
+    bool taken = shoot(plain, "meshes-plain");
+    setEffects(true);
+    taken = shoot(meshes, "meshes") && taken;
+    setWhole(false);
+    taken = shoot(virtuals, "virtual") && taken;
+    setEffects(false);
+    taken = shoot(virtualPlain, "virtual-plain") && taken;
+    result.check(taken, "shots", taken ? "the four pictures were taken" : "a picture was not taken");
+    const int base = apart(virtualPlain, plain, 0, 1, 1);
+    result.check(base >= 0 && base < 4000, "plain", std::to_string(base) + " pixels far apart between the virtual balls and the meshes, with no effect");
+    for (int i = 0; i < kBalls; ++i)
+    {
+        // What the effect changes on the mesh, and how far the virtual ball with it is from
+        // the mesh with it.
+        const int effect = apart(meshes, plain, i, i + 1, kBalls);
+        const int difference = apart(virtuals, meshes, i, i + 1, kBalls);
+        result.extra[std::string(kNames[i]) + "Pixels"] = effect;
+        result.extra[std::string(kNames[i]) + "PixelsApart"] = difference;
+        // WebGPU draws a mesh's two sides and the virtual ball's one, so through the holes of
+        // the first two the mesh shows its inside: there the two are further apart.
+        const bool holes = i < 2 && std::string(session->rendererName()) == "webgpu";
+        result.check(
+            effect > 500 && difference >= 0 && difference < effect / (holes ? 2 : 4) + 300, kNames[i],
+            "it changes " + std::to_string(effect) + " pixels of the mesh; the virtual ball with it is " + std::to_string(difference) +
+                " pixels far apart from the mesh with it");
+    }
+
+    // The ink line: plain balls under the Soft toon style, their materials cels, and under
+    // it with no line.
+    const mh::VisualStyleId styleBefore = scene.visualStyle();
+    scene.setVisualStyle(mh::VisualStyleId::SoftToon);
+    for (mh::Material* material : {&cutMaterial, &upperMaterial, &lowerMaterial})
+    {
+        material->setShader("gbuffer_toon");
+        material->setRoughness(1.f);
+    }
+    mh::Image inkMeshes;
+    mh::Image inkVirtual;
+    mh::Image inkNone;
+    setWhole(true);
+    bool inkTaken = shoot(inkMeshes, "ink-meshes");
+    setWhole(false);
+    inkTaken = shoot(inkVirtual, "ink-virtual") && inkTaken;
+    for (mh::Material* material : {&cutMaterial, &upperMaterial, &lowerMaterial})
+    {
+        material->setLineWidth(0.f);
+    }
+    inkTaken = shoot(inkNone, "ink-none") && inkTaken;
+    scene.setVisualStyle(styleBefore);
+    const int line = apart(inkVirtual, inkNone, 0, 1, 1);
+    const int lineApart = apart(inkVirtual, inkMeshes, 0, 1, 1);
+    result.extra["inkLinePixels"] = line;
+    result.extra["inkLinePixelsApart"] = lineApart;
+    result.check(
+        inkTaken && line > 1500 && lineApart >= 0 && lineApart < line / 2 + 4000, "ink line",
+        "the line changes " + std::to_string(line) + " pixels of the virtual balls; with it they are " + std::to_string(lineApart) +
+            " pixels far apart from the meshes with theirs");
+    return result;
+}
+
+// Virtualized geometry by the page. A ball is cooked, written to a file and opened from it
+// twice, as two meshes 60 m apart, so their pages are read from the disk as the view asks for
+// them, into a memory smaller than one ball takes whole. Seen from afar they have few pages;
+// from near, the first has the pages of what is seen of it; then the second has, with the
+// first's let go to make room. Each time the picture is the whole meshes' once the pages
+// have come.
+CaseResult runT48(Session* session)
+{
+    CaseResult result;
+    result.id = "T48";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+    // MH_BENCH_VIRTUAL_PASSES: 7 is 327 680 triangles, 8 is 1 310 720.
+    int passes = 7;
+    if (const char* asked = std::getenv("MH_BENCH_VIRTUAL_PASSES"))
+    {
+        passes = std::clamp(std::atoi(asked), 4, 9);
+    }
+    // MH_BENCH_T48_MEMORY: the megabytes the pages may take.
+    std::size_t memory = 8;
+    if (const char* asked = std::getenv("MH_BENCH_T48_MEMORY"))
+    {
+        memory = static_cast<std::size_t>(std::max(std::atoi(asked), 1));
+    }
+
+    // The meshes keep the file open for as long as the scene has them: it is removed once
+    // the scene is gone (what is declared first goes last).
+    const auto file = std::filesystem::temp_directory_path() / "mh-bench-t48.mhvmesh";
+    struct RemoveFile
+    {
+        std::filesystem::path path;
+        ~RemoveFile()
+        {
+            std::error_code ignored;
+            std::filesystem::remove(path, ignored);
+        }
+    } removeFile{file};
+
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    scene.setVirtualGeometryMemory(memory);
+    mh::Material upperMaterial;
+    prepareLit(upperMaterial);
+    upperMaterial.setAlbedoColor({0.8f, 0.35f, 0.2f});
+    mh::Material lowerMaterial;
+    prepareLit(lowerMaterial);
+    lowerMaterial.setAlbedoColor({0.2f, 0.45f, 0.8f});
+    mh::Material groundMaterial;
+    prepareLit(groundMaterial);
+    groundMaterial.setAlbedoColor({0.35f, 0.35f, 0.35f});
+    auto box = makeBox(0.f);
+    addSun(scene, false);
+    mh::Camera* camera = addCamera(scene, {0.f, 1.2f, 70.f}, 60.f, 300.f);
+    if (!camera)
+    {
+        result.check(false, "camera", "no camera");
+        return result;
+    }
+
+    const std::unique_ptr<mh::Mesh> ball = makeBumpyBall(passes);
+    auto data = std::make_shared<mh::VirtualMeshData>();
+    auto second = std::make_shared<mh::VirtualMeshData>();
+    std::uint64_t wholeBytes = 0;
+    std::size_t pageCount = 0;
+    std::size_t pageVertices = 0;
+    {
+        mh::VirtualMeshData cooked;
+        if (!mh::buildVirtualMesh(*ball, {}, cooked) || !mh::writeVirtualMesh(cooked, file) || !mh::openVirtualMesh(file, *data) ||
+            !mh::openVirtualMesh(file, *second))
+        {
+            result.check(false, "cook", "the ball could not be cooked, written and opened");
+            return result;
+        }
+        wholeBytes = cooked.vertices.size() * sizeof(mh::VirtualVertex) + (cooked.clusterVertices.size() + cooked.triangles.size()) * sizeof(std::uint32_t);
+        pageCount = cooked.pages.size();
+        pageVertices = cooked.vertices.size();
+    }
+    result.extra["pageVertices"] = static_cast<std::uint32_t>(pageVertices);
+    result.extra["meshVertices"] = ball->vertexCount();
+    result.extra["pages"] = static_cast<std::uint32_t>(pageCount);
+    result.extra["wholeMegabytes"] = static_cast<float>(wholeBytes) / (1024.f * 1024.f);
+    result.check(
+        data->file != nullptr && second->file != nullptr && data->vertices.empty() && wholeBytes > memory * 1024u * 1024u, "file",
+        "two meshes of " + std::to_string(pageCount) + " pages and " + num(static_cast<float>(wholeBytes) / (1024.f * 1024.f)) +
+            " MB each (" + std::to_string(pageVertices) + " vertices in the pages for " + std::to_string(ball->vertexCount()) +
+            " of the mesh), left in the file; " + std::to_string(memory) + " MB for them on the GPU");
+
+    std::vector<mh::Node*> nodes;
+    std::vector<mh::Node*> meshNodes;
+    for (int i = 0; i < 2; ++i)
+    {
+        const mh::vector3 place{i == 0 ? -30.f : 30.f, 1.2f, 0.f};
+        mh::Node* node = scene.createVirtualGeometryNode(&scene.root(), "ball");
+        node->setPosition(place);
+        for (const auto& object : node->objects())
+        {
+            if (mh::VirtualGeometry* virtualGeometry = object ? object->asVirtualGeometry() : nullptr)
+            {
+                virtualGeometry->setData(i == 0 ? data : second);
+                virtualGeometry->setMaterials({&upperMaterial, &lowerMaterial});
+            }
+        }
+        nodes.push_back(node);
+        mh::Node* meshNode = scene.createEmptyNode(&scene.root(), "ball mesh");
+        auto object = std::make_unique<mh::GameObject>();
+        object->setMesh(ball.get());
+        object->addMaterial(&upperMaterial);
+        object->addMaterial(&lowerMaterial);
+        meshNode->attach(std::move(object));
+        meshNode->setPosition(place);
+        meshNode->setActive(false);
+        meshNodes.push_back(meshNode);
+    }
+    const mh::Matrix4 groundWorld = mh::Matrix4::translation({0.f, -1.5f, -10.f}) * mh::Matrix4::scale({120.f, 1.f, 120.f});
+    session->onDraw = [&]() { renderer.drawMesh(*box, groundMaterial, groundWorld, 0, box->indexCount()); };
+    const auto setWhole = [&](bool on) {
+        for (mh::Node* node : nodes)
+        {
+            node->setActive(!on);
+        }
+        for (mh::Node* meshNode : meshNodes)
+        {
+            meshNode->setActive(on);
+        }
+    };
+    const auto shoot = [&](mh::Image& shot, const char* name) {
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        const bool taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+        const char* dump = std::getenv("MH_BENCH_DUMP");
+        if (dump && taken)
+        {
+            const std::filesystem::path out = std::filesystem::path(dump) /
+                (std::string(session->rendererName()) + "-t48-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+            if (std::FILE* to = std::fopen(out.string().c_str(), "wb"))
+            {
+                std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), to);
+                std::fclose(to);
+            }
+        }
+        return taken;
+    };
+    struct Compared
+    {
+        bool ok = false;
+        double mean = 255.0;
+        int apart = 0;
+        int balls = 0;
+    };
+    const auto compare = [](const mh::Image& a, const mh::Image& b) {
+        Compared out;
+        if (a.empty() || b.empty() || a.width != b.width || a.height != b.height)
+        {
+            return out;
+        }
+        double difference = 0.0;
+        for (std::size_t i = 0; i + 3 < a.pixels.size(); i += 4)
+        {
+            const int sum = std::abs(static_cast<int>(a.pixels[i]) - static_cast<int>(b.pixels[i])) +
+                            std::abs(static_cast<int>(a.pixels[i + 1]) - static_cast<int>(b.pixels[i + 1])) +
+                            std::abs(static_cast<int>(a.pixels[i + 2]) - static_cast<int>(b.pixels[i + 2]));
+            difference += sum;
+            out.apart += sum > 90 ? 1 : 0;
+            const int red = b.pixels[i];
+            const int blue = b.pixels[i + 2];
+            out.balls += std::abs(red - blue) > 40 && b.pixels[i + 1] < std::max(red, blue) ? 1 : 0;
+        }
+        out.mean = difference / (3.0 * a.width * a.height);
+        out.ok = true;
+        return out;
+    };
+
+    mh::VirtualGeometryTarget target;
+    session->frame(scene, kDt, true, nullptr);
+    session->frame(scene, kDt, true, nullptr);
+    if (!renderer.virtualGeometryTarget(target))
+    {
+        result.check(true, "virtual", "this backend does not draw virtualized geometry: the meshes are drawn whole");
+        return result;
+    }
+
+    // A view: where the camera is, looking down -z. The pages come over some frames; it has
+    // settled when nothing was read for longer than a page is kept that nothing asks for,
+    // since a page waits for room until then.
+    struct View
+    {
+        const char* name;
+        mh::vector3 eye;
+    };
+    const View views[3] = {{"far", {0.f, 1.2f, 70.f}}, {"first", {-30.f, 1.2f, 3.2f}}, {"second", {30.f, 1.2f, 3.2f}}};
+    constexpr int kQuiet = 40;
+    mh::VirtualGeometryStats stats;
+    std::uint64_t bytesFar = 0;
+    std::uint64_t most = 0;
+    for (const View& view : views)
+    {
+        camera->node()->setPosition(view.eye);
+        setWhole(true);
+        mh::Image wholeShot;
+        for (int i = 0; i < 4; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+        }
+        const bool wholeTaken = shoot(wholeShot, (std::string(view.name) + "-whole").c_str());
+        setWhole(false);
+        // The first frame from here, before any page it asks for has come: coarser, and whole.
+        mh::Image firstShot;
+        const bool firstTaken = shoot(firstShot, (std::string(view.name) + "-first").c_str());
+        const std::uint64_t loadedBefore = scene.virtualGeometryStats().pagesLoaded;
+        const std::uint64_t droppedBefore = scene.virtualGeometryStats().pagesDropped;
+        int frames = 0;
+        int quiet = 0;
+        std::uint64_t loaded = loadedBefore;
+        for (; frames < 900 && quiet < kQuiet; ++frames)
+        {
+            session->frame(scene, kDt, true, nullptr);
+            stats = scene.virtualGeometryStats();
+            quiet = stats.pagesLoaded == loaded ? quiet + 1 : 0;
+            loaded = stats.pagesLoaded;
+            most = std::max(most, stats.pageBytes);
+        }
+        mh::Image shot;
+        const bool taken = shoot(shot, view.name);
+        const Compared settled = compare(shot, wholeShot);
+        const Compared first = compare(firstShot, wholeShot);
+        const std::string name = view.name;
+        result.extra[name + "PagesHere"] = stats.pagesHere;
+        result.extra[name + "Megabytes"] = static_cast<float>(stats.pageBytes) / (1024.f * 1024.f);
+        result.extra[name + "PagesLoaded"] = static_cast<std::uint32_t>(stats.pagesLoaded - loadedBefore);
+        result.extra[name + "PagesDropped"] = static_cast<std::uint32_t>(stats.pagesDropped - droppedBefore);
+        result.extra[name + "Frames"] = frames - quiet;
+        result.extra[name + "MeanDifference"] = static_cast<float>(settled.mean);
+        result.extra[name + "PixelsApart"] = settled.apart;
+        result.extra[name + "FirstPixelsApart"] = first.apart;
+        if (name == "far")
+        {
+            bytesFar = stats.pageBytes;
+        }
+        result.check(
+            taken && wholeTaken && firstTaken && settled.ok && quiet >= kQuiet && settled.mean < 1.5 && settled.apart < settled.balls / 50 + 600 &&
+                first.ok && first.apart < first.balls / 4 + 2000,
+            view.name,
+            std::to_string(stats.pagesHere) + " pages on the GPU, " + num(static_cast<float>(stats.pageBytes) / (1024.f * 1024.f)) + " MB; " +
+                std::to_string(stats.pagesLoaded - loadedBefore) + " read in " + std::to_string(frames - quiet) + " frames, " +
+                std::to_string(stats.pagesDropped - droppedBefore) + " let go; mean difference " + num(static_cast<float>(settled.mean)) +
+                " of 255 from the mesh, " + std::to_string(settled.apart) + " pixels far apart (" + std::to_string(first.apart) +
+                " in the first frame)");
+    }
+    result.extra["mostMegabytes"] = static_cast<float>(most) / (1024.f * 1024.f);
+    // From afar a small part of the meshes is on the GPU; never more than the memory given;
+    // and going to the second ball let go of pages of the first to make room.
+    result.check(
+        bytesFar > 0 && bytesFar < wholeBytes / 8 && most <= stats.memoryBytes && stats.memoryBytes == memory * 1024u * 1024u &&
+            stats.pagesDropped > 0 && stats.pages == pageCount * 2,
+        "memory",
+        "from afar " + num(static_cast<float>(bytesFar) / (1024.f * 1024.f)) + " MB of " + num(static_cast<float>(wholeBytes) / (1024.f * 1024.f)) +
+            "; " + num(static_cast<float>(most) / (1024.f * 1024.f)) + " MB at most of " + std::to_string(memory) + "; " +
+            std::to_string(stats.pagesLoaded) + " pages read and " + std::to_string(stats.pagesDropped) + " let go in all");
     return result;
 }
 

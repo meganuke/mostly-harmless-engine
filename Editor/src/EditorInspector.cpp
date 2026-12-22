@@ -25,6 +25,7 @@
 #include "MostlyHarmless/LiquidVolume.h"
 #include "MostlyHarmless/Swarm.h"
 #include "MostlyHarmless/MeshInstances.h"
+#include "MostlyHarmless/VirtualGeometry.h"
 #include "MostlyHarmless/Navigation.h"
 #include "MostlyHarmless/DungeonBuilder.h"
 #include "MostlyHarmless/CityBuilder.h"
@@ -812,7 +813,7 @@ void Editor::drawColliderInspector(mh::Collider& collider)
                 {
                     if (ensureMeshInScene(id))
                     {
-                        collider.setCollisionMesh(id, scene().mesh(id));
+                        collider.setCollisionMesh(id, scene().colliderMesh(id, collider.collisionMeshCoarse()));
                     }
                 }
                 if (selected)
@@ -831,11 +832,31 @@ void Editor::drawColliderInspector(mh::Collider& collider)
                 {
                     if (ensureMeshInScene(asset.id))
                     {
-                        collider.setCollisionMesh(asset.id, scene().mesh(asset.id));
+                        collider.setCollisionMesh(asset.id, scene().colliderMesh(asset.id, collider.collisionMeshCoarse()));
                     }
                 }
             }
             ImGui::EndCombo();
+        }
+        // A mesh with clusters cooked has a coarse form, a few thousand triangles.
+        const LibraryAsset* coarseAsset = current.empty() ? nullptr : libraryAsset(current, "mesh");
+        bool coarse = collider.collisionMeshCoarse();
+        ImGui::BeginDisabled(!coarse && !(coarseAsset && coarseAsset->virtualGeometry));
+        if (ImGui::Checkbox("Coarse form", &coarse))
+        {
+            collider.setCollisionMeshCoarse(coarse);
+            if (!current.empty())
+            {
+                collider.setCollisionMesh(current, scene().colliderMesh(current, coarse));
+            }
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        {
+            ImGui::SetTooltip(
+                "The collider is made of the coarse form of the mesh's virtualized file, not of\n"
+                "the authored mesh: for a dense mesh drawn as virtual geometry. The mesh has to\n"
+                "be virtualized (its checkbox in the library).");
         }
         const mh::Mesh* mesh = collider.collisionMesh();
         if (mesh)
@@ -5241,6 +5262,223 @@ void Editor::drawLiquidSurfaceInspector(mh::LiquidSurface& water)
     if (ImGui::DragFloat("Drag", &value, 0.05f, 0.f, 60.f, "%.2f / s"))
     {
         water.setDrag(value);
+    }
+}
+
+void Editor::drawVirtualGeometryInspector(mh::VirtualGeometry& object)
+{
+    ImGui::TextWrapped("A dense mesh drawn by clusters, at the detail each part of it needs from where it is seen. "
+                       "It takes no pose, and its materials are single-sided and not transparent.");
+    const std::string meshId = object.meshId();
+    const auto virtualized = [this](const std::string& id) {
+        const LibraryAsset* asset = libraryAsset(id, "mesh");
+        return asset && asset->virtualGeometry;
+    };
+    if (ImGui::BeginCombo("Mesh", meshId.empty() ? "(none)" : meshId.c_str()))
+    {
+        if (ImGui::Selectable("(none)", meshId.empty()))
+        {
+            object.setMeshId("");
+        }
+        // The meshes of the scene, then the rest of the library; the ones with clusters say so.
+        for (const auto& id : scene().meshAssetIds())
+        {
+            const std::string label = virtualized(id) ? id + " (virtualized)" : id;
+            if (ImGui::Selectable(label.c_str(), id == meshId) && ensureMeshInScene(id))
+            {
+                object.setMeshId(id);
+            }
+        }
+        for (const auto& asset : m_library.assets())
+        {
+            if (asset.type != "mesh" || scene().hasAsset(asset.id))
+            {
+                continue;
+            }
+            const std::string label = asset.id + (asset.virtualGeometry ? " (library, virtualized)" : " (library)");
+            if (ImGui::Selectable(label.c_str(), false) && ensureMeshInScene(asset.id))
+            {
+                object.setMeshId(asset.id);
+            }
+        }
+        ImGui::EndCombo();
+    }
+    if (!meshId.empty())
+    {
+        if (const std::shared_ptr<const mh::VirtualMeshData>& data = object.data())
+        {
+            ImGui::TextDisabled(
+                "%u triangles in %u clusters and %u pages; the coarse form has %u.",
+                data->sourceTriangles,
+                static_cast<unsigned>(data->clusters.size()),
+                static_cast<unsigned>(data->pages.size()),
+                static_cast<unsigned>(data->proxyIndices.size() / 3));
+        }
+        else if (!virtualized(meshId))
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.75f, 0.3f, 1.f));
+            ImGui::TextWrapped("This mesh has no virtualized form: it is drawn whole, as a mesh object draws it.");
+            ImGui::PopStyleColor();
+            ImGui::BeginDisabled(m_prefabEdit);
+            if (ImGui::Button("Virtualize mesh"))
+            {
+                nlohmann::json cooked;
+                std::string why;
+                setMeshVirtual(meshId, true, cooked, why);
+            }
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("Cooks the mesh's clusters beside its file, as the mesh's own\n"
+                                  "\"Virtualized geometry\" checkbox in the library does.");
+            }
+        }
+    }
+
+    // A material for each part of the mesh, as a mesh node has them.
+    const mh::Mesh* mesh = meshId.empty() ? nullptr : scene().mesh(meshId);
+    const std::size_t slots = mesh && !mesh->subMeshes().empty() ? mesh->subMeshes().size() : 1;
+    std::vector<std::string> materials = object.materialIds();
+    bool materialsChanged = false;
+    for (std::size_t slot = 0; slot < slots; ++slot)
+    {
+        const std::string current = slot < materials.size() ? materials[slot] : std::string();
+        const char* none = slot == 0 ? "(untextured)" : "(as the first)";
+        const std::string label = slots == 1 ? std::string("Material") : "Material " + std::to_string(slot);
+        if (ImGui::BeginCombo(label.c_str(), current.empty() ? none : current.c_str()))
+        {
+            std::string chosen = current;
+            bool picked = false;
+            if (ImGui::Selectable(none, current.empty()))
+            {
+                chosen.clear();
+                picked = true;
+            }
+            for (const auto& id : scene().materialAssetIds())
+            {
+                if (ImGui::Selectable(id.c_str(), id == current) && ensureMaterialInScene(id))
+                {
+                    chosen = id;
+                    picked = true;
+                }
+            }
+            for (const auto& asset : m_library.assets())
+            {
+                if (asset.type != "material" || scene().hasAsset(asset.id))
+                {
+                    continue;
+                }
+                const std::string entry = asset.id + " (library)";
+                if (ImGui::Selectable(entry.c_str(), false) && ensureMaterialInScene(asset.id))
+                {
+                    chosen = asset.id;
+                    picked = true;
+                }
+            }
+            if (picked)
+            {
+                if (materials.size() <= slot)
+                {
+                    materials.resize(slot + 1);
+                }
+                materials[slot] = chosen;
+                materialsChanged = true;
+            }
+            ImGui::EndCombo();
+        }
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("Opaque or cutout. A transparent material is drawn solid, and a\ndouble-sided one single-sided.");
+    }
+    if (materialsChanged)
+    {
+        while (!materials.empty() && materials.back().empty())
+        {
+            materials.pop_back();
+        }
+        object.setMaterialIds(std::move(materials));
+    }
+
+    float pixelError = object.pixelError();
+    if (ImGui::SliderFloat("Pixel error", &pixelError, 0.25f, 64.f, "%.2f px", ImGuiSliderFlags_Logarithmic))
+    {
+        object.setPixelError(pixelError);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("How large an error is let go, in pixels on the screen. 1 by default;\na larger one draws fewer triangles.");
+    }
+    bool cast = object.castShadows();
+    if (ImGui::Checkbox("Cast shadows", &cast))
+    {
+        object.setCastShadows(cast);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("The coarse form of the mesh casts it.");
+    }
+
+    if (ImGui::TreeNode("Effects"))
+    {
+        float dissolve = object.dissolve();
+        if (ImGui::SliderFloat("Dissolve", &dissolve, 0.f, 1.f))
+        {
+            object.setDissolve(dissolve);
+        }
+        int style = static_cast<int>(object.dissolveStyle());
+        const char* styles[] = {"Points", "Edge", "Chunks", "Sweep", "Noise"};
+        if (ImGui::Combo("Dissolve style", &style, styles, 5))
+        {
+            object.setDissolveStyle(static_cast<mh::DissolveStyle>(style));
+        }
+        if (object.dissolveStyle() == mh::DissolveStyle::Edge || object.dissolveStyle() == mh::DissolveStyle::Sweep ||
+            object.dissolveStyle() == mh::DissolveStyle::Noise)
+        {
+            const mh::vector3 edge = object.dissolveEdgeColor();
+            float rgb[3] = {edge.x, edge.y, edge.z};
+            if (ImGui::ColorEdit3("Edge color", rgb))
+            {
+                object.setDissolveEdgeColor(mh::vector3{rgb[0], rgb[1], rgb[2]});
+            }
+        }
+        float highlight = object.highlight();
+        if (ImGui::SliderFloat("Highlight", &highlight, 0.f, 1.f))
+        {
+            object.setHighlight(highlight);
+        }
+        const mh::vector3 highlightColor = object.highlightColor();
+        float highlightRgb[3] = {highlightColor.x, highlightColor.y, highlightColor.z};
+        if (ImGui::ColorEdit3("Highlight color", highlightRgb))
+        {
+            object.setHighlightColor(mh::vector3{highlightRgb[0], highlightRgb[1], highlightRgb[2]});
+        }
+        bool outline = object.outline();
+        if (ImGui::Checkbox("Outline", &outline))
+        {
+            object.setOutline(outline);
+        }
+        const mh::vector3 outlineColor = object.outlineColor();
+        float outlineRgb[3] = {outlineColor.x, outlineColor.y, outlineColor.z};
+        if (ImGui::ColorEdit3("Outline color", outlineRgb))
+        {
+            object.setOutlineColor(mh::vector3{outlineRgb[0], outlineRgb[1], outlineRgb[2]});
+        }
+        ImGui::TextDisabled("Saved on this node. While one is on, the rasterizer draws every cluster of it.");
+        ImGui::TreePop();
+    }
+
+    ImGui::BeginDisabled(meshId.empty());
+    if (ImGui::Button("Draw as a mesh"))
+    {
+        m_pendingOp = HierarchyOp::VirtualToMesh;
+        m_pendingOpNode = object.node();
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+    {
+        ImGui::SetTooltip("Replaces this with a mesh object of the same mesh and materials, drawn whole.\n"
+                          "It keeps the dissolve, the highlight and the outline; the pixel error is not kept.");
     }
 }
 
@@ -10002,6 +10240,24 @@ void Editor::drawMeshObjectInspector(mh::GameObject& gameObject)
             }
         }
         ImGui::EndCombo();
+    }
+    // A mesh with clusters cooked can be drawn by them.
+    const LibraryAsset* meshAsset = currentMesh.empty() ? nullptr : libraryAsset(currentMesh, "mesh");
+    if (meshAsset && meshAsset->virtualGeometry)
+    {
+        if (ImGui::Button("Draw as virtual geometry"))
+        {
+            m_pendingOp = HierarchyOp::MeshToVirtual;
+            m_pendingOpNode = gameObject.node();
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip(
+                "Replaces this mesh object with a Virtual geometry of the same mesh and materials:\n"
+                "drawn by clusters, at the detail the view needs. It keeps the dissolve, the\n"
+                "highlight and the outline. Levels of detail, the layer, this node's own material\n"
+                "values and the other effects are not kept.");
+        }
     }
 }
 

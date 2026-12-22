@@ -60,6 +60,7 @@ Building a scene:
 | Topic | What it covers |
 | --- | --- |
 | `scene-editing` | Listing and importing assets, placing them, looking at the result, materials |
+| `virtual-geometry` | Dense meshes drawn by clusters at the detail the view needs: the cook, placing them, materials, effects, colliders, memory |
 | `prefabs` | Listing, instantiating, saving and editing prefabs |
 | `unity` | Converting the position, rotation and scale of a piece placed in a Unity scene |
 | `visual-style` | The visual styles and their options, the colour grade, sky and background, per-mesh effects |

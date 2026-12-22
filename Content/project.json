@@ -306,6 +306,79 @@
       "sharedMaterial": true,
       "source": "Source/lt_ceiling_quad.obj",
       "type": "mesh"
+    },
+    {
+      "file": "Content/dense_rock.mhmesh",
+      "id": "dense_rock",
+      "name": "dense_rock",
+      "type": "mesh",
+      "virtual": true
+    },
+    {
+      "albedoColor": [
+        0.22,
+        0.24,
+        0.2
+      ],
+      "emissive": [
+        0,
+        0,
+        0
+      ],
+      "emissiveIntensity": 0,
+      "id": "vg_floor",
+      "metallic": 0,
+      "name": "vg_floor",
+      "roughness": 0.9,
+      "shader": "gbuffer",
+      "textures": {
+        "baseColor": "Content/lt_white.png"
+      },
+      "type": "material"
+    },
+    {
+      "albedoColor": [
+        0.36,
+        0.34,
+        0.32
+      ],
+      "emissive": [
+        0,
+        0,
+        0
+      ],
+      "emissiveIntensity": 0,
+      "id": "vg_rock",
+      "metallic": 0,
+      "name": "vg_rock",
+      "roughness": 0.8,
+      "shader": "gbuffer",
+      "textures": {
+        "baseColor": "Content/lt_white.png"
+      },
+      "type": "material"
+    },
+    {
+      "albedoColor": [
+        0.2,
+        0.27,
+        0.14
+      ],
+      "emissive": [
+        0,
+        0,
+        0
+      ],
+      "emissiveIntensity": 0,
+      "id": "vg_moss",
+      "metallic": 0,
+      "name": "vg_moss",
+      "roughness": 0.9,
+      "shader": "gbuffer",
+      "textures": {
+        "baseColor": "Content/lt_white.png"
+      },
+      "type": "material"
     }
   ],
   "executable": "game",
@@ -322,6 +395,7 @@
   "scenes": [
     "LightTest.json",
     "Untitled.json",
+    "VirtualGeometry.json",
     "scene.json"
   ],
   "startupScene": "LightTest.json",

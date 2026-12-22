@@ -440,7 +440,8 @@ bool McpHost::enqueueAndWait(
     if (request.contains("type") && request["type"].is_string())
     {
         const std::string command = request["type"].get<std::string>();
-        if (command == "import_asset" || command == "import_texture" || command == "reimport_asset")
+        if (command == "import_asset" || command == "import_texture" || command == "reimport_asset" ||
+            command == "set_mesh_virtual")
         {
             kWaitTimeout = std::chrono::seconds(120);
         }

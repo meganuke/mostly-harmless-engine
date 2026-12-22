@@ -1,0 +1,40 @@
+{
+  "atlases": [],
+  "dragThreshold": 8,
+  "modal": false,
+  "name": "virtual",
+  "referenceHeight": 1080,
+  "widgets": [
+    {
+      "align": "left",
+      "alpha": 1,
+      "anchor": "tl",
+      "anchorOffsetX": 16,
+      "anchorOffsetY": -16,
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "depth": 900,
+      "effect": "shadow",
+      "effectColor": [
+        0,
+        0,
+        0
+      ],
+      "effectDistance": 1,
+      "font": "ui/fonts/DejaVuSans.ttf",
+      "fontSize": 16,
+      "h": 150,
+      "id": "virtual_stats",
+      "raycastTarget": false,
+      "text": "VIRTUAL GEOMETRY",
+      "type": "label",
+      "visible": true,
+      "w": 520,
+      "x": 0,
+      "y": 0
+    }
+  ]
+}

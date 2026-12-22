@@ -12,6 +12,7 @@ Paths are relative to the engine's folder. An agent making a game works through 
 - [Project](guide/project.md): scenes, creating and moving nodes, several scenes at once
 - [Build](guide/build.md): packaging a game for Windows and the web
 - [Scene editing](guide/scene-editing.md): importing assets, placing them, materials
+- [Virtual geometry](guide/virtual-geometry.md): dense meshes drawn by clusters at the detail the view needs
 - [Prefabs](guide/prefabs.md): listing, instantiating, saving and editing prefabs
 - [Visual style](guide/visual-style.md): the visual styles and their options, colour grade, sky
 - [Lights and camera](guide/lights-camera.md): lights, projection, depth of field, vignette
@@ -49,7 +50,7 @@ Paths are relative to the engine's folder. An agent making a game works through 
 - [Video](video.md): the video format, players, cutscenes
 - [Terrain](terrain.md): the terrain API and its layered texturing
 - [Watercolor textures](watercolor-textures.md): textures for the watercolor comic style
-- [Mesh format](mesh-format.md): the `.mhmesh` file, byte by byte
+- [Mesh format](mesh-format.md): the `.mhmesh` file, byte by byte, and the `.mhvmesh` of a virtualized mesh
 
 ## Engine internals
 

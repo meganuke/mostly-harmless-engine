@@ -87,7 +87,7 @@ The sidecar always waits a little longer than the editor, so a slow main-thread 
 | Command | Editor waits | Sidecar waits |
 | --- | --- | --- |
 | Every command not listed below | 7 s | 8 s |
-| `import_asset`, `import_texture`, `reimport_asset` | 120 s | 130 s |
+| `import_asset`, `import_texture`, `reimport_asset`, `set_mesh_virtual` | 120 s | 130 s |
 | `create_nodes` | 60 s | 70 s |
 | `game_command` | 35 s | 40 s |
 | `reload_behaviours` | 300 s | 310 s |
@@ -191,7 +191,21 @@ The session scripts of the project are in [Behaviours](#behaviours), the physics
 
 Returns the state of the open scene. It takes no arguments.
 
-Returns `dirty` (the scene has unsaved changes), `path`, `prefabEdit`, `visualStyle`, `levelScript` and `pools`.
+Returns `dirty` (the scene has unsaved changes), `path`, `prefabEdit`, `visualStyle`, `levelScript`, `pools` and `virtualGeometry`.
+
+`virtualGeometry` is what the view's Virtual geometry (`set_virtual_geometry`) came to in the last frames:
+
+| Key | Meaning |
+| --- | --- |
+| `memory` | The megabytes its pages may take (`set_scene_settings`). |
+| `instances` | Nodes in view. |
+| `clusters` | Clusters drawn in compute. |
+| `rasterizerClusters` | Clusters drawn by the rasterizer: seen from near, with a cutout material or with an effect. |
+| `hiddenClusters` | Clusters in view that others were in front of, not drawn. |
+| `pages`, `pagesHere` | The pages of the meshes drawn so far, and how many are on the GPU. |
+| `pageBytes` | The bytes those take on the GPU. |
+
+All but `memory` are 0 with none in view, on a renderer that draws the meshes whole, and in the first frames after one comes into view: the counts come back from the GPU some frames late.
 
 ### `save_scene`
 
@@ -316,6 +330,7 @@ Creates one node, or attaches a component to the parent node for the kinds that 
 | `swarm` | A swarm, a crowd simulated on the GPU. | `set_swarm` |
 | `swarmSpawner` | A swarm spawner. `parent` is the swarm's node or one under it. | `set_swarm_spawner` |
 | `meshInstances` | Mesh instances: one mesh drawn many times in one call. | `set_mesh_instances` |
+| `virtualGeometry` | A Virtual geometry: a dense mesh drawn by clusters, at the detail the view needs. Its mesh needs `set_mesh_virtual`. | `set_virtual_geometry` |
 | `navigation` | A Navigation: the walkable floor of the scene. | `set_navigation` |
 | `dungeonBuilder` | A dungeon builder. | `set_dungeon_builder` |
 | `cityBuilder` | A city builder. | `set_city_builder` |
@@ -457,6 +472,8 @@ Returns one library asset with the fields `list_assets` leaves out.
 
 Returns `importScale`, `materialId`, `source`, `shader`, the textures and the other library fields. In addition:
 
+- A mesh returns `virtual`: `true` when it has a virtualized form (`set_mesh_virtual`).
+
 - A mesh with several submesh materials returns `materialIds` in submesh order.
 - A material returns `transparent`, `opacity`, `cutout`, `alphaCutoff`, `doubleSided` and `lineWidth` (its share of the Soft toon ink line, 1 being the scene's). `alphaCutoff` is the discard threshold, 0.5 by default. Cutout shaders and the projected shadow discard below it.
 - A skinned model returns `parts`, each with `name`, `parent`, `meshId`, `meshFile` and `materialId`.
@@ -499,7 +516,22 @@ What is cooked again depends on how the asset was imported:
 - A mesh that was cooked as one file: it stays one file.
 - A skinned asset: the node tree is kept.
 
+A mesh with a virtualized form has it cooked again.
+
 Errors: `restore_materials_invalid` when `restoreMaterials` is not a bool or a number. Refuses while a prefab is open for editing.
+
+### `set_mesh_virtual`
+
+Cooks, or removes, the virtualized form of a library mesh: the mesh cut into clusters of up to 128 triangles, with coarser clusters over them level after level (`docs/mesh-format.md`). It is meant for dense static models. The file is what a Virtual geometry draws (`create_node(kind="virtualGeometry")`, then `set_virtual_geometry`) and what a mesh collider with `meshCoarse` takes its coarse form from; a mesh placed the usual way draws as before. Cooking or removing it while the open scene draws the mesh is fine: the scene's nodes take the new state at once.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | The mesh id. |
+| `virtual` | bool | `true` cooks `<mesh file>.mhvmesh` beside the cooked mesh, from the cooked mesh, and records it on the asset in `project.json`. `false` deletes the file and clears the record. |
+
+No source file is needed. With `true` it returns `file`, `sourceTriangles`, `clusters`, `levels`, `triangles` (of every level together), `proxyTriangles` (the coarse form) and `bytes`.
+
+Errors: `asset_not_found`, `skinned_mesh` (a mesh with a skin cannot be virtualized), `mesh_load_failed`, `virtual_build_failed`, `virtual_write_failed`, `virtual_remove_failed` (the file is open in another program, a running game for one; nothing changes), and `virtual_invalid` when `virtual` is missing or not a bool. Refuses while a prefab is open for editing.
 
 ## Import models and textures
 
@@ -514,8 +546,9 @@ Cooks a model into the open project, as File → Import Asset does, with no file
 | `path` | string | Absolute, or relative to the project folder (the parent of the open scene file). The source may be outside the project: the editor copies it into `Source/` and writes the cooked file under `Content/`. |
 | `scale` | number, 1e-6 to 1000 | Baked into the vertex positions. Left out, the scale is 1, except for a mesh larger than 1000 units, which shrinks by powers of ten. A passed scale is used and that automatic fit is skipped. An FBX in centimetres usually wants `0.01`. |
 | `materialId` | string | A library material to put on every piece. The mesh records that id, no new material is added and albedo and normal are not cooked. Left out, each piece gets the material from the file. |
+| `virtual` | bool | `true` also cooks the virtualized form of every mesh of the file that has no skin, as `set_mesh_virtual` does. The reply then holds `virtual`, one entry a mesh: what `set_mesh_virtual` returns, or the id with `virtual` false and an `error`. `false` by default. |
 
-Errors: an unknown `materialId` is `material_not_found` and nothing is cooked. An empty `materialId` is `material_required`. Refuses while a prefab is open for editing.
+Errors: an unknown `materialId` is `material_not_found` and nothing is cooked. An empty `materialId` is `material_required`. A `virtual` that is not a bool is `virtual_invalid`. Refuses while a prefab is open for editing.
 
 #### What the reply holds
 
@@ -836,6 +869,36 @@ Returns `mesh`, `materials`, `parts` (how many materials the mesh takes), `castS
 
 Errors: `no_mesh_instances_on_node`, `like_not_found`, `like_has_no_mesh`, `bad_mesh`, `bad_materials`, `bad_castShadows`, `bad_instances`, `bad_add`, `mesh_not_found`, `material_not_found`. Nothing changes on an error.
 
+### `set_virtual_geometry`
+
+Sets a Virtual geometry on a node made with `create_node(kind="virtualGeometry")`: a dense mesh, hundreds of thousands of triangles and up, drawn by clusters at the detail each part of it needs from where it is seen.
+
+It is for static scenery and for rigid props that move as a whole. The node places it, and several nodes may draw the same mesh. It takes no pose, and its materials are single-sided and not transparent; a cutout material cuts as usual. `guide(topic="virtual-geometry")` has the whole subject.
+
+The mesh has to have its virtualized form cooked (`set_mesh_virtual`, or `import_asset` with `virtual`). Without it the mesh is drawn whole, as a mesh node draws it.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | The node. |
+| `mesh` | string | A library mesh id. |
+| `materials` | list of strings | One library material id for each part of the mesh. A part with none takes the first. None at all draws untextured. |
+| `like` | string, default `""` | The name of a mesh node: its mesh and materials are taken instead, so a model set out as a mesh node is drawn this way. |
+| `pixelError` | number, 0.25 to 64, default 1 | How large an error is let go, in pixels on the screen. A larger one draws fewer triangles. |
+| `castShadows` | bool, default `true` | The coarse form of the mesh casts its shadow. |
+| `dissolve` | number, 0 to 1 | How much of it is dissolved away. |
+| `dissolveStyle` | string | `points`, `edge`, `chunks`, `sweep` or `noise`. |
+| `dissolveEdgeColor` | `[r, g, b]` | The fringe that `edge`, `sweep` and `noise` draw. |
+| `highlight` | number, 0 to 1 | A rim of light toward its silhouette. |
+| `highlightColor` | `[r, g, b]` | The colour of the rim. |
+| `outline` | bool | A border a few pixels outside what is seen of it. |
+| `outlineColor` | `[r, g, b]` | The colour of the border. |
+
+While a dissolve, a highlight or an outline is on, the rasterizer draws every cluster of the node, which costs more.
+
+Returns `mesh`, `materials`, `parts` (how many materials the mesh takes), `virtual` (whether the mesh has its virtualized form), `pixelError`, `castShadows` and the seven effect values.
+
+Errors: `no_virtual_geometry_on_node`, `like_not_found`, `like_has_no_mesh`, `bad_mesh`, `bad_materials`, `bad_pixelError`, `bad_castShadows`, `bad_dissolve`, `bad_dissolveStyle`, `bad_dissolveEdgeColor`, `bad_highlight`, `bad_highlightColor`, `bad_outline`, `bad_outlineColor`, `skinned_mesh` (a mesh with a skin), `mesh_not_found`, `material_not_found`. Nothing changes on an error.
+
 ## Lights and camera
 
 ### `set_light`
@@ -968,6 +1031,7 @@ Writes the settings of the open scene. Every argument is optional, and every obj
 | `toon` | object | Options of the `toon` style. |
 | `disney` | object | Options of the `disney` style. |
 | `uiFile` | string | The scene's own UI document. |
+| `virtualGeometryMemory` | number, megabytes | How much GPU memory the pages of the scene's Virtual geometry may take: 128 by default, from 8 to 160; a number outside is brought in. A view that needs more than fits is drawn coarser where it does not fit. Saved in the scene. Not a number is `bad_virtual_geometry_memory`. |
 
 Each object is checked before anything is written. A wrong type returns the error of that object and writes nothing. Number values are held to their ranges. The reply carries each object in full. A style's object is ignored by the other styles.
 
@@ -1648,7 +1712,9 @@ Sets the Collider of a node that already has one (`create_node(kind="collider", 
 | Argument | Type | Meaning |
 | --- | --- | --- |
 | `name` | string | The node. |
-| `shape` | string | `box`, `sphere` or `capsule`. |
+| `shape` | string | `box`, `sphere`, `capsule` or `mesh`. |
+| `mesh` | string | With `shape` `mesh`: the library mesh whose triangles make a static collider, up to 100 000. `""` for none. |
+| `meshCoarse` | bool | A mesh collider is made of the coarse form of the mesh's virtualized file (`set_mesh_virtual`), a few thousand triangles, in place of the authored mesh. A mesh with no such file keeps the authored one. |
 | `halfExtents` | `[x, y, z]` | Half the size of a box. |
 | `radius` | number | The radius of a sphere or capsule. |
 | `height` | number | The height of a capsule. |
@@ -1662,7 +1728,7 @@ Sets the Collider of a node that already has one (`create_node(kind="collider", 
 | `oneWay` | bool | Solid from above. A body or a character coming from below passes through. Triggers ignore it. |
 | `layer` | string or int | The name of a live project layer, or its index. |
 
-Errors: `bad_layer` for an unknown layer name, `bad_mass`, `bad_center`. A HeightField collider (terrain) is refused.
+Errors: `bad_layer` for an unknown layer name, `bad_mass`, `bad_center`, `unknown_mesh`, `bad_mesh_coarse`. A HeightField collider (terrain) is refused.
 
 ### `set_character`
 

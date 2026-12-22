@@ -83,6 +83,9 @@
 #include "MostlyHarmless/Puppet.h"
 #include "MostlyHarmless/PuppetAsset.h"
 #include "MostlyHarmless/LiquidVolume.h"
+#include "MostlyHarmless/VirtualMesh.h"
+#include "MostlyHarmless/VirtualGeometry.h"
+#include "VirtualGeometryPass.h"
 #include "MostlyHarmless/Swarm.h"
 #include "SwarmRagdoll.h"
 #include "MostlyHarmless/Rope.h"
@@ -5032,8 +5035,12 @@ void testPackLeavesOutUnnamed()
     write("ui/fonts/title_0.png", "page");
     write("Content/rock.mhmesh", "rock");
     write("Content/spare.mhmesh", "spare");
+    // The virtualized form of a mesh, beside it: it goes where its mesh goes.
+    write("Content/rock.mhvmesh", "rock clusters");
+    write("Content/spare.mhvmesh", "spare clusters");
     write("Content/spawned.json", R"({"mesh": "Content/spawnedMesh.mhmesh"})");
     write("Content/spawnedMesh.mhmesh", "spawned");
+    write("Content/spawnedMesh.mhvmesh", "spawned clusters");
     write("Content/one.mhclip", "{}");
     write("Content/two.mhclip", "{}");
     write("Content/splash.png", "splash");
@@ -5069,6 +5076,9 @@ void testPackLeavesOutUnnamed()
     CHECK(has("project.json"));
     CHECK(has("input.json"));                 // the engine's own
     CHECK(has("Content/rock.mhmesh"));        // by its library id
+    CHECK(has("Content/rock.mhvmesh"));       // and its virtualized form with it
+    CHECK(has("Content/spawnedMesh.mhvmesh")); // beside a mesh a prefab names by its file
+    CHECK(!has("Content/spare.mhvmesh"));     // that of a mesh nothing names is left out too
     CHECK(has("Content/one.mhclip"));         // in a list inside one string
     CHECK(has("Content/two.mhclip"));         // with a mark after it
     CHECK(has("ui/hud.json"));
@@ -5103,7 +5113,7 @@ void testPackLeavesOutUnnamed()
     CHECK(!has("Content/onlyOther.mhmesh"));
     CHECK(!has("Content/extra/dropped.bin"));
     mh::files::unmountAll();
-    CHECK(packed.leftOut.size() == 6);
+    CHECK(packed.leftOut.size() == 7);
     // Left out of the pack, and not left behind as a loose file either.
     CHECK(!fs::exists(root / "Content", ec));
     CHECK(!fs::exists(root / "other.json", ec));
@@ -5789,6 +5799,21 @@ void testMeshDrawPlan()
     view.cameraPos = {0.f, 0.f, 5.f};
     const mh::Frustum frustum = mh::extractFrustum(view.viewProj);
     view.frustum = &frustum;
+
+    // What only casts (RenderSystem::drawShadowCaster): planned as a surface, with its
+    // range, and not seen.
+    {
+        mh::MeshDrawInput caster = input;
+        caster.shadowOnly = true;
+        const mh::MeshDrawPlan cast = mh::planMeshDraw(caster, view);
+        CHECK(cast.route == mh::MeshRoute::Surface && !cast.visible && cast.shadowOnly);
+        CHECK(cast.spanCount == 1 && cast.spans[0].indexCount == 3 && cast.passCount == 0 && !cast.requestOcclusion);
+        mh::Material glass;
+        glass.setShader("gbuffer");
+        glass.setTransparent(true);
+        caster.material = &glass;
+        CHECK(mh::planMeshDraw(caster, view).route == mh::MeshRoute::Skip);
+    }
 
     // Plain opaque surface.
     mh::MeshDrawPlan plan = mh::planMeshDraw(input, view);
@@ -6938,6 +6963,7 @@ struct AtlasCaster
     float faceShade = 0.f;
     mh::Texture* faceMask = nullptr;
     bool facePush = false;
+    float push = 0.f;
 };
 
 mh::LightData atlasLight(mh::LightType type, mh::ShadowQuality quality, std::uint64_t id)
@@ -20054,6 +20080,822 @@ void testExpressionRig()
     object->setMesh(nullptr);
 }
 
+// The edges of some clusters of a virtual mesh, by the places of their two ends, with how many
+// triangles use each. Vertices at one same place are one place.
+struct VirtualEdges
+{
+    std::map<std::pair<std::uint32_t, std::uint32_t>, int> uses;
+    std::vector<mh::vector3> places;
+    std::uint64_t triangles = 0;
+};
+
+VirtualEdges virtualEdges(const mh::VirtualMeshData& data, const std::vector<std::uint32_t>& clusters)
+{
+    VirtualEdges edges;
+    std::map<std::array<std::uint32_t, 3>, std::uint32_t> placeOf;
+    std::vector<std::uint32_t> place(data.vertices.size());
+    for (std::size_t v = 0; v < data.vertices.size(); ++v)
+    {
+        std::array<std::uint32_t, 3> key{};
+        std::memcpy(key.data(), data.vertices[v].position, sizeof(key));
+        const auto found = placeOf.emplace(key, static_cast<std::uint32_t>(edges.places.size()));
+        if (found.second)
+        {
+            edges.places.push_back({data.vertices[v].position[0], data.vertices[v].position[1], data.vertices[v].position[2]});
+        }
+        place[v] = found.first->second;
+    }
+    for (const std::uint32_t id : clusters)
+    {
+        const mh::VirtualCluster& cluster = data.clusters[id];
+        for (std::uint32_t t = 0; t < cluster.triangleCount; ++t)
+        {
+            const std::uint32_t triangle = data.triangles[cluster.triangleOffset + t];
+            const std::uint32_t corner[3] = {
+                place[data.clusterVertices[cluster.vertexOffset + (triangle & 0xFFu)]],
+                place[data.clusterVertices[cluster.vertexOffset + ((triangle >> 8) & 0xFFu)]],
+                place[data.clusterVertices[cluster.vertexOffset + ((triangle >> 16) & 0xFFu)]]};
+            for (int e = 0; e < 3; ++e)
+            {
+                const std::uint32_t a = corner[e];
+                const std::uint32_t b = corner[(e + 1) % 3];
+                ++edges.uses[{std::min(a, b), std::max(a, b)}];
+            }
+            ++edges.triangles;
+        }
+    }
+    return edges;
+}
+
+// True when every edge has a triangle on each side: a closed surface with no crack in it.
+bool virtualClosed(const VirtualEdges& edges)
+{
+    for (const auto& edge : edges.uses)
+    {
+        if (edge.second != 2)
+        {
+            return false;
+        }
+    }
+    return !edges.uses.empty();
+}
+
+// A bumpy ball of 20 * 4^passes triangles, closed, its upper half one material and its lower
+// half another, with the vertices of the line between them shared by both.
+void makeBumpyBall(int passes, mh::Mesh& mesh)
+{
+    std::vector<mh::Vertex> vertices;
+    std::vector<std::uint32_t> indices;
+    {
+        const float t = (1.f + std::sqrt(5.f)) * 0.5f;
+        const float corners[12][3] = {{-1, t, 0}, {1, t, 0}, {-1, -t, 0}, {1, -t, 0}, {0, -1, t}, {0, 1, t},
+                                      {0, -1, -t}, {0, 1, -t}, {t, 0, -1}, {t, 0, 1}, {-t, 0, -1}, {-t, 0, 1}};
+        std::vector<mh::vector3> points;
+        for (const auto& corner : corners)
+        {
+            points.push_back(mh::vector3{corner[0], corner[1], corner[2]}.normalized());
+        }
+        indices = {0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8,
+                   3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1};
+        for (int pass = 0; pass < passes; ++pass)
+        {
+            std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t> middles;
+            const auto middle = [&](std::uint32_t a, std::uint32_t b) {
+                const auto found = middles.emplace(std::make_pair(std::min(a, b), std::max(a, b)), static_cast<std::uint32_t>(points.size()));
+                if (found.second)
+                {
+                    points.push_back(((points[a] + points[b]) * 0.5f).normalized());
+                }
+                return found.first->second;
+            };
+            std::vector<std::uint32_t> finer;
+            for (std::size_t i = 0; i < indices.size(); i += 3)
+            {
+                const std::uint32_t a = indices[i];
+                const std::uint32_t b = indices[i + 1];
+                const std::uint32_t c = indices[i + 2];
+                const std::uint32_t ab = middle(a, b);
+                const std::uint32_t bc = middle(b, c);
+                const std::uint32_t ca = middle(c, a);
+                finer.insert(finer.end(), {a, ab, ca, b, bc, ab, c, ca, bc, ab, bc, ca});
+            }
+            indices.swap(finer);
+        }
+        for (const mh::vector3& point : points)
+        {
+            const float bump = 1.f + 0.06f * std::sin(7.f * point.x) * std::sin(9.f * point.y + 1.f) * std::sin(5.f * point.z + 2.f);
+            mh::Vertex vertex;
+            vertex.position = point * bump;
+            vertex.normal = point;
+            vertex.texCoord = {point.x * 0.5f + 0.5f, point.y * 0.5f + 0.5f};
+            vertex.tangent = {1.f, 0.f, 0.f};
+            vertices.push_back(vertex);
+        }
+    }
+    std::vector<std::uint32_t> upper;
+    std::vector<std::uint32_t> lower;
+    for (std::size_t i = 0; i < indices.size(); i += 3)
+    {
+        const float middle = vertices[indices[i]].position.y + vertices[indices[i + 1]].position.y + vertices[indices[i + 2]].position.y;
+        std::vector<std::uint32_t>& half = middle > 0.f ? upper : lower;
+        half.insert(half.end(), indices.begin() + i, indices.begin() + i + 3);
+    }
+    mesh.setVertices(vertices);
+    std::vector<std::uint32_t> both = upper;
+    both.insert(both.end(), lower.begin(), lower.end());
+    mesh.setIndices(both);
+    mesh.addSubMesh({"upper", 0, static_cast<std::uint32_t>(upper.size())});
+    mesh.addSubMesh({"lower", static_cast<std::uint32_t>(upper.size()), static_cast<std::uint32_t>(lower.size())});
+}
+
+void testVirtualMesh()
+{
+    // The ball with 20 480 triangles.
+    mh::Mesh mesh;
+    makeBumpyBall(5, mesh);
+    CHECK(mesh.indexCount() == 20480u * 3u);
+
+    mh::VirtualMeshData data;
+    CHECK(mh::buildVirtualMesh(mesh, {}, data));
+    std::string why;
+    CHECK(mh::checkVirtualMesh(data, why));
+    CHECK(data.sourceTriangles == 20480u && data.materials.size() == 2 && data.materials[0] == "upper");
+    CHECK(!data.bounds.empty && data.bounds.max.y > 0.9f && data.bounds.min.y < -0.9f);
+
+    // The authored mesh is the finest level, whole.
+    std::vector<std::uint32_t> chosen;
+    mh::selectVirtualClusters(data, 0.f, chosen);
+    VirtualEdges finest = virtualEdges(data, chosen);
+    CHECK(finest.triangles == 20480u && virtualClosed(finest));
+    std::uint32_t deepest = 0;
+    for (const mh::VirtualCluster& cluster : data.clusters)
+    {
+        deepest = std::max(deepest, cluster.level);
+    }
+    CHECK(deepest >= 3);
+
+    // Whatever error is let go, what is drawn is closed, and coarser as the error grows.
+    std::uint64_t before = finest.triangles;
+    bool closed = true;
+    bool falls = true;
+    for (const float error : {1.0e-4f, 1.0e-3f, 3.0e-3f, 1.0e-2f, 3.0e-2f, 0.1f, 1.f, 1.0e30f})
+    {
+        mh::selectVirtualClusters(data, error, chosen);
+        const VirtualEdges edges = virtualEdges(data, chosen);
+        closed = closed && virtualClosed(edges);
+        falls = falls && edges.triangles <= before;
+        before = edges.triangles;
+    }
+    CHECK(closed);
+    CHECK(falls);
+    CHECK(before <= 20480u / 8u);
+
+    // The same from a view, each part at its own level: closed too, and finer from near.
+    const float scale = 1080.f / (2.f * std::tan(0.5f * 60.f * 3.14159265f / 180.f));
+    std::uint64_t seen[3] = {};
+    const mh::vector3 eyes[3] = {{0.f, 0.f, 1.3f}, {3.f, 1.f, 0.f}, {0.f, -30.f, 0.f}};
+    bool viewsClosed = true;
+    for (int e = 0; e < 3; ++e)
+    {
+        mh::selectVirtualClusters(data, eyes[e], scale, 0.01f, 1.f, chosen);
+        const VirtualEdges edges = virtualEdges(data, chosen);
+        viewsClosed = viewsClosed && virtualClosed(edges);
+        seen[e] = edges.triangles;
+    }
+    CHECK(viewsClosed);
+    CHECK(seen[0] > seen[1] && seen[1] > seen[2]);
+
+    // A cluster has one material, and a material keeps its half of the ball at every level:
+    // nothing of the upper half is folded into the lower one.
+    bool halves = true;
+    for (const mh::VirtualCluster& cluster : data.clusters)
+    {
+        for (std::uint32_t v = 0; v < cluster.vertexCount; ++v)
+        {
+            const float y = data.vertices[data.clusterVertices[cluster.vertexOffset + v]].position[1];
+            halves = halves && (cluster.material == 0 ? y > -0.12f : y < 0.12f);
+        }
+    }
+    CHECK(halves);
+
+    // The coarse form: within its triangles, closed, with both materials.
+    CHECK(!data.proxyIndices.empty() && data.proxyIndices.size() / 3 <= 1000u && data.proxySubMeshes.size() == 2);
+    {
+        std::map<std::pair<std::array<std::uint32_t, 3>, std::array<std::uint32_t, 3>>, int> uses;
+        for (std::size_t i = 0; i < data.proxyIndices.size(); i += 3)
+        {
+            std::array<std::uint32_t, 3> corner[3];
+            for (int c = 0; c < 3; ++c)
+            {
+                std::memcpy(corner[c].data(), data.proxyVertices[data.proxyIndices[i + c]].position, sizeof(corner[c]));
+            }
+            for (int e = 0; e < 3; ++e)
+            {
+                ++uses[{std::min(corner[e], corner[(e + 1) % 3]), std::max(corner[e], corner[(e + 1) % 3])}];
+            }
+        }
+        bool coarseClosed = true;
+        for (const auto& edge : uses)
+        {
+            coarseClosed = coarseClosed && edge.second == 2;
+        }
+        CHECK(coarseClosed);
+    }
+    mh::VirtualMeshBuildOptions small;
+    small.proxyTriangles = 200;
+    mh::VirtualMeshData smaller;
+    CHECK(mh::buildVirtualMesh(mesh, small, smaller));
+    CHECK(smaller.proxyIndices.size() < data.proxyIndices.size());
+
+    // The file gives back what was written.
+    const auto file = std::filesystem::temp_directory_path() / "mh-virtual-mesh.mhvmesh";
+    CHECK(mh::writeVirtualMesh(data, file));
+    mh::VirtualMeshData read;
+    CHECK(mh::readVirtualMesh(file, read));
+    CHECK(read.sourceTriangles == data.sourceTriangles && read.materials == data.materials);
+    CHECK(read.vertices.size() == data.vertices.size() &&
+          std::memcmp(read.vertices.data(), data.vertices.data(), data.vertices.size() * sizeof(mh::VirtualVertex)) == 0);
+    CHECK(read.clusters.size() == data.clusters.size() &&
+          std::memcmp(read.clusters.data(), data.clusters.data(), data.clusters.size() * sizeof(mh::VirtualCluster)) == 0);
+    CHECK(read.clusterVertices == data.clusterVertices && read.triangles == data.triangles && read.proxyIndices == data.proxyIndices);
+    CHECK(read.clusterSource == data.clusterSource && read.pages.size() == data.pages.size() &&
+          std::memcmp(read.pages.data(), data.pages.data(), data.pages.size() * sizeof(mh::VirtualPage)) == 0);
+    CHECK(read.proxyVertices.size() == data.proxyVertices.size() && !read.file);
+
+    // The pages. Page 0 is what nothing replaces and hangs from no page; every other page
+    // has parents, made after it. Each page has vertices of its own.
+    mh::VirtualPageLinks links;
+    mh::linkVirtualPages(data, links);
+    CHECK(data.pages.size() > 8 && links.parentFirst.size() == data.pages.size() + 1 && links.parentFirst[1] == 0);
+    {
+        bool hang = true;
+        bool own = true;
+        std::size_t replacing = 0;
+        for (std::size_t p = 1; p < data.pages.size(); ++p)
+        {
+            hang = hang && links.parentFirst[p + 1] > links.parentFirst[p] && links.replacingFirst[p + 1] > links.replacingFirst[p];
+            replacing += links.replacingFirst[p + 1] - links.replacingFirst[p];
+        }
+        for (std::size_t c = 0; c < data.clusters.size(); ++c)
+        {
+            const mh::VirtualPage& page = data.pages[links.pageOf[c]];
+            own = own && (links.pageOf[c] == 0) == (data.clusters[c].parentError >= mh::kVirtualNoParent);
+            for (std::uint32_t v = 0; v < data.clusters[c].vertexCount; ++v)
+            {
+                const std::uint32_t vertex = data.clusterVertices[data.clusters[c].vertexOffset + v];
+                own = own && vertex >= page.vertexFirst && vertex < page.vertexFirst + page.vertexCount;
+            }
+        }
+        CHECK(hang);
+        CHECK(own);
+        // Every cluster that is not of the authored mesh replaces one page.
+        std::size_t made = 0;
+        for (const std::uint32_t source : data.clusterSource)
+        {
+            made += source != mh::kVirtualNoPage ? 1 : 0;
+        }
+        CHECK(replacing == made && made > 0 && made < data.clusters.size());
+    }
+    // With only some pages there, what is drawn is still closed: the coarser clusters stand
+    // in for what is missing. With every page it is what a view takes; with page 0 alone,
+    // the coarsest. The pages asked for are those the view takes of.
+    {
+        std::vector<unsigned char> present(data.pages.size(), 1);
+        std::vector<unsigned char> wanted;
+        std::vector<std::uint32_t> some;
+        mh::selectVirtualClusters(data, eyes[0], scale, 0.01f, 1.f, chosen);
+        mh::selectVirtualClusters(data, eyes[0], scale, 0.01f, 1.f, present, some, &wanted);
+        CHECK(some == chosen);
+        std::vector<unsigned char> taken(data.pages.size(), 0);
+        for (const std::uint32_t id : chosen)
+        {
+            taken[links.pageOf[id]] = 1;
+        }
+        CHECK(wanted == taken);
+        std::fill(present.begin(), present.end(), static_cast<unsigned char>(0));
+        present[0] = 1;
+        mh::selectVirtualClusters(data, eyes[0], scale, 0.01f, 1.f, present, some, &wanted);
+        const VirtualEdges coarsest = virtualEdges(data, some);
+        CHECK(some.size() == data.pages[0].clusterCount && virtualClosed(coarsest) && wanted == taken);
+        // Pages taken at random, each with its parents, as the renderer brings them.
+        bool closedAlways = true;
+        bool between = true;
+        std::uint32_t state = 12345u;
+        for (int round = 0; round < 12; ++round)
+        {
+            std::fill(present.begin(), present.end(), static_cast<unsigned char>(0));
+            present[0] = 1;
+            const std::function<void(std::uint32_t)> bring = [&](std::uint32_t page) {
+                if (present[page])
+                {
+                    return;
+                }
+                present[page] = 1;
+                for (std::uint32_t p = links.parentFirst[page]; p < links.parentFirst[page + 1]; ++p)
+                {
+                    bring(links.parents[p]);
+                }
+            };
+            for (std::size_t i = 0; i < data.pages.size() / (2 + round % 5); ++i)
+            {
+                state = state * 1664525u + 1013904223u;
+                bring((state >> 8) % static_cast<std::uint32_t>(data.pages.size()));
+            }
+            for (const mh::vector3& eye : eyes)
+            {
+                mh::selectVirtualClusters(data, eye, scale, 0.01f, 1.f, present, some);
+                const VirtualEdges edges = virtualEdges(data, some);
+                closedAlways = closedAlways && virtualClosed(edges);
+                bool there = true;
+                for (const std::uint32_t id : some)
+                {
+                    there = there && present[links.pageOf[id]] != 0;
+                }
+                between = between && there && edges.triangles <= 20480u;
+            }
+        }
+        CHECK(closedAlways);
+        CHECK(between);
+    }
+    // Opened, the file keeps its pages and gives each when asked: the same vertices, and
+    // the same links counted from the page's own first vertex.
+    {
+        mh::VirtualMeshData opened;
+        CHECK(mh::openVirtualMesh(file, opened));
+        CHECK(opened.file != nullptr && opened.vertices.empty() && opened.clusterVertices.empty() && opened.triangles.empty());
+        CHECK(opened.clusters.size() == data.clusters.size() && opened.pages.size() == data.pages.size() &&
+              opened.proxyVertices.size() == data.proxyVertices.size() && opened.clusterSource == data.clusterSource);
+        std::string openedWhy;
+        CHECK(mh::checkVirtualMesh(opened, openedWhy));
+        bool same = true;
+        mh::VirtualPageData fromFile;
+        mh::VirtualPageData fromMemory;
+        // Out of order, as a view asks for them.
+        for (std::size_t i = 0; i < data.pages.size(); ++i)
+        {
+            const std::uint32_t p = static_cast<std::uint32_t>((i * 7 + 3) % data.pages.size());
+            const mh::VirtualPage& page = data.pages[p];
+            same = same && mh::readVirtualPage(opened, p, fromFile) && mh::readVirtualPage(data, p, fromMemory);
+            same = same && fromFile.vertices.size() == page.vertexCount && fromFile.clusterVertices == fromMemory.clusterVertices &&
+                   fromFile.triangles == fromMemory.triangles &&
+                   std::memcmp(fromFile.vertices.data(), data.vertices.data() + page.vertexFirst, page.vertexCount * sizeof(mh::VirtualVertex)) == 0;
+            for (std::uint32_t v = 0; same && v < page.clusterVertexCount; ++v)
+            {
+                same = fromFile.clusterVertices[v] == data.clusterVertices[page.clusterVertexFirst + v] - page.vertexFirst;
+            }
+        }
+        CHECK(same);
+        CHECK(!mh::readVirtualPage(opened, static_cast<std::uint32_t>(data.pages.size()), fromFile));
+        // What a view takes is worked out from the records alone.
+        std::vector<std::uint32_t> some2;
+        mh::selectVirtualClusters(opened, eyes[1], scale, 0.01f, 1.f, some2);
+        mh::selectVirtualClusters(data, eyes[1], scale, 0.01f, 1.f, chosen);
+        CHECK(some2 == chosen);
+        // A mesh whose pages are in a file is not one to write.
+        const auto again = std::filesystem::temp_directory_path() / "mh-virtual-mesh-again.mhvmesh";
+        CHECK(!mh::writeVirtualMesh(opened, again));
+    }
+    // In a pack the file is stored as it is, so its pages are read from the pack one by one.
+    {
+        const auto folder = std::filesystem::temp_directory_path() / "mh-virtual-pack";
+        const auto pack = std::filesystem::temp_directory_path() / "mh-virtual-pack.mhpack";
+        std::error_code packIgnored;
+        std::filesystem::remove_all(folder, packIgnored);
+        std::filesystem::remove(pack, packIgnored);
+        mh::files::PackWriter writer;
+        CHECK(writer.open(pack) && writer.addFile("meshes/ball.mhvmesh", file) && writer.finish());
+        CHECK(mh::files::mount(pack, folder));
+        mh::VirtualMeshData packed;
+        CHECK(mh::openVirtualMesh(folder / "meshes" / "ball.mhvmesh", packed));
+        CHECK(packed.file != nullptr && packed.pages.size() == data.pages.size());
+        mh::VirtualPageData fromPack;
+        const std::uint32_t last = static_cast<std::uint32_t>(data.pages.size() - 1);
+        CHECK(mh::readVirtualPage(packed, last, fromPack) && fromPack.vertices.size() == data.pages[last].vertexCount &&
+              std::memcmp(fromPack.vertices.data(), data.vertices.data() + data.pages[last].vertexFirst,
+                          fromPack.vertices.size() * sizeof(mh::VirtualVertex)) == 0);
+        packed = {};
+        mh::files::unmountAll();
+        std::filesystem::remove(pack, packIgnored);
+    }
+    // Ranges handed out and taken back, as the pages' buffers are.
+    {
+        mh::VirtualRangePool pool;
+        pool.reset(100);
+        const std::uint32_t a = pool.take(40);
+        const std::uint32_t b = pool.take(30);
+        const std::uint32_t c = pool.take(30);
+        CHECK(a == 0 && b == 40 && c == 70 && pool.used() == 100 && pool.take(1) == mh::VirtualRangePool::kNone);
+        pool.give(b, 30);
+        CHECK(pool.fits(30) && !pool.fits(31) && pool.used() == 70);
+        pool.give(a, 40);
+        // The two free ranges are one: 70 in a row.
+        CHECK(pool.fits(70) && pool.take(70) == 0 && pool.used() == 100);
+        pool.give(c, 30);
+        pool.give(0, 70);
+        CHECK(pool.used() == 0 && pool.take(100) == 0);
+    }
+    CHECK(read.proxySubMeshes.size() == 2 && read.proxySubMeshes[1].material == "lower" &&
+          read.proxySubMeshes[1].indexCount == data.proxySubMeshes[1].indexCount);
+    CHECK(near(read.bounds.max.x, data.bounds.max.x, 1.0e-6f) && !read.bounds.empty);
+    {
+        // A file cut short, and one that is something else, do not load.
+        std::vector<std::uint8_t> bytes;
+        CHECK(mh::files::read(file, bytes));
+        std::vector<std::uint8_t> cut(bytes.begin(), bytes.begin() + bytes.size() / 2);
+        mh::VirtualMeshData none;
+        CHECK(!mh::parseVirtualMesh(cut, none) && none.clusters.empty());
+        bytes[0] = 'X';
+        CHECK(!mh::parseVirtualMesh(bytes, none));
+    }
+    std::error_code ignored;
+    std::filesystem::remove(file, ignored);
+
+    // A sheet with an edge of its own: the only open edges of any level are on that edge.
+    {
+        const int side = 96;
+        std::vector<mh::Vertex> sheet;
+        std::vector<std::uint32_t> sheetIndices;
+        for (int z = 0; z <= side; ++z)
+        {
+            for (int x = 0; x <= side; ++x)
+            {
+                mh::Vertex vertex;
+                const float fx = static_cast<float>(x) / static_cast<float>(side);
+                const float fz = static_cast<float>(z) / static_cast<float>(side);
+                vertex.position = {fx * 4.f - 2.f, 0.1f * std::sin(13.f * fx) * std::cos(11.f * fz), fz * 4.f - 2.f};
+                vertex.normal = {0.f, 1.f, 0.f};
+                vertex.texCoord = {fx, fz};
+                vertex.tangent = {1.f, 0.f, 0.f};
+                sheet.push_back(vertex);
+            }
+        }
+        for (int z = 0; z < side; ++z)
+        {
+            for (int x = 0; x < side; ++x)
+            {
+                const std::uint32_t a = static_cast<std::uint32_t>(z * (side + 1) + x);
+                const std::uint32_t b = a + 1;
+                const std::uint32_t c = a + static_cast<std::uint32_t>(side + 1);
+                const std::uint32_t d = c + 1;
+                sheetIndices.insert(sheetIndices.end(), {a, c, b, b, c, d});
+            }
+        }
+        mh::Mesh open;
+        open.setVertices(sheet);
+        open.setIndices(sheetIndices);
+        mh::VirtualMeshData openData;
+        CHECK(mh::buildVirtualMesh(open, {}, openData));
+        CHECK(openData.materials.size() == 1 && openData.sourceTriangles == static_cast<std::uint32_t>(side * side * 2));
+        bool onlyRim = true;
+        std::uint64_t coarsest = 0;
+        for (const float error : {0.f, 1.0e-3f, 1.0e-2f, 0.1f, 1.0e30f})
+        {
+            mh::selectVirtualClusters(openData, error, chosen);
+            const VirtualEdges edges = virtualEdges(openData, chosen);
+            coarsest = edges.triangles;
+            for (const auto& edge : edges.uses)
+            {
+                const mh::vector3& a = edges.places[edge.first.first];
+                const mh::vector3& b = edges.places[edge.first.second];
+                const auto rim = [](const mh::vector3& p) {
+                    return std::fabs(std::fabs(p.x) - 2.f) < 1.0e-4f || std::fabs(std::fabs(p.z) - 2.f) < 1.0e-4f;
+                };
+                onlyRim = onlyRim && (edge.second == 2 || (edge.second == 1 && rim(a) && rim(b)));
+            }
+        }
+        CHECK(onlyRim);
+        CHECK(coarsest < openData.sourceTriangles / 8u);
+    }
+
+    // The same ball with a vertex of its own for every corner of every face, as a faceted
+    // model has: each place has several normals, and it still loses its triangles level by
+    // level, closed, each material in its half.
+    {
+        std::vector<mh::Vertex> corners;
+        std::vector<std::uint32_t> cornerIndices;
+        const mh::Vertex* vertices = mesh.vertices();
+        const std::vector<std::uint32_t> both(mesh.indices(), mesh.indices() + mesh.indexCount());
+        for (std::size_t i = 0; i < both.size(); i += 3)
+        {
+            const mh::vector3 a = vertices[both[i]].position;
+            const mh::vector3 b = vertices[both[i + 1]].position;
+            const mh::vector3 c = vertices[both[i + 2]].position;
+            const mh::vector3 face = mh::cross(b - a, c - a).normalized();
+            for (int k = 0; k < 3; ++k)
+            {
+                mh::Vertex vertex = vertices[both[i + k]];
+                vertex.normal = face;
+                cornerIndices.push_back(static_cast<std::uint32_t>(corners.size()));
+                corners.push_back(vertex);
+            }
+        }
+        mh::Mesh faceted;
+        faceted.setVertices(corners);
+        faceted.setIndices(cornerIndices);
+        faceted.addSubMesh(mesh.subMeshes()[0]);
+        faceted.addSubMesh(mesh.subMeshes()[1]);
+        mh::VirtualMeshData facetedData;
+        CHECK(mh::buildVirtualMesh(faceted, {}, facetedData));
+        CHECK(mh::checkVirtualMesh(facetedData, why));
+        bool facetedClosed = true;
+        std::uint64_t facetedLeast = 0;
+        for (const float error : {0.f, 1.0e-3f, 1.0e-2f, 0.1f, 1.0e30f})
+        {
+            mh::selectVirtualClusters(facetedData, error, chosen);
+            const VirtualEdges edges = virtualEdges(facetedData, chosen);
+            facetedClosed = facetedClosed && virtualClosed(edges);
+            facetedLeast = edges.triangles;
+        }
+        CHECK(facetedClosed);
+        CHECK(facetedLeast <= 20480u / 8u);
+        bool facetedHalves = true;
+        for (const mh::VirtualCluster& cluster : facetedData.clusters)
+        {
+            for (std::uint32_t v = 0; v < cluster.vertexCount; ++v)
+            {
+                const float y = facetedData.vertices[facetedData.clusterVertices[cluster.vertexOffset + v]].position[1];
+                facetedHalves = facetedHalves && (cluster.material == 0 ? y > -0.12f : y < 0.12f);
+            }
+        }
+        CHECK(facetedHalves);
+    }
+
+    // A VirtualGeometry in a scene: the file keeps its mesh, its materials and its error,
+    // and a renderer that does not draw clusters is handed nothing by it.
+    {
+        mh::Scene scene;
+        mh::Node* node = scene.createVirtualGeometryNode(&scene.root(), "Statue");
+        CHECK(node != nullptr && node->name() == "Statue");
+        mh::VirtualGeometry* placed = nullptr;
+        for (const auto& object : node->objects())
+        {
+            placed = object && object->asVirtualGeometry() ? object->asVirtualGeometry() : placed;
+        }
+        CHECK(placed != nullptr && near(placed->pixelError(), 1.f, 1.0e-6f) && placed->meshId().empty());
+        placed->setMeshId("statue");
+        placed->setMaterialIds({"stone", "moss"});
+        placed->setPixelError(1000.f);
+        CHECK(near(placed->pixelError(), 64.f, 1.0e-6f));
+        placed->setPixelError(2.5f);
+        placed->setData(std::make_shared<mh::VirtualMeshData>(data));
+        placed->setMeshId("statue");
+        CHECK(placed->data() != nullptr);
+        placed->setMeshId("other");
+        CHECK(placed->data() == nullptr && !placed->dataMissing());
+        placed->setMeshId("statue");
+        // It casts a shadow unless told not to, and a collider may ask for the coarse form.
+        CHECK(placed->castShadows());
+        placed->setCastShadows(false);
+        // What a mesh has: a dissolve, a highlight and an outline, clamped the same.
+        CHECK(placed->dissolve() == 0.f && placed->highlight() == 0.f && !placed->outline());
+        placed->setDissolve(2.f);
+        CHECK(placed->dissolve() == 1.f);
+        placed->setDissolve(0.25f);
+        placed->setDissolveStyle(mh::DissolveStyle::Sweep);
+        placed->setDissolveEdgeColor({1.f, 0.5f, 0.f});
+        placed->setHighlight(0.75f);
+        placed->setHighlightColor({0.f, 1.f, 0.f});
+        placed->setOutline(true);
+        placed->setOutlineColor({0.f, 0.f, 1.f});
+        mh::Collider* wall = scene.addCollider(node);
+        CHECK(wall != nullptr && !wall->collisionMeshCoarse());
+        wall->setCollisionMesh("statue", nullptr);
+        wall->setCollisionMeshCoarse(true);
+        // No library here: the mesh has no file, so no coarse form and no authored mesh.
+        CHECK(scene.virtualMeshData("statue") == nullptr && scene.colliderMesh("statue", true) == nullptr);
+        CHECK(scene.virtualProxyMesh(*placed) == nullptr);
+        // The memory of the pages is the scene's, and in its file when it is not the usual.
+        CHECK(scene.virtualGeometryMemory() == mh::Scene::kDefaultVirtualGeometryMemory);
+        const auto sceneFile = std::filesystem::temp_directory_path() / "mh-virtual-geometry.json";
+        CHECK(scene.save(sceneFile));
+        {
+            std::ifstream usual(sceneFile);
+            const nlohmann::json written = nlohmann::json::parse(usual, nullptr, false);
+            CHECK(written.is_object() && !written.contains("virtualGeometryMemory"));
+        }
+        scene.setVirtualGeometryMemory(64);
+        CHECK(scene.save(sceneFile));
+        mh::Scene loaded;
+        NullRenderSystem nullRenderer;
+        CHECK(loaded.load(sceneFile, nullRenderer, 1.6f));
+        CHECK(loaded.virtualGeometryMemory() == 64);
+        loaded.setVirtualGeometryMemory(1);
+        CHECK(loaded.virtualGeometryMemory() == 8);
+        loaded.setVirtualGeometryMemory(64);
+        mh::VirtualGeometry* read = nullptr;
+        if (mh::Node* found = loaded.root().find("Statue"))
+        {
+            for (const auto& object : found->objects())
+            {
+                read = object && object->asVirtualGeometry() ? object->asVirtualGeometry() : read;
+            }
+        }
+        CHECK(read != nullptr);
+        if (read)
+        {
+            CHECK(read->meshId() == "statue" && read->materialIds().size() == 2 && read->materialIds()[1] == "moss");
+            CHECK(near(read->pixelError(), 2.5f, 1.0e-5f));
+            CHECK(!read->castShadows());
+            CHECK(near(read->dissolve(), 0.25f, 1.0e-5f) && read->dissolveStyle() == mh::DissolveStyle::Sweep);
+            CHECK(near(read->dissolveEdgeColor().y, 0.5f, 1.0e-5f) && near(read->highlight(), 0.75f, 1.0e-5f));
+            CHECK(near(read->highlightColor().y, 1.f, 1.0e-5f) && read->outline() && near(read->outlineColor().z, 1.f, 1.0e-5f));
+            mh::Collider* readWall = nullptr;
+            for (const auto& object : read->node()->objects())
+            {
+                readWall = object && object->asCollider() ? object->asCollider() : readWall;
+            }
+            CHECK(readWall != nullptr && readWall->collisionMeshCoarse() && readWall->collisionMeshId() == "statue");
+            // Clusters given by code have a coarse form the scene makes a mesh of, once.
+            read->setData(std::make_shared<mh::VirtualMeshData>(data));
+            const mh::Mesh* coarse = loaded.virtualProxyMesh(*read);
+            CHECK(coarse != nullptr && coarse == loaded.virtualProxyMesh(read->data()));
+            CHECK(coarse && coarse->indexCount() == data.proxyIndices.size());
+        }
+        const mh::VirtualGeometryStats none = loaded.virtualGeometryStats();
+        CHECK(none.instances == 0 && none.visibleClusters == 0);
+        std::error_code ignoredScene;
+        std::filesystem::remove(sceneFile, ignoredScene);
+    }
+
+    // A tool cooks a mesh while a scene that draws it is open. The scene keeps what it
+    // found the first time, a file or none, until it is told to let go; then the file can be
+    // removed and written, and the node and a collider take what is there.
+    {
+        const auto folder = std::filesystem::temp_directory_path() / "mh-virtual-forget";
+        std::error_code ignored;
+        std::filesystem::remove_all(folder, ignored);
+        std::filesystem::create_directories(folder, ignored);
+        const auto meshFile = folder / "ball.mhmesh";
+        const auto virtualFile = folder / "ball.mhvmesh";
+        CHECK(mh::writeMeshBinary(mesh, meshFile));
+        {
+            mh::Scene scene;
+            CHECK(scene.addMeshAsset("ball", meshFile));
+            mh::Node* node = scene.createVirtualGeometryNode(&scene.root(), "Ball");
+            mh::VirtualGeometry* ball = nullptr;
+            for (const auto& object : node->objects())
+            {
+                ball = object && object->asVirtualGeometry() ? object->asVirtualGeometry() : ball;
+            }
+            CHECK(ball != nullptr);
+            ball->setMeshId("ball");
+            // Not cooked yet: looked for once, and not again.
+            CHECK(scene.virtualProxyMesh(*ball) == nullptr && ball->dataMissing());
+            CHECK(mh::writeVirtualMesh(data, virtualFile));
+            CHECK(scene.virtualProxyMesh(*ball) == nullptr && scene.virtualMeshData("ball") == nullptr);
+            scene.forgetVirtualMesh("ball");
+            CHECK(!ball->dataMissing() && ball->data() == nullptr);
+            const mh::Mesh* coarse = scene.virtualProxyMesh(*ball);
+            CHECK(coarse != nullptr && ball->data() != nullptr && ball->data()->file != nullptr);
+            CHECK(ball->data() && ball->data()->clusters.size() == data.clusters.size());
+            CHECK(scene.colliderMesh("ball", true) == coarse);
+            // Cooked again, coarser, with the scene still open.
+            mh::VirtualMeshData other;
+            mh::VirtualMeshBuildOptions few;
+            few.proxyTriangles = 600;
+            CHECK(mh::buildVirtualMesh(mesh, few, other));
+            CHECK(other.proxyIndices.size() != data.proxyIndices.size());
+            scene.forgetVirtualMesh("ball");
+            CHECK(ball->data() == nullptr && scene.colliderMesh("ball", true) != coarse);
+            scene.forgetVirtualMesh("ball");
+            // Nothing of the scene holds the file now: it is removed, which an open file is not.
+            std::error_code gone;
+            CHECK(std::filesystem::remove(virtualFile, gone) && !gone);
+            CHECK(mh::writeVirtualMesh(other, virtualFile));
+            const mh::Mesh* again = scene.virtualProxyMesh(*ball);
+            CHECK(again != nullptr && again != coarse && again->indexCount() == other.proxyIndices.size());
+            // The one a collider was made of before is still a mesh.
+            CHECK(coarse && coarse->indexCount() == data.proxyIndices.size());
+            // Clusters given by code are the caller's: letting go of the mesh leaves them.
+            const auto own = std::make_shared<mh::VirtualMeshData>(data);
+            ball->setData(own);
+            scene.forgetVirtualMesh("ball");
+            CHECK(ball->data() == own);
+            scene.forgetVirtualMesh("");
+            scene.forgetVirtualMesh("nothing");
+        }
+        std::filesystem::remove_all(folder, ignored);
+    }
+
+    // The coarse form as a mesh of its own: the same triangles over the vertices they use,
+    // a part for each material, and how far it stands out of the ball it was made from.
+    {
+        mh::Mesh proxy;
+        CHECK(mh::buildVirtualProxyMesh(data, proxy));
+        CHECK(proxy.indexCount() == data.proxyIndices.size() && proxy.vertexCount() > 0 && proxy.vertexCount() == data.proxyVertices.size());
+        CHECK(proxy.subMeshes().size() == data.proxySubMeshes.size());
+        bool samePlaces = proxy.indexCount() == data.proxyIndices.size();
+        for (std::uint32_t i = 0; samePlaces && i < proxy.indexCount(); ++i)
+        {
+            const mh::vector3& placed = proxy.vertices()[proxy.indices()[i]].position;
+            const float* from = data.proxyVertices[data.proxyIndices[i]].position;
+            samePlaces = placed.x == from[0] && placed.y == from[1] && placed.z == from[2];
+        }
+        CHECK(samePlaces);
+        bool sameParts = proxy.subMeshes().size() == data.proxySubMeshes.size();
+        for (std::size_t i = 0; sameParts && i < proxy.subMeshes().size(); ++i)
+        {
+            sameParts = proxy.subMeshes()[i].material == data.proxySubMeshes[i].material &&
+                        proxy.subMeshes()[i].indexCount == data.proxySubMeshes[i].indexCount;
+        }
+        CHECK(sameParts);
+        // A ball of radius 1 with bumps of a tenth: the coarse form covers some of the dips.
+        CHECK(data.proxyError > 0.f && data.proxyError < 0.15f);
+        // The file keeps it.
+        const auto proxyFile = std::filesystem::temp_directory_path() / "mh-virtual-proxy.mhvmesh";
+        mh::VirtualMeshData again;
+        CHECK(mh::writeVirtualMesh(data, proxyFile) && mh::readVirtualMesh(proxyFile, again));
+        CHECK(again.proxyError == data.proxyError);
+        std::error_code ignoredProxy;
+        std::filesystem::remove(proxyFile, ignoredProxy);
+        mh::VirtualMeshData nothing;
+        mh::Mesh empty;
+        CHECK(!mh::buildVirtualProxyMesh(nothing, empty));
+    }
+
+    // What the GPU is told of an instance and of a view.
+    {
+        const mh::Matrix4 world = mh::Matrix4::translation({10.f, 0.f, 0.f}) * mh::Matrix4::scale({2.f, 2.f, 2.f});
+        std::uint32_t words[mh::VirtualGeometryPass::kInstanceWords];
+        mh::VirtualGeometryPass::packInstance(words, world, world, {10.f, 0.f, 8.f}, 900.f, 2.f, 0.1f, 7, 9, 11, 13);
+        float values[mh::VirtualGeometryPass::kInstanceWords];
+        std::memcpy(values, words, sizeof(values));
+        // The matrices, a column after another, and the eye in the mesh's own space.
+        CHECK(near(values[0], 2.f, 1.0e-6f) && near(values[12], 10.f, 1.0e-6f) && near(values[16 + 12], 10.f, 1.0e-6f));
+        CHECK(near(values[32], 0.f, 1.0e-5f) && near(values[33], 0.f, 1.0e-5f) && near(values[34], 4.f, 1.0e-5f));
+        CHECK(near(values[35], 450.f, 1.0e-3f) && near(values[36], 0.05f, 1.0e-6f) && near(values[37], 2.f, 1.0e-6f));
+        CHECK(words[38] == 7 && words[39] == 9 && words[40] == 11 && words[41] == 13 && near(values[42], 900.f, 1.0e-3f));
+        // Its motion: none, then where it was for the history, then for the frame shown last.
+        CHECK(words[43] == 0);
+        const mh::Matrix4 was = mh::Matrix4::translation({1.f, 2.f, 3.f});
+        mh::VirtualGeometryPass::packMotion(words, &was, nullptr);
+        std::memcpy(values, words, sizeof(values));
+        CHECK(words[43] == 1 && near(values[44 + 12], 1.f, 1.0e-6f) && near(values[44 + 14], 3.f, 1.0e-6f));
+        mh::VirtualGeometryPass::packMotion(words, nullptr, &was);
+        std::memcpy(values, words, sizeof(values));
+        CHECK(words[43] == 2 && near(values[60 + 13], 2.f, 1.0e-6f));
+        mh::VirtualGeometryPass::packMotion(words, &was, &was);
+        CHECK(words[43] == 3);
+        // What it is drawn with. None: the flags are 0 and compute draws it. A dissolve under
+        // way, a highlight or an outline sends its clusters to the rasterizer (1); the edge
+        // is for the styles that have one, with a colour that is not black.
+        mh::VirtualInstanceEffects effects;
+        CHECK(mh::VirtualGeometryPass::packEffects(words, effects) == 0 && words[76] == 0);
+        effects.dissolve = 0.5f;
+        CHECK(mh::VirtualGeometryPass::packEffects(words, effects) == 1);
+        effects.dissolveStyle = static_cast<float>(mh::DissolveStyle::Edge);
+        effects.dissolveEdge = {1.f, 0.5f, 0.25f};
+        effects.sweepMinY = -2.f;
+        effects.sweepHeight = 4.f;
+        CHECK(mh::VirtualGeometryPass::packEffects(words, effects) == 9);
+        std::memcpy(values, words, sizeof(values));
+        CHECK(near(values[77], 0.5f, 1.0e-6f) && near(values[78], 1.f, 1.0e-6f) && near(values[79], -2.f, 1.0e-6f) && near(values[80], 4.f, 1.0e-6f));
+        CHECK(near(values[82], 0.5f, 1.0e-6f));
+        effects.dissolveEdge = {0.f, 0.f, 0.f};
+        CHECK(mh::VirtualGeometryPass::packEffects(words, effects) == 1);
+        effects.dissolve = 0.f;
+        effects.highlight = 0.5f;
+        effects.highlightColor = {1.f, 0.f, 0.5f};
+        effects.outline = true;
+        effects.outlineColor = {0.f, 1.f, 0.f};
+        CHECK(mh::VirtualGeometryPass::packEffects(words, effects) == 7);
+        std::memcpy(values, words, sizeof(values));
+        CHECK(near(values[77], 0.f, 1.0e-6f) && near(values[84], 0.5f, 1.0e-6f) && near(values[86], 0.25f, 1.0e-6f) && near(values[88], 1.f, 1.0e-6f));
+
+        // The pyramid of depths of a picture: half its size, then halves, rounded up, down to
+        // a level of sixteen texels or fewer along its longer side.
+        CHECK(mh::VirtualGeometryPass::pyramidLevels(1920, 1080) == 7);
+        CHECK(mh::VirtualGeometryPass::pyramidWords(1920, 1080, 1) == 960u * 540u);
+        CHECK(mh::VirtualGeometryPass::pyramidWords(1920, 1080, 7) ==
+              960u * 540u + 480u * 270u + 240u * 135u + 120u * 68u + 60u * 34u + 30u * 17u + 15u * 9u);
+        CHECK(mh::VirtualGeometryPass::pyramidLevels(16, 16) == 1 && mh::VirtualGeometryPass::pyramidWords(3, 5, 1) == 2u * 3u);
+        CHECK(mh::VirtualGeometryPass::pyramidLevels(1 << 20, 4) == mh::VirtualGeometryPass::kMaxPyramidLevels);
+
+        // A view down -z from the origin: what is ahead and near the middle is inside its
+        // five planes, and what is behind, or far to a side, is outside one of them.
+        const mh::Matrix4 projection = mh::Matrix4::perspective(60.f, 16.f / 9.f, 0.1f, 100.f);
+        float planes[5][4];
+        mh::VirtualGeometryPass::viewPlanes(projection, planes);
+        const auto inside = [&planes](const mh::vector3& point) {
+            for (int plane = 0; plane < 5; ++plane)
+            {
+                if (planes[plane][0] * point.x + planes[plane][1] * point.y + planes[plane][2] * point.z + planes[plane][3] < 0.f)
+                {
+                    return false;
+                }
+            }
+            return true;
+        };
+        CHECK(inside({0.f, 0.f, -5.f}) && inside({2.f, 1.f, -5.f}));
+        CHECK(!inside({0.f, 0.f, 5.f}) && !inside({50.f, 0.f, -5.f}) && !inside({0.f, -50.f, -5.f}));
+    }
+
+    // Nothing to cut.
+    mh::Mesh empty;
+    mh::VirtualMeshData none;
+    CHECK(!mh::buildVirtualMesh(empty, {}, none) && none.clusters.empty());
+}
+
 void testLiquidSurfaceShore()
 {
     // The CPU half of a sheet of water: its grid and its shore. (The GPU half is Bench T29.)
@@ -30288,6 +31130,47 @@ void testAnimatorLod()
 
 int main()
 {
+    // MH_VIRTUAL_BALL="<file> <passes>" writes the bumpy ball of the tests as a mesh file, of
+    // 20 * 4^passes triangles (7 by default): a dense mesh to try virtualized geometry with.
+    if (const char* asked = std::getenv("MH_VIRTUAL_BALL"); asked && asked[0])
+    {
+        std::string text = asked;
+        int passes = 7;
+        const std::size_t space = text.find_last_of(' ');
+        if (space != std::string::npos && space + 1 < text.size() && std::isdigit(static_cast<unsigned char>(text[space + 1])))
+        {
+            passes = std::clamp(std::atoi(text.c_str() + space + 1), 1, 9);
+            text.resize(space);
+        }
+        mh::Mesh ball;
+        makeBumpyBall(passes, ball);
+        ball.recalculateNormalsAndTangents();
+        const bool written = mh::writeMeshBinary(ball, mh::pathFromUtf8(text));
+        std::printf("%s: %u triangles, %u vertices%s\n", text.c_str(), ball.indexCount() / 3u, ball.vertexCount(), written ? "" : " (not written)");
+        return written ? 0 : 1;
+    }
+    // MH_VIRTUAL_COOK=<mesh file> cooks the virtualized form of a mesh beside it, as the
+    // editor's Virtualized geometry does: <file>.mhvmesh.
+    if (const char* asked = std::getenv("MH_VIRTUAL_COOK"); asked && asked[0])
+    {
+        const std::filesystem::path source = mh::pathFromUtf8(asked);
+        const std::unique_ptr<mh::Asset> loaded = mh::Asset::load(source);
+        const mh::Mesh* mesh = loaded ? loaded->mesh() : nullptr;
+        mh::VirtualMeshData data;
+        if (!mesh || !mh::buildVirtualMesh(*mesh, {}, data))
+        {
+            std::printf("could not read or virtualize %s\n", asked);
+            return 1;
+        }
+        std::filesystem::path out = source;
+        out.replace_extension(".mhvmesh");
+        const bool written = mh::writeVirtualMesh(data, out);
+        std::printf(
+            "%s: %u triangles into %u clusters in %u pages, %u in the coarse form%s\n", mh::pathToUtf8(out).c_str(), data.sourceTriangles,
+            static_cast<unsigned>(data.clusters.size()), static_cast<unsigned>(data.pages.size()),
+            static_cast<unsigned>(data.proxyIndices.size() / 3), written ? "" : " (not written)");
+        return written ? 0 : 1;
+    }
     // MH_DEFLATE_FILE=<file> writes <file>.z, deflated as the web build deflates index.wasm.
     if (const char* file = std::getenv("MH_DEFLATE_FILE"); file && file[0])
     {
@@ -30497,6 +31380,7 @@ int main()
     testSwarmPartialRebake();
     testLiquidGround();
     testLiquidSurfaceShore();
+    testVirtualMesh();
     testExpressionRig();
     testPuppetAsset();
     testPuppetLayers();

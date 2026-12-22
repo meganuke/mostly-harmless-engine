@@ -230,6 +230,8 @@ A capsule's height is kept at `2 * radius + 0.002` or more (`capsuleMinTotalHeig
 
 A collision mesh may have at most 100000 triangles and 200000 vertices. A mesh that is empty, is not a triangle list, has an index past its vertices, or exceeds those numbers gets no body and an error in the log. When the mesh's content changes, its body is rebuilt.
 
+A mesh with a virtualized form (`.mhvmesh`) is usually over those numbers. With `meshCoarse` (`setCollisionMeshCoarse`, Coarse form in the collider's inspector, `meshCoarse` of `set_collider`) the collider is made of the file's coarse form instead, a fiftieth of the triangles (a thousand at least). Whoever sets the mesh from code passes the one `Scene::colliderMesh(id, coarse)` gives; a scene file's is found when the scene loads.
+
 A height field needs at least 4 x 4 samples. Samples are world Y heights in row-major order (`z * N + x`).
 
 ### JSON
@@ -256,6 +258,7 @@ A collider is an entry of a node's `objects` array:
 | `radius` | number | `0.5` | Sphere and capsule. |
 | `height` | number | `1.8` | Capsule total height. |
 | `mesh` | string | `""` | Mesh id, for `"shape": "mesh"`. An id that is not in the scene logs an error; the id is kept. |
+| `meshCoarse` | bool | `false` | The collider is made of the coarse form of the mesh's virtualized file (`.mhvmesh`, `docs/mesh-format.md`), not of the authored mesh. A mesh with no such file keeps the authored mesh and logs a warning. |
 | `motion` | string | `"static"` | `"static"`, `"kinematic"` or `"dynamic"`. |
 | `isTrigger` | bool | `false` | The body is a sensor. |
 | `friction` | number | `0.5` | |
@@ -291,6 +294,8 @@ void setHeightField(std::vector<float> samples, int sampleCount, float sampleSpa
 void setCollisionMesh(const std::string& id, Mesh* mesh);
 const std::string& collisionMeshId() const;
 Mesh* collisionMesh() const;
+void setCollisionMeshCoarse(bool coarse);
+bool collisionMeshCoarse() const;
 
 void setMotionType(MotionType type);
 MotionType motionType() const;

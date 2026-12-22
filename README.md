@@ -97,6 +97,9 @@ on an RTX 3070 at 1080p.*
 - Ambient occlusion, cavity and contact shadows.
 - Occlusion and frustum culling, automatic instancing, `MeshInstances` for many copies of a
   mesh, and levels of detail.
+- Virtualized geometry: a dense mesh cut into clusters with levels of detail, of which each
+  frame draws what the view needs, in compute, with its pages on the GPU as they are asked
+  for. On the three renderers and in the browser.
 - Mesh effects: dissolve, fresnel, highlight, outline, water refraction and decals.
 - Skinned meshes with blend shapes, and BC7 texture compression.
 
@@ -177,6 +180,12 @@ What is not built yet. Nothing here is scheduled.
 - Shaders: `UI/unlit/transparent`, `UI/lit/text`, `UI/lit/transparent`, `UI/lit/bumped`,
   `UI/lit/refraction`.
 - A G-buffer per world for additive scenes.
+- Virtualized geometry (`VirtualGeometry`): double-sided and transparent materials, vertex
+  colours, pages read off the frame's thread, compressed pages, a hierarchy over the
+  clusters (every cluster of every instance in view is looked at each frame), one draw for
+  the shadows of every node of a mesh, and occlusion by anything but virtual
+  geometry (a mesh drawn the usual way, and a virtual triangle of more than 256 pixels, hide
+  no cluster).
 - Pictures from a camera (`Scene::requestCapture`): a size other than the window's, a
   transparent background, and a camera that draws into a texture every frame.
 

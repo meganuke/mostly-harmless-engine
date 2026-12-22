@@ -28,6 +28,7 @@
 #include "MostlyHarmless/LiquidVolume.h"
 #include "MostlyHarmless/Swarm.h"
 #include "MostlyHarmless/MeshInstances.h"
+#include "MostlyHarmless/VirtualGeometry.h"
 #include "MostlyHarmless/Navigation.h"
 #include "MostlyHarmless/DungeonBuilder.h"
 #include "MostlyHarmless/CityBuilder.h"
@@ -50,6 +51,7 @@
 #include "MostlyHarmless/Mesh.h"
 #include "MostlyHarmless/Log.h"
 #include "MostlyHarmless/Paths.h"
+#include "MostlyHarmless/VirtualMesh.h"
 #include "MostlyHarmless/InputMap.h"
 #include "MostlyHarmless/Matrix4.h"
 #include "MostlyHarmless/Quaternion.h"
@@ -2921,6 +2923,14 @@ void Editor::drawInspector()
             if (drawNodeObjectSectionHeader("Mesh instances", object.get(), toRemove))
             {
                 drawMeshInstancesInspector(*copies);
+            }
+        }
+        else if (mh::VirtualGeometry* virtualGeometry = object->asVirtualGeometry())
+        {
+            drew = true;
+            if (drawNodeObjectSectionHeader("Virtual geometry", object.get(), toRemove))
+            {
+                drawVirtualGeometryInspector(*virtualGeometry);
             }
         }
         else if (mh::Navigation* navigation = object->asNavigation())
@@ -6401,6 +6411,38 @@ void Editor::drawSceneSettingsModal()
     ImGui::TextDisabled("Saved for the game. The editor does not simulate physics.");
 
     ImGui::Separator();
+    ImGui::TextUnformatted("Virtual geometry");
+    int virtualMemory = static_cast<int>(scene().virtualGeometryMemory());
+    // Typed and entered, or stepped: every other size lets go of every page.
+    if (ImGui::InputInt("Page memory (MB)##Virtual", &virtualMemory, 8, 32, ImGuiInputTextFlags_EnterReturnsTrue))
+    {
+        scene().setVirtualGeometryMemory(static_cast<std::size_t>(std::max(virtualMemory, 1)));
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip(
+            "How much GPU memory the pages of this scene's virtual meshes may take, from 8 to\n"
+            "160 MB. A view that needs more is drawn coarser where it does not fit. Another size\n"
+            "lets go of every page; they come back as they are asked for. Saved in this scene.");
+    }
+    {
+        const mh::VirtualGeometryStats virtualStats = scene().virtualGeometryStats();
+        if (virtualStats.pages > 0)
+        {
+            ImGui::TextDisabled(
+                "%u of %u pages on the GPU: %.1f of %.0f MB.",
+                virtualStats.pagesHere,
+                virtualStats.pages,
+                static_cast<double>(virtualStats.pageBytes) / (1024.0 * 1024.0),
+                static_cast<double>(virtualStats.memoryBytes) / (1024.0 * 1024.0));
+        }
+        else
+        {
+            ImGui::TextDisabled("No virtual geometry was drawn in this scene yet.");
+        }
+    }
+
+    ImGui::Separator();
     ImGui::TextUnformatted("Ambient");
     float ambient[3] = {
         scene().lighting().ambient.x,
@@ -7353,6 +7395,14 @@ void Editor::drawCreateMenuItems()
     {
         queueCreateMeshInstances();
     }
+    if (ImGui::MenuItem("Virtual geometry"))
+    {
+        queueCreateVirtualGeometry();
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("A dense mesh drawn by clusters, at the detail the view needs. Its mesh has to be virtualized.");
+    }
     if (ImGui::MenuItem("Navigation"))
     {
         queueCreateNavigation();
@@ -7549,6 +7599,12 @@ void Editor::queueCreateSwarm()
 void Editor::queueCreateMeshInstances()
 {
     m_pendingOp = HierarchyOp::CreateMeshInstances;
+    m_pendingOpNode = createParent();
+}
+
+void Editor::queueCreateVirtualGeometry()
+{
+    m_pendingOp = HierarchyOp::CreateVirtualGeometry;
     m_pendingOpNode = createParent();
 }
 
@@ -7841,6 +7897,25 @@ void Editor::flushHierarchyEdits()
         {
             clearUiSelection();
             m_selected = created;
+        }
+        break;
+    case HierarchyOp::CreateVirtualGeometry:
+        if (mh::Node* created = scene().createVirtualGeometryNode(node, "Virtual Geometry"))
+        {
+            clearUiSelection();
+            m_selected = created;
+        }
+        break;
+    case HierarchyOp::MeshToVirtual:
+        if (!meshNodeToVirtual(*node))
+        {
+            setStatus("Could not draw " + node->name() + " as virtual geometry", 3.0);
+        }
+        break;
+    case HierarchyOp::VirtualToMesh:
+        if (!virtualNodeToMesh(*node))
+        {
+            setStatus("Could not draw " + node->name() + " as a mesh", 3.0);
         }
         break;
     case HierarchyOp::CreateNavigation:
@@ -9180,6 +9255,24 @@ void Editor::drawLibraryAssetInspector()
             {
                 m_importScaleEdit = live->importScale > 0.f ? live->importScale : 1.f;
             }
+        }
+        // A virtualized form beside the mesh, cut into clusters with levels of detail.
+        bool virtualized = false;
+        if (const LibraryAsset* live = m_library.findOfType(id, "mesh"))
+        {
+            virtualized = live->virtualGeometry;
+        }
+        ImGui::BeginDisabled(nodeCount > 0 || m_prefabEdit);
+        if (ImGui::Checkbox("Virtualized geometry", &virtualized))
+        {
+            nlohmann::json cooked;
+            std::string why;
+            setMeshVirtual(id, virtualized, cooked, why);
+        }
+        ImGui::EndDisabled();
+        if (nodeCount > 0)
+        {
+            ImGui::TextDisabled("A mesh with a skin cannot be virtualized.");
         }
     }
     else if (isAudio)
@@ -11180,6 +11273,281 @@ bool Editor::reimportLibraryAsset(
 
 bool Editor::refreshImportedMesh(const std::string& meshId, std::string* error, bool restoreMaterials)
 {
+    if (!reimportMeshFiles(meshId, error, restoreMaterials))
+    {
+        return false;
+    }
+    const LibraryAsset* asset = m_library.findOfType(meshId, "mesh");
+    if (asset && asset->virtualGeometry)
+    {
+        nlohmann::json cooked;
+        std::string why;
+        if (!cookVirtualMesh(*asset, cooked, why))
+        {
+            setStatus("Reimported " + meshId + ", but its virtualized form was not cooked: " + why, 5.0);
+        }
+    }
+    return true;
+}
+
+bool Editor::cookVirtualMesh(const LibraryAsset& asset, nlohmann::json& out, std::string& error)
+{
+    out = nlohmann::json::object();
+    error.clear();
+    if (asset.file.empty())
+    {
+        error = "mesh_file_missing";
+        return false;
+    }
+    if (!asset.parts.empty())
+    {
+        error = "skinned_mesh";
+        return false;
+    }
+    std::filesystem::path meshPath = pathFromUtf8(asset.file);
+    if (meshPath.is_relative())
+    {
+        meshPath = scene().sourcePath().parent_path() / meshPath;
+    }
+    const std::unique_ptr<mh::Asset> loaded = mh::Asset::load(meshPath);
+    const mh::Mesh* mesh = loaded ? loaded->mesh() : nullptr;
+    if (!mesh || mesh->indexCount() < 3)
+    {
+        error = "mesh_load_failed";
+        return false;
+    }
+    if (mesh->hasSkin())
+    {
+        error = "skinned_mesh";
+        return false;
+    }
+    mh::VirtualMeshData data;
+    if (!mh::buildVirtualMesh(*mesh, {}, data))
+    {
+        error = "virtual_build_failed";
+        return false;
+    }
+    std::filesystem::path virtualPath = meshPath;
+    virtualPath.replace_extension(".mhvmesh");
+    // The open scene may be drawing the file there is: it lets go of it, and its nodes
+    // read the new one when they are next drawn.
+    scene().forgetVirtualMesh(asset.id);
+    const bool written = mh::writeVirtualMesh(data, virtualPath);
+    refreshCoarseColliders(asset.id);
+    if (!written)
+    {
+        error = "virtual_write_failed";
+        return false;
+    }
+    std::uint32_t levels = 0;
+    std::uint64_t triangles = 0;
+    for (const mh::VirtualCluster& cluster : data.clusters)
+    {
+        levels = std::max(levels, cluster.level + 1);
+        triangles += cluster.triangleCount;
+    }
+    std::filesystem::path relative = pathFromUtf8(asset.file);
+    relative.replace_extension(".mhvmesh");
+    std::error_code sizeError;
+    const std::uintmax_t bytes = std::filesystem::file_size(virtualPath, sizeError);
+    out = {
+        {"id", asset.id},
+        {"virtual", true},
+        {"file", mh::pathToUtf8(relative)},
+        {"sourceTriangles", data.sourceTriangles},
+        {"clusters", data.clusters.size()},
+        {"levels", levels},
+        {"triangles", triangles},
+        {"proxyTriangles", data.proxyIndices.size() / 3},
+        {"bytes", sizeError ? 0 : bytes},
+    };
+    return true;
+}
+
+bool Editor::setMeshVirtual(const std::string& id, bool on, nlohmann::json& out, std::string& error)
+{
+    out = nlohmann::json::object();
+    error.clear();
+    if (id.empty())
+    {
+        error = "id_required";
+        return false;
+    }
+    LibraryAsset* asset = m_library.findOfType(id, "mesh");
+    if (!asset)
+    {
+        error = "asset_not_found";
+        return false;
+    }
+    if (on)
+    {
+        if (!cookVirtualMesh(*asset, out, error))
+        {
+            setStatus("Could not virtualize " + id + ": " + error, 4.0);
+            return false;
+        }
+        setStatus(
+            "Virtualized " + id + ": " + std::to_string(out.value("clusters", 0)) + " clusters over " +
+                std::to_string(out.value("sourceTriangles", 0)) + " triangles",
+            4.0);
+    }
+    else
+    {
+        std::filesystem::path virtualPath = pathFromUtf8(asset->file);
+        if (virtualPath.is_relative())
+        {
+            virtualPath = scene().sourcePath().parent_path() / virtualPath;
+        }
+        virtualPath.replace_extension(".mhvmesh");
+        std::error_code ignored;
+        if (!asset->file.empty())
+        {
+            // The open scene may hold the file open: it lets go of it first, and what drew
+            // it is drawn whole after.
+            scene().forgetVirtualMesh(id);
+            std::filesystem::remove(virtualPath, ignored);
+            const bool left = std::filesystem::exists(virtualPath, ignored);
+            refreshCoarseColliders(id);
+            if (left)
+            {
+                // Something else has it open (a game that is running): nothing changes.
+                error = "virtual_remove_failed";
+                setStatus("Could not remove the virtualized form of " + id + ": its file is in use", 4.0);
+                return false;
+            }
+        }
+        out = {{"id", id}, {"virtual", false}};
+        setStatus(id + " is no longer virtualized", 3.0);
+    }
+    if (asset->virtualGeometry != on)
+    {
+        asset->virtualGeometry = on;
+        if (!m_library.save())
+        {
+            error = "library_update_failed";
+            setStatus("Failed to update project.json", 4.0);
+            return false;
+        }
+    }
+    return true;
+}
+
+void Editor::refreshCoarseColliders(const std::string& meshId)
+{
+    std::vector<mh::Node*> stack{&scene().root()};
+    while (!stack.empty())
+    {
+        mh::Node* node = stack.back();
+        stack.pop_back();
+        for (const auto& object : node->objects())
+        {
+            mh::Collider* collider = object ? object->asCollider() : nullptr;
+            if (collider && collider->collisionMeshCoarse() && collider->collisionMeshId() == meshId)
+            {
+                collider->setCollisionMesh(meshId, scene().colliderMesh(meshId, true));
+            }
+        }
+        for (const auto& child : node->children())
+        {
+            if (child)
+            {
+                stack.push_back(child.get());
+            }
+        }
+    }
+}
+
+bool Editor::meshNodeToVirtual(mh::Node& node)
+{
+    mh::GameObject* mesh = nullptr;
+    for (const auto& object : node.objects())
+    {
+        mh::GameObject* candidate = object ? object->asGameObject() : nullptr;
+        if (candidate && !isTerrainManagedGameObject(node, *candidate))
+        {
+            mesh = mesh ? mesh : candidate;
+        }
+    }
+    const std::string meshId = mesh ? scene().idOf(mesh->mesh()) : std::string();
+    if (meshId.empty() || (mesh->mesh() && mesh->mesh()->hasSkin()))
+    {
+        return false;
+    }
+    auto drawn = std::make_unique<mh::VirtualGeometry>();
+    drawn->setMeshId(meshId);
+    std::vector<std::string> materials;
+    for (const mh::Material* material : mesh->materials())
+    {
+        materials.push_back(material ? scene().idOf(material) : std::string());
+    }
+    while (!materials.empty() && materials.back().empty())
+    {
+        materials.pop_back();
+    }
+    drawn->setMaterialIds(std::move(materials));
+    drawn->setDissolve(mesh->dissolve());
+    drawn->setDissolveStyle(mesh->dissolveStyle());
+    drawn->setDissolveEdgeColor(mesh->dissolveEdgeColor());
+    drawn->setHighlight(mesh->highlight());
+    drawn->setHighlightColor(mesh->highlightColor());
+    drawn->setOutline(mesh->outline());
+    drawn->setOutlineColor(mesh->outlineColor());
+    if (!scene().removeObject(mesh))
+    {
+        return false;
+    }
+    node.attach(std::move(drawn));
+    return true;
+}
+
+bool Editor::virtualNodeToMesh(mh::Node& node)
+{
+    mh::VirtualGeometry* drawn = nullptr;
+    for (const auto& object : node.objects())
+    {
+        drawn = drawn ? drawn : (object ? object->asVirtualGeometry() : nullptr);
+    }
+    if (!drawn || drawn->meshId().empty() || !ensureMeshInScene(drawn->meshId()))
+    {
+        return false;
+    }
+    mh::Mesh* mesh = scene().mesh(drawn->meshId());
+    if (!mesh)
+    {
+        return false;
+    }
+    auto object = std::make_unique<mh::GameObject>();
+    object->setMesh(mesh);
+    for (const std::string& id : drawn->materialIds())
+    {
+        // A part with none takes the first, as the virtual geometry drew it.
+        mh::Material* material = !id.empty() && ensureMaterialInScene(id) ? scene().material(id) : nullptr;
+        if (!material && !object->materials().empty())
+        {
+            material = object->materials().front();
+        }
+        if (material)
+        {
+            object->addMaterial(material);
+        }
+    }
+    object->setDissolve(drawn->dissolve());
+    object->setDissolveStyle(drawn->dissolveStyle());
+    object->setDissolveEdgeColor(drawn->dissolveEdgeColor());
+    object->setHighlight(drawn->highlight());
+    object->setHighlightColor(drawn->highlightColor());
+    object->setOutline(drawn->outline());
+    object->setOutlineColor(drawn->outlineColor());
+    if (!scene().removeObject(drawn))
+    {
+        return false;
+    }
+    node.attach(std::move(object));
+    return true;
+}
+
+bool Editor::reimportMeshFiles(const std::string& meshId, std::string* error, bool restoreMaterials)
+{
     if (error)
     {
         error->clear();
@@ -12567,7 +12935,8 @@ bool Editor::openSceneIsDirty()
         return true;
     }
     if (scene().visualStyle() != m_sceneBaselineVisualStyle ||
-        scene().indirectBounces() != m_sceneBaselineIndirectBounces)
+        scene().indirectBounces() != m_sceneBaselineIndirectBounces ||
+        scene().virtualGeometryMemory() != m_sceneBaselineVirtualMemoryMb)
     {
         return true;
     }
@@ -12630,6 +12999,7 @@ void Editor::captureSceneBaseline()
     m_sceneBaselineGradeBlend = scene().gradeBlend();
     m_sceneBaselineVisualStyle = scene().visualStyle();
     m_sceneBaselineIndirectBounces = scene().indirectBounces();
+    m_sceneBaselineVirtualMemoryMb = scene().virtualGeometryMemory();
     m_sceneBaselineLevelScript = scene().levelScript();
     m_sceneBaselineLevelScriptFields = scene().levelScriptFields();
     m_sceneBaselinePools = scene().scenePoolsJson();
@@ -12661,6 +13031,7 @@ Editor::EditorHistoryState Editor::captureEditorState()
     state.gradeBlend = scene().gradeBlend();
     state.visualStyle = scene().visualStyle();
     state.indirectBounces = scene().indirectBounces();
+    state.virtualMemoryMb = scene().virtualGeometryMemory();
     state.levelScript = scene().levelScript();
     state.levelScriptFields = scene().levelScriptFields();
     state.scenePools = scene().scenePoolsJson();
@@ -12744,6 +13115,7 @@ bool Editor::historyDocumentSame(const EditorHistoryState& a, const EditorHistor
         && sameFog(a.fog, b.fog) && sameLightShafts(a.lightShafts, b.lightShafts)
         && sameGrade(a.grade, b.grade) && sameGradeBlend(a.gradeBlend, b.gradeBlend)
         && a.visualStyle == b.visualStyle && a.indirectBounces == b.indirectBounces
+        && a.virtualMemoryMb == b.virtualMemoryMb
         && a.levelScript == b.levelScript
         && a.levelScriptFields == b.levelScriptFields && a.scenePools == b.scenePools
         && a.uiOpen == b.uiOpen && a.uiPath == b.uiPath
@@ -13028,6 +13400,7 @@ void Editor::applyEditorState(const EditorHistoryState& state)
         || !sameComic(live.comic, state.comic) || !sameToon(live.toon, state.toon)
         || !sameFog(live.fog, state.fog) || !sameLightShafts(live.lightShafts, state.lightShafts)
         || live.visualStyle != state.visualStyle || live.indirectBounces != state.indirectBounces
+        || live.virtualMemoryMb != state.virtualMemoryMb
         || live.levelScript != state.levelScript
         || live.levelScriptFields != state.levelScriptFields || live.scenePools != state.scenePools)
     {
@@ -13047,6 +13420,7 @@ void Editor::applyEditorState(const EditorHistoryState& state)
         scene().gradeBlend() = state.gradeBlend;
         scene().setVisualStyle(state.visualStyle);
         scene().setIndirectBounces(state.indirectBounces);
+        scene().setVirtualGeometryMemory(state.virtualMemoryMb);
         scene().setLevelScript(state.levelScript);
         scene().setLevelScriptFields(state.levelScriptFields);
         std::vector<mh::ScenePoolDesc> restored;

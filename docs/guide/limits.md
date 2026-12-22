@@ -64,7 +64,7 @@ The editor accepts these fields over TCP, and the Python sidecar does not declar
 | --- | --- |
 | `set_sound` | `clips` |
 | `set_terrain` | `worldTiling`, `heightDirtStart`, `heightRockStart`, `heightSnowStart`, `slopeStart`, `slopeFull`, `triplanarStrength` |
-| `set_collider` | `mesh`, `mass`, `ccd`, `center`, `rotation` |
+| `set_collider` | `rotation` |
 | `ui_set` | `flip` (`none`, `horizontal`, `vertical`, `both`), `thumb`, `thumbSize`, `thumbColor` |
 | `ui_set_doc` | `clipOcclude` |
 | `ui_new`, `ui_open` | `force`, to discard a dirty document |

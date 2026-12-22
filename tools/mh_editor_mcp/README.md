@@ -115,7 +115,7 @@ The sidecar waits a little longer than the editor for each command, so a slow ed
 | Command | Editor waits | Sidecar waits |
 | --- | --- | --- |
 | Most commands | 7 s | 8 s |
-| `import_asset`, `import_texture`, `reimport_asset` | 120 s | 130 s |
+| `import_asset`, `import_texture`, `reimport_asset`, `set_mesh_virtual` | 120 s | 130 s |
 | `create_nodes` | 60 s | 70 s |
 | `game_command` | 35 s | 40 s |
 | `reload_behaviours` | 300 s | 310 s |
@@ -149,9 +149,9 @@ A node is addressed by the `path` that `list_nodes` returns, such as `Root/Child
 | Project | `get_project_info`, `set_build_settings` |
 | Scenes | `get_scene_state`, `save_scene`, `load_scene`, `new_scene`, `set_scene_pool` |
 | Nodes and transforms | `list_nodes`, `get_node`, `get_selection`, `select_node`, `frame_node`, `create_node`, `create_nodes`, `delete_node`, `rename_node`, `reparent_node`, `duplicate_node`, `set_active`, `set_transform` |
-| Asset library | `list_assets`, `list_meshes`, `list_materials`, `list_prefabs`, `list_clips`, `get_asset`, `get_mesh_bounds`, `delete_asset`, `reimport_asset` |
+| Asset library | `list_assets`, `list_meshes`, `list_materials`, `list_prefabs`, `list_clips`, `get_asset`, `get_mesh_bounds`, `delete_asset`, `reimport_asset`, `set_mesh_virtual` |
 | Import | `import_asset`, `import_texture`, `import_video`, `import_effekseer`, `import_puppet` |
-| Meshes and materials | `assign_mesh_material`, `create_material`, `set_library_material`, `set_material_shader`, `set_material_texture`, `set_material_property`, `get_material_property`, `using_material_instance`, `set_ghost`, `set_mesh_instances` |
+| Meshes and materials | `assign_mesh_material`, `create_material`, `set_library_material`, `set_material_shader`, `set_material_texture`, `set_material_property`, `get_material_property`, `using_material_instance`, `set_ghost`, `set_mesh_instances`, `set_virtual_geometry` |
 | Lights and camera | `set_light`, `set_camera` |
 | Style and environment | `set_visual_style`, `set_scene_settings`, `set_environment` |
 | Viewport | `capture_viewport` |

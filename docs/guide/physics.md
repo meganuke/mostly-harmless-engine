@@ -13,7 +13,9 @@ This topic covers physics through MCP: colliders, the character controller, coll
 
 | Argument | Meaning |
 | --- | --- |
-| `shape` | `box`, `sphere` or `capsule`. The editor also accepts `mesh` when the tool schema lets the string through. `heightfield` answers `heightfield_owned_by_terrain`: the terrain owns that shape. |
+| `shape` | `box`, `sphere`, `capsule` or `mesh`. `heightfield` answers `heightfield_owned_by_terrain`: the terrain owns that shape. |
+| `mesh` | With `shape="mesh"`: the library mesh whose triangles make the collider, up to 100 000. The collider is static. An id that is not in the library answers `unknown_mesh`. |
+| `meshCoarse` | `true` makes a mesh collider of the coarse form of the mesh's virtualized file, a few thousand triangles, in place of the authored mesh: for a dense mesh drawn as Virtual geometry (`guide(topic="virtual-geometry")`). A mesh with no such file keeps the authored one. |
 | `halfExtents` | `[x, y, z]`. |
 | `radius`, `height` | Size of a sphere or a capsule. |
 | `trigger` | The collider is a trigger. |

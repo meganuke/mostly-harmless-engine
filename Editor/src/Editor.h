@@ -59,6 +59,7 @@ class LiquidSurface;
 class LiquidVolume;
 class Swarm;
 class MeshInstances;
+class VirtualGeometry;
 class Navigation;
 class NavAgent;
 class DungeonBuilder;
@@ -144,6 +145,7 @@ private:
     void queueCreateLiquidSurface();
     void queueCreateSwarm();
     void queueCreateMeshInstances();
+    void queueCreateVirtualGeometry();
     void queueCreateNavigation();
     void queueCreateNavAgent();
     void queueCreateDungeonBuilder();
@@ -484,6 +486,8 @@ private:
         mh::VisualStyleId visualStyle = mh::VisualStyleId::Default;
         // Scene::indirectBounces: -1 while the scene names none.
         int indirectBounces = -1;
+        // Scene::virtualGeometryMemory, in megabytes.
+        std::size_t virtualMemoryMb = 128;
         std::string levelScript;
         nlohmann::json levelScriptFields = nlohmann::json::object();
         nlohmann::json scenePools = nlohmann::json::array();
@@ -592,6 +596,7 @@ private:
     void drawLiquidSurfaceInspector(mh::LiquidSurface& water);
     void drawSwarmInspector(mh::Swarm& swarm);
     void drawMeshInstancesInspector(mh::MeshInstances& copies);
+    void drawVirtualGeometryInspector(mh::VirtualGeometry& object);
     void drawNavigationInspector(mh::Navigation& navigation);
     void drawNavAgentInspector(mh::NavAgent& agent);
     void drawDungeonBuilderInspector(mh::DungeonBuilder& builder);
@@ -631,9 +636,23 @@ private:
         const std::string& sourceRelative,
         mh::ColorSpace colorSpace,
         bool convertDirectXNormal);
-    // restoreMaterials writes cooked shading back onto materials that already exist.
+    // restoreMaterials writes cooked shading back onto materials that already exist. A mesh
+    // with a virtualized form has it cooked again.
     bool refreshImportedMesh(
         const std::string& meshId, std::string* error = nullptr, bool restoreMaterials = false);
+    bool reimportMeshFiles(const std::string& meshId, std::string* error, bool restoreMaterials);
+    // The virtualized form of a library mesh (VirtualMesh.h): on cooks <file>.mhvmesh beside
+    // the cooked mesh, from it, and records it in project.json; off removes the file. A mesh
+    // with a skin is refused.
+    bool setMeshVirtual(const std::string& id, bool on, nlohmann::json& out, std::string& error);
+    bool cookVirtualMesh(const LibraryAsset& asset, nlohmann::json& out, std::string& error);
+    // The colliders of the open scene made of the coarse form of this mesh take the one
+    // there is now: after its virtualized file was cooked or removed.
+    void refreshCoarseColliders(const std::string& meshId);
+    // The node's mesh object becomes a Virtual geometry of the same mesh and materials, and
+    // back. False when the node has no such object or its mesh is not in the library.
+    bool meshNodeToVirtual(mh::Node& node);
+    bool virtualNodeToMesh(mh::Node& node);
     bool refreshImportedTexture(const std::string& textureId, std::string* error = nullptr);
     bool refreshImportedAudio(const std::string& audioId, std::string* error = nullptr);
     void drawLibrarySelectionPreview();
@@ -852,6 +871,10 @@ private:
         CreateLiquidSurface,
         CreateSwarm,
         CreateMeshInstances,
+        CreateVirtualGeometry,
+        // The node's mesh object becomes a Virtual geometry of the same mesh, and back.
+        MeshToVirtual,
+        VirtualToMesh,
         CreateNavigation,
         CreateNavAgent,
         CreateDungeonBuilder,
@@ -927,6 +950,7 @@ private:
     mh::ColorGradeBlend m_sceneBaselineGradeBlend;
     mh::VisualStyleId m_sceneBaselineVisualStyle = mh::VisualStyleId::Default;
     int m_sceneBaselineIndirectBounces = -1;
+    std::size_t m_sceneBaselineVirtualMemoryMb = 128;
     std::string m_sceneBaselineLevelScript;
     nlohmann::json m_sceneBaselineLevelScriptFields = nlohmann::json::object();
     nlohmann::json m_sceneBaselinePools = nlohmann::json::array();

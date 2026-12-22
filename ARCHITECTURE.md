@@ -224,6 +224,28 @@ There are two kinds of file: cooked meshes and scenes.
 
 A cooked mesh (`.mhmesh`) is geometry only: vertex format, packed vertices, indices, submeshes. It holds no materials. It is runtime data, written by the editor's Assimp import. The format is in `docs/mesh-format.md`.
 
+### Virtualized mesh
+
+A mesh may have a virtualized form beside it (`.mhvmesh`, `VirtualMesh.h`): the same triangles cut into clusters of up to 128, with coarser clusters over them, so that a view can take each part of the mesh at the detail it needs. A `VirtualGeometry` node object draws it (Virtualized geometry, under Rendering).
+
+`buildVirtualMesh` (`Import/VirtualMeshBuild.cpp`, with meshoptimizer) makes it:
+
+1. The mesh is cut into clusters, each of one material. A vertex that two materials share is made twice, so a triangle's material is its vertices'.
+2. Clusters that share the most border are put in groups of about eight (`meshopt_partitionClusters`).
+3. Each group's triangles are simplified to half. The places on the border between two groups are locked, so what each side becomes still meets the other. An edge may be folded across a seam of the normals or of the texture, never across two materials, and a loose piece that has become too small goes whole; when that would open a hole (`tornBy`) the group is simplified again with nothing taken out.
+4. The result is cut into clusters again. They take the group's error (the largest error under it plus what the simplification added, in the mesh's units) and its sphere (one that holds every sphere under it); the clusters of the group take both as their parent's.
+5. The same is done with the new clusters, level after level, until there is one cluster a material or no group loses triangles. A group that keeps more than 85 % of its triangles waits for the next level.
+
+The clusters of a group are a page: what a view takes or leaves together. The cook writes the clusters a page after another and gives each page vertices of its own (a vertex two pages use is made twice), so that a page can be on the GPU or not by itself. Page 0 is the clusters nothing replaces. `clusterSource` says, for each cluster, the page whose clusters it replaces, and `linkVirtualPages` works out from it each page's parents: the pages that hold the clusters that replace its own. `openVirtualMesh` reads everything but the pages' vertices and links and keeps the file open (`files::section`, so a pack's entry too: a `.mhvmesh` is stored in a pack as it is); `readVirtualPage` reads one page. A file that cannot be read a part at a time is read whole.
+
+`selectVirtualClusters` is the rule a view follows: a cluster is drawn when its own error is small enough and its parent's is not. Since a group's clusters share one parent error and one parent sphere, they are replaced together, and with the border locked there is no crack between parts at different levels. For a view the error counts as error over distance to the near side of the sphere; a parent's sphere holds its children's, so a parent's error is never seen smaller than a child's.
+
+When only some pages can be drawn, a cluster of a page that is not there is left out and a cluster whose finer form is not there is drawn in its place, however coarse it is seen (`selectVirtualClusters` with `present`, and the cull on the GPU). That is whole, with nothing drawn twice, as long as page 0 is there and every page that is there has its parents.
+
+The file also holds a coarse form of the whole mesh, with vertices of its own, a level taken the same everywhere that fits in a fiftieth of the triangles (a thousand at least), for what will not use the clusters: a shadow map, a collider, a ray. `buildVirtualProxyMesh` makes a `Mesh` of it. With it goes how far it stands out of the authored mesh at most (`proxyError`, `coarseFormRise`): the farthest a vertex of the mesh lies under the coarse triangle nearest to it, looked for within the level's own error and a twentieth of the mesh's size. The level's own error is what its clusters may be off by at worst, several times what they are.
+
+In the editor a library mesh asks for it with `"virtual": true` in `project.json` (the mesh inspector's Virtualized geometry, or `set_mesh_virtual`): `Editor::cookVirtualMesh` cooks it from the cooked `.mhmesh`, and a reimport cooks it again. A mesh with a skin is refused. The open scene may be drawing the file there is, and holds it open: the editor has it let go first (`Scene::forgetVirtualMesh`, under Virtualized geometry).
+
 ### Scene
 
 A scene (`scene.json`) is the world:
@@ -231,6 +253,8 @@ A scene (`scene.json`) is the world:
 - Globals: `name` and the `globalLighting` block, plus the physics, visual style, pools, and level script.
 - `assets[]` with stable ids.
 - `nodes[]` that reference those ids.
+
+An object of a node is read by the function of its kind (`loadMeshObject`, `loadParticlesObject` and the rest, in `Scene.cpp`), which `loadNodeObject` reaches through a table of pointers (`kNodeObjectLoaders`). They stay apart: read in one function, every kind together is a function of over 600 KB in the web player, and a browser's WebAssembly compiler runs out of memory on it. A new kind is a new function and a row of the table.
 
 `globalLighting` holds:
 
@@ -907,6 +931,89 @@ It is the explicit side of instancing. The automatic one still walks, culls and 
 - The compute buffer is the renderer's. `Scene::destroyGpu` gives it back (`releaseGpu`) before the renderer goes, and the next `submit` makes it again.
 
 The copies are not nodes. They have no collider, no behaviour, no picking, no culling of their own, no outline, highlight or dissolve, and no level of detail (a node far away draws its coarse mesh; a copy always draws the authored one). Only opaque materials are supported.
+
+### Virtualized geometry
+
+`VirtualGeometry` (`VirtualGeometry.h`, a node object, `"type": "virtualGeometry"` in a scene file with `"mesh"`, `"materials"`, `"pixelError"`, `"castShadows"` and a mesh's `"dissolve"`, `"dissolveStyle"`, `"dissolveEdge"`, `"highlight"`, `"highlightColor"`, `"outline"` and `"outlineColor"`) draws a virtualized mesh (Virtualized mesh, under Assets): each frame the GPU takes the clusters a view needs and draws their triangles itself, in compute. The scene reads the mesh's `.mhvmesh` the first time the node is drawn, once for every node of that mesh (`Scene::virtualMeshData`); code may hand the clusters in (`setData`).
+
+`VirtualGeometryPass` (`Engine/src/VirtualGeometryPass.h`), one a scene, holds every mesh's clusters in three compute buffers they share (vertices, clusters, and links: each cluster's vertices and triangles). The record of every cluster is written when a mesh is first drawn; its vertices and links come by the page (Pages, below). `Scene::submitEffects` adds each instance whose box is in view, and the pass queues the frame's work (`virtual_types.glsl` has the layouts):
+
+1. The instances and their materials are written: for each instance its clip and world matrices, the eye in the mesh's own space, and where its candidates start.
+2. `virtual_clear`: no pixel has a depth.
+3. `virtual_cull`, the first phase: every cluster of every instance is a candidate, a thread each, which finds its instance by a search over the starts. A cluster is taken when its own error is seen under `pixelError` pixels and its parent's is not, and its sphere touches the view. It goes into the visible list, in one of two parts: with triangles under 12 pixels a side, the part drawn in compute; with larger ones, or cut by the near side, the part the rasterizer draws. A cluster that was behind what the last frame drew is not taken: it is set aside (Occlusion, below).
+4. `virtual_raster`, a thread a triangle: each pixel keeps the nearest depth with an atomic maximum of the depth's bits.
+5. `virtual_pyramid`, `virtual_cull` again and `virtual_raster` again: the second phase, which takes and draws the clusters set aside that this frame's depths do not hide.
+6. `virtual_raster` once more, every cluster drawn again the same: a pixel takes the identifier of the triangle whose depth it kept. There are no 64-bit atomics on WebGPU, so depth and identifier cannot be written together.
+7. `RenderSystem::drawVirtualGeometry`, inside the G-buffer pass after the meshes, once for each material: the rasterizer's part as an indirect draw with no vertex buffer (`virtual_hw.vert` reads the same buffers; the instance count is the GPU's), then a triangle over the picture (`virtual_resolve.frag`) that finds each pixel's triangle from its identifier, works out where on it the pixel is, and writes albedo, normal and the depth kept. A pixel of another material is discarded.
+
+Rules that keep it whole:
+
+- The G-buffer's depth is tested and written by both draws, so a mesh drawn the usual way hides the virtual geometry and is hidden by it, and lights, fog and styles see nothing new.
+- The compute rasterizer snaps corners to the rasterizer's steps of a pixel (`subPixelPrecisionBits`) and gives a pixel on an edge to the left or top edge's triangle, as the rasterizer does: a cluster drawn in compute and one drawn by the rasterizer beside it leave no pixel between them.
+- An edge is worked out from the same end whichever triangle asks, so two triangles drawn in compute never both take, or both leave, a pixel.
+- A triangle the near side cuts is cut there, in clip space, into one or two.
+
+`RenderSystem::virtualGeometryTarget` says whether the renderer draws it and how it lays a picture out: its size, the matrix the G-buffer is rasterized with, which way rows go, which side faces, which depth is nearest and where the near side is. The compute programs work in that matrix's clip space, so they are the same on the three renderers:
+
+- Vulkan (`VulkanVirtualGeometry`): the parameters of a draw are push constants.
+- OpenGL (`OpenGLRenderSystem::drawVirtual`): it needs the compute layer and a depth range of 0 to 1 (`glClipControl`, OpenGL 4.5 or `ARB_clip_control`). The three shaders are `shaders/virtual_*.vert` / `.frag`, with the same bodies (`virtual_resolve_body.glsl`, `virtual_hw_body.glsl`, `virtual_surface_body.glsl`).
+- WebGPU, on the desktop and in the browser (`WebGpuRenderSystem::drawVirtual`): the matrix is `screenClip`'s, in whose space row 0 is the bottom since the vertex stage negates Y. `virtual_resolve_view.frag` and `virtual_hw_view.vert` / `.frag` take their parameters in a block and write that G-buffer's three colours.
+
+Where the renderer does not draw it, and for a mesh with no `.mhvmesh`, the node draws the mesh whole with `drawMesh`.
+
+Its shadow is cast by the coarse form of its mesh, not by its clusters:
+
+- `Scene::virtualProxyMesh` makes the coarse form a `Mesh`, once for each virtualized mesh, and `submitVirtualGeometry` hands it to `RenderSystem::drawShadowCaster` for each material, whether or not the node is in view.
+- `drawShadowCaster` is `drawMesh` for what is only a caster (`MeshDrawInput::shadowOnly`): the planner gives it its range and leaves it out of the view, so it reaches the shadow maps, their content keys and their batches as any mesh, and nothing else.
+- The coarse form stands out of the mesh where it cuts across a dip, and there it would shade the mesh under it. So it casts pushed back along each light (`faceShadowWorld`, as a Toon face) by twice `proxyError` times the node's scale: the shadow falls where it would, and the mesh under the coarse form is lit.
+- `"castShadows": false` leaves it out.
+
+A node that moved has motion vectors, as a mesh has (Motion pass):
+
+- `VirtualGeometryTarget` says which histories the renderer has: the frame its anti-aliasing blends with (`history`, `historyAge` frames back) and the frame shown last, which the motion blur streaks from (`shutter`), each with what took the world to its clip space, this frame's jitter on it.
+- `VirtualGeometryPass` keeps the world matrix each node had in the last four frames. A node whose matrix differs from the one it had in a history's frame gets, in its instance record, a flag and what took the mesh to that frame's clip space.
+- The renderer draws twice into its motion target, over the depth the G-buffer kept (`virtual_motion_body.glsl`): the rasterizer's clusters again, placed by the expression that drew them (`virtual_hw_motion`), and a triangle over the picture (`virtual_motion`) that finds each pixel's triangle as the resolve does, where on the mesh the pixel is, and where that point was. It writes the depth the compute programs kept and is tested for equality, so only a pixel the G-buffer shows is written. Both leave out an instance that did not move: the camera's own motion places it.
+- On Vulkan and WebGPU both draws are inside the motion pass. On OpenGL the motion target is drawn before the virtual geometry is in the G-buffer, so they come at the end of `drawVirtual`. `MH_VIRTUAL_MOTION=0` leaves the vectors out.
+
+A mesh collider may be made of the coarse form (`Collider::setCollisionMeshCoarse`, `"meshCoarse": true` in a scene file): `Scene::colliderMesh` gives that mesh, or the authored one when the mesh has no `.mhvmesh`. The editor picks a `VirtualGeometry` node by a ray against the coarse form.
+
+Pages. A mesh's vertices and links are on the GPU only as far as the views need them:
+
+- The vertices and the links have two buffers of a fixed size that every page of every mesh shares, three quarters of the memory for the vertices (`Scene::setVirtualGeometryMemory`, 128 MB by default, 8 to 160, in the scene file as `virtualGeometryMemory` when it is not 128; `VirtualRangePool` hands out their ranges). The clusters' records are apart and always there.
+- A cluster's record on the GPU has its page's number among every mesh's in place of its level, and two bits: its page is away, and the page of the finer clusters it replaces is away. The cull leaves out a cluster whose page is away and takes one whose finer form is away in its place.
+- The cull writes a 1 in the buffer of wanted pages for each page it draws of, and for each it would draw of were it there (a cluster that was behind the last frame's depths asks for nothing). `virtual_clear` zeroes that buffer each frame, and it comes back from the GPU a few frames later.
+- With an answer in hand, `readWanted` marks the pages in use and brings those asked for that are away, the coarser first and each one's parents before it (`bringPage`), up to 4 MB a frame. A page is read from the file on the frame's thread, sent to the two buffers, and the records of its clusters and of the clusters that stood in for them are written again.
+- When there is no room, pages go: those the GPU's last two answers did not ask for and that no page on the GPU has as a parent, the oldest first. Page 0 never goes. A view that needs more than fits stays coarser where it does not fit.
+- `Scene::virtualGeometryStats` has the pages there are, those on the GPU and their bytes, and how many were asked for, read and let go.
+
+A file cooked again. The scene keeps what it read of each mesh's file by the mesh's id, that it found none as well, and the file stays open for its pages. `Scene::forgetVirtualMesh` undoes that for one mesh, for a tool that writes or removes the file while the scene is open:
+
+- The entry goes, and each `VirtualGeometry` of that mesh loses the data the scene gave it and the mark of having found none, so it looks for the file when it is next drawn. Data that code set (`setData`) stays.
+- The coarse form's `Mesh` is kept alive apart, since a collider may still be made of it; the editor gives such colliders the new one after the cook (`Editor::refreshCoarseColliders`).
+- `VirtualGeometryPass::forgetMeshes` lets go of every mesh and page the pass held, which is what closes the file, and the answer of wanted pages on its way from the GPU is read and not used. The meshes in view are taken as new in the next frame.
+
+In the editor a `VirtualGeometry` is made from the create menu or from a mesh object whose mesh is virtualized (`Editor::meshNodeToVirtual`, and `virtualNodeToMesh` back, which swap the node's object and keep the mesh, the materials and the three effects), and edited in `drawVirtualGeometryInspector`. Scene Settings has the pages' memory, and the viewport prints `Scene::virtualGeometryStats` while any is in view. Over MCP: `create_node` with `virtualGeometry`, `set_virtual_geometry`, `virtualGeometryMemory` of `set_scene_settings`, `virtualGeometry` of `get_scene_state`, and `mesh` and `meshCoarse` of `set_collider`.
+
+`Content/VirtualGeometry.json` of the repository is a sample: 259 nodes of one mesh of 81 920 triangles, one of them turning, one with a highlight and an outline, one dissolving, and the same mesh as a mesh node beside them. `CameraCycler` goes through three cameras and `VirtualShow` (`Content/Behaviours`) writes `Scene::virtualGeometryStats` to the scene's HUD.
+
+Occlusion. A cluster behind other virtual geometry is not drawn, and the frame it comes into sight it is:
+
+- The pyramid of depths (`virtual_pyramid.glsl`) is one compute buffer: a level of half the picture's size, then halves down to sixteen texels a side, each texel the farthest depth of its block and 0 where a pixel of it has nothing. It is made of what the first phase drew in compute, and of the triangles of the rasterizer's clusters whose box is 256 pixels or fewer, which compute draws too, depths only, into the buffer of identifiers before the identifiers are written (`MH_VIRTUAL_OCCLUDER_BOX` changes the 256; `0` draws none). Larger triangles and the scene's other meshes hide nothing.
+- A cluster is hidden when the box of its sphere, taken to the picture, has its nearest corner behind the farthest depth of the texels that cover it, at the level where those are four a side at most. A box the near side cuts, one out of the picture, and one too large for the coarsest level are never hidden.
+- The first phase looks for each cluster where it was in the last frame (`VirtualParams::last`), in the pyramid that frame left, and sets aside those hidden then, 131 072 at most; past that they are drawn. That pyramid may be wrong for this frame, which costs nothing but work: whatever it hid is looked at again.
+- The second phase looks for those set aside in the pyramid made of this frame's first phase, and takes the ones it does not hide. They have 16 384 places of their own at the end of the compute part of the visible list, so their depths are drawn without drawing the others again; past those the rasterizer draws them.
+- It costs a fixed 0.1 to 0.2 ms a frame at 1920 x 1080 on an RTX 3070 and saves the drawing of what is hidden. `MH_VIRTUAL_OCCLUSION=0` turns it off; `2` leaves the second phase out.
+
+Effects. A virtual mesh has what a mesh has (`VirtualGeometry::setDissolve`, `setHighlight`, `setOutline` and their colours; the scene file's keys are a mesh's), and a material that cuts pixels out (`Material::cutout`) does so:
+
+- Compute reads no texture and a later pass has to draw the surface again, so the rasterizer draws every cluster of an instance that is dissolving, highlighted or outlined (word 76 of its record), and every cluster of a material that cuts out (a bit of its number in the instance's list). Those clusters hide nothing behind them. A mesh costs more while it has one of these: its triangles are small for the rasterizer.
+- `virtual_hw.frag` discards by the dissolve (`dissolve.glsl`, on the position in the mesh) and by the albedo's alpha against the material's cutoff, after every texture is read.
+- `virtual_overlay` (`virtual_overlay_body.glsl`) draws the rasterizer's clusters again over their own depth, one draw for every instance: with the transparent draws, added to the lit picture, the highlight's rim and the edge of a dissolve that has one (the Edge, Sweep and Noise styles); and into the outline's mask, the outline's colour, which the ring is then drawn around as for a mesh. On WebGPU those two passes have their rows the other way up from the G-buffer, so the shader turns the vertices over.
+- The coarse form casts the shadow with the node's dissolve.
+- Under the Soft toon style the ink line is the coarse form's, drawn as a mesh's is (`outline_hull`) for a material a mesh would have one for.
+- With no rasterizer (`MH_VIRTUAL_SPLIT=0`) none of these is drawn.
+
+What it does not do: its materials are single-sided and not transparent, with no vertex colours; a painted style gives every virtual mesh the same key; its highlight and its dissolve's edge take no fog; a node that moves gives its ink line no motion vectors; and on WebGPU a moving mesh writes its motion vectors in the pixels its dissolve or its texture left out, and a highlight shows in the holes a texture cut. A page is read on the frame's thread, and what a view first sees of a part is coarse for the frames its pages take to come (a few on Vulkan and OpenGL, some tens on WebGPU, whose answers take longer). A frame draws 131 072 clusters in compute (16 384 of them the second phase's) and 32 768 with the rasterizer at most, and leaves out the rest. `Scene::virtualGeometryStats` gives the counts, those left out as hidden among them, which come back from the GPU some frames late. `MH_VIRTUAL_SPLIT=<pixels>` moves where the rasterizer takes over; `0` leaves every cluster to compute.
 
 ### Row order on WebGPU
 

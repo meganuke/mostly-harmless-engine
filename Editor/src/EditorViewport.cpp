@@ -28,6 +28,7 @@
 #include "MostlyHarmless/Layer.h"
 #include "MostlyHarmless/Config.h"
 #include "MostlyHarmless/GameObject.h"
+#include "MostlyHarmless/VirtualGeometry.h"
 #include "MostlyHarmless/Image.h"
 #include "MostlyHarmless/ImageImporter.h"
 #include "MostlyHarmless/Light.h"
@@ -204,6 +205,28 @@ void Editor::drawViewport()
             ImVec2(contentMin.x + 8.f, contentMax.y - 22.f),
             IM_COL32(230, 230, 230, 220),
             cullLine);
+        // The virtual geometry of the view, while there is any: what compute drew, what
+        // went to the rasterizer, what was behind something, and the pages on the GPU.
+        const mh::VirtualGeometryStats virtualStats = scene().virtualGeometryStats();
+        if (virtualStats.instances > 0)
+        {
+            char virtualLine[160];
+            std::snprintf(
+                virtualLine,
+                sizeof(virtualLine),
+                "virtual %u   clusters %u + %u   hidden %u   pages %u / %u   %.1f MB",
+                virtualStats.instances,
+                virtualStats.visibleClusters,
+                virtualStats.hardwareClusters,
+                virtualStats.hiddenClusters,
+                virtualStats.pagesHere,
+                virtualStats.pages,
+                static_cast<double>(virtualStats.pageBytes) / (1024.0 * 1024.0));
+            ImGui::GetWindowDrawList()->AddText(
+                ImVec2(contentMin.x + 8.f, contentMax.y - 40.f),
+                IM_COL32(230, 230, 230, 220),
+                virtualLine);
+        }
     }
     else
     {
@@ -2427,6 +2450,7 @@ bool raySegmentRadius(
 }
 
 void pickNode(
+    mh::Scene& scene,
     mh::Node& node,
     const mh::vector3& origin,
     const mh::vector3& dir,
@@ -2536,12 +2560,25 @@ void pickNode(
             }
             continue;
         }
-        mh::GameObject* gameObject = object->asGameObject();
-        if (!gameObject || !gameObject->mesh())
+        const mh::Mesh* picked = nullptr;
+        if (mh::VirtualGeometry* virtualGeometry = object->asVirtualGeometry())
+        {
+            // The coarse form of its mesh: the authored one may be millions of triangles.
+            picked = scene.virtualProxyMesh(*virtualGeometry);
+            if (!picked)
+            {
+                picked = scene.mesh(virtualGeometry->meshId());
+            }
+        }
+        else if (mh::GameObject* gameObject = object->asGameObject())
+        {
+            picked = gameObject->mesh();
+        }
+        if (!picked)
         {
             continue;
         }
-        const mh::Mesh& mesh = *gameObject->mesh();
+        const mh::Mesh& mesh = *picked;
         if (mesh.vertexCount() == 0 || mesh.indexCount() < 3)
         {
             continue;
@@ -2585,7 +2622,7 @@ void pickNode(
     {
         if (child)
         {
-            pickNode(*child, origin, dir, invDir, bestT, best);
+            pickNode(scene, *child, origin, dir, invDir, bestT, best);
         }
     }
 }
@@ -2671,7 +2708,7 @@ void Editor::pickViewport(const ImVec2& origin, const ImVec2& size)
 
     float bestT = m_far;
     mh::Node* best = nullptr;
-    pickNode(scene().root(), eye, dir, invDir, bestT, best);
+    pickNode(scene(), scene().root(), eye, dir, invDir, bestT, best);
     mh::PhysicsHit physicsHit;
     if (scene().physics().raycast(eye, dir, m_far, physicsHit) && physicsHit.node && physicsHit.t > 0.f &&
         physicsHit.t < bestT)
