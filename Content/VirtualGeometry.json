@@ -1,0 +1,7795 @@
+{
+ "name": "VirtualGeometry",
+ "kind": "world3d",
+ "visualStyle": "default",
+ "physicsEnabled": false,
+ "uiFile": "ui/virtual_hud.json",
+ "globalLighting": {
+  "ambient": [
+   0.2,
+   0.22,
+   0.26
+  ]
+ },
+ "assets": [
+  {
+   "file": "Content/cube.mhmesh",
+   "id": "vg_cube",
+   "type": "mesh"
+  },
+  {
+   "file": "Content/dense_rock.mhmesh",
+   "id": "dense_rock",
+   "type": "mesh"
+  },
+  {
+   "albedoColor": [
+    0.22,
+    0.24,
+    0.2
+   ],
+   "emissive": [
+    0,
+    0,
+    0
+   ],
+   "emissiveIntensity": 0,
+   "id": "vg_floor",
+   "metallic": 0,
+   "name": "vg_floor",
+   "roughness": 0.9,
+   "shader": "gbuffer",
+   "textures": {
+    "baseColor": "Content/lt_white.png"
+   },
+   "type": "material"
+  },
+  {
+   "albedoColor": [
+    0.36,
+    0.34,
+    0.32
+   ],
+   "emissive": [
+    0,
+    0,
+    0
+   ],
+   "emissiveIntensity": 0,
+   "id": "vg_rock",
+   "metallic": 0,
+   "name": "vg_rock",
+   "roughness": 0.8,
+   "shader": "gbuffer",
+   "textures": {
+    "baseColor": "Content/lt_white.png"
+   },
+   "type": "material"
+  },
+  {
+   "albedoColor": [
+    0.2,
+    0.27,
+    0.14
+   ],
+   "emissive": [
+    0,
+    0,
+    0
+   ],
+   "emissiveIntensity": 0,
+   "id": "vg_moss",
+   "metallic": 0,
+   "name": "vg_moss",
+   "roughness": 0.9,
+   "shader": "gbuffer",
+   "textures": {
+    "baseColor": "Content/lt_white.png"
+   },
+   "type": "material"
+  }
+ ],
+ "nodes": [
+  {
+   "name": "Floor",
+   "objects": [
+    {
+     "id": "vg_cube",
+     "material": "vg_floor",
+     "type": "mesh"
+    }
+   ],
+   "position": [
+    0,
+    -0.05,
+    0
+   ],
+   "scale": [
+    140,
+    0.1,
+    140
+   ]
+  },
+  {
+   "name": "Sun",
+   "position": [
+    0,
+    30,
+    10
+   ],
+   "rotation": [
+    -48,
+    -38,
+    0
+   ],
+   "objects": [
+    {
+     "castShadows": true,
+     "color": [
+      1,
+      0.96,
+      0.9
+     ],
+     "intensity": 1.8,
+     "lightType": "directional",
+     "shadowQuality": "high",
+     "shadowStrength": 1,
+     "shadowType": "soft",
+     "type": "light"
+    }
+   ]
+  },
+  {
+   "name": "CamFar",
+   "position": [
+    0,
+    26,
+    58
+   ],
+   "rotation": [
+    -22,
+    0,
+    0
+   ],
+   "objects": [
+    {
+     "background": [
+      0.52,
+      0.66,
+      0.82
+     ],
+     "cullingMask": 4294967295,
+     "enabled": true,
+     "far": 400,
+     "fov": 55,
+     "near": 0.1,
+     "postProcessEnabled": true,
+     "priority": 0,
+     "type": "camera"
+    }
+   ]
+  },
+  {
+   "name": "CamMid",
+   "position": [
+    -6,
+    5,
+    33
+   ],
+   "rotation": [
+    -9,
+    -8,
+    0
+   ],
+   "objects": [
+    {
+     "background": [
+      0.52,
+      0.66,
+      0.82
+     ],
+     "cullingMask": 4294967295,
+     "enabled": true,
+     "far": 400,
+     "fov": 55,
+     "near": 0.1,
+     "postProcessEnabled": true,
+     "priority": 0,
+     "type": "camera"
+    }
+   ]
+  },
+  {
+   "name": "CamClose",
+   "position": [
+    0,
+    1.7,
+    36.6
+   ],
+   "rotation": [
+    -4,
+    0,
+    0
+   ],
+   "objects": [
+    {
+     "background": [
+      0.52,
+      0.66,
+      0.82
+     ],
+     "cullingMask": 4294967295,
+     "enabled": true,
+     "far": 400,
+     "fov": 55,
+     "near": 0.1,
+     "postProcessEnabled": true,
+     "priority": 0,
+     "type": "camera"
+    }
+   ]
+  },
+  {
+   "name": "Show",
+   "behaviours": [
+    {
+     "type": "CameraCycler",
+     "cameras": "CamFar,CamMid,CamClose",
+     "interval": 7
+    },
+    {
+     "type": "VirtualShow"
+    }
+   ]
+  },
+  {
+   "name": "Field",
+   "children": [
+    {
+     "name": "Rock_00_00",
+     "position": [
+      -25.509,
+      0.71,
+      -25.934
+     ],
+     "rotation": [
+      -11.325,
+      238.563,
+      -4.473
+     ],
+     "scale": [
+      1.158,
+      0.91,
+      1.231
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_00_01",
+     "position": [
+      -21.414,
+      0.602,
+      -25.117
+     ],
+     "rotation": [
+      8.462,
+      82.848,
+      -9.089
+     ],
+     "scale": [
+      1.141,
+      0.772,
+      1.051
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_00_02",
+     "position": [
+      -19.235,
+      0.662,
+      -24.823
+     ],
+     "rotation": [
+      6.919,
+      114.65,
+      10.269
+     ],
+     "scale": [
+      0.99,
+      0.848,
+      1.017
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_00_03",
+     "position": [
+      -14.959,
+      0.531,
+      -25.01
+     ],
+     "rotation": [
+      -13.682,
+      181.245,
+      1.892
+     ],
+     "scale": [
+      0.908,
+      0.681,
+      0.701
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_00_04",
+     "position": [
+      -11.575,
+      0.821,
+      -25.419
+     ],
+     "rotation": [
+      12.808,
+      72.185,
+      4.931
+     ],
+     "scale": [
+      1.13,
+      1.052,
+      1.043
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_00_05",
+     "position": [
+      -8.406,
+      0.579,
+      -26.139
+     ],
+     "rotation": [
+      0.36,
+      333.142,
+      -8.757
+     ],
+     "scale": [
+      0.661,
+      0.742,
+      0.87
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_00_06",
+     "position": [
+      -5.135,
+      1.001,
+      -24.926
+     ],
+     "rotation": [
+      -11.486,
+      332.485,
+      10.972
+     ],
+     "scale": [
+      1.57,
+      1.283,
+      1.285
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_00_07",
+     "position": [
+      -1.373,
+      0.535,
+      -26.168
+     ],
+     "rotation": [
+      2.713,
+      139.685,
+      -8.683
+     ],
+     "scale": [
+      0.777,
+      0.685,
+      0.658
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_00_08",
+     "position": [
+      1.02,
+      0.674,
+      -26.074
+     ],
+     "rotation": [
+      8.545,
+      310.273,
+      -10.161
+     ],
+     "scale": [
+      1.019,
+      0.864,
+      0.751
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_00_09",
+     "position": [
+      5.304,
+      0.779,
+      -25.494
+     ],
+     "rotation": [
+      -7.044,
+      122.006,
+      -6.32
+     ],
+     "scale": [
+      1.244,
+      0.998,
+      1.297
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_00_10",
+     "position": [
+      8.894,
+      0.668,
+      -24.94
+     ],
+     "rotation": [
+      -6.297,
+      222.86,
+      5.305
+     ],
+     "scale": [
+      1.269,
+      0.857,
+      1.448
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_00_11",
+     "position": [
+      12.451,
+      0.719,
+      -25.598
+     ],
+     "rotation": [
+      7.878,
+      30.203,
+      -5.138
+     ],
+     "scale": [
+      1.338,
+      0.921,
+      1.19
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_00_12",
+     "position": [
+      15.202,
+      0.535,
+      -24.914
+     ],
+     "rotation": [
+      1.275,
+      296.77,
+      -8.753
+     ],
+     "scale": [
+      0.983,
+      0.686,
+      0.721
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_00_13",
+     "position": [
+      18.464,
+      1.031,
+      -25.897
+     ],
+     "rotation": [
+      5.616,
+      203.788,
+      1.737
+     ],
+     "scale": [
+      1.256,
+      1.322,
+      1.592
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_00_14",
+     "position": [
+      21.607,
+      0.485,
+      -25.113
+     ],
+     "rotation": [
+      6.269,
+      299.359,
+      6.028
+     ],
+     "scale": [
+      0.873,
+      0.622,
+      1.066
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_00_15",
+     "position": [
+      24.868,
+      0.575,
+      -25.941
+     ],
+     "rotation": [
+      -11.836,
+      1.028,
+      2.186
+     ],
+     "scale": [
+      1.29,
+      0.737,
+      1.186
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_01_00",
+     "position": [
+      -25.54,
+      0.698,
+      -21.448
+     ],
+     "rotation": [
+      -2.379,
+      272.904,
+      3.047
+     ],
+     "scale": [
+      0.858,
+      0.895,
+      0.874
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_01_01",
+     "position": [
+      -22.787,
+      0.471,
+      -21.732
+     ],
+     "rotation": [
+      -13.116,
+      128.792,
+      13.862
+     ],
+     "scale": [
+      1.043,
+      0.603,
+      1.1
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_01_02",
+     "position": [
+      -18.342,
+      0.555,
+      -21.773
+     ],
+     "rotation": [
+      13.926,
+      344.974,
+      -0.547
+     ],
+     "scale": [
+      1.29,
+      0.711,
+      1.141
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_01_03",
+     "position": [
+      -14.606,
+      0.449,
+      -21.994
+     ],
+     "rotation": [
+      -1.105,
+      155.567,
+      8.973
+     ],
+     "scale": [
+      0.775,
+      0.575,
+      0.985
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_01_04",
+     "position": [
+      -11.479,
+      0.787,
+      -22.57
+     ],
+     "rotation": [
+      -0.556,
+      317.614,
+      -2.139
+     ],
+     "scale": [
+      1.622,
+      1.009,
+      1.581
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_01_05",
+     "position": [
+      -8.166,
+      0.921,
+      -21.789
+     ],
+     "rotation": [
+      -0.396,
+      311.585,
+      2.202
+     ],
+     "scale": [
+      1.517,
+      1.18,
+      1.509
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_01_06",
+     "position": [
+      -5.006,
+      0.875,
+      -21.44
+     ],
+     "rotation": [
+      7.077,
+      234.118,
+      1.352
+     ],
+     "scale": [
+      1.212,
+      1.122,
+      1.249
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_01_07",
+     "position": [
+      -1.793,
+      0.648,
+      -22.748
+     ],
+     "rotation": [
+      -7.015,
+      196.158,
+      -2.318
+     ],
+     "scale": [
+      0.982,
+      0.831,
+      1.148
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_01_08",
+     "position": [
+      1.036,
+      0.572,
+      -22.295
+     ],
+     "rotation": [
+      0.767,
+      171.308,
+      7.585
+     ],
+     "scale": [
+      1.123,
+      0.734,
+      0.978
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_01_09",
+     "position": [
+      4.797,
+      0.93,
+      -22.484
+     ],
+     "rotation": [
+      1.022,
+      152.915,
+      6.545
+     ],
+     "scale": [
+      1.431,
+      1.192,
+      1.417
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_01_10",
+     "position": [
+      8.953,
+      0.929,
+      -21.734
+     ],
+     "rotation": [
+      -5.165,
+      290.841,
+      -6.963
+     ],
+     "scale": [
+      1.305,
+      1.192,
+      1.406
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_01_11",
+     "position": [
+      11.945,
+      0.817,
+      -21.61
+     ],
+     "rotation": [
+      -0.38,
+      37.125,
+      -4.372
+     ],
+     "scale": [
+      1.455,
+      1.048,
+      1.507
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_01_12",
+     "position": [
+      15.646,
+      0.751,
+      -22.675
+     ],
+     "rotation": [
+      -10.582,
+      242.414,
+      -13.759
+     ],
+     "scale": [
+      1.323,
+      0.963,
+      1.618
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_01_13",
+     "position": [
+      19.111,
+      0.471,
+      -21.492
+     ],
+     "rotation": [
+      6.011,
+      300.571,
+      -7.204
+     ],
+     "scale": [
+      0.86,
+      0.604,
+      0.861
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_01_14",
+     "position": [
+      22.067,
+      0.436,
+      -22.227
+     ],
+     "rotation": [
+      -8.104,
+      146.873,
+      7.033
+     ],
+     "scale": [
+      0.984,
+      0.559,
+      0.868
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_01_15",
+     "position": [
+      25.438,
+      0.716,
+      -21.567
+     ],
+     "rotation": [
+      -8.432,
+      195.143,
+      -0.253
+     ],
+     "scale": [
+      0.917,
+      0.918,
+      1.095
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_02_00",
+     "position": [
+      -25.87,
+      0.532,
+      -18.48
+     ],
+     "rotation": [
+      7.655,
+      223.583,
+      -6.854
+     ],
+     "scale": [
+      0.938,
+      0.682,
+      0.862
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_02_01",
+     "position": [
+      -22.163,
+      0.871,
+      -18.401
+     ],
+     "rotation": [
+      -0.715,
+      99.832,
+      12.722
+     ],
+     "scale": [
+      1.376,
+      1.117,
+      1.527
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_02_02",
+     "position": [
+      -18.999,
+      0.564,
+      -18.977
+     ],
+     "rotation": [
+      -2.929,
+      325.98,
+      9.739
+     ],
+     "scale": [
+      0.809,
+      0.723,
+      1.043
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_02_03",
+     "position": [
+      -15.574,
+      0.982,
+      -18.686
+     ],
+     "rotation": [
+      -13.619,
+      74.328,
+      10.831
+     ],
+     "scale": [
+      1.297,
+      1.259,
+      1.583
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_02_04",
+     "position": [
+      -12.172,
+      0.491,
+      -19.388
+     ],
+     "rotation": [
+      2.905,
+      297.815,
+      -3.473
+     ],
+     "scale": [
+      0.98,
+      0.629,
+      1.088
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_02_05",
+     "position": [
+      -8.13,
+      0.488,
+      -19.255
+     ],
+     "rotation": [
+      -11.809,
+      160.129,
+      3.489
+     ],
+     "scale": [
+      1.23,
+      0.626,
+      1.106
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_02_06",
+     "position": [
+      -4.982,
+      0.999,
+      -19.104
+     ],
+     "rotation": [
+      12.601,
+      246.626,
+      8.509
+     ],
+     "scale": [
+      1.491,
+      1.28,
+      1.338
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_02_07",
+     "position": [
+      -1.798,
+      0.55,
+      -18.23
+     ],
+     "rotation": [
+      13.387,
+      209.091,
+      -13.712
+     ],
+     "scale": [
+      0.69,
+      0.706,
+      0.831
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_02_08",
+     "position": [
+      2.105,
+      0.841,
+      -18.895
+     ],
+     "rotation": [
+      -8.259,
+      231.515,
+      -6.346
+     ],
+     "scale": [
+      1.538,
+      1.079,
+      1.178
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_02_09",
+     "position": [
+      5.01,
+      0.857,
+      -18.04
+     ],
+     "rotation": [
+      10.218,
+      186.644,
+      11.86
+     ],
+     "scale": [
+      1.487,
+      1.099,
+      1.165
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_02_10",
+     "position": [
+      8.164,
+      0.493,
+      -18.726
+     ],
+     "rotation": [
+      5.457,
+      346.772,
+      5.363
+     ],
+     "scale": [
+      0.908,
+      0.632,
+      0.996
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_02_11",
+     "position": [
+      12.486,
+      0.791,
+      -18.979
+     ],
+     "rotation": [
+      1.325,
+      178.056,
+      12.746
+     ],
+     "scale": [
+      1.306,
+      1.014,
+      1.413
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_02_12",
+     "position": [
+      15.918,
+      0.672,
+      -19.152
+     ],
+     "rotation": [
+      6.61,
+      327.787,
+      -5.561
+     ],
+     "scale": [
+      1.372,
+      0.861,
+      1.256
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_02_13",
+     "position": [
+      18.737,
+      0.842,
+      -18.032
+     ],
+     "rotation": [
+      -2.834,
+      294.139,
+      8.109
+     ],
+     "scale": [
+      1.299,
+      1.079,
+      1.364
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_02_14",
+     "position": [
+      22.314,
+      0.595,
+      -18.544
+     ],
+     "rotation": [
+      -4.557,
+      135.969,
+      1.911
+     ],
+     "scale": [
+      0.88,
+      0.763,
+      0.727
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_02_15",
+     "position": [
+      24.814,
+      0.573,
+      -19.374
+     ],
+     "rotation": [
+      -2.625,
+      260.743,
+      -2.027
+     ],
+     "scale": [
+      1.05,
+      0.734,
+      1.147
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_03_00",
+     "position": [
+      -25.272,
+      1.016,
+      -15.527
+     ],
+     "rotation": [
+      -7.091,
+      217.782,
+      3.608
+     ],
+     "scale": [
+      1.307,
+      1.302,
+      1.302
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_03_01",
+     "position": [
+      -22.267,
+      0.752,
+      -14.611
+     ],
+     "rotation": [
+      12.158,
+      310.665,
+      -3.09
+     ],
+     "scale": [
+      1.317,
+      0.964,
+      1.345
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_03_02",
+     "position": [
+      -18.611,
+      0.562,
+      -15.598
+     ],
+     "rotation": [
+      1.521,
+      357.903,
+      -11.59
+     ],
+     "scale": [
+      1.122,
+      0.721,
+      1.046
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_03_03",
+     "position": [
+      -15.071,
+      0.896,
+      -15.515
+     ],
+     "rotation": [
+      5.725,
+      208.606,
+      -0.112
+     ],
+     "scale": [
+      1.228,
+      1.149,
+      1.431
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_03_04",
+     "position": [
+      -11.709,
+      0.605,
+      -14.758
+     ],
+     "rotation": [
+      12.611,
+      320.2,
+      2.907
+     ],
+     "scale": [
+      1.276,
+      0.776,
+      1.117
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_03_05",
+     "position": [
+      -8.034,
+      0.845,
+      -15.488
+     ],
+     "rotation": [
+      -9.431,
+      350.032,
+      -7.48
+     ],
+     "scale": [
+      1.563,
+      1.084,
+      1.394
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_03_06",
+     "position": [
+      -4.585,
+      0.582,
+      -15.321
+     ],
+     "rotation": [
+      8.053,
+      202.653,
+      0.337
+     ],
+     "scale": [
+      1.25,
+      0.746,
+      1.091
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_03_07",
+     "position": [
+      -1.625,
+      0.515,
+      -15.111
+     ],
+     "rotation": [
+      -5.608,
+      103.159,
+      -9.453
+     ],
+     "scale": [
+      0.785,
+      0.66,
+      1.007
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_03_08",
+     "position": [
+      1.199,
+      0.605,
+      -15.29
+     ],
+     "rotation": [
+      -2.216,
+      355.33,
+      -10.659
+     ],
+     "scale": [
+      1.081,
+      0.776,
+      1.118
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_03_09",
+     "position": [
+      5.013,
+      0.583,
+      -15.29
+     ],
+     "rotation": [
+      8.379,
+      302.204,
+      -4.587
+     ],
+     "scale": [
+      0.941,
+      0.748,
+      0.991
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_03_10",
+     "position": [
+      9.181,
+      0.703,
+      -15.465
+     ],
+     "rotation": [
+      -8.843,
+      175.091,
+      -6.091
+     ],
+     "scale": [
+      1.153,
+      0.902,
+      0.937
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_03_11",
+     "position": [
+      12.528,
+      0.86,
+      -15.062
+     ],
+     "rotation": [
+      2.058,
+      29.771,
+      -4.77
+     ],
+     "scale": [
+      1.418,
+      1.102,
+      1.281
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_03_12",
+     "position": [
+      14.799,
+      0.394,
+      -15.711
+     ],
+     "rotation": [
+      6.432,
+      250.029,
+      3.594
+     ],
+     "scale": [
+      0.924,
+      0.505,
+      0.718
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_03_13",
+     "position": [
+      18.459,
+      0.596,
+      -15.987
+     ],
+     "rotation": [
+      0.82,
+      109.901,
+      9.935
+     ],
+     "scale": [
+      0.846,
+      0.764,
+      0.854
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_03_14",
+     "position": [
+      22.703,
+      0.879,
+      -14.819
+     ],
+     "rotation": [
+      -6.743,
+      179.063,
+      13.979
+     ],
+     "scale": [
+      1.677,
+      1.127,
+      1.645
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_03_15",
+     "position": [
+      25.166,
+      0.678,
+      -14.733
+     ],
+     "rotation": [
+      -8.831,
+      328.572,
+      6.797
+     ],
+     "scale": [
+      1.381,
+      0.87,
+      1.226
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_04_00",
+     "position": [
+      -24.91,
+      0.698,
+      -12.19
+     ],
+     "rotation": [
+      10.838,
+      36.833,
+      -3.279
+     ],
+     "scale": [
+      0.862,
+      0.894,
+      1.026
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_04_01",
+     "position": [
+      -21.658,
+      0.763,
+      -11.941
+     ],
+     "rotation": [
+      4.179,
+      3.468,
+      11.802
+     ],
+     "scale": [
+      1.076,
+      0.979,
+      1.411
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_04_02",
+     "position": [
+      -19.05,
+      0.535,
+      -12.363
+     ],
+     "rotation": [
+      -0.355,
+      38.979,
+      -11.517
+     ],
+     "scale": [
+      1.317,
+      0.686,
+      1.119
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_04_03",
+     "position": [
+      -15.529,
+      0.443,
+      -12.183
+     ],
+     "rotation": [
+      -2.036,
+      38.872,
+      -8.549
+     ],
+     "scale": [
+      0.777,
+      0.568,
+      0.799
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_04_04",
+     "position": [
+      -12.593,
+      0.888,
+      -11.319
+     ],
+     "rotation": [
+      -11.444,
+      69.014,
+      -7.952
+     ],
+     "scale": [
+      1.418,
+      1.138,
+      1.45
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_04_05",
+     "position": [
+      -7.849,
+      0.391,
+      -12.301
+     ],
+     "rotation": [
+      -12.971,
+      61.918,
+      -6.522
+     ],
+     "scale": [
+      0.93,
+      0.501,
+      0.732
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_04_06",
+     "position": [
+      -5.161,
+      0.626,
+      -11.574
+     ],
+     "rotation": [
+      7.329,
+      186.011,
+      6.444
+     ],
+     "scale": [
+      1.029,
+      0.802,
+      1.205
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_04_07",
+     "position": [
+      -1.551,
+      0.704,
+      -11.889
+     ],
+     "rotation": [
+      8.376,
+      144.326,
+      12.844
+     ],
+     "scale": [
+      1.138,
+      0.902,
+      1.395
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_04_08",
+     "position": [
+      2.259,
+      0.777,
+      -11.528
+     ],
+     "rotation": [
+      -2.698,
+      325.368,
+      2.511
+     ],
+     "scale": [
+      1.276,
+      0.996,
+      0.924
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_04_09",
+     "position": [
+      4.424,
+      0.74,
+      -11.221
+     ],
+     "rotation": [
+      -12.301,
+      305.544,
+      -13.215
+     ],
+     "scale": [
+      0.868,
+      0.948,
+      1.006
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_04_10",
+     "position": [
+      8.752,
+      0.79,
+      -11.351
+     ],
+     "rotation": [
+      -4.404,
+      129.986,
+      -12.048
+     ],
+     "scale": [
+      1.406,
+      1.013,
+      1.337
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_04_11",
+     "position": [
+      11.221,
+      0.971,
+      -12.228
+     ],
+     "rotation": [
+      7.066,
+      285.707,
+      0.694
+     ],
+     "scale": [
+      1.554,
+      1.244,
+      1.128
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_04_12",
+     "position": [
+      14.928,
+      0.988,
+      -12.36
+     ],
+     "rotation": [
+      4.01,
+      97.786,
+      -13.606
+     ],
+     "scale": [
+      1.475,
+      1.267,
+      1.192
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_04_13",
+     "position": [
+      18.246,
+      0.936,
+      -12.123
+     ],
+     "rotation": [
+      7.407,
+      187.815,
+      3.816
+     ],
+     "scale": [
+      1.548,
+      1.2,
+      1.266
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_04_14",
+     "position": [
+      22.59,
+      0.606,
+      -11.553
+     ],
+     "rotation": [
+      -3.347,
+      97.444,
+      13.453
+     ],
+     "scale": [
+      1.07,
+      0.777,
+      1.017
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_04_15",
+     "position": [
+      25.496,
+      0.602,
+      -11.417
+     ],
+     "rotation": [
+      -2.707,
+      321.174,
+      -2.035
+     ],
+     "scale": [
+      0.799,
+      0.772,
+      1.089
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_05_00",
+     "position": [
+      -25.144,
+      0.591,
+      -8.219
+     ],
+     "rotation": [
+      0.8,
+      233.722,
+      -13.519
+     ],
+     "scale": [
+      0.994,
+      0.758,
+      1.26
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_05_01",
+     "position": [
+      -22.711,
+      0.467,
+      -7.876
+     ],
+     "rotation": [
+      -6.109,
+      96.068,
+      9.395
+     ],
+     "scale": [
+      0.839,
+      0.599,
+      1.046
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_05_02",
+     "position": [
+      -18.186,
+      0.578,
+      -7.89
+     ],
+     "rotation": [
+      9.884,
+      180.6,
+      -1.469
+     ],
+     "scale": [
+      0.807,
+      0.741,
+      0.879
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_05_03",
+     "position": [
+      -14.72,
+      0.697,
+      -8.65
+     ],
+     "rotation": [
+      3.707,
+      175.304,
+      4.508
+     ],
+     "scale": [
+      0.895,
+      0.893,
+      0.821
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_05_04",
+     "position": [
+      -11.869,
+      0.797,
+      -8.846
+     ],
+     "rotation": [
+      0.034,
+      321.952,
+      -6.469
+     ],
+     "scale": [
+      1.409,
+      1.022,
+      1.138
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_05_05",
+     "position": [
+      -8.982,
+      0.365,
+      -8.298
+     ],
+     "rotation": [
+      6.765,
+      108.237,
+      0.358
+     ],
+     "scale": [
+      0.834,
+      0.468,
+      0.694
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_05_06",
+     "position": [
+      -5.22,
+      0.703,
+      -8.313
+     ],
+     "rotation": [
+      8.99,
+      116.973,
+      7.44
+     ],
+     "scale": [
+      0.993,
+      0.901,
+      1.073
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_05_07",
+     "position": [
+      -2.071,
+      0.659,
+      -7.846
+     ],
+     "rotation": [
+      -7.165,
+      75.772,
+      8.557
+     ],
+     "scale": [
+      1.5,
+      0.844,
+      1.308
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_05_08",
+     "position": [
+      2.309,
+      0.968,
+      -8.754
+     ],
+     "rotation": [
+      -8.797,
+      110.325,
+      -13.302
+     ],
+     "scale": [
+      1.089,
+      1.241,
+      1.396
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_05_09",
+     "position": [
+      5.604,
+      1.06,
+      -8.59
+     ],
+     "rotation": [
+      4.081,
+      330.418,
+      6.135
+     ],
+     "scale": [
+      1.222,
+      1.358,
+      1.268
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_05_10",
+     "position": [
+      9.0,
+      0.812,
+      -9.19
+     ],
+     "rotation": [
+      3.276,
+      146.949,
+      -9.054
+     ],
+     "scale": [
+      1.568,
+      1.041,
+      1.204
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_05_11",
+     "position": [
+      11.748,
+      0.75,
+      -7.829
+     ],
+     "rotation": [
+      -2.368,
+      185.578,
+      0.323
+     ],
+     "scale": [
+      1.085,
+      0.961,
+      1.296
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_05_12",
+     "position": [
+      15.419,
+      0.995,
+      -8.436
+     ],
+     "rotation": [
+      1.815,
+      200.065,
+      11.134
+     ],
+     "scale": [
+      1.204,
+      1.276,
+      1.518
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_05_13",
+     "position": [
+      18.439,
+      0.807,
+      -8.913
+     ],
+     "rotation": [
+      -6.795,
+      100.374,
+      -5.008
+     ],
+     "scale": [
+      0.987,
+      1.034,
+      0.937
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_05_14",
+     "position": [
+      21.869,
+      0.433,
+      -9.059
+     ],
+     "rotation": [
+      7.256,
+      178.553,
+      -9.9
+     ],
+     "scale": [
+      0.79,
+      0.555,
+      0.772
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_05_15",
+     "position": [
+      25.603,
+      0.657,
+      -9.167
+     ],
+     "rotation": [
+      -2.12,
+      187.708,
+      2.6
+     ],
+     "scale": [
+      1.067,
+      0.843,
+      1.211
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_06_00",
+     "position": [
+      -25.734,
+      0.719,
+      -5.705
+     ],
+     "rotation": [
+      4.858,
+      359.734,
+      -10.88
+     ],
+     "scale": [
+      1.224,
+      0.921,
+      1.611
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_06_01",
+     "position": [
+      -21.731,
+      0.719,
+      -5.679
+     ],
+     "rotation": [
+      -11.209,
+      98.109,
+      2.699
+     ],
+     "scale": [
+      1.231,
+      0.922,
+      1.302
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_06_02",
+     "position": [
+      -19.211,
+      0.985,
+      -5.172
+     ],
+     "rotation": [
+      -1.227,
+      20.184,
+      13.999
+     ],
+     "scale": [
+      1.503,
+      1.263,
+      1.537
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_06_03",
+     "position": [
+      -15.676,
+      0.749,
+      -4.842
+     ],
+     "rotation": [
+      -12.016,
+      112.941,
+      -8.485
+     ],
+     "scale": [
+      0.953,
+      0.96,
+      1.172
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_06_04",
+     "position": [
+      -12.478,
+      0.682,
+      -4.405
+     ],
+     "rotation": [
+      -3.929,
+      94.073,
+      -8.334
+     ],
+     "scale": [
+      1.227,
+      0.875,
+      1.254
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_06_05",
+     "position": [
+      -8.789,
+      0.802,
+      -5.794
+     ],
+     "rotation": [
+      -4.436,
+      205.756,
+      -7.429
+     ],
+     "scale": [
+      1.484,
+      1.028,
+      1.6
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_06_06",
+     "position": [
+      -5.301,
+      0.788,
+      -5.051
+     ],
+     "rotation": [
+      3.51,
+      197.436,
+      10.182
+     ],
+     "scale": [
+      1.392,
+      1.01,
+      1.587
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_06_07",
+     "position": [
+      -1.819,
+      0.484,
+      -4.841
+     ],
+     "rotation": [
+      -13.586,
+      262.623,
+      -9.034
+     ],
+     "scale": [
+      0.769,
+      0.621,
+      0.861
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_06_08",
+     "position": [
+      1.049,
+      0.592,
+      -5.395
+     ],
+     "rotation": [
+      -13.75,
+      58.576,
+      3.475
+     ],
+     "scale": [
+      0.753,
+      0.76,
+      0.819
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_06_09",
+     "position": [
+      5.616,
+      1.01,
+      -5.359
+     ],
+     "rotation": [
+      4.971,
+      66.437,
+      7.838
+     ],
+     "scale": [
+      1.75,
+      1.295,
+      1.463
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_06_10",
+     "position": [
+      7.953,
+      0.8,
+      -5.663
+     ],
+     "rotation": [
+      -7.969,
+      229.875,
+      -12.956
+     ],
+     "scale": [
+      1.313,
+      1.025,
+      1.405
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_06_11",
+     "position": [
+      12.521,
+      0.944,
+      -5.531
+     ],
+     "rotation": [
+      -10.059,
+      325.647,
+      7.42
+     ],
+     "scale": [
+      1.673,
+      1.21,
+      1.494
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_06_12",
+     "position": [
+      15.118,
+      0.591,
+      -4.595
+     ],
+     "rotation": [
+      13.046,
+      124.161,
+      -8.123
+     ],
+     "scale": [
+      0.87,
+      0.758,
+      0.94
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_06_13",
+     "position": [
+      18.655,
+      0.692,
+      -4.571
+     ],
+     "rotation": [
+      -7.892,
+      196.11,
+      1.299
+     ],
+     "scale": [
+      0.969,
+      0.887,
+      1.214
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_06_14",
+     "position": [
+      22.796,
+      0.617,
+      -5.573
+     ],
+     "rotation": [
+      11.655,
+      22.332,
+      9.191
+     ],
+     "scale": [
+      1.159,
+      0.792,
+      1.003
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_06_15",
+     "position": [
+      26.007,
+      0.467,
+      -5.04
+     ],
+     "rotation": [
+      -3.559,
+      234.169,
+      4.05
+     ],
+     "scale": [
+      0.784,
+      0.598,
+      0.815
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_07_00",
+     "position": [
+      -26.12,
+      0.948,
+      -2.326
+     ],
+     "rotation": [
+      -8.297,
+      37.08,
+      8.634
+     ],
+     "scale": [
+      1.59,
+      1.216,
+      1.667
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_07_01",
+     "position": [
+      -22.674,
+      0.441,
+      -2.308
+     ],
+     "rotation": [
+      3.117,
+      326.133,
+      -8.788
+     ],
+     "scale": [
+      0.823,
+      0.566,
+      1.0
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_07_02",
+     "position": [
+      -19.132,
+      0.789,
+      -1.903
+     ],
+     "rotation": [
+      -7.339,
+      106.198,
+      -11.033
+     ],
+     "scale": [
+      1.018,
+      1.012,
+      0.929
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_07_03",
+     "position": [
+      -15.545,
+      0.487,
+      -2.004
+     ],
+     "rotation": [
+      -0.191,
+      339.053,
+      7.78
+     ],
+     "scale": [
+      1.118,
+      0.624,
+      1.023
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_07_04",
+     "position": [
+      -11.838,
+      0.826,
+      -1.547
+     ],
+     "rotation": [
+      -11.098,
+      144.64,
+      12.381
+     ],
+     "scale": [
+      1.278,
+      1.059,
+      1.242
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_07_05",
+     "position": [
+      -8.298,
+      0.561,
+      -1.265
+     ],
+     "rotation": [
+      -2.048,
+      28.459,
+      -11.812
+     ],
+     "scale": [
+      1.053,
+      0.719,
+      0.908
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_07_06",
+     "position": [
+      -5.238,
+      0.565,
+      -1.773
+     ],
+     "rotation": [
+      -7.913,
+      0.281,
+      0.35
+     ],
+     "scale": [
+      1.001,
+      0.724,
+      0.964
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_07_07",
+     "position": [
+      -1.319,
+      0.409,
+      -1.491
+     ],
+     "rotation": [
+      2.179,
+      25.721,
+      6.108
+     ],
+     "scale": [
+      1.034,
+      0.524,
+      0.839
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_07_08",
+     "position": [
+      1.597,
+      0.686,
+      -1.617
+     ],
+     "rotation": [
+      -5.105,
+      188.671,
+      -7.409
+     ],
+     "scale": [
+      1.409,
+      0.879,
+      1.253
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_07_09",
+     "position": [
+      5.54,
+      0.872,
+      -1.81
+     ],
+     "rotation": [
+      -6.161,
+      202.207,
+      -7.101
+     ],
+     "scale": [
+      1.07,
+      1.118,
+      1.272
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_07_10",
+     "position": [
+      8.352,
+      0.593,
+      -2.345
+     ],
+     "rotation": [
+      -2.08,
+      357.26,
+      11.035
+     ],
+     "scale": [
+      0.701,
+      0.761,
+      0.769
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_07_11",
+     "position": [
+      11.773,
+      0.693,
+      -2.289
+     ],
+     "rotation": [
+      -5.571,
+      183.28,
+      12.772
+     ],
+     "scale": [
+      1.315,
+      0.888,
+      1.318
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_07_12",
+     "position": [
+      15.199,
+      1.018,
+      -2.007
+     ],
+     "rotation": [
+      -5.984,
+      104.204,
+      12.61
+     ],
+     "scale": [
+      1.334,
+      1.306,
+      1.315
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_07_13",
+     "position": [
+      19.279,
+      0.628,
+      -2.373
+     ],
+     "rotation": [
+      10.698,
+      53.507,
+      -4.928
+     ],
+     "scale": [
+      1.474,
+      0.806,
+      1.562
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_07_14",
+     "position": [
+      22.483,
+      0.572,
+      -1.175
+     ],
+     "rotation": [
+      7.042,
+      303.299,
+      -1.291
+     ],
+     "scale": [
+      0.754,
+      0.733,
+      0.808
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_07_15",
+     "position": [
+      26.171,
+      0.464,
+      -2.086
+     ],
+     "rotation": [
+      13.683,
+      182.489,
+      8.008
+     ],
+     "scale": [
+      0.854,
+      0.595,
+      0.883
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_08_00",
+     "position": [
+      -25.18,
+      0.779,
+      1.019
+     ],
+     "rotation": [
+      -7.512,
+      136.431,
+      6.872
+     ],
+     "scale": [
+      1.541,
+      0.999,
+      1.648
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_08_01",
+     "position": [
+      -22.025,
+      0.55,
+      2.167
+     ],
+     "rotation": [
+      -11.062,
+      116.853,
+      3.933
+     ],
+     "scale": [
+      1.074,
+      0.705,
+      1.214
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_08_02",
+     "position": [
+      -18.145,
+      0.533,
+      1.013
+     ],
+     "rotation": [
+      6.962,
+      15.784,
+      12.387
+     ],
+     "scale": [
+      0.666,
+      0.684,
+      0.894
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_08_03",
+     "position": [
+      -15.974,
+      0.445,
+      2.038
+     ],
+     "rotation": [
+      2.774,
+      59.548,
+      4.364
+     ],
+     "scale": [
+      0.764,
+      0.57,
+      0.776
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_08_04",
+     "position": [
+      -12.52,
+      0.628,
+      2.076
+     ],
+     "rotation": [
+      2.089,
+      349.961,
+      4.49
+     ],
+     "scale": [
+      0.932,
+      0.805,
+      0.868
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_08_05",
+     "position": [
+      -8.524,
+      0.741,
+      1.749
+     ],
+     "rotation": [
+      11.975,
+      25.248,
+      11.167
+     ],
+     "scale": [
+      1.599,
+      0.951,
+      1.246
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_08_06",
+     "position": [
+      -5.717,
+      0.731,
+      1.85
+     ],
+     "rotation": [
+      -11.134,
+      150.079,
+      12.91
+     ],
+     "scale": [
+      1.289,
+      0.938,
+      1.434
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_08_07",
+     "position": [
+      -2.264,
+      0.505,
+      1.798
+     ],
+     "rotation": [
+      4.846,
+      199.04,
+      11.712
+     ],
+     "scale": [
+      1.003,
+      0.648,
+      0.806
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_08_08",
+     "position": [
+      1.381,
+      0.689,
+      1.979
+     ],
+     "rotation": [
+      -7.758,
+      208.943,
+      -1.867
+     ],
+     "scale": [
+      1.184,
+      0.883,
+      1.311
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_08_09",
+     "position": [
+      4.577,
+      0.687,
+      2.201
+     ],
+     "rotation": [
+      -10.523,
+      84.124,
+      0.031
+     ],
+     "scale": [
+      1.32,
+      0.881,
+      1.418
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_08_10",
+     "position": [
+      8.628,
+      0.53,
+      1.999
+     ],
+     "rotation": [
+      13.394,
+      126.64,
+      -8.612
+     ],
+     "scale": [
+      0.98,
+      0.68,
+      1.33
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_08_11",
+     "position": [
+      11.722,
+      0.738,
+      2.363
+     ],
+     "rotation": [
+      -4.256,
+      347.712,
+      6.372
+     ],
+     "scale": [
+      1.435,
+      0.946,
+      1.139
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_08_12",
+     "position": [
+      14.949,
+      0.553,
+      1.533
+     ],
+     "rotation": [
+      -2.723,
+      46.673,
+      -7.761
+     ],
+     "scale": [
+      1.183,
+      0.709,
+      1.185
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_08_13",
+     "position": [
+      18.982,
+      0.803,
+      2.212
+     ],
+     "rotation": [
+      -12.487,
+      234.073,
+      13.06
+     ],
+     "scale": [
+      1.118,
+      1.03,
+      1.284
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_08_14",
+     "position": [
+      22.425,
+      0.642,
+      1.011
+     ],
+     "rotation": [
+      -6.521,
+      345.118,
+      -3.41
+     ],
+     "scale": [
+      1.084,
+      0.824,
+      0.823
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_08_15",
+     "position": [
+      25.604,
+      0.702,
+      1.579
+     ],
+     "rotation": [
+      -5.568,
+      306.894,
+      1.58
+     ],
+     "scale": [
+      1.113,
+      0.899,
+      1.15
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_09_00",
+     "position": [
+      -24.93,
+      0.576,
+      5.689
+     ],
+     "rotation": [
+      -10.625,
+      192.753,
+      -3.984
+     ],
+     "scale": [
+      0.979,
+      0.738,
+      1.069
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_09_01",
+     "position": [
+      -22.256,
+      0.709,
+      5.177
+     ],
+     "rotation": [
+      -9.911,
+      243.687,
+      -2.422
+     ],
+     "scale": [
+      0.964,
+      0.909,
+      1.287
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_09_02",
+     "position": [
+      -18.741,
+      0.701,
+      4.511
+     ],
+     "rotation": [
+      -7.403,
+      233.472,
+      -0.73
+     ],
+     "scale": [
+      1.232,
+      0.899,
+      1.076
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_09_03",
+     "position": [
+      -15.545,
+      0.461,
+      5.017
+     ],
+     "rotation": [
+      -9.923,
+      40.549,
+      11.914
+     ],
+     "scale": [
+      0.834,
+      0.591,
+      0.866
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_09_04",
+     "position": [
+      -12.254,
+      0.684,
+      4.923
+     ],
+     "rotation": [
+      -2.097,
+      261.247,
+      5.647
+     ],
+     "scale": [
+      1.569,
+      0.878,
+      1.626
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_09_05",
+     "position": [
+      -8.733,
+      1.075,
+      5.332
+     ],
+     "rotation": [
+      -5.026,
+      8.684,
+      -6.95
+     ],
+     "scale": [
+      1.604,
+      1.378,
+      1.397
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_09_06",
+     "position": [
+      -5.329,
+      0.68,
+      4.529
+     ],
+     "rotation": [
+      -9.802,
+      193.046,
+      -9.827
+     ],
+     "scale": [
+      1.335,
+      0.871,
+      1.293
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_09_07",
+     "position": [
+      -2.289,
+      0.871,
+      4.933
+     ],
+     "rotation": [
+      8.089,
+      314.028,
+      3.371
+     ],
+     "scale": [
+      1.041,
+      1.117,
+      1.182
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_09_08",
+     "position": [
+      1.975,
+      0.567,
+      4.906
+     ],
+     "rotation": [
+      3.688,
+      256.637,
+      1.301
+     ],
+     "scale": [
+      0.865,
+      0.727,
+      1.117
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_09_09",
+     "position": [
+      4.499,
+      0.694,
+      5.144
+     ],
+     "rotation": [
+      -1.104,
+      22.042,
+      -10.651
+     ],
+     "scale": [
+      1.501,
+      0.89,
+      1.219
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_09_10",
+     "position": [
+      8.601,
+      0.774,
+      5.415
+     ],
+     "rotation": [
+      5.697,
+      349.809,
+      8.656
+     ],
+     "scale": [
+      1.044,
+      0.993,
+      1.459
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_09_11",
+     "position": [
+      12.213,
+      0.959,
+      5.542
+     ],
+     "rotation": [
+      -12.383,
+      27.785,
+      5.411
+     ],
+     "scale": [
+      1.49,
+      1.229,
+      1.326
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_09_12",
+     "position": [
+      15.961,
+      0.512,
+      5.031
+     ],
+     "rotation": [
+      -4.321,
+      164.134,
+      10.672
+     ],
+     "scale": [
+      0.932,
+      0.657,
+      0.953
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_09_13",
+     "position": [
+      18.498,
+      0.509,
+      4.868
+     ],
+     "rotation": [
+      -5.998,
+      294.91,
+      -1.449
+     ],
+     "scale": [
+      0.95,
+      0.653,
+      1.073
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_09_14",
+     "position": [
+      21.83,
+      0.924,
+      4.428
+     ],
+     "rotation": [
+      -12.619,
+      263.256,
+      -11.502
+     ],
+     "scale": [
+      1.194,
+      1.185,
+      1.083
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_09_15",
+     "position": [
+      25.971,
+      0.515,
+      5.64
+     ],
+     "rotation": [
+      -6.824,
+      211.866,
+      1.931
+     ],
+     "scale": [
+      0.946,
+      0.661,
+      0.789
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_10_00",
+     "position": [
+      -24.828,
+      0.488,
+      8.032
+     ],
+     "rotation": [
+      0.791,
+      75.594,
+      -1.582
+     ],
+     "scale": [
+      0.827,
+      0.626,
+      0.988
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_10_01",
+     "position": [
+      -22.28,
+      0.57,
+      9.194
+     ],
+     "rotation": [
+      8.342,
+      188.488,
+      -12.374
+     ],
+     "scale": [
+      1.244,
+      0.731,
+      1.18
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_10_02",
+     "position": [
+      -19.328,
+      0.813,
+      8.286
+     ],
+     "rotation": [
+      -3.533,
+      63.414,
+      0.572
+     ],
+     "scale": [
+      1.264,
+      1.043,
+      1.556
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_10_03",
+     "position": [
+      -15.848,
+      0.686,
+      8.226
+     ],
+     "rotation": [
+      -4.618,
+      76.2,
+      4.471
+     ],
+     "scale": [
+      1.093,
+      0.879,
+      0.826
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_10_04",
+     "position": [
+      -12.431,
+      0.683,
+      8.895
+     ],
+     "rotation": [
+      -13.955,
+      107.146,
+      10.608
+     ],
+     "scale": [
+      1.564,
+      0.876,
+      1.145
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_10_05",
+     "position": [
+      -8.488,
+      0.798,
+      8.23
+     ],
+     "rotation": [
+      12.142,
+      49.024,
+      12.057
+     ],
+     "scale": [
+      1.031,
+      1.023,
+      1.475
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_10_06",
+     "position": [
+      -5.583,
+      0.438,
+      8.573
+     ],
+     "rotation": [
+      6.916,
+      27.11,
+      -2.094
+     ],
+     "scale": [
+      0.687,
+      0.562,
+      0.888
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_10_07",
+     "position": [
+      -2.121,
+      0.551,
+      8.815
+     ],
+     "rotation": [
+      10.8,
+      81.217,
+      11.735
+     ],
+     "scale": [
+      0.749,
+      0.707,
+      0.831
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_10_08",
+     "position": [
+      1.082,
+      0.984,
+      8.649
+     ],
+     "rotation": [
+      -3.734,
+      312.663,
+      -8.846
+     ],
+     "scale": [
+      1.342,
+      1.261,
+      1.142
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_10_09",
+     "position": [
+      4.423,
+      0.494,
+      8.307
+     ],
+     "rotation": [
+      -1.228,
+      235.306,
+      -6.382
+     ],
+     "scale": [
+      0.704,
+      0.634,
+      0.805
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_10_10",
+     "position": [
+      8.66,
+      0.487,
+      9.13
+     ],
+     "rotation": [
+      -13.378,
+      282.97,
+      4.537
+     ],
+     "scale": [
+      0.802,
+      0.625,
+      0.731
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_10_11",
+     "position": [
+      11.205,
+      0.941,
+      8.014
+     ],
+     "rotation": [
+      -7.424,
+      144.314,
+      -12.69
+     ],
+     "scale": [
+      1.391,
+      1.206,
+      1.347
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_10_12",
+     "position": [
+      15.144,
+      0.884,
+      8.488
+     ],
+     "rotation": [
+      11.741,
+      110.737,
+      2.233
+     ],
+     "scale": [
+      1.508,
+      1.133,
+      1.288
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_10_13",
+     "position": [
+      18.306,
+      0.888,
+      8.005
+     ],
+     "rotation": [
+      -11.107,
+      268.139,
+      0.411
+     ],
+     "scale": [
+      1.329,
+      1.138,
+      1.202
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_10_14",
+     "position": [
+      21.634,
+      0.519,
+      8.987
+     ],
+     "rotation": [
+      13.286,
+      321.807,
+      -2.831
+     ],
+     "scale": [
+      1.147,
+      0.665,
+      0.967
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_10_15",
+     "position": [
+      25.597,
+      0.8,
+      8.988
+     ],
+     "rotation": [
+      -1.85,
+      67.205,
+      -10.903
+     ],
+     "scale": [
+      1.242,
+      1.026,
+      1.228
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_11_00",
+     "position": [
+      -25.153,
+      0.406,
+      12.001
+     ],
+     "rotation": [
+      8.483,
+      83.547,
+      11.854
+     ],
+     "scale": [
+      0.864,
+      0.521,
+      1.0
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_11_01",
+     "position": [
+      -21.809,
+      0.473,
+      12.047
+     ],
+     "rotation": [
+      4.987,
+      18.828,
+      7.142
+     ],
+     "scale": [
+      0.752,
+      0.606,
+      0.804
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_11_02",
+     "position": [
+      -19.058,
+      0.756,
+      12.001
+     ],
+     "rotation": [
+      12.904,
+      45.551,
+      -6.419
+     ],
+     "scale": [
+      1.147,
+      0.969,
+      1.222
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_11_03",
+     "position": [
+      -14.827,
+      1.087,
+      11.26
+     ],
+     "rotation": [
+      -1.906,
+      127.208,
+      12.096
+     ],
+     "scale": [
+      1.695,
+      1.394,
+      1.558
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_11_04",
+     "position": [
+      -11.685,
+      0.608,
+      12.528
+     ],
+     "rotation": [
+      -5.6,
+      209.672,
+      -12.626
+     ],
+     "scale": [
+      0.98,
+      0.779,
+      1.082
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_11_05",
+     "position": [
+      -8.398,
+      0.543,
+      12.219
+     ],
+     "rotation": [
+      -7.504,
+      38.606,
+      -12.944
+     ],
+     "scale": [
+      1.256,
+      0.696,
+      1.051
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_11_06",
+     "position": [
+      -5.122,
+      0.77,
+      11.423
+     ],
+     "rotation": [
+      9.684,
+      48.676,
+      -13.158
+     ],
+     "scale": [
+      1.255,
+      0.987,
+      1.212
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_11_07",
+     "position": [
+      -2.346,
+      0.612,
+      11.841
+     ],
+     "rotation": [
+      -9.063,
+      182.921,
+      2.999
+     ],
+     "scale": [
+      1.058,
+      0.784,
+      1.148
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_11_08",
+     "position": [
+      2.376,
+      0.909,
+      12.352
+     ],
+     "rotation": [
+      6.564,
+      317.925,
+      7.495
+     ],
+     "scale": [
+      1.408,
+      1.166,
+      1.346
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_11_09",
+     "position": [
+      5.644,
+      0.626,
+      12.401
+     ],
+     "rotation": [
+      -10.205,
+      199.589,
+      9.181
+     ],
+     "scale": [
+      1.248,
+      0.803,
+      1.141
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_11_10",
+     "position": [
+      8.622,
+      0.763,
+      12.19
+     ],
+     "rotation": [
+      -13.761,
+      159.967,
+      6.748
+     ],
+     "scale": [
+      1.489,
+      0.979,
+      1.177
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_11_11",
+     "position": [
+      12.277,
+      0.721,
+      12.119
+     ],
+     "rotation": [
+      -7.026,
+      123.424,
+      4.953
+     ],
+     "scale": [
+      1.485,
+      0.925,
+      1.483
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_11_12",
+     "position": [
+      15.73,
+      0.593,
+      11.673
+     ],
+     "rotation": [
+      -0.054,
+      37.542,
+      9.327
+     ],
+     "scale": [
+      1.195,
+      0.761,
+      1.324
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_11_13",
+     "position": [
+      18.573,
+      0.794,
+      11.304
+     ],
+     "rotation": [
+      -11.979,
+      279.072,
+      -3.332
+     ],
+     "scale": [
+      1.537,
+      1.018,
+      1.483
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_11_14",
+     "position": [
+      22.296,
+      0.634,
+      12.398
+     ],
+     "rotation": [
+      -7.48,
+      145.537,
+      -7.079
+     ],
+     "scale": [
+      1.041,
+      0.813,
+      0.898
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_11_15",
+     "position": [
+      26.156,
+      0.469,
+      11.664
+     ],
+     "rotation": [
+      -2.787,
+      108.378,
+      -2.415
+     ],
+     "scale": [
+      0.829,
+      0.601,
+      1.007
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_12_00",
+     "position": [
+      -25.077,
+      0.912,
+      15.041
+     ],
+     "rotation": [
+      -7.389,
+      296.263,
+      7.492
+     ],
+     "scale": [
+      1.244,
+      1.169,
+      1.318
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_12_01",
+     "position": [
+      -21.466,
+      0.526,
+      15.205
+     ],
+     "rotation": [
+      -12.506,
+      102.449,
+      11.185
+     ],
+     "scale": [
+      0.801,
+      0.675,
+      1.027
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_12_02",
+     "position": [
+      -19.203,
+      0.864,
+      14.83
+     ],
+     "rotation": [
+      -9.253,
+      20.75,
+      4.304
+     ],
+     "scale": [
+      1.3,
+      1.107,
+      1.175
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_12_03",
+     "position": [
+      -14.925,
+      0.779,
+      15.903
+     ],
+     "rotation": [
+      11.814,
+      10.477,
+      -2.137
+     ],
+     "scale": [
+      1.144,
+      0.999,
+      1.141
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_12_04",
+     "position": [
+      -12.371,
+      0.795,
+      15.827
+     ],
+     "rotation": [
+      -4.274,
+      165.745,
+      3.031
+     ],
+     "scale": [
+      1.263,
+      1.019,
+      1.245
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_12_05",
+     "position": [
+      -8.326,
+      0.691,
+      14.615
+     ],
+     "rotation": [
+      -10.264,
+      203.679,
+      -3.608
+     ],
+     "scale": [
+      1.076,
+      0.886,
+      1.308
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_12_06",
+     "position": [
+      -4.538,
+      0.654,
+      15.315
+     ],
+     "rotation": [
+      6.768,
+      131.879,
+      -5.245
+     ],
+     "scale": [
+      1.432,
+      0.838,
+      1.046
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_12_07",
+     "position": [
+      -2.34,
+      0.825,
+      14.653
+     ],
+     "rotation": [
+      -2.634,
+      97.603,
+      3.229
+     ],
+     "scale": [
+      1.464,
+      1.057,
+      1.459
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_12_08",
+     "position": [
+      1.529,
+      0.59,
+      15.467
+     ],
+     "rotation": [
+      -0.738,
+      348.674,
+      6.104
+     ],
+     "scale": [
+      0.805,
+      0.756,
+      0.781
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_12_09",
+     "position": [
+      5.304,
+      0.67,
+      15.322
+     ],
+     "rotation": [
+      -10.357,
+      221.407,
+      7.805
+     ],
+     "scale": [
+      1.498,
+      0.859,
+      1.207
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_12_10",
+     "position": [
+      8.968,
+      0.745,
+      15.073
+     ],
+     "rotation": [
+      0.461,
+      35.596,
+      -4.71
+     ],
+     "scale": [
+      1.328,
+      0.956,
+      1.325
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_12_11",
+     "position": [
+      12.053,
+      0.607,
+      15.151
+     ],
+     "rotation": [
+      12.062,
+      249.853,
+      11.019
+     ],
+     "scale": [
+      1.097,
+      0.779,
+      1.339
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_12_12",
+     "position": [
+      15.01,
+      0.556,
+      15.894
+     ],
+     "rotation": [
+      12.728,
+      56.185,
+      6.401
+     ],
+     "scale": [
+      1.114,
+      0.712,
+      1.104
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_12_13",
+     "position": [
+      18.226,
+      0.648,
+      15.422
+     ],
+     "rotation": [
+      -5.272,
+      266.519,
+      0.593
+     ],
+     "scale": [
+      0.957,
+      0.83,
+      1.143
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_12_14",
+     "position": [
+      21.9,
+      0.861,
+      15.562
+     ],
+     "rotation": [
+      -7.666,
+      57.758,
+      -11.942
+     ],
+     "scale": [
+      1.242,
+      1.104,
+      1.14
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_12_15",
+     "position": [
+      25.442,
+      0.831,
+      14.715
+     ],
+     "rotation": [
+      8.296,
+      339.247,
+      10.182
+     ],
+     "scale": [
+      1.387,
+      1.065,
+      1.383
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_13_00",
+     "position": [
+      -25.599,
+      0.539,
+      18.847
+     ],
+     "rotation": [
+      -8.546,
+      294.275,
+      -12.481
+     ],
+     "scale": [
+      0.954,
+      0.691,
+      0.871
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_13_01",
+     "position": [
+      -21.76,
+      0.727,
+      18.469
+     ],
+     "rotation": [
+      2.032,
+      121.472,
+      -11.812
+     ],
+     "scale": [
+      1.08,
+      0.932,
+      1.549
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_13_02",
+     "position": [
+      -18.503,
+      0.748,
+      18.487
+     ],
+     "rotation": [
+      -4.391,
+      24.12,
+      -6.418
+     ],
+     "scale": [
+      1.19,
+      0.959,
+      1.162
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_13_03",
+     "position": [
+      -15.173,
+      0.584,
+      18.688
+     ],
+     "rotation": [
+      -11.644,
+      270.626,
+      9.612
+     ],
+     "scale": [
+      1.326,
+      0.748,
+      1.231
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_13_04",
+     "position": [
+      -12.251,
+      0.979,
+      18.708
+     ],
+     "rotation": [
+      5.907,
+      183.169,
+      -8.913
+     ],
+     "scale": [
+      1.488,
+      1.255,
+      1.27
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_13_05",
+     "position": [
+      -8.819,
+      0.677,
+      18.3
+     ],
+     "rotation": [
+      -6.417,
+      231.736,
+      -12.779
+     ],
+     "scale": [
+      1.291,
+      0.867,
+      1.192
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_13_06",
+     "position": [
+      -4.861,
+      0.709,
+      18.957
+     ],
+     "rotation": [
+      5.113,
+      287.297,
+      11.186
+     ],
+     "scale": [
+      0.963,
+      0.909,
+      1.04
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_13_07",
+     "position": [
+      -1.548,
+      0.602,
+      18.894
+     ],
+     "rotation": [
+      6.88,
+      286.903,
+      -13.728
+     ],
+     "scale": [
+      0.775,
+      0.772,
+      0.853
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_13_08",
+     "position": [
+      1.081,
+      0.431,
+      19.101
+     ],
+     "rotation": [
+      7.08,
+      137.133,
+      7.039
+     ],
+     "scale": [
+      0.777,
+      0.553,
+      0.837
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_13_09",
+     "position": [
+      5.243,
+      0.649,
+      19.296
+     ],
+     "rotation": [
+      13.405,
+      13.229,
+      -10.787
+     ],
+     "scale": [
+      1.189,
+      0.832,
+      1.235
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_13_10",
+     "position": [
+      8.233,
+      1.002,
+      18.344
+     ],
+     "rotation": [
+      5.874,
+      232.708,
+      -13.043
+     ],
+     "scale": [
+      1.741,
+      1.284,
+      1.67
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_13_11",
+     "position": [
+      11.417,
+      0.483,
+      19.324
+     ],
+     "rotation": [
+      -2.904,
+      74.483,
+      3.56
+     ],
+     "scale": [
+      1.037,
+      0.619,
+      1.043
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_13_12",
+     "position": [
+      15.2,
+      0.949,
+      18.791
+     ],
+     "rotation": [
+      0.935,
+      262.2,
+      0.597
+     ],
+     "scale": [
+      1.205,
+      1.217,
+      1.223
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_13_13",
+     "position": [
+      19.337,
+      0.748,
+      18.997
+     ],
+     "rotation": [
+      2.474,
+      338.212,
+      -4.061
+     ],
+     "scale": [
+      0.826,
+      0.959,
+      1.063
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_13_14",
+     "position": [
+      21.583,
+      0.458,
+      19.188
+     ],
+     "rotation": [
+      -0.429,
+      223.535,
+      8.427
+     ],
+     "scale": [
+      0.842,
+      0.587,
+      0.771
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_13_15",
+     "position": [
+      25.016,
+      0.887,
+      19.124
+     ],
+     "rotation": [
+      8.019,
+      209.031,
+      -3.058
+     ],
+     "scale": [
+      1.077,
+      1.137,
+      1.121
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_14_00",
+     "position": [
+      -26.126,
+      0.588,
+      21.794
+     ],
+     "rotation": [
+      -13.488,
+      88.154,
+      -1.825
+     ],
+     "scale": [
+      0.929,
+      0.754,
+      0.949
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_14_01",
+     "position": [
+      -21.595,
+      0.438,
+      22.541
+     ],
+     "rotation": [
+      -5.51,
+      29.105,
+      -11.691
+     ],
+     "scale": [
+      0.968,
+      0.562,
+      1.039
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_14_02",
+     "position": [
+      -18.135,
+      0.586,
+      22.257
+     ],
+     "rotation": [
+      10.814,
+      84.032,
+      -2.867
+     ],
+     "scale": [
+      0.761,
+      0.751,
+      0.831
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_14_03",
+     "position": [
+      -14.753,
+      0.835,
+      22.71
+     ],
+     "rotation": [
+      2.201,
+      120.739,
+      -4.462
+     ],
+     "scale": [
+      1.122,
+      1.071,
+      1.397
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_14_04",
+     "position": [
+      -12.584,
+      0.595,
+      21.563
+     ],
+     "rotation": [
+      -1.743,
+      215.293,
+      0.189
+     ],
+     "scale": [
+      1.123,
+      0.763,
+      1.056
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_14_05",
+     "position": [
+      -7.995,
+      0.761,
+      21.755
+     ],
+     "rotation": [
+      -11.668,
+      200.626,
+      -10.972
+     ],
+     "scale": [
+      1.165,
+      0.976,
+      1.009
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_14_06",
+     "position": [
+      -5.556,
+      0.485,
+      22.054
+     ],
+     "rotation": [
+      1.663,
+      192.763,
+      2.656
+     ],
+     "scale": [
+      1.126,
+      0.622,
+      0.899
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_14_07",
+     "position": [
+      -1.7,
+      0.665,
+      21.625
+     ],
+     "rotation": [
+      -1.922,
+      38.058,
+      3.594
+     ],
+     "scale": [
+      1.222,
+      0.853,
+      1.566
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_14_08",
+     "position": [
+      1.073,
+      0.59,
+      21.952
+     ],
+     "rotation": [
+      0.485,
+      287.305,
+      5.593
+     ],
+     "scale": [
+      0.957,
+      0.757,
+      0.729
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_14_09",
+     "position": [
+      4.443,
+      0.656,
+      22.321
+     ],
+     "rotation": [
+      -12.771,
+      136.988,
+      -8.04
+     ],
+     "scale": [
+      0.904,
+      0.842,
+      0.862
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_14_10",
+     "position": [
+      8.979,
+      0.588,
+      22.015
+     ],
+     "rotation": [
+      -8.507,
+      3.009,
+      -3.956
+     ],
+     "scale": [
+      0.95,
+      0.753,
+      1.168
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_14_11",
+     "position": [
+      11.501,
+      0.407,
+      21.838
+     ],
+     "rotation": [
+      10.764,
+      300.869,
+      -5.691
+     ],
+     "scale": [
+      0.93,
+      0.522,
+      0.67
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_14_12",
+     "position": [
+      14.94,
+      0.665,
+      22.638
+     ],
+     "rotation": [
+      2.205,
+      231.317,
+      2.501
+     ],
+     "scale": [
+      1.199,
+      0.852,
+      1.278
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_14_13",
+     "position": [
+      18.744,
+      0.597,
+      22.692
+     ],
+     "rotation": [
+      -1.739,
+      275.039,
+      -6.971
+     ],
+     "scale": [
+      0.954,
+      0.765,
+      1.186
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_14_14",
+     "position": [
+      22.38,
+      0.676,
+      22.493
+     ],
+     "rotation": [
+      8.45,
+      35.814,
+      -5.757
+     ],
+     "scale": [
+      0.974,
+      0.867,
+      1.187
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_14_15",
+     "position": [
+      25.199,
+      0.755,
+      21.862
+     ],
+     "rotation": [
+      -6.218,
+      229.015,
+      -11.411
+     ],
+     "scale": [
+      1.077,
+      0.968,
+      1.255
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_15_00",
+     "position": [
+      -25.545,
+      0.551,
+      25.197
+     ],
+     "rotation": [
+      -9.39,
+      131.27,
+      -11.026
+     ],
+     "scale": [
+      0.938,
+      0.707,
+      0.721
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_15_01",
+     "position": [
+      -21.813,
+      0.661,
+      25.574
+     ],
+     "rotation": [
+      -3.273,
+      63.41,
+      6.912
+     ],
+     "scale": [
+      1.406,
+      0.847,
+      1.204
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_15_02",
+     "position": [
+      -18.816,
+      0.529,
+      25.42
+     ],
+     "rotation": [
+      6.519,
+      307.819,
+      -10.282
+     ],
+     "scale": [
+      1.013,
+      0.678,
+      1.107
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_15_03",
+     "position": [
+      -15.841,
+      0.431,
+      25.688
+     ],
+     "rotation": [
+      4.049,
+      216.673,
+      12.894
+     ],
+     "scale": [
+      0.892,
+      0.553,
+      0.801
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_15_04",
+     "position": [
+      -12.285,
+      0.978,
+      25.416
+     ],
+     "rotation": [
+      10.477,
+      119.776,
+      11.24
+     ],
+     "scale": [
+      1.601,
+      1.254,
+      1.486
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_15_05",
+     "position": [
+      -8.309,
+      0.74,
+      25.426
+     ],
+     "rotation": [
+      -11.605,
+      258.805,
+      -5.277
+     ],
+     "scale": [
+      1.217,
+      0.949,
+      1.072
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_15_06",
+     "position": [
+      -5.146,
+      0.918,
+      25.437
+     ],
+     "rotation": [
+      10.81,
+      55.231,
+      0.553
+     ],
+     "scale": [
+      1.226,
+      1.177,
+      1.446
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_15_07",
+     "position": [
+      -2.1,
+      1.029,
+      25.744
+     ],
+     "rotation": [
+      7.189,
+      46.934,
+      9.186
+     ],
+     "scale": [
+      1.713,
+      1.319,
+      1.229
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_15_08",
+     "position": [
+      2.262,
+      0.791,
+      26.194
+     ],
+     "rotation": [
+      12.699,
+      280.081,
+      12.999
+     ],
+     "scale": [
+      1.177,
+      1.015,
+      0.984
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_15_09",
+     "position": [
+      4.928,
+      0.409,
+      24.803
+     ],
+     "rotation": [
+      0.634,
+      108.874,
+      -7.361
+     ],
+     "scale": [
+      0.956,
+      0.525,
+      0.993
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_15_10",
+     "position": [
+      9.146,
+      0.665,
+      25.596
+     ],
+     "rotation": [
+      11.189,
+      206.536,
+      -9.004
+     ],
+     "scale": [
+      0.937,
+      0.853,
+      1.041
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_15_11",
+     "position": [
+      12.39,
+      0.735,
+      26.187
+     ],
+     "rotation": [
+      4.345,
+      45.437,
+      -2.236
+     ],
+     "scale": [
+      1.264,
+      0.943,
+      1.159
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_15_12",
+     "position": [
+      15.591,
+      0.417,
+      24.868
+     ],
+     "rotation": [
+      0.264,
+      64.632,
+      -9.615
+     ],
+     "scale": [
+      0.756,
+      0.534,
+      0.788
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_15_13",
+     "position": [
+      18.58,
+      0.737,
+      25.259
+     ],
+     "rotation": [
+      -7.159,
+      162.543,
+      12.806
+     ],
+     "scale": [
+      1.399,
+      0.944,
+      1.372
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_15_14",
+     "position": [
+      22.232,
+      0.773,
+      25.943
+     ],
+     "rotation": [
+      -13.901,
+      106.805,
+      0.758
+     ],
+     "scale": [
+      1.204,
+      0.991,
+      1.599
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    },
+    {
+     "name": "Rock_15_15",
+     "position": [
+      25.841,
+      0.751,
+      25.299
+     ],
+     "rotation": [
+      -7.916,
+      267.867,
+      11.824
+     ],
+     "scale": [
+      1.445,
+      0.962,
+      1.525
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Front",
+   "children": [
+    {
+     "name": "Rock mesh node",
+     "position": [
+      -4.8,
+      1.0,
+      29
+     ],
+     "rotation": [
+      0,
+      20,
+      0
+     ],
+     "objects": [
+      {
+       "id": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "type": "mesh"
+      }
+     ]
+    },
+    {
+     "name": "Rock turning",
+     "position": [
+      -1.6,
+      1.0,
+      29
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1
+      }
+     ],
+     "behaviours": [
+      {
+       "type": "SelfRotate",
+       "degreesPerSecond": 25.0
+      }
+     ]
+    },
+    {
+     "name": "Rock highlighted",
+     "position": [
+      1.6,
+      1.0,
+      29
+     ],
+     "rotation": [
+      0,
+      140,
+      0
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1,
+       "highlight": 0.8,
+       "highlightColor": [
+        0.3,
+        1.0,
+        0.5
+       ],
+       "outline": true,
+       "outlineColor": [
+        1.0,
+        0.85,
+        0.2
+       ]
+      }
+     ]
+    },
+    {
+     "name": "Rock dissolving",
+     "position": [
+      4.8,
+      1.0,
+      29
+     ],
+     "rotation": [
+      0,
+      250,
+      0
+     ],
+     "objects": [
+      {
+       "type": "virtualGeometry",
+       "mesh": "dense_rock",
+       "materials": [
+        "vg_rock",
+        "vg_moss"
+       ],
+       "pixelError": 1,
+       "dissolve": 0.4,
+       "dissolveStyle": "edge",
+       "dissolveEdge": [
+        1.0,
+        0.45,
+        0.1
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
