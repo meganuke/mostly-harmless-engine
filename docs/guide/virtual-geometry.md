@@ -15,7 +15,7 @@ Use something else for:
 - A character with a skin. A Virtual geometry takes no pose, and `set_virtual_geometry` refuses a mesh with a skin.
 - A mesh of a few thousand triangles. There is nothing to gain; use a mesh node.
 - Thousands of small props that need nothing of their own. Use mesh instances (`guide(topic="physics")`).
-- A transparent or double-sided material. See What it does not do.
+- A transparent material. See What it does not do.
 
 ## Steps
 
@@ -46,7 +46,9 @@ A Virtual geometry whose mesh has no cooked clusters is drawn whole, as a mesh n
 - `mesh` is a mesh id of the library.
 - `materials` has one material id for each part of the mesh, in the order of its parts. A part without one takes the first. With none, the mesh is drawn untextured.
 - The answer has `parts`: how many materials the mesh takes.
-- A material with cutout cuts as on a mesh node. A transparent material is drawn solid and a double-sided one single-sided.
+- A material with cutout cuts as on a mesh node, and a double-sided one shows its two sides. With both, the far side is lit as the side that faces the camera is, as for leaves. A transparent material is drawn solid.
+- The vertex colours of the mesh tint it, as they tint a mesh node. A mesh cooked before this was read (an older `.mhvmesh`) is white until it is cooked again: `set_mesh_virtual(id, True)`.
+- A highlight and an outline are drawn on the side that faces the camera, also on a double-sided material.
 - The visual styles apply as to any mesh, since the clusters end in the same G-buffer. Under Soft toon the ink line is drawn from the coarse form of the mesh.
 
 ## Detail
@@ -57,7 +59,7 @@ A Virtual geometry whose mesh has no cooked clusters is drawn whole, as a mesh n
 
 `castShadows` is true by default. The shadow is cast by the coarse form of the mesh, a fiftieth of its triangles and a thousand at least, which the cook keeps in the file. The Virtual geometry receives shadows like any surface.
 
-Each node that casts adds one draw to every shadow map it is in, so hundreds of nodes cost more in shadows than in the picture. Turn `castShadows` off on pieces whose shadow is not seen.
+The nodes of one mesh go into each shadow map together: one draw for each material of the mesh, two where some nodes are near and others far, since the coarse form has two levels of detail. Hundreds of nodes cost the triangles of their coarse forms in shadows, not a draw each. Turn `castShadows` off on pieces whose shadow is not seen.
 
 ## Effects
 
@@ -115,12 +117,12 @@ In the game a behaviour reads the same numbers with `Scene::virtualGeometryStats
 ## What it does not do
 
 - No pose: no skin, no blend shapes, no animator.
-- Its materials are single-sided and not transparent, and vertex colours are not read.
+- Its materials are not transparent.
 - No levels of detail setting: the `lod` setting of the project does not move it. `pixelError` is its own.
 - The other effects of a mesh (fresnel, decal, ghost, water) and a material override of the node.
 - A mesh node in front of it hides its pixels, but its clusters are still looked at. Only virtual geometry hides clusters of virtual geometry.
-- Every cluster of every node in view is looked at each frame, so the cost grows with the nodes times the clusters of their meshes.
-- A frame draws 131 072 clusters in compute and 32 768 with the rasterizer at most, and leaves out the rest.
+- A node costs the coarsest clusters of its mesh however small it is seen. Thousands of nodes a few pixels wide add up to the limit below.
+- A frame draws 131 072 clusters in compute and 32 768 with the rasterizer at most, and leaves out the rest: those of the nodes that come last in the scene.
 
 ## Renderers and the package
 

@@ -84,8 +84,9 @@ bool covered(float side, vec2 a, vec2 b)
     return side > 0.0 || (side == 0.0 && edgeOwns(a, b));
 }
 
-// A triangle in clip space with every corner in front of the near side.
-void drawTriangle(vec4 a, vec4 b, vec4 c, uint id)
+// A triangle in clip space with every corner in front of the near side. One that faces away
+// from the view is left out, unless its material has two sides.
+void drawTriangle(vec4 a, vec4 b, vec4 c, uint id, bool twoSided)
 {
     vec2 size = uVirtual.view.xy;
     vec3 na = a.xyz / a.w;
@@ -107,11 +108,11 @@ void drawTriangle(vec4 a, vec4 b, vec4 c, uint id)
 
     float area = (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x);
     float facing = float(uVirtual.more.y);
-    if (area * facing <= 0.0)
+    if (area == 0.0 || (!twoSided && area * facing < 0.0))
     {
         return;
     }
-    if (facing < 0.0)
+    if (area < 0.0)
     {
         // The other way round, so that inside is the positive side of every edge.
         vec2 keptPoint = pb;
@@ -222,6 +223,7 @@ void main()
     }
     mat4 clip = virtualInstanceMatrix(instance, 0u);
     float near = uVirtual.view.z;
+    bool twoSided = (uInstances.data[virtualInstanceWord(instance, 41u) + cluster.material] & kVirtualMaterialTwoSided) != 0u;
 
     uint triangle = gl_GlobalInvocationID.y;
     if (triangle >= cluster.triangleCount)
@@ -241,7 +243,7 @@ void main()
         bool inFront2 = corner[2].w >= near;
         if (inFront0 && inFront1 && inFront2)
         {
-            drawTriangle(corner[0], corner[1], corner[2], id);
+            drawTriangle(corner[0], corner[1], corner[2], id, twoSided);
             return;
         }
         if (!inFront0 && !inFront1 && !inFront2)
@@ -268,11 +270,11 @@ void main()
         }
         if (count >= 3)
         {
-            drawTriangle(kept[0], kept[1], kept[2], id);
+            drawTriangle(kept[0], kept[1], kept[2], id, twoSided);
         }
         if (count == 4)
         {
-            drawTriangle(kept[0], kept[2], kept[3], id);
+            drawTriangle(kept[0], kept[2], kept[3], id, twoSided);
         }
     }
 }

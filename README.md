@@ -180,12 +180,12 @@ What is not built yet. Nothing here is scheduled.
 - Shaders: `UI/unlit/transparent`, `UI/lit/text`, `UI/lit/transparent`, `UI/lit/bumped`,
   `UI/lit/refraction`.
 - A G-buffer per world for additive scenes.
-- Virtualized geometry (`VirtualGeometry`): double-sided and transparent materials, vertex
-  colours, pages read off the frame's thread, compressed pages, a hierarchy over the
-  clusters (every cluster of every instance in view is looked at each frame), one draw for
-  the shadows of every node of a mesh, and occlusion by anything but virtual
-  geometry (a mesh drawn the usual way, and a virtual triangle of more than 256 pixels, hide
-  no cluster).
+- Virtualized geometry (`VirtualGeometry`): transparent materials, the ink line's width
+  painted on the vertices, pages read off the frame's thread, compressed pages, occlusion
+  by anything but virtual geometry (a mesh drawn the usual way, and a virtual triangle of
+  more than 256 pixels, hide no cluster), something cheaper than its coarsest clusters for
+  a mesh a few pixels wide, and a view coarsened to fit when its clusters are more than a
+  frame's lists hold (those of the last nodes are left out).
 - Pictures from a camera (`Scene::requestCapture`): a size other than the window's, a
   transparent background, and a camera that draws into a texture every frame.
 
@@ -198,17 +198,11 @@ What is not built yet. Nothing here is scheduled.
 - Navigation:
   - crowds that flow through a narrow door (ORCA, or a queue at the door);
   - movers with mesh colliders are not seen;
-  - the bake runs on the main thread;
   - GPU swarms do not read the navigation mesh.
 - Dungeon builder:
   - footprints that are not a box;
-  - rooms at any angle;
-  - more than one floor;
-  - two rooms side by side each bring their own wall;
-  - repeated pieces as `MeshInstances`;
-  - the tile model in 3D, and past 4096 tiles;
   - a 47-tile set that sees corners diagonally;
-  - locked doors in the tile models;
+  - locked doors in the `caves` and `learned` models;
   - things that must not be placed near a door.
 - Terrain: paint, sculpt, level of detail by chunks, holes, streaming, erosion, normals per layer.
 - Networking: multiplayer between players, with reliable and unreliable messages, on the native

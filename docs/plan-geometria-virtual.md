@@ -318,3 +318,135 @@ Each stage is handed over for a commit.
     lay in memory. It is now handed a `GameObject` of the node's own.
   - Checked after: `EngineTests` in Debug and Release, with new checks for each of the
     above that needs no window; `T44` to `T49` on the three renderers.
+- After the plan, the tree of pages: on 2026-12-22, on the three renderers, all of it in the
+  pass and its compute programs. `VirtualGeometryPass::buildPageTree`, `virtual_walk.comp`,
+  the list of candidates in `virtual_cull.comp`, `VirtualGeometryStats::consideredClusters`.
+  Bench `T50`. Nothing changed in the `.mhvmesh`: the tree is made of what the file has when
+  a mesh is first drawn.
+  - The cull no longer looks at every cluster of every instance in view. A thread walks a
+    span of an instance's tree, stepping over a page whose coarser form is fine enough, or
+    whose sphere is out of the view, with what hangs from it, and lists the clusters of the
+    pages that pass.
+  - Checked without a GPU (`EngineTests`, Debug and Release): the walk's twin on the CPU
+    hands over every cluster whose coarser form is not fine enough, each once, and so every
+    cluster a view takes, from six eyes; with a view's sides, every cluster in view; the
+    same for pages of more than 64 clusters, for pages that hang from nothing, sixty deep,
+    from each other, and for a page whose clusters do not share a parent.
+  - Checked with `T44` to `T50`, Debug and Release, on the three: every case passes with the
+    walk and with `MH_VIRTUAL_HIERARCHY=0`, and on each renderer the clusters drawn in
+    compute, by the rasterizer and hidden are the same numbers both ways. Vulkan's
+    validation layer says nothing of the new program.
+  - Measured in Release at 1920 x 1080 on an RTX 3070, Vulkan, a frame in ms with the walk
+    and without (GPU in brackets), balls of 327 680 triangles: 842 in view (4.5 million
+    clusters, 129 568 handed to the cull) 8.4 against 8.3 (6.0 against 6.0); 3 226 in view
+    (17.4 million, 238 920 handed over) 23.4 against 28.1 (16.0 against 17.5); 12 602 in
+    view (67.9 million, 393 182 handed over) 37.0 against 52.6 (16.1 against 31.5). `T44`
+    and `T46` cost what they did.
+  - What that says: looking at a cluster costs little, so the walk pays from several
+    million clusters in view on (the review below has what it costs under that as it is
+    now). What is left of a frame is drawing: 92 650 clusters in compute with 3 226 balls
+    in view.
+  - Seen on the way: with 12 602 balls in view the frame needs 174 000 clusters in compute
+    and the visible list holds 131 072, so clusters are left out, with the walk and without
+    it. A mesh costs its coarsest page however small it is seen, and most of the balls
+    are a few pixels wide. That limit is in the Roadmap. (As first written the walk left
+    out clusters anywhere in such a frame, where the cull over every cluster left out the
+    last instances': the review below, and what was done.)
+  - Not checked: the browser (the program converts to WGSL and runs on the desktop's
+    WebGPU); a mesh of several million triangles, whose tree is deeper than the ball's;
+    and what stages 2 to 9 list.
+- After the plan, the shadows of the nodes of one mesh in one draw: on 2026-12-22, on the
+  three renderers. `planMeshDraw` (what only casts takes one level of detail, with no
+  fade), the shadow batches of `OpenGLRenderSystem` and `WebGpuRenderSystem` (a caster
+  pushed back from the light goes in with the others). Bench `T51`.
+  - What it was: Vulkan already drew the casters of a mesh together, each with the world
+    it casts with in its instance record. OpenGL and WebGPU kept a pushed caster out of
+    their batches, so every node of a virtual mesh was a draw of its own in each map: 769
+    draws for 256 balls under a sun, where Vulkan took 102. And on the three, a caster
+    between the two levels of detail of its coarse form was two draws of its own, since
+    its fade is its own number: that is what Vulkan's 102 were.
+  - Measured with `T51`, 256 balls of two parts in three sizes, the most draws a frame's
+    shadow maps take, on the three: 8 or 13 under a sun (two or three cascades drawn in
+    the frame), 5 under a spot light, 17 under a point light. The same balls as meshes
+    take 102, 39 and 167.
+  - Checked with `T51`, Debug and Release, on the three: the picture under each light is
+    the whole meshes' (means of 2.0, 1.8 and 2.6 to 2.7 of 255), and under the sun it is
+    the one OpenGL and WebGPU drew before with a draw a node (the same mean, 14 818 pixels
+    far apart against 14 812, and 15 035 against 15 028). `T45`: the coarse form's shadow
+    covers what it did (43 732 to 43 929 pixels of the whole mesh's 45 175 to 45 399).
+    `T3`, `T31`, `T34` and `T44` to `T50` pass as before; `EngineTests` has the planner's
+    rule. Vulkan's validation layer says nothing new.
+  - Not checked: a Toon face with no mask on a mesh with no skin, which now goes into the
+    batches of OpenGL and WebGPU too (the same matrix as before, in a record); what the
+    shadow passes cost in time with thousands of nodes; the browser.
+- After the plan, vertex colours and materials with two sides: on 2026-12-22, on the three
+  renderers. `VirtualVertex::shade` and `packVirtualShade`, the `.mhvmesh` at version 3 (2
+  is still read, as white), the simplifier's attributes, `kVirtualMaterialTwoSided`,
+  `virtual_raster.comp`, the bodies of the resolve and of the rasterizer's clusters, and a
+  second pipeline with no side left out for the G-buffer's and the motion vectors' draws of
+  the rasterizer's clusters, in each renderer. Bench `T52`.
+  - Where it left the simplest way: a vertex stays twelve words. Its colour, ten bits a
+    channel, is in the word that held the bitangent's sign alone, so no page takes more
+    memory and no file has to be cooked again to be read. The highlight and the outline's
+    mask of a material with two sides are drawn on the side that faces the view alone: a
+    variant of those two draws with no side left out was written and taken out again, when
+    the pictures showed that Vulkan and OpenGL draw a mesh's that way.
+  - Checked without a GPU (`EngineTests`, Debug and Release): the word gives back the sign
+    and the colour within a step, and is an ordinary float of that sign for 9 261 colours;
+    every vertex of every level of a painted ball, and of its coarse form, has the colour
+    the mesh has there; the file gives them back; a file of version 2 is read whole and by
+    the page as white, and one of another version is refused.
+  - Checked with `T52`, Debug and Release, on the three: the stripes painted on a ball are
+    the mesh's (16 791 red and 18 504 green pixels against 16 873 and 18 543 on Vulkan);
+    the insides of three bowls are seen with two sides as a mesh's are (201 746 pixels
+    against 201 992) and not with one (14 611, their rims); the picture is the meshes'
+    (0.11 to 0.12 of 255); a highlight and an outline on a bowl are the mesh's on Vulkan
+    and OpenGL (0.14 and 0.18). The same with every cluster in compute and with every
+    cluster by the rasterizer (`MH_VIRTUAL_SPLIT=0` and `1`; with `0` no effect is drawn,
+    as before). `T45` with its materials given two sides (`MH_BENCH_T45_TWO_SIDED`) and
+    every cluster by the rasterizer: the sliding ball is the mesh's, and with
+    `MH_VIRTUAL_MOTION=0` it is not, on the three. `T44` to `T51` pass as before. Vulkan's
+    validation layer says nothing new.
+  - Found on the way: WebGPU draws the two sides of every mesh, the outline's mask among
+    them, so there a mesh's outline goes all round a bowl seen from inside and the virtual
+    bowl's round the part of its rim that faces the camera (2 545 pixels far apart, where
+    Vulkan has 993).
+  - Not checked: a mesh with real painted colours from a file (the test's are a formula);
+    what the simplifier does at the border of two flat colours, which no test measures;
+    the editor's two changed texts and the MCP tool's (compiled and loaded, not run); the
+    browser.
+- Review of the three pieces above, on 2026-12-23: four findings, the four real, corrected.
+  - A material that cuts pixels out and has two sides lit its far side as its near one's
+    back: a mesh's cutout shaders turn the normal there and `virtual_surface_body.glsl` did
+    not. It does now, for a material that cuts out (its colour's alpha, the cutoff, is
+    under 0 for one that does not). `T52` has a bowl of such a material: before, 1 453 of
+    its 29 047 pixels were lit where the mesh's has 14 916 of 18 085; after, 14 785 of
+    17 982, and the picture is 0.18 of 255 from the meshes'. Found with it: WebGPU's mesh
+    shaders do not turn that normal (1 548 of 28 960 lit), so there the virtual bowl is
+    lit inside and the mesh is not.
+  - A frame with more clusters than the visible list holds left out clusters anywhere with
+    the walk, since its cull was one dispatch over a list in no order. The walk and its
+    cull now go in parts of the instances in their order, 4 194 240 clusters of theirs a
+    part, which is what a dispatch of the cull over every cluster took. With 12 602 balls:
+    the same 168 497 clusters asked for and 22 520 hidden as with `MH_VIRTUAL_HIERARCHY=0`,
+    and the picture 1.84 of 255 from the whole meshes where that has 1.85 (it was 22.9).
+  - The list of candidates was a limit of its own, 524 288, past which clusters went
+    before any test, with nothing said. It is none now: what a part lists past the list's
+    room, the walk's thread culls itself (`virtual_cull_body.glsl`, the cull's code in a
+    file the two programs share). `MH_VIRTUAL_CANDIDATES=1000`, which leaves the walk to
+    cull nearly everything, gives the same clusters drawn and hidden as the whole list on
+    `T44`, `T46`, `T48`, `T50` and `T52`, on the three renderers. A first try, parts small
+    enough for the list to hold whatever passed, had the cull launch a thread for every
+    cluster of the part and cost 0.3 ms with 4.5 million clusters: taken out.
+  - The guide still sent a double-sided material elsewhere: corrected, with the limits it
+    lists.
+  - What the parts cost, measured in Release at 1920 x 1080 on an RTX 3070 that other
+    programs were using, GPU ms with the walk and without: 344 balls (1.9 million
+    clusters, one part) 7.36 against 7.28; 652 (3.5 million, one part) 8.38 against 8.31;
+    842 (4.5 million, two parts) 8.87 against 8.64; 1 605 (8.6 million, three) 9.73
+    against 10.82; 3 226 (17.4 million) 11.48 against 13.52; 12 602 (67.9 million) 13.55
+    against 24.86. So the walk costs up to a quarter of a millisecond under some five
+    million clusters in view and pays above that.
+  - Checked after: `EngineTests`, Debug and Release, with the parts of a walk (every span
+    in one part, each part its spans' clusters, none over its size but one of a single
+    span); `T44` to `T52` on the three renderers, Debug and Release.

@@ -5268,7 +5268,7 @@ void Editor::drawLiquidSurfaceInspector(mh::LiquidSurface& water)
 void Editor::drawVirtualGeometryInspector(mh::VirtualGeometry& object)
 {
     ImGui::TextWrapped("A dense mesh drawn by clusters, at the detail each part of it needs from where it is seen. "
-                       "It takes no pose, and its materials are single-sided and not transparent.");
+                       "It takes no pose, and its materials are not transparent.");
     const std::string meshId = object.meshId();
     const auto virtualized = [this](const std::string& id) {
         const LibraryAsset* asset = libraryAsset(id, "mesh");
@@ -5389,7 +5389,7 @@ void Editor::drawVirtualGeometryInspector(mh::VirtualGeometry& object)
     }
     if (ImGui::IsItemHovered())
     {
-        ImGui::SetTooltip("Opaque or cutout. A transparent material is drawn solid, and a\ndouble-sided one single-sided.");
+        ImGui::SetTooltip("Opaque or cutout, with one side or two. A transparent material is drawn solid.");
     }
     if (materialsChanged)
     {

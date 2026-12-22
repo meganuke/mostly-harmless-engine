@@ -10,13 +10,15 @@
 
 // Where a vertex of the draw goes, and what it hands down: the texture coordinates, the
 // normal in the world, the tangent with the bitangent's sign in w, where it is on the mesh,
-// and its instance's dissolve (how much, the style, the sweep's bottom and height). A vertex
-// of a triangle this draw has nothing of goes outside the view.
+// its instance's dissolve (how much, the style, the sweep's bottom and height), and the
+// vertex's colour. A vertex of a triangle this draw has nothing of goes outside the view.
 vec4 virtualHardwareVertex(
-    uint instanceIndex, uint vertexIndex, out vec2 uv, out vec3 normal, out vec4 tangent, out vec3 objectPos, out vec4 dissolve)
+    uint instanceIndex, uint vertexIndex, out vec2 uv, out vec3 normal, out vec4 tangent, out vec3 objectPos, out vec4 dissolve,
+    out vec3 tint)
 {
     objectPos = vec3(0.0);
     dissolve = vec4(0.0);
+    tint = vec3(1.0);
     uv = vec2(0.0);
     normal = vec3(0.0, 1.0, 0.0);
     tangent = vec4(0.0);
@@ -37,7 +39,8 @@ vec4 virtualHardwareVertex(
     mat3 world = mat3(virtualInstanceMatrix(instance, 16u));
     uv = vec2(uVertices.data[at + 6u], uVertices.data[at + 7u]);
     normal = world * vec3(uVertices.data[at + 3u], uVertices.data[at + 4u], uVertices.data[at + 5u]);
-    tangent = vec4(world * vec3(uVertices.data[at + 8u], uVertices.data[at + 9u], uVertices.data[at + 10u]), uVertices.data[at + 11u]);
+    tangent = vec4(world * vec3(uVertices.data[at + 8u], uVertices.data[at + 9u], uVertices.data[at + 10u]), virtualHanded(vertex));
+    tint = virtualColor(vertex);
     objectPos = virtualPosition(vertex);
     dissolve = vec4(
         virtualInstanceFloat(instance, 77u), virtualInstanceFloat(instance, 78u), virtualInstanceFloat(instance, 79u),

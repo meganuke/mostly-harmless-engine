@@ -874,7 +874,7 @@ Errors: `no_mesh_instances_on_node`, `like_not_found`, `like_has_no_mesh`, `bad_
 
 Sets a Virtual geometry on a node made with `create_node(kind="virtualGeometry")`: a dense mesh, hundreds of thousands of triangles and up, drawn by clusters at the detail each part of it needs from where it is seen.
 
-It is for static scenery and for rigid props that move as a whole. The node places it, and several nodes may draw the same mesh. It takes no pose, and its materials are single-sided and not transparent; a cutout material cuts as usual. `guide(topic="virtual-geometry")` has the whole subject.
+It is for static scenery and for rigid props that move as a whole. The node places it, and several nodes may draw the same mesh. It takes no pose, and its materials are not transparent; a cutout material cuts as usual, a double-sided one shows its two sides, and the mesh's vertex colours tint it. `guide(topic="virtual-geometry")` has the whole subject.
 
 The mesh has to have its virtualized form cooked (`set_mesh_virtual`, or `import_asset` with `virtual`). Without it the mesh is drawn whole, as a mesh node draws it.
 

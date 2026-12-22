@@ -2307,7 +2307,8 @@ def set_virtual_geometry(
     hundreds of thousands of triangles and up, drawn by clusters at the detail each part of it needs
     from where it is seen. For static scenery and rigid props that move as a whole; the node places
     it, and several nodes may draw the same mesh. It takes no pose (a mesh with a skin is refused), and
-    its materials are single-sided and not transparent (a cutout material cuts as usual).
+    its materials are not transparent (a cutout material cuts as usual, a double-sided one shows its
+    two sides, and the mesh's vertex colours tint it).
 
     The mesh must have its virtualized form cooked: set_mesh_virtual(id, True), or
     import_asset(virtual=True). The reply's virtual says whether it has; with false the mesh is drawn

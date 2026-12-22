@@ -62,6 +62,9 @@ CaseResult runT46(Session* session);
 CaseResult runT47(Session* session);
 CaseResult runT48(Session* session);
 CaseResult runT49(Session* session);
+CaseResult runT50(Session* session);
+CaseResult runT51(Session* session);
+CaseResult runT52(Session* session);
 
 namespace
 {
@@ -124,6 +127,9 @@ const CaseDesc kCases[] = {
     {"T49", "Virtualized geometry under a tool: a mesh's file cooked again and then removed while the scene draws it and another mesh, with Scene::forgetVirtualMesh.", true, true, runT49},
     {"T47", "Virtualized geometry with what a mesh has: a material that cuts pixels out, a dissolve with its edge, a highlight and an outline, each on a ball, and the ink line of the Soft toon style, against the same balls as meshes.", true, true, runT47},
     {"T46", "Virtualized geometry behind other virtualized geometry: the clusters left out behind a large ball, and the picture of the frame the camera steps aside against the meshes drawn whole.", true, true, runT46},
+    {"T50", "Virtualized geometry by its tree of pages: a field of a thousand balls of 327 680 triangles, the clusters the walk of their trees hands the cull against those they have, and the picture against the same balls as meshes.", true, true, runT50},
+    {"T51", "Virtualized geometry casting shadows by the hundred: a grid of balls of one mesh lit in turn by a sun, a spot light and a point light that cast, the draws their shadow maps take, and each picture against the same balls as meshes.", true, true, runT51},
+    {"T52", "Virtualized geometry with vertex colours and a material of two sides: a ball painted in stripes and open bowls seen from inside, one with a highlight and an outline, against the same as meshes; and the bowls with a material of one side.", true, true, runT52},
 };
 
 } // namespace

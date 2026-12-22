@@ -1,0 +1,199 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Virtualized geometry, the walk: which clusters of each instance the cull has to look at.
+// The pages of a mesh hang in a tree (virtual_types.glsl), and a page whose coarser form is
+// fine enough from the eye, or whose sphere is out of the view, takes everything under it
+// along. What is left, the clusters of the pages that pass, goes into the list of candidates
+// for virtual_cull.comp.
+//
+// It is run a part of the frame's spans at a time (counts.y is the part's first span and
+// more.x the one after its last), each part followed by the cull of what it listed. A cluster
+// the list has no room for is not left out: the thread does the cull's work on it itself
+// (virtual_cull_body.glsl), which is slower and changes nothing of what is drawn.
+//
+// A thread has a span of an instance's tree: some nodes in a row. It first tests the nodes its
+// first node hangs from, from the top down: when one fails, the walk goes on from the first
+// node that is not under it, which for a mesh seen from afar is past the span's end. Then it
+// goes along the span, and a node that fails is stepped over with what hangs from it.
+
+layout(local_size_x = 64) in;
+
+#include "virtual_types.glsl"
+#include "virtual_params.glsl"
+#include "virtual_pyramid.glsl"
+
+// The cull's buffers, in its order, and after them the tree.
+layout(std430, set = 0, binding = 1) buffer Clusters
+{
+    VirtualCluster items[];
+} uClusters;
+
+layout(std430, set = 0, binding = 2) buffer Instances
+{
+    uint data[];
+} uInstances;
+
+layout(std430, set = 0, binding = 3) buffer Visible
+{
+    uint data[];
+} uVisible;
+
+layout(std430, set = 0, binding = 4) buffer Pyramid
+{
+    uint data[];
+} uPyramid;
+
+layout(std430, set = 0, binding = 5) buffer Wanted
+{
+    uint data[];
+} uWanted;
+
+layout(std430, set = 0, binding = 6) buffer Candidates
+{
+    uint data[];
+} uCandidates;
+
+layout(std430, set = 0, binding = 7) buffer Tree
+{
+    uint data[];
+} uTree;
+
+#include "virtual_cull_body.glsl"
+
+// What a node is tested with, the same for every node of an instance.
+struct Walker
+{
+    // The eye in the mesh's space, how large an error of 1 is seen at a distance of 1 and the
+    // nearest a distance counts.
+    vec3 eye;
+    float scale;
+    float nearest;
+    // What takes the mesh to the world, and its largest scale.
+    vec3 axisX;
+    vec3 axisY;
+    vec3 axisZ;
+    vec3 origin;
+    float grow;
+};
+
+// Whether a page under this node may have a cluster to draw.
+bool passes(uint at, Walker walker)
+{
+    vec4 sphere = vec4(
+        uintBitsToFloat(uTree.data[at]), uintBitsToFloat(uTree.data[at + 1u]), uintBitsToFloat(uTree.data[at + 2u]),
+        uintBitsToFloat(uTree.data[at + 3u]));
+    if (virtualSeen(sphere, uintBitsToFloat(uTree.data[at + 4u]), walker.eye, walker.scale, walker.nearest) <= kVirtualWalkSlack)
+    {
+        return false;
+    }
+    if (sphere.w < 0.0)
+    {
+        return true;
+    }
+    vec3 centre = walker.axisX * sphere.x + walker.axisY * sphere.y + walker.axisZ * sphere.z + walker.origin;
+    float radius = sphere.w * walker.grow;
+    for (int plane = 0; plane < 5; ++plane)
+    {
+        if (dot(uVirtual.planes[plane].xyz, centre) + uVirtual.planes[plane].w < -radius)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+void main()
+{
+    uint candidate = gl_GlobalInvocationID.x + uint(uVirtual.counts.y);
+    uint instances = uint(uVirtual.counts.x);
+    if (candidate >= uint(uVirtual.more.x) || instances == 0u)
+    {
+        return;
+    }
+    // The last instance whose spans start at or before this one.
+    uint low = 0u;
+    uint high = instances;
+    for (int step = 0; step < 32 && high - low > 1u; ++step)
+    {
+        uint middle = (low + high) / 2u;
+        if (instanceWord(middle, 40u) <= candidate)
+        {
+            low = middle;
+        }
+        else
+        {
+            high = middle;
+        }
+    }
+    uint instance = low;
+    uint within = candidate - instanceWord(instance, 40u);
+    if (within >= instanceWord(instance, 91u))
+    {
+        return;
+    }
+
+    uint tree = instanceWord(instance, 90u);
+    uint nodes = tree + uTree.data[tree];
+    uint lists = tree + uTree.data[tree + 1u];
+    uint span = tree + kVirtualTreeHeader + within * kVirtualTreeSpanWords;
+    uint node = uTree.data[span];
+    uint end = node + uTree.data[span + 1u];
+    uint above = lists + uTree.data[span + 2u];
+    uint aboveCount = uTree.data[span + 3u];
+
+    uint world = instance * kVirtualInstanceWords + 16u;
+    Walker walker;
+    walker.eye = vec3(instanceFloat(instance, 32u), instanceFloat(instance, 33u), instanceFloat(instance, 34u));
+    walker.scale = instanceFloat(instance, 35u);
+    walker.nearest = instanceFloat(instance, 36u);
+    walker.axisX = vec3(uintBitsToFloat(uInstances.data[world]), uintBitsToFloat(uInstances.data[world + 1u]), uintBitsToFloat(uInstances.data[world + 2u]));
+    walker.axisY = vec3(uintBitsToFloat(uInstances.data[world + 4u]), uintBitsToFloat(uInstances.data[world + 5u]), uintBitsToFloat(uInstances.data[world + 6u]));
+    walker.axisZ = vec3(uintBitsToFloat(uInstances.data[world + 8u]), uintBitsToFloat(uInstances.data[world + 9u]), uintBitsToFloat(uInstances.data[world + 10u]));
+    walker.origin = vec3(uintBitsToFloat(uInstances.data[world + 12u]), uintBitsToFloat(uInstances.data[world + 13u]), uintBitsToFloat(uInstances.data[world + 14u]));
+    walker.grow = instanceFloat(instance, 37u);
+
+    // From the top down, so the first that fails is the highest: the nodes past what hangs
+    // from it hang only from nodes that passed.
+    for (uint i = 0u; i < aboveCount; ++i)
+    {
+        uint over = uTree.data[above + i];
+        uint at = nodes + over * kVirtualTreeNodeWords;
+        if (!passes(at, walker))
+        {
+            node = max(node, over + uTree.data[at + 7u]);
+            break;
+        }
+    }
+
+    uint clusterFirst = instanceWord(instance, 38u);
+    uint room = uint(uVirtual.stream.y);
+    while (node < end)
+    {
+        uint at = nodes + node * kVirtualTreeNodeWords;
+        if (!passes(at, walker))
+        {
+            node += max(uTree.data[at + 7u], 1u);
+            continue;
+        }
+        uint first = clusterFirst + uTree.data[at + 5u];
+        uint count = uTree.data[at + 6u];
+        // The count goes past the list's room when the part lists more than it holds; the
+        // cull reads no further than the room, and what did not fit is culled here.
+        uint place = atomicAdd(uCandidates.data[uint(uVirtual.stream.z)], count);
+        for (uint c = 0u; c < count; ++c)
+        {
+            if (place + c < room)
+            {
+                uint to = kVirtualCandidatesHeader + (place + c) * 2u;
+                uCandidates.data[to] = instance;
+                uCandidates.data[to + 1u] = first + c;
+            }
+            else
+            {
+                virtualCullCandidate(instance, first + c);
+            }
+        }
+        ++node;
+    }
+}

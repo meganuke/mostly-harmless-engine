@@ -23,11 +23,40 @@ mat4 virtualInstanceMatrix(uint instance, uint first)
         uintBitsToFloat(uInstances.data[at + 15u]));
 }
 
-// Twelve floats a vertex: position, normal, uv, tangent with the bitangent's sign.
+// Twelve words a vertex: position, normal, uv, tangent, and a word with the bitangent's sign
+// and the vertex's colour (VirtualMesh.h, packVirtualShade).
 vec3 virtualPosition(uint vertex)
 {
     uint at = vertex * 12u;
     return vec3(uVertices.data[at], uVertices.data[at + 1u], uVertices.data[at + 2u]);
+}
+
+// The sign of a vertex's bitangent: its last word, read as a float, is an ordinary number of
+// that sign.
+float virtualHanded(uint vertex)
+{
+    return uVertices.data[vertex * 12u + 11u] < 0.0 ? -1.0 : 1.0;
+}
+
+// A vertex's colour: ten bits a channel in that word, each the square root of the channel.
+vec3 virtualColor(uint vertex)
+{
+    uint word = floatBitsToUint(uVertices.data[vertex * 12u + 11u]);
+    vec3 root = vec3(float(word & 1023u), float((word >> 10u) & 1023u), float((word >> 20u) & 1023u)) * (1.0 / 1023.0);
+    return root * root;
+}
+
+// Whether a draw takes a cluster of this material of this instance: draws is the draw's
+// parameter, with kVirtualDrawOneSided or kVirtualDrawTwoSided in it when the draw is of the
+// materials of one kind (virtual_types.glsl).
+bool virtualDrawTakes(uint draws, uint instance, uint material)
+{
+    if ((draws & (kVirtualDrawOneSided | kVirtualDrawTwoSided)) == 0u)
+    {
+        return true;
+    }
+    bool twoSided = (uInstances.data[virtualInstanceWord(instance, 41u) + material] & kVirtualMaterialTwoSided) != 0u;
+    return ((draws & kVirtualDrawTwoSided) != 0u) == twoSided;
 }
 
 // The three vertices of a triangle of a cluster.

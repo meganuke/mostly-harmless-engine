@@ -167,11 +167,13 @@ The editor's cookers (`BlendImport`, `PrimitiveMesh`) write `.mhmesh` through th
 | `tools/gen_cube_mhmesh.py` | Writes the cube. It is a thin wrapper over the converter. |
 | `tools/verify_mhmesh.py` | Checks a format 1 file against the JSON mesh it came from. It does not read format 2. |
 
-## Virtualized mesh (`.mhvmesh` v2)
+## Virtualized mesh (`.mhvmesh` v3)
 
 A mesh with a virtualized form has a second file beside its `.mhmesh`, with the same name and the extension `.mhvmesh`: the mesh cut into clusters of triangles with coarser clusters over them, in pages (`VirtualMesh.h`, and Virtualized geometry in `ARCHITECTURE.md`). The editor cooks it from the `.mhmesh` (`buildVirtualMesh`, `writeVirtualMesh`) when the asset asks for it. `openVirtualMesh` reads everything before the pages through `mh::files` and keeps the file open; `readVirtualPage` then reads one page. `readVirtualMesh` reads all of it. A `VirtualGeometry` node object draws it.
 
 Little-endian, with no padding between the blocks, which follow the header in this order. A pack stores the file as it is, not deflated, so that a page can be read from the pack by itself.
+
+Version 2 is still read. Its only difference is a vertex's last word, which is the bitangent's sign as an `f32`, 1 or -1: such a vertex is white. The proxy vertices are the same in both.
 
 ### Header (88 bytes)
 
@@ -221,7 +223,7 @@ Each range starts where the page before it ends, so a page's data starts `vertex
 
 | Part | Size | Content |
 | --- | --- | --- |
-| Vertices | `vertexCount × 48` | Twelve `f32`: position xyz, normal xyz, uv, tangent xyz, bitangent sign. A vertex that two pages or two materials use is there once for each. |
+| Vertices | `vertexCount × 48` | Eleven `f32`, position xyz, normal xyz, uv, tangent xyz, and a `u32`: its top bit is set when the bitangent's sign is negative, bits 0 to 9, 10 to 19 and 20 to 29 are the red, green and blue of the vertex's colour, each the square root of the channel times 1023, and bit 30 is the opposite of bit 29 (`packVirtualShade`). A vertex that two pages or two materials use is there once for each. |
 | Cluster vertices | `clusterVertexCount × 4` | `u32`: for each cluster, the vertices it uses, counted over every page's vertices (less `vertexFirst`, a place in this page's). |
 | Triangles | `triangleCount × 4` | `u32`: three places in the cluster's vertices, eight bits each, the first in the low bits. |
 

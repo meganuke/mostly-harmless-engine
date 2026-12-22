@@ -9,7 +9,10 @@
 // rasterizer drew, drawn again (VIRTUAL_MOTION_VERTICES). The shader declares the buffers it
 // reads and these:
 //
-//   VIRTUAL_PARAMS         vec4: w, 1 when the top row of the picture is the top of the view
+//   VIRTUAL_PARAMS         vec4: w, 1 when the top row of the picture is the top of the view;
+//                          x, for the clusters' draw, kVirtualDrawOneSided or
+//                          kVirtualDrawTwoSided when it is of the materials of one kind
+//                          (virtual_types.glsl), and 0 when of every material
 //   VIRTUAL_SIZE           vec4: x, y the picture's size; z, 1 when the nearest depth is the
 //                          largest; w, the word of the visible list where its second part starts
 //   VIRTUAL_MOTION_VULKAN  1 when a uv's v runs down from the top of clip space (motion_uv.glsl)
@@ -92,7 +95,7 @@ vec4 virtualMotionVertex(uint instanceIndex, uint vertexIndex, out vec3 history,
     VirtualCluster cluster = uClusters.items[uVisible.data[entry + 1u]];
     uint triangle = vertexIndex / 3u;
     uint flags = virtualInstanceWord(instance, 43u);
-    if (triangle >= cluster.triangleCount || flags == 0u)
+    if (triangle >= cluster.triangleCount || flags == 0u || !virtualDrawTakes(uint(VIRTUAL_PARAMS.x), instance, cluster.material))
     {
         return vec4(2.0, 2.0, 2.0, 1.0);
     }

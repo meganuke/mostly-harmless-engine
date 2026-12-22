@@ -26,6 +26,8 @@ struct VirtualPageFile
     std::uint64_t pagesAt = 0;
     // When it was last read, on the clock every file shares.
     std::uint64_t used = 0;
+    // A file of version 2: the last word of a vertex is the bitangent's sign alone.
+    bool plainHanded = false;
 };
 
 namespace
@@ -33,9 +35,26 @@ namespace
 
 // 'M' 'H' 'V' 'M'
 constexpr std::uint32_t kMagic = 0x4D56484Du;
-constexpr std::uint32_t kVersion = 2;
+// 3: a vertex's last word holds its colour with the bitangent's sign (packVirtualShade).
+// 2, still read: that word is the sign as a float, 1 or -1, and the vertex is white.
+constexpr std::uint32_t kVersion = 3;
+constexpr std::uint32_t kVersionPlainHanded = 2;
 
-static_assert(sizeof(VirtualVertex) == 48, "a virtual vertex is twelve floats");
+static_assert(sizeof(VirtualVertex) == 48, "a virtual vertex is twelve words");
+
+bool knownVersion(std::uint32_t version)
+{
+    return version == kVersion || version == kVersionPlainHanded;
+}
+
+// The vertices of a file of version 2, as this version has them: white.
+void shadePlainHanded(std::vector<VirtualVertex>& vertices)
+{
+    for (VirtualVertex& vertex : vertices)
+    {
+        vertex.shade = packVirtualShade((vertex.shade >> 31) != 0u ? -1.f : 1.f, {1.f, 1.f, 1.f});
+    }
+}
 static_assert(sizeof(VirtualCluster) == 80, "a virtual cluster is 80 bytes on the GPU");
 static_assert(sizeof(VirtualPage) == 32, "a page's record is 32 bytes in the file");
 
@@ -145,7 +164,7 @@ bool parseFront(const std::vector<std::uint8_t>& bytes, std::size_t& at, Virtual
         return false;
     }
     std::memcpy(&header, bytes.data(), sizeof(Header));
-    if (header.magic != kMagic || header.version != kVersion)
+    if (header.magic != kMagic || !knownVersion(header.version))
     {
         logError("MHVM file has another magic or version (%u): the mesh has to be cooked again", header.version);
         return false;
@@ -201,6 +220,10 @@ bool parseFront(const std::vector<std::uint8_t>& bytes, std::size_t& at, Virtual
         subMesh.indexCount = range.indexCount;
         out.proxySubMeshes.push_back(subMesh);
     }
+    if (header.version == kVersionPlainHanded)
+    {
+        shadePlainHanded(out.proxyVertices);
+    }
     out.sourceTriangles = header.sourceTriangles;
     out.proxyError = std::isfinite(header.proxyError) && header.proxyError > 0.f ? header.proxyError : 0.f;
     out.bounds.min = {header.boundsMin[0], header.boundsMin[1], header.boundsMin[2]};
@@ -252,6 +275,31 @@ float seenError(const float sphere[4], float error, const vector3& eye, float sc
 }
 
 } // namespace
+
+std::uint32_t packVirtualShade(float bitangentSign, const vector3& color)
+{
+    const auto channel = [](float value) {
+        // Not a number counts as 0.
+        const float held = value > 0.f ? std::min(value, 1.f) : 0.f;
+        return static_cast<std::uint32_t>(std::lround(std::sqrt(held) * 1023.f)) & 1023u;
+    };
+    std::uint32_t shade = channel(color.x) | (channel(color.y) << 10) | (channel(color.z) << 20);
+    if ((shade & 0x20000000u) == 0u)
+    {
+        shade |= 0x40000000u;
+    }
+    return bitangentSign < 0.f ? shade | 0x80000000u : shade;
+}
+
+void unpackVirtualShade(std::uint32_t shade, float& bitangentSign, vector3& color)
+{
+    bitangentSign = (shade >> 31) != 0u ? -1.f : 1.f;
+    const auto channel = [shade](int shift) {
+        const float root = static_cast<float>((shade >> shift) & 1023u) / 1023.f;
+        return root * root;
+    };
+    color = {channel(0), channel(10), channel(20)};
+}
 
 bool writeVirtualMesh(const VirtualMeshData& data, const std::filesystem::path& path)
 {
@@ -354,6 +402,10 @@ bool parseVirtualMesh(const std::vector<std::uint8_t>& bytes, VirtualMeshData& o
         out = {};
         return false;
     }
+    if (header.version == kVersionPlainHanded)
+    {
+        shadePlainHanded(out.vertices);
+    }
     std::string why;
     if (!checkVirtualMesh(out, why))
     {
@@ -446,7 +498,7 @@ bool openVirtualMesh(const std::filesystem::path& path, VirtualMeshData& out)
     }
     std::memcpy(&header, front.data(), sizeof(Header));
     const std::uint64_t before = frontBytes(header);
-    if (header.magic != kMagic || header.version != kVersion || before > section.size)
+    if (header.magic != kMagic || !knownVersion(header.version) || before > section.size)
     {
         logError(
             "MHVM file has another magic or version (%u), or is cut short; the mesh has to be cooked again: %s", header.version,
@@ -476,6 +528,7 @@ bool openVirtualMesh(const std::filesystem::path& path, VirtualMeshData& out)
         return false;
     }
     file->pagesAt = before;
+    file->plainHanded = header.version == kVersionPlainHanded;
     return true;
 }
 
@@ -521,6 +574,10 @@ bool readVirtualPage(const VirtualMeshData& data, std::uint32_t index, VirtualPa
         {
             out = {};
             return false;
+        }
+        if (file.plainHanded)
+        {
+            shadePlainHanded(out.vertices);
         }
     }
     // In the arrays a cluster's vertices are counted from the first page's; here from this one's.
@@ -668,7 +725,7 @@ bool buildVirtualProxyMesh(const VirtualMeshData& data, Mesh& out)
         vertex.texCoord = {from.uv[0], from.uv[1]};
         vertex.normal = {from.normal[0], from.normal[1], from.normal[2]};
         vertex.tangent = {from.tangent[0], from.tangent[1], from.tangent[2]};
-        vertex.bitangentSign = from.tangent[3];
+        unpackVirtualShade(from.shade, vertex.bitangentSign, vertex.color);
         vertices.push_back(vertex);
     }
     for (const std::uint32_t index : data.proxyIndices)

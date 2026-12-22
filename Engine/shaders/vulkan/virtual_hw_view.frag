@@ -12,6 +12,7 @@ layout(location = 1) in vec3 vN;
 layout(location = 2) in vec4 vT;
 layout(location = 3) in vec3 vObjectPos;
 layout(location = 4) flat in vec4 vDissolve;
+layout(location = 5) in vec3 vTint;
 
 layout(location = 0) out vec4 outAlbedo;
 layout(location = 1) out vec3 outNormal;
@@ -47,7 +48,7 @@ void main()
     float unused = texture(uFaceMask, vTexCoord).r * 0.0;
     vec4 albedo;
     vec4 normal;
-    virtualHardwareSurface(vTexCoord, vN, vT, vObjectPos, vDissolve, albedo, normal);
+    virtualHardwareSurface(vTexCoord, vN, vT, vObjectPos, vDissolve, vTint, albedo, normal);
     outAlbedo = vec4(albedo.rgb, albedo.a + unused);
     outNormal = normal.xyz;
     outDepth = vec2(gl_FragCoord.z, 0.0);

@@ -12,6 +12,7 @@ layout(location = 1) in vec3 vN;
 layout(location = 2) in vec4 vT;
 layout(location = 3) in vec3 vObjectPos;
 layout(location = 4) flat in vec4 vDissolve;
+layout(location = 5) in vec3 vTint;
 
 layout(location = 0) out vec4 outAlbedo;
 layout(location = 1) out vec4 outNormal;
@@ -39,5 +40,5 @@ layout(push_constant) uniform PushConstants
 
 void main()
 {
-    virtualHardwareSurface(vTexCoord, vN, vT, vObjectPos, vDissolve, outAlbedo, outNormal);
+    virtualHardwareSurface(vTexCoord, vN, vT, vObjectPos, vDissolve, vTint, outAlbedo, outNormal);
 }

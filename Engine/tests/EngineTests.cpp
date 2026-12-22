@@ -17493,6 +17493,44 @@ void testWebGpuClear()
             CHECK(lodLit);
         }
 
+        // What only casts (RenderSystem::drawShadowCaster) is never seen: where a mesh that
+        // is seen fades from one level to the other, it takes the nearer of the two whole,
+        // with no fade. So the casters of one mesh differ in nothing but where they are, and
+        // go into a shadow map together.
+        {
+            mh::Material solid;
+            solid.setShader("gbuffer");
+            mh::MeshDrawInput shown;
+            shown.mesh = &dense;
+            shown.material = &solid;
+            shown.indexCount = dense.indexCount();
+            mh::MeshDrawInput caster = shown;
+            caster.shadowOnly = true;
+            bool whole = false;
+            bool coarse = false;
+            bool faded = false;
+            bool right = true;
+            for (float away = 3.f; away < 150.f; away *= 1.05f)
+            {
+                const mh::vector3 eye{away, 0.f, 0.f};
+                mh::MeshDrawView view;
+                view.viewProj = mh::Matrix4::perspectiveReversed(60.f, 1.f, 0.1f, 500.f) * mh::Matrix4::lookAt(eye, {0.f, 0.f, 0.f}, {0.f, 1.f, 0.f});
+                view.cameraPos = eye;
+                const mh::Frustum frustum = mh::extractFrustum(view.viewProj);
+                view.frustum = &frustum;
+                const mh::MeshDrawPlan seen = mh::planMeshDraw(shown, view);
+                const mh::MeshDrawPlan cast = mh::planMeshDraw(caster, view);
+                right = right && cast.shadowOnly && cast.spanCount == 1 && cast.spans[0].fade == 0.f && cast.spans[0].invert == 0.f;
+                const bool fading = seen.spanCount == 2;
+                const mh::MeshLodDraw& kept = seen.spans[fading && seen.spans[0].fade >= 0.5f ? 1 : 0];
+                right = right && cast.spans[0].indexOffset == kept.indexOffset && cast.spans[0].indexCount == kept.indexCount;
+                faded = faded || fading;
+                (kept.indexOffset >= dense.indexCount() ? coarse : whole) = true;
+            }
+            CHECK(right);
+            CHECK(whole && coarse && faded);
+        }
+
         // The project's bias (Lod.h) moves the screen sizes the detail changes at. At 1
         // nothing moves. At 2 a mesh half as large is still whole and one a quarter as large
         // as the coarse size was is coarse; at 0.5 the coarse triangles come at twice the
@@ -20416,6 +20454,488 @@ void testVirtualMesh()
         }
         CHECK(closedAlways);
         CHECK(between);
+    }
+    // The pages as a tree (VirtualGeometryPass::buildPageTree), which the GPU walks so as not
+    // to look at every cluster: what its walk hands over is what the cull would take of all.
+    {
+        using Pass = mh::VirtualGeometryPass;
+        // Every cluster is in one node, the spans take the nodes in a row, and the nodes above
+        // a span's first one hold it, the highest first.
+        const auto wellMade = [](const mh::VirtualPageTree& tree, std::size_t clusterCount) {
+            if (tree.words.size() < Pass::kTreeHeader || tree.words[2] != tree.spans || tree.words[3] != tree.nodes || tree.spans == 0)
+            {
+                return false;
+            }
+            const std::uint32_t nodesAt = tree.words[0];
+            const std::uint32_t listsAt = tree.words[1];
+            if (nodesAt != Pass::kTreeHeader + tree.spans * Pass::kTreeSpanWords ||
+                listsAt != nodesAt + tree.nodes * Pass::kTreeNodeWords || listsAt > tree.words.size())
+            {
+                return false;
+            }
+            const auto skipOf = [&](std::uint32_t node) { return tree.words[nodesAt + node * Pass::kTreeNodeWords + 7]; };
+            std::vector<int> covered(clusterCount, 0);
+            bool good = true;
+            for (std::uint32_t n = 0; good && n < tree.nodes; ++n)
+            {
+                const std::uint32_t* node = &tree.words[nodesAt + n * Pass::kTreeNodeWords];
+                good = node[6] <= Pass::kTreeNodeClusters && node[7] >= 1 && n + node[7] <= tree.nodes;
+                for (std::uint32_t c = 0; good && c < node[6]; ++c)
+                {
+                    good = node[5] + c < covered.size();
+                    if (good)
+                    {
+                        ++covered[node[5] + c];
+                    }
+                }
+            }
+            for (const int count : covered)
+            {
+                good = good && count == 1;
+            }
+            // A span is never more clusters than kTreeSpanClusters, which is what lets a part
+            // of the walk fit the candidates' list whatever passes; and the tree says how
+            // many clusters the spans before each one have.
+            good = good && tree.spanClusters.size() == static_cast<std::size_t>(tree.spans) + 1 && tree.spanClusters[0] == 0;
+            std::uint32_t next = 0;
+            for (std::uint32_t s = 0; good && s < tree.spans; ++s)
+            {
+                const std::uint32_t* span = &tree.words[Pass::kTreeHeader + s * Pass::kTreeSpanWords];
+                good = span[0] == next && span[1] >= 1 && span[1] <= Pass::kTreeSpanNodes && listsAt + span[2] + span[3] <= tree.words.size();
+                std::uint32_t clusters = 0;
+                for (std::uint32_t n = 0; good && n < span[1]; ++n)
+                {
+                    clusters += tree.words[nodesAt + (span[0] + n) * Pass::kTreeNodeWords + 6];
+                }
+                good = good && clusters <= Pass::kTreeSpanClusters && tree.spanClusters[s + 1] - tree.spanClusters[s] == clusters;
+                std::uint32_t before = 0;
+                for (std::uint32_t i = 0; good && i < span[3]; ++i)
+                {
+                    const std::uint32_t over = tree.words[listsAt + span[2] + i];
+                    good = over < span[0] && over + skipOf(over) > span[0] && (i == 0 || over > before);
+                    before = over;
+                }
+                next += span[1];
+            }
+            return good && next == tree.nodes && tree.spanClusters.back() == clusterCount;
+        };
+        const auto seenOf = [](const float sphere[4], float error, const mh::vector3& eye, float scale, float nearest) {
+            if (error >= mh::kVirtualNoParent)
+            {
+                return mh::kVirtualNoParent;
+            }
+            const float dx = sphere[0] - eye.x;
+            const float dy = sphere[1] - eye.y;
+            const float dz = sphere[2] - eye.z;
+            return error * scale / std::max(std::sqrt(dx * dx + dy * dy + dz * dz) - sphere[3], nearest);
+        };
+        // Handed over: every cluster whose coarser form is not fine enough, each once, and none
+        // whose coarser form is fine with room to spare. So also every cluster a view takes.
+        const auto handsOver = [&](const mh::VirtualMeshData& mesh, const mh::VirtualPageTree& tree, const mh::vector3& eye, float eyeScale,
+                                   std::vector<std::uint32_t>& handed, std::uint32_t& tests) {
+            Pass::walkPageTree(tree, eye, eyeScale, 0.01f, nullptr, handed, &tests);
+            std::vector<unsigned char> in(mesh.clusters.size(), 0);
+            bool good = true;
+            for (const std::uint32_t id : handed)
+            {
+                good = good && id < in.size() && !in[id];
+                if (id < in.size())
+                {
+                    in[id] = 1;
+                }
+            }
+            for (std::size_t c = 0; good && c < mesh.clusters.size(); ++c)
+            {
+                const float seen = seenOf(mesh.clusters[c].parentBounds, mesh.clusters[c].parentError, eye, eyeScale, 0.01f);
+                good = (seen <= 1.f || in[c]) && (seen >= 0.99f || !in[c]);
+            }
+            std::vector<std::uint32_t> taken;
+            mh::selectVirtualClusters(mesh, eye, eyeScale, 0.01f, 1.f, taken);
+            for (const std::uint32_t id : taken)
+            {
+                good = good && in[id];
+            }
+            return good;
+        };
+
+        mh::VirtualPageTree tree;
+        Pass::buildPageTree(data, links, tree);
+        CHECK(wellMade(tree, data.clusters.size()));
+        CHECK(tree.nodes >= data.pages.size() && tree.depth >= 3 && tree.depth <= Pass::kTreeDepth);
+        std::vector<std::uint32_t> handed;
+        std::uint32_t tests = 0;
+        bool right = true;
+        for (const mh::vector3& eye : {eyes[0], eyes[1], eyes[2], mh::vector3{0.f, 0.f, 0.f}, mh::vector3{1.05f, 0.1f, -0.2f}})
+        {
+            right = right && handsOver(data, tree, eye, scale, handed, tests);
+        }
+        CHECK(right);
+        // From afar only what nothing replaces is handed over, after a few tests: a span whose
+        // nodes hang from a page that fails ends at that page's test.
+        CHECK(handsOver(data, tree, {300.f, 80.f, 10.f}, scale, handed, tests));
+        CHECK(handed.size() == data.pages[0].clusterCount && tests < tree.nodes / 2 && tests <= tree.spans * 2 + 8);
+        // From against the surface much more is, and still not all of it.
+        CHECK(handsOver(data, tree, {1.05f, 0.1f, -0.2f}, scale, handed, tests));
+        CHECK(handed.size() > data.pages[0].clusterCount * 4u && handed.size() < data.clusters.size() && tests < tree.nodes + tree.spans * tree.depth);
+
+        // A narrow view from some way off. Looking away from the ball it is handed what
+        // nothing replaces alone; looking at one side of it, every cluster in view that it
+        // would be handed without the view's sides, and fewer than that in all.
+        {
+            const mh::vector3 eye{0.f, 0.f, 6.f};
+            const float narrow = 1080.f / (2.f * std::tan(0.5f * 10.f * 3.14159265f / 180.f));
+            float planes[5][4];
+            const mh::Matrix4 projection = mh::Matrix4::perspective(10.f, 1.f, 0.05f, 100.f);
+            Pass::viewPlanes(projection * mh::Matrix4::lookAt(eye, {0.f, 0.f, 20.f}, {0.f, 1.f, 0.f}), planes);
+            Pass::walkPageTree(tree, eye, narrow, 0.01f, planes, handed, &tests);
+            CHECK(handed.size() == data.pages[0].clusterCount);
+            Pass::viewPlanes(projection * mh::Matrix4::lookAt(eye, {1.f, 0.f, 0.f}, {0.f, 1.f, 0.f}), planes);
+            Pass::walkPageTree(tree, eye, narrow, 0.01f, planes, handed, &tests);
+            std::vector<std::uint32_t> all;
+            Pass::walkPageTree(tree, eye, narrow, 0.01f, nullptr, all, &tests);
+            std::vector<unsigned char> in(data.clusters.size(), 0);
+            for (const std::uint32_t id : handed)
+            {
+                in[id] = 1;
+            }
+            bool seenAll = true;
+            for (const std::uint32_t id : all)
+            {
+                // In view: its sphere reaches inside every plane.
+                const float* sphere = data.clusters[id].bounds;
+                bool inside = true;
+                for (int plane = 0; plane < 5; ++plane)
+                {
+                    inside = inside && planes[plane][0] * sphere[0] + planes[plane][1] * sphere[1] + planes[plane][2] * sphere[2] +
+                                               planes[plane][3] >= 0.f;
+                }
+                seenAll = seenAll && (!inside || in[id]);
+            }
+            CHECK(seenAll);
+            CHECK(handed.size() < all.size() && handed.size() > data.pages[0].clusterCount);
+        }
+
+        // Pages of more clusters than a node takes: several nodes in a row for each.
+        {
+            mh::VirtualMeshBuildOptions wide;
+            wide.groupClusters = 100;
+            mh::VirtualMeshData large;
+            CHECK(mh::buildVirtualMesh(mesh, wide, large));
+            mh::VirtualPageLinks largeLinks;
+            mh::linkVirtualPages(large, largeLinks);
+            mh::VirtualPageTree largeTree;
+            Pass::buildPageTree(large, largeLinks, largeTree);
+            std::uint32_t most = 0;
+            for (const mh::VirtualPage& page : large.pages)
+            {
+                most = std::max(most, page.clusterCount);
+            }
+            CHECK(most > Pass::kTreeNodeClusters && largeTree.nodes > large.pages.size());
+            CHECK(wellMade(largeTree, large.clusters.size()));
+            bool largeRight = true;
+            for (const mh::vector3& eye : eyes)
+            {
+                largeRight = largeRight && handsOver(large, largeTree, eye, scale, handed, tests);
+            }
+            CHECK(largeRight);
+        }
+
+        // With nothing known of how the pages hang together, every page hangs from the root
+        // and the walk still hands over the same.
+        {
+            mh::VirtualPageTree flat;
+            Pass::buildPageTree(data, mh::VirtualPageLinks{}, flat);
+            CHECK(wellMade(flat, data.clusters.size()) && flat.depth == 1 && flat.nodes == tree.nodes);
+            CHECK(handsOver(data, flat, eyes[1], scale, handed, tests));
+        }
+
+        // Data no cook makes. A page of a single cluster each, around the origin: page p's
+        // sphere has a radius of p and its error is p hundredths.
+        const auto chainOf = [](std::uint32_t pages, mh::VirtualMeshData& made) {
+            made = {};
+            made.materials = {"one"};
+            for (std::uint32_t p = 0; p < pages; ++p)
+            {
+                mh::VirtualCluster cluster{};
+                cluster.bounds[3] = 0.5f;
+                cluster.lodBounds[3] = 0.5f;
+                cluster.parentBounds[3] = static_cast<float>(p);
+                cluster.parentError = p == 0 ? mh::kVirtualNoParent : 0.01f * static_cast<float>(p);
+                cluster.triangleCount = 1;
+                cluster.vertexCount = 3;
+                made.clusters.push_back(cluster);
+                made.clusterSource.push_back(mh::kVirtualNoPage);
+                mh::VirtualPage page;
+                page.clusterFirst = p;
+                page.clusterCount = 1;
+                made.pages.push_back(page);
+            }
+        };
+        // Each page hanging from the next, sixty deep: past kTreeDepth they hang from the root.
+        {
+            mh::VirtualMeshData chain;
+            chainOf(61, chain);
+            mh::VirtualPageLinks chainLinks;
+            chainLinks.parentFirst.assign(62, 0u);
+            for (std::uint32_t p = 1; p < 61; ++p)
+            {
+                if (p < 60)
+                {
+                    chainLinks.parents.push_back(p + 1);
+                }
+                chainLinks.parentFirst[p + 1] = static_cast<std::uint32_t>(chainLinks.parents.size());
+            }
+            mh::VirtualPageTree deep;
+            Pass::buildPageTree(chain, chainLinks, deep);
+            CHECK(wellMade(deep, chain.clusters.size()) && deep.nodes == 61 && deep.depth == Pass::kTreeDepth);
+            // From the middle with a large scale every page passes; from afar none but the root.
+            Pass::walkPageTree(deep, {0.f, 0.f, 0.f}, 1.0e6f, 0.01f, nullptr, handed, &tests);
+            CHECK(handed.size() == 61);
+            Pass::walkPageTree(deep, {1.0e6f, 0.f, 0.f}, 1.f, 0.01f, nullptr, handed, &tests);
+            CHECK(handed.size() == 1 && handed[0] == 0);
+            // Half way: the pages whose error is seen large enough, and no other.
+            CHECK(handsOver(chain, deep, {100.f, 0.f, 0.f}, 250.f, handed, tests));
+            CHECK(handed.size() > 2 && handed.size() < 61);
+        }
+        // Two pages that hang from each other, and one whose clusters do not share a parent.
+        {
+            mh::VirtualMeshData ring;
+            chainOf(4, ring);
+            ring.clusters[1].parentBounds[3] = ring.clusters[2].parentBounds[3] = 2.f;
+            ring.clusters[1].parentError = ring.clusters[2].parentError = 0.02f;
+            // Page 3 gets a second cluster with another parent.
+            mh::VirtualCluster odd = ring.clusters[3];
+            odd.parentError = 0.5f;
+            ring.clusters.push_back(odd);
+            ring.clusterSource.push_back(mh::kVirtualNoPage);
+            ring.pages[3].clusterCount = 2;
+            mh::VirtualPageLinks ringLinks;
+            ringLinks.parents = {2, 1, 1};
+            ringLinks.parentFirst = {0, 0, 1, 2, 3};
+            mh::VirtualPageTree round;
+            Pass::buildPageTree(ring, ringLinks, round);
+            CHECK(wellMade(round, ring.clusters.size()) && round.nodes == 4 && round.depth == 2);
+            // The odd page always passes: its two clusters are handed over from anywhere.
+            Pass::walkPageTree(round, {1.0e6f, 0.f, 0.f}, 1.f, 0.01f, nullptr, handed, &tests);
+            CHECK(handed.size() == 3);
+            CHECK(handsOver(ring, round, {0.f, 0.f, 0.f}, 1.0e6f, handed, tests) && handed.size() == 5);
+        }
+        // The parts of a frame's walk. Seven instances of the ball, their spans put into
+        // parts of some clusters each: the parts follow one another over every span, each
+        // has the clusters of its spans, none has more than a part may but one of a single
+        // span, and none but the last could take the span after it.
+        for (const std::uint64_t most : {std::uint64_t{100}, std::uint64_t{700}, std::uint64_t{3000}, std::uint64_t{1} << 40})
+        {
+            std::vector<mh::VirtualWalkPart> parts;
+            mh::VirtualWalkPart open;
+            for (int instance = 0; instance < 7; ++instance)
+            {
+                Pass::addWalkSpans(tree, tree.spans, most, open, parts);
+            }
+            if (open.spanCount > 0)
+            {
+                parts.push_back(open);
+            }
+            // The clusters of span s of the frame, whichever instance's it is.
+            const auto spanClusters = [&](std::uint32_t s) {
+                return std::uint64_t{tree.spanClusters[s % tree.spans + 1]} - tree.spanClusters[s % tree.spans];
+            };
+            bool right = !parts.empty();
+            std::uint32_t next = 0;
+            std::uint64_t all = 0;
+            for (std::size_t p = 0; right && p < parts.size(); ++p)
+            {
+                std::uint64_t clusters = 0;
+                for (std::uint32_t s = 0; s < parts[p].spanCount; ++s)
+                {
+                    clusters += spanClusters(parts[p].spanFirst + s);
+                }
+                right = parts[p].spanFirst == next && parts[p].spanCount >= 1 && parts[p].clusters == clusters &&
+                        (clusters <= most || parts[p].spanCount == 1) &&
+                        (p + 1 == parts.size() || clusters + spanClusters(parts[p].spanFirst + parts[p].spanCount) > most);
+                next += parts[p].spanCount;
+                all += clusters;
+            }
+            CHECK(right);
+            CHECK(next == tree.spans * 7u && all == data.clusters.size() * 7u);
+            // One part when everything fits in one, and several when it does not.
+            CHECK((parts.size() == 1) == (all <= most));
+        }
+        // What an instance is told of its tree.
+        std::uint32_t words[Pass::kInstanceWords] = {};
+        Pass::packTree(words, 1234, 56);
+        CHECK(words[90] == 1234 && words[91] == 56);
+    }
+    // A vertex's last word (packVirtualShade): the bitangent's sign and the colour, and read
+    // as a float an ordinary number of that sign, whatever the colour.
+    {
+        float handed = 0.f;
+        mh::vector3 colour;
+        mh::unpackVirtualShade(mh::packVirtualShade(1.f, {1.f, 1.f, 1.f}), handed, colour);
+        CHECK(handed == 1.f && colour.x == 1.f && colour.y == 1.f && colour.z == 1.f);
+        mh::unpackVirtualShade(mh::packVirtualShade(-1.f, {1.f, 0.f, 0.25f}), handed, colour);
+        CHECK(handed == -1.f && colour.x == 1.f && colour.y == 0.f && near(colour.z, 0.25f, 1.0e-3f));
+        // Held between 0 and 1, and what is not a number is 0.
+        mh::unpackVirtualShade(mh::packVirtualShade(1.f, {7.f, -3.f, std::nanf("")}), handed, colour);
+        CHECK(handed == 1.f && colour.x == 1.f && colour.y == 0.f && colour.z == 0.f);
+        bool ordinary = true;
+        bool close = true;
+        for (int r = 0; r <= 20; ++r)
+        {
+            for (int g = 0; g <= 20; ++g)
+            {
+                for (int b = 0; b <= 20; ++b)
+                {
+                    const mh::vector3 in{static_cast<float>(r) / 20.f, static_cast<float>(g) / 20.f, static_cast<float>(b) / 20.f};
+                    for (const float sign : {1.f, -1.f})
+                    {
+                        const std::uint32_t word = mh::packVirtualShade(sign, in);
+                        float asFloat = 0.f;
+                        std::memcpy(&asFloat, &word, sizeof(asFloat));
+                        ordinary = ordinary && std::isnormal(asFloat) && (asFloat < 0.f) == (sign < 0.f);
+                        mh::unpackVirtualShade(word, handed, colour);
+                        // A step of the square root: the finest near black, 1/511 at white.
+                        close = close && handed == sign && near(colour.x, in.x, 2.5e-3f) && near(colour.y, in.y, 2.5e-3f) &&
+                                near(colour.z, in.z, 2.5e-3f);
+                    }
+                }
+            }
+        }
+        CHECK(ordinary);
+        CHECK(close);
+    }
+    // A painted mesh: every vertex of every level keeps the colour the mesh has where it is,
+    // and so does the coarse form. The ball is painted by where each vertex is.
+    {
+        const auto paintOf = [](const float* position) {
+            return mh::vector3{0.5f + 0.5f * std::sin(5.f * position[0]), 0.5f + 0.5f * std::sin(4.f * position[1] + 1.f), 0.2f};
+        };
+        std::vector<mh::Vertex> paintedVertices(mesh.vertices(), mesh.vertices() + mesh.vertexCount());
+        for (mh::Vertex& vertex : paintedVertices)
+        {
+            const float at[3] = {vertex.position.x, vertex.position.y, vertex.position.z};
+            vertex.color = paintOf(at);
+        }
+        mh::Mesh painted;
+        painted.setVertices(std::move(paintedVertices));
+        painted.setIndices(std::vector<std::uint32_t>(mesh.indices(), mesh.indices() + mesh.indexCount()));
+        for (const mh::SubMesh& part : mesh.subMeshes())
+        {
+            painted.addSubMesh(part);
+        }
+        mh::VirtualMeshData colours;
+        CHECK(mh::buildVirtualMesh(painted, {}, colours));
+        std::string paintedWhy;
+        CHECK(mh::checkVirtualMesh(colours, paintedWhy));
+        const auto keeps = [&](const std::vector<mh::VirtualVertex>& vertices) {
+            bool kept = !vertices.empty();
+            for (const mh::VirtualVertex& vertex : vertices)
+            {
+                float handed = 0.f;
+                mh::vector3 colour;
+                mh::unpackVirtualShade(vertex.shade, handed, colour);
+                const mh::vector3 wanted = paintOf(vertex.position);
+                kept = kept && near(colour.x, wanted.x, 2.5e-3f) && near(colour.y, wanted.y, 2.5e-3f) && near(colour.z, wanted.z, 2.5e-3f);
+            }
+            return kept;
+        };
+        CHECK(keeps(colours.vertices));
+        CHECK(keeps(colours.proxyVertices));
+        std::uint32_t paintedDeepest = 0;
+        for (const mh::VirtualCluster& cluster : colours.clusters)
+        {
+            paintedDeepest = std::max(paintedDeepest, cluster.level);
+        }
+        CHECK(paintedDeepest >= 3);
+        // The coarse form as a mesh has them too.
+        mh::Mesh paintedProxy;
+        CHECK(mh::buildVirtualProxyMesh(colours, paintedProxy));
+        bool proxyPainted = paintedProxy.vertexCount() > 0;
+        for (std::uint32_t v = 0; v < paintedProxy.vertexCount(); ++v)
+        {
+            const mh::Vertex& vertex = paintedProxy.vertices()[v];
+            const float at[3] = {vertex.position.x, vertex.position.y, vertex.position.z};
+            const mh::vector3 wanted = paintOf(at);
+            proxyPainted = proxyPainted && near(vertex.color.x, wanted.x, 2.5e-3f) && near(vertex.color.y, wanted.y, 2.5e-3f);
+        }
+        CHECK(proxyPainted);
+        // The unpainted ball is white everywhere, with the sign each vertex's bitangent has.
+        bool white = true;
+        for (const mh::VirtualVertex& vertex : data.vertices)
+        {
+            white = white && (vertex.shade & 0x3FFFFFFFu) == 0x3FFFFFFFu;
+        }
+        CHECK(white);
+        // And the file gives the colours back.
+        const auto paintedFile = std::filesystem::temp_directory_path() / "mh-virtual-painted.mhvmesh";
+        mh::VirtualMeshData paintedRead;
+        CHECK(mh::writeVirtualMesh(colours, paintedFile) && mh::readVirtualMesh(paintedFile, paintedRead));
+        CHECK(paintedRead.vertices.size() == colours.vertices.size() &&
+              std::memcmp(paintedRead.vertices.data(), colours.vertices.data(), colours.vertices.size() * sizeof(mh::VirtualVertex)) == 0);
+        std::error_code ignoredPainted;
+        std::filesystem::remove(paintedFile, ignoredPainted);
+    }
+    // A file of the version before, whose vertices end in the bitangent's sign as a float: read
+    // whole, and opened and read by the page, its vertices are white with that sign.
+    {
+        mh::VirtualMeshData old = data;
+        const auto plain = [](std::vector<mh::VirtualVertex>& vertices) {
+            for (std::size_t i = 0; i < vertices.size(); ++i)
+            {
+                const float sign = (vertices[i].shade >> 31) != 0u || i % 5 == 0 ? -1.f : 1.f;
+                std::memcpy(&vertices[i].shade, &sign, sizeof(sign));
+            }
+        };
+        plain(old.vertices);
+        plain(old.proxyVertices);
+        const auto oldFile = std::filesystem::temp_directory_path() / "mh-virtual-old.mhvmesh";
+        CHECK(mh::writeVirtualMesh(old, oldFile));
+        {
+            // The version is the second word of the file.
+            std::fstream patch(oldFile, std::ios::binary | std::ios::in | std::ios::out);
+            const std::uint32_t before = 2;
+            patch.seekp(4);
+            patch.write(reinterpret_cast<const char*>(&before), sizeof(before));
+            CHECK(static_cast<bool>(patch));
+        }
+        const auto whiteWith = [&](const std::vector<mh::VirtualVertex>& read, const std::vector<mh::VirtualVertex>& written) {
+            bool right = read.size() == written.size() && !read.empty();
+            for (std::size_t i = 0; right && i < read.size(); ++i)
+            {
+                float sign = 0.f;
+                std::memcpy(&sign, &written[i].shade, sizeof(sign));
+                right = read[i].shade == mh::packVirtualShade(sign, {1.f, 1.f, 1.f});
+            }
+            return right;
+        };
+        mh::VirtualMeshData whole;
+        CHECK(mh::readVirtualMesh(oldFile, whole));
+        CHECK(whiteWith(whole.vertices, old.vertices) && whiteWith(whole.proxyVertices, old.proxyVertices));
+        mh::VirtualMeshData opened;
+        CHECK(mh::openVirtualMesh(oldFile, opened));
+        CHECK(opened.file != nullptr && whiteWith(opened.proxyVertices, old.proxyVertices));
+        bool pagesWhite = true;
+        mh::VirtualPageData page;
+        for (std::uint32_t p = 0; p < opened.pages.size(); ++p)
+        {
+            const mh::VirtualPage& record = old.pages[p];
+            const std::vector<mh::VirtualVertex> written(
+                old.vertices.begin() + record.vertexFirst, old.vertices.begin() + record.vertexFirst + record.vertexCount);
+            pagesWhite = pagesWhite && mh::readVirtualPage(opened, p, page) && whiteWith(page.vertices, written);
+        }
+        CHECK(pagesWhite);
+        // A version that is neither is refused.
+        {
+            std::fstream patch(oldFile, std::ios::binary | std::ios::in | std::ios::out);
+            const std::uint32_t other = 1;
+            patch.seekp(4);
+            patch.write(reinterpret_cast<const char*>(&other), sizeof(other));
+        }
+        mh::VirtualMeshData refused;
+        opened = {};
+        CHECK(!mh::readVirtualMesh(oldFile, refused));
+        std::error_code ignoredOld;
+        std::filesystem::remove(oldFile, ignoredOld);
     }
     // Opened, the file keeps its pages and gives each when asked: the same vertices, and
     // the same links counted from the page's own first vertex.

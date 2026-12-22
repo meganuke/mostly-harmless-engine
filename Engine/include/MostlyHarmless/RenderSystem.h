@@ -198,6 +198,8 @@ struct VirtualGeometryMaterial
     const char* shader = nullptr;
     // Material::cutout, for the same reason.
     bool cutout = false;
+    // Appended. Material::doubleSided: its triangles are drawn whichever way they face.
+    bool doubleSided = false;
 };
 
 // What RenderSystem::drawVirtualGeometry reads: the compute buffers of the frame

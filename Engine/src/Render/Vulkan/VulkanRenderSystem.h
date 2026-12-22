@@ -584,6 +584,8 @@ private:
     // pass, and outlines for the mask.
     bool m_virtualOverlay = false;
     bool m_virtualOutline = false;
+    // Some material of the frame's virtual geometry has two sides.
+    bool m_virtualTwoSided = false;
     void pushVirtualOverlay(VkCommandBuffer commandBuffer, float what);
     // The drawMesh being made is drawShadowCaster's.
     bool m_shadowOnlyNext = false;

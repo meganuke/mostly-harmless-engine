@@ -36,17 +36,31 @@ namespace mh
 // in memory; the vertices and the triangles of a page are read from the file when a view asks
 // for it.
 //
+// A vertex keeps the mesh's colour (Vertex::color), which tints its material as a mesh's
+// does. The simplifier takes it for part of the surface, as it takes the normal, so the
+// border between two painted areas holds its place at the coarser levels.
+//
 // This is what the editor's import cooks (buildVirtualMesh) and a `.mhvmesh` file holds.
 
-// 48 bytes, twelve floats: what a program on the GPU reads.
+// 48 bytes, twelve words: what a program on the GPU reads.
 struct VirtualVertex
 {
     float position[3];
     float normal[3];
     float uv[2];
-    // xyz, and the sign of the bitangent in w.
-    float tangent[4];
+    float tangent[3];
+    // The sign of the bitangent and the vertex's colour (packVirtualShade).
+    std::uint32_t shade;
 };
+
+// A vertex's last word. Its top bit is set when the bitangent's sign is negative. Under it is
+// the vertex's colour, ten bits a channel with red lowest, each the square root of the
+// channel so that dark colours keep their steps; a channel is held between 0 and 1. Bit 30 is
+// the opposite of bit 29: read as a float the word is then an ordinary number of the
+// bitangent's sign, never a NaN, an infinity or a number too small to be one, which a GPU
+// may not hand on bit for bit out of a buffer of floats.
+MH_API std::uint32_t packVirtualShade(float bitangentSign, const vector3& color);
+MH_API void unpackVirtualShade(std::uint32_t shade, float& bitangentSign, vector3& color);
 
 // 80 bytes, as a program on the GPU reads it. A sphere is its centre and its radius.
 struct VirtualCluster
@@ -156,7 +170,8 @@ struct VirtualMeshBuildOptions
 // the web player.
 MH_API bool buildVirtualMesh(const Mesh& mesh, const VirtualMeshBuildOptions& options, VirtualMeshData& out);
 
-// The `.mhvmesh` file. Reading goes through mh::files, so a packed file is found too.
+// The `.mhvmesh` file. Reading goes through mh::files, so a packed file is found too. A file
+// of the version before this one, whose vertices have no colour, is read as white.
 // readVirtualMesh reads all of it. openVirtualMesh reads everything but the pages' vertices
 // and links, and keeps the file open to read a page when it is asked for; where the file
 // cannot be read a part at a time (a deflated entry of a pack) it reads all of it. A mesh to

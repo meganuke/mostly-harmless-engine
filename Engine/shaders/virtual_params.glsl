@@ -34,6 +34,8 @@ layout(set = 0, binding = 0) uniform VirtualParams
     // set aside that this frame's depths do not hide. y: the most clusters set aside.
     // z: the levels of the pyramid. w: the level virtual_pyramid.comp makes.
     ivec4 occlusion;
-    // x: how many pages the buffer of wanted pages has.
+    // x: how many pages the buffer of wanted pages has. y: how many candidates the walk's
+    // list holds; 0 when there was no walk, and every cluster of every instance is one.
+    // z: which word of the list counts the candidates of the part being walked or culled.
     ivec4 stream;
 } uVirtual;

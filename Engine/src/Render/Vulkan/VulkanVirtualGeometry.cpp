@@ -180,12 +180,23 @@ bool VulkanVirtualGeometry::create(
         blendState.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
         blendState.attachmentCount = 2;
         blendState.pAttachments = blend;
+        // A pipeline that draws clusters has a twin with no side left out, for the materials
+        // with two sides (Material::doubleSided). Made right after it, from the same state.
+        VkGraphicsPipelineCreateInfo info{};
+        const auto twin = [&](VkPipeline& out, const char* what) {
+            raster.cullMode = VK_CULL_MODE_NONE;
+            if (!vkCheck(vkCreateGraphicsPipelines(vk, device.pipelineCacheForCreate(), 1, &info, nullptr, &out), what))
+            {
+                out = VK_NULL_HANDLE;
+                logError("Vulkan: virtual geometry draws one side of a material with two where the rasterizer draws it");
+            }
+            raster.cullMode = VK_CULL_MODE_BACK_BIT;
+        };
         const VkDynamicState dynamics[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
         VkPipelineDynamicStateCreateInfo dynamic{};
         dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
         dynamic.dynamicStateCount = 2;
         dynamic.pDynamicStates = dynamics;
-        VkGraphicsPipelineCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
         info.stageCount = 2;
         info.pStages = stages;
@@ -214,6 +225,10 @@ bool VulkanVirtualGeometry::create(
             ok = vkCheck(
                 vkCreateGraphicsPipelines(vk, device.pipelineCacheForCreate(), 1, &info, nullptr, &m_hardware),
                 "vkCreateGraphicsPipelines(virtual hardware)");
+            if (ok)
+            {
+                twin(m_hardwareTwoSided, "vkCreateGraphicsPipelines(virtual hardware, two sides)");
+            }
         }
         // The draws after the G-buffer's write no stencil.
         depth.stencilTestEnable = VK_FALSE;
@@ -248,6 +263,10 @@ bool VulkanVirtualGeometry::create(
                 motionOk = vkCheck(
                     vkCreateGraphicsPipelines(vk, device.pipelineCacheForCreate(), 1, &info, nullptr, &m_motionHardware),
                     "vkCreateGraphicsPipelines(virtual hardware motion)");
+                if (motionOk)
+                {
+                    twin(m_motionHardwareTwoSided, "vkCreateGraphicsPipelines(virtual hardware motion, two sides)");
+                }
             }
             for (VkShaderModule module : {motionFrag, motionHardwareVert, motionHardwareFrag})
             {
@@ -363,6 +382,13 @@ void VulkanVirtualGeometry::destroy()
         {
             vkDestroyPipeline(vk, m_mask, nullptr);
         }
+        for (const VkPipeline pipeline : {m_hardwareTwoSided, m_motionHardwareTwoSided})
+        {
+            if (pipeline)
+            {
+                vkDestroyPipeline(vk, pipeline, nullptr);
+            }
+        }
         if (m_layout)
         {
             vkDestroyPipelineLayout(vk, m_layout, nullptr);
@@ -383,6 +409,8 @@ void VulkanVirtualGeometry::destroy()
     m_motionHardware = VK_NULL_HANDLE;
     m_overlay = VK_NULL_HANDLE;
     m_mask = VK_NULL_HANDLE;
+    m_hardwareTwoSided = VK_NULL_HANDLE;
+    m_motionHardwareTwoSided = VK_NULL_HANDLE;
     m_layout = VK_NULL_HANDLE;
     m_pool = VK_NULL_HANDLE;
     m_setLayout = VK_NULL_HANDLE;
@@ -417,9 +445,9 @@ bool VulkanVirtualGeometry::begin(VkCommandBuffer commands, std::uint32_t slot, 
     return true;
 }
 
-void VulkanVirtualGeometry::drawHardware(VkCommandBuffer commands, VkBuffer visible, VkDeviceSize argsOffset)
+void VulkanVirtualGeometry::drawHardware(VkCommandBuffer commands, VkBuffer visible, VkDeviceSize argsOffset, bool twoSided)
 {
-    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_hardware);
+    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, twoSided && m_hardwareTwoSided ? m_hardwareTwoSided : m_hardware);
     vkCmdDrawIndirect(commands, visible, argsOffset, 1, 4 * sizeof(std::uint32_t));
 }
 
@@ -431,10 +459,15 @@ void VulkanVirtualGeometry::bind(VkCommandBuffer commands, std::uint32_t slot)
     }
 }
 
-void VulkanVirtualGeometry::drawMotion(VkCommandBuffer commands, VkBuffer visible, VkDeviceSize argsOffset)
+void VulkanVirtualGeometry::drawMotionClusters(VkCommandBuffer commands, VkBuffer visible, VkDeviceSize argsOffset, bool twoSided)
 {
-    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_motionHardware);
+    vkCmdBindPipeline(
+        commands, VK_PIPELINE_BIND_POINT_GRAPHICS, twoSided && m_motionHardwareTwoSided ? m_motionHardwareTwoSided : m_motionHardware);
     vkCmdDrawIndirect(commands, visible, argsOffset, 1, 4 * sizeof(std::uint32_t));
+}
+
+void VulkanVirtualGeometry::drawMotionPixels(VkCommandBuffer commands)
+{
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_motion);
     vkCmdDraw(commands, 3, 1, 0, 0);
 }

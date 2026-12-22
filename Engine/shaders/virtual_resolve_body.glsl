@@ -82,7 +82,8 @@ bool virtualResolve(out vec4 packedAlbedo, out vec4 packedNormal, out float dept
         vec3(uVertices.data[va + 8u], uVertices.data[va + 9u], uVertices.data[va + 10u]) * shares.x +
         vec3(uVertices.data[vb + 8u], uVertices.data[vb + 9u], uVertices.data[vb + 10u]) * shares.y +
         vec3(uVertices.data[vc + 8u], uVertices.data[vc + 9u], uVertices.data[vc + 10u]) * shares.z;
-    float handed = uVertices.data[va + 11u];
+    float handed = virtualHanded(corners.x);
+    vec3 tint = virtualColor(corners.x) * shares.x + virtualColor(corners.y) * shares.y + virtualColor(corners.z) * shares.z;
 
     mat3 world = mat3(virtualInstanceMatrix(instance, 16u));
     vec3 N = world * normal;
@@ -92,7 +93,7 @@ bool virtualResolve(out vec4 packedAlbedo, out vec4 packedNormal, out float dept
     T -= N * dot(N, T);
 
     // The size of the texture here is given, so these may be read past the returns above.
-    vec3 albedo = textureGrad(uAlbedo, uv, uvDx, uvDy).rgb * VIRTUAL_COLOR.rgb;
+    vec3 albedo = textureGrad(uAlbedo, uv, uvDx, uvDy).rgb * VIRTUAL_COLOR.rgb * tint;
     vec3 mapSample = textureGrad(uNormal, uv, uvDx, uvDy).xyz;
     float metallic = textureGrad(uMetallic, uv, uvDx, uvDy).r * VIRTUAL_SURFACE.x;
     float roughness = textureGrad(uRoughness, uv, uvDx, uvDy).r * VIRTUAL_SURFACE.y;

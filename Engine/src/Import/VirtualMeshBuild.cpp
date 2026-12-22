@@ -401,6 +401,8 @@ bool buildVirtualMesh(const Mesh& mesh, const VirtualMeshBuildOptions& options, 
     std::vector<std::uint32_t> firstVertex(sourceVertexCount, ~0u);
     std::unordered_map<std::uint64_t, std::uint32_t> otherVertex;
     std::unordered_map<PlaceKey, std::uint32_t, PlaceHash> places;
+    // Some vertex has a colour that is not white.
+    bool painted = false;
     const auto vertexFor = [&](std::uint32_t source, std::uint32_t material) {
         std::uint32_t* slot = nullptr;
         if (firstMaterial[source] == ~0u || firstMaterial[source] == material)
@@ -427,9 +429,10 @@ bool buildVirtualMesh(const Mesh& mesh, const VirtualMeshBuildOptions& options, 
             made.tangent[0] = from.tangent.x;
             made.tangent[1] = from.tangent.y;
             made.tangent[2] = from.tangent.z;
-            made.tangent[3] = from.bitangentSign;
+            made.shade = packVirtualShade(from.bitangentSign, from.color);
             *slot = static_cast<std::uint32_t>(builder.vertices.size());
             builder.vertices.push_back(made);
+            painted = painted || from.color.x != 1.f || from.color.y != 1.f || from.color.z != 1.f;
             builder.vertexMaterial.push_back(material);
             const PlaceKey key{floatBits(made.position[0]), floatBits(made.position[1]), floatBits(made.position[2])};
             const auto found = places.emplace(key, static_cast<std::uint32_t>(places.size()));
@@ -499,8 +502,26 @@ bool buildVirtualMesh(const Mesh& mesh, const VirtualMeshBuildOptions& options, 
     }
 
     const float* positions = builder.vertices[0].position;
-    const float* normals = builder.vertices[0].normal;
-    const float normalWeights[3] = {0.5f, 0.5f, 0.5f};
+    // What the simplifier holds beside where a vertex is: its normal, and on a painted mesh
+    // its colour, so an edge is not folded across the border of two colours while there is
+    // another to fold. An unpainted mesh is simplified by its normals alone, as ever.
+    const std::size_t attributeCount = painted ? 6 : 3;
+    std::vector<float> attributes(vertexCount * attributeCount);
+    for (std::size_t v = 0; v < vertexCount; ++v)
+    {
+        float* to = &attributes[v * attributeCount];
+        std::memcpy(to, builder.vertices[v].normal, 3 * sizeof(float));
+        if (painted)
+        {
+            float handed = 1.f;
+            vector3 colour;
+            unpackVirtualShade(builder.vertices[v].shade, handed, colour);
+            to[3] = colour.x;
+            to[4] = colour.y;
+            to[5] = colour.z;
+        }
+    }
+    const float attributeWeights[6] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
     std::vector<unsigned char> lock(vertexCount, 0);
     std::vector<std::uint32_t> placeGroup(placeCount);
     std::vector<unsigned char> placeShared(placeCount);
@@ -628,8 +649,8 @@ bool buildVirtualMesh(const Mesh& mesh, const VirtualMeshBuildOptions& options, 
             const auto simplify = [&](unsigned int how) {
                 simplified.resize(merged.size());
                 const std::size_t left = meshopt_simplifyWithAttributes(
-                    simplified.data(), merged.data(), merged.size(), positions, vertexCount, sizeof(VirtualVertex), normals,
-                    sizeof(VirtualVertex), normalWeights, 3, lock.data(), target, FLT_MAX, how, &added);
+                    simplified.data(), merged.data(), merged.size(), positions, vertexCount, sizeof(VirtualVertex), attributes.data(),
+                    attributeCount * sizeof(float), attributeWeights, attributeCount, lock.data(), target, FLT_MAX, how, &added);
                 simplified.resize(left);
                 return left;
             };

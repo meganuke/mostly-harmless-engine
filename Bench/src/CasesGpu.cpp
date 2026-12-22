@@ -7359,6 +7359,13 @@ CaseResult runT45(Session* session)
     mh::Material lowerMaterial;
     prepareLit(lowerMaterial);
     lowerMaterial.setAlbedoColor({0.2f, 0.45f, 0.8f});
+    // MH_BENCH_T45_TWO_SIDED gives the balls' materials two sides: the same pictures, through
+    // the draws a material with two sides has of its own (its motion vectors among them).
+    if (std::getenv("MH_BENCH_T45_TWO_SIDED"))
+    {
+        upperMaterial.setDoubleSided(true);
+        lowerMaterial.setDoubleSided(true);
+    }
     mh::Material groundMaterial;
     prepareLit(groundMaterial);
     groundMaterial.setAlbedoColor({0.6f, 0.6f, 0.6f});
@@ -8568,6 +8575,837 @@ CaseResult runT49(Session* session)
         "removed",
         "the file removed under the open scene; one mesh drawn whole and one by " + std::to_string(drawn(after.stats)) + " clusters; " +
             std::to_string(afterApart) + " pixels far apart from before");
+    return result;
+}
+
+// T50: the tree of pages. A field of balls of 327 680 triangles each, a thousand of them: the
+// instances in view have millions of clusters between them, and the walk of their trees
+// hands the cull the few a view needs. The picture against the same balls as meshes.
+CaseResult runT50(Session* session)
+{
+    CaseResult result;
+    result.id = "T50";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+    // MH_BENCH_VIRTUAL_PASSES: 7 is 327 680 triangles a ball, 8 is 1 310 720.
+    int passes = 7;
+    if (const char* asked = std::getenv("MH_BENCH_VIRTUAL_PASSES"))
+    {
+        passes = std::clamp(std::atoi(asked), 4, 9);
+    }
+    // MH_BENCH_T50_SIDE: how many balls along each side of the field, 32 by default.
+    int side = 32;
+    if (const char* asked = std::getenv("MH_BENCH_T50_SIDE"))
+    {
+        side = std::clamp(std::atoi(asked), 2, 128);
+    }
+
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    mh::Material upperMaterial;
+    prepareLit(upperMaterial);
+    upperMaterial.setAlbedoColor({0.8f, 0.35f, 0.2f});
+    mh::Material lowerMaterial;
+    prepareLit(lowerMaterial);
+    lowerMaterial.setAlbedoColor({0.2f, 0.45f, 0.8f});
+    mh::Material groundMaterial;
+    prepareLit(groundMaterial);
+    groundMaterial.setAlbedoColor({0.35f, 0.35f, 0.35f});
+    auto box = makeBox(0.f);
+    addSun(scene, false);
+    const float depth = 3.f * static_cast<float>(side);
+    if (mh::Camera* camera = addCamera(scene, {0.f, 3.f, 1.f}, 60.f, depth + 100.f))
+    {
+        camera->node()->setEulerDegrees({-12.f, 0.f, 0.f});
+    }
+
+    const std::unique_ptr<mh::Mesh> ball = makeBumpyBall(passes);
+    const std::uint32_t ballTriangles = ball->indexCount() / 3;
+    auto data = std::make_shared<mh::VirtualMeshData>();
+    if (!mh::buildVirtualMesh(*ball, {}, *data))
+    {
+        result.check(false, "cook", "the ball could not be cooked");
+        return result;
+    }
+
+    std::vector<mh::Matrix4> places;
+    for (int row = 0; row < side; ++row)
+    {
+        for (int column = 0; column < side; ++column)
+        {
+            places.push_back(mh::Matrix4::translation(
+                {3.f * (static_cast<float>(column) - 0.5f * static_cast<float>(side - 1)), 1.2f, -4.f - 3.f * static_cast<float>(row)}));
+        }
+    }
+    std::vector<mh::Node*> nodes;
+    for (const mh::Matrix4& place : places)
+    {
+        mh::Node* node = scene.createVirtualGeometryNode(&scene.root(), "ball");
+        node->setPosition(mh::meshInstanceFrom(place).position);
+        for (const auto& object : node->objects())
+        {
+            if (mh::VirtualGeometry* virtualGeometry = object ? object->asVirtualGeometry() : nullptr)
+            {
+                virtualGeometry->setData(data);
+                virtualGeometry->setMaterials({&upperMaterial, &lowerMaterial});
+            }
+        }
+        nodes.push_back(node);
+    }
+    const mh::Matrix4 groundWorld =
+        mh::Matrix4::translation({0.f, -0.5f, -0.5f * depth}) * mh::Matrix4::scale({2.f * depth + 40.f, 1.f, 2.f * depth + 40.f});
+    bool whole = false;
+    session->onDraw = [&]() {
+        renderer.drawMesh(*box, groundMaterial, groundWorld, 0, box->indexCount());
+        if (whole)
+        {
+            for (const mh::Matrix4& place : places)
+            {
+                renderer.drawMesh(*ball, upperMaterial, place, ball->subMeshes()[0].indexOffset, ball->subMeshes()[0].indexCount);
+                renderer.drawMesh(*ball, lowerMaterial, place, ball->subMeshes()[1].indexOffset, ball->subMeshes()[1].indexCount);
+            }
+        }
+    };
+    const auto setWhole = [&](bool on) {
+        whole = on;
+        for (mh::Node* node : nodes)
+        {
+            node->setActive(!on);
+        }
+    };
+    const auto shoot = [&](mh::Image& shot, const char* name) {
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        const bool taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+        const char* dump = std::getenv("MH_BENCH_DUMP");
+        if (dump && taken)
+        {
+            const std::filesystem::path file = std::filesystem::path(dump) /
+                (std::string(session->rendererName()) + "-t50-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+            if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+            {
+                std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                std::fclose(out);
+            }
+        }
+        return taken;
+    };
+
+    mh::VirtualGeometryTarget target;
+    session->frame(scene, kDt, true, nullptr);
+    if (!renderer.virtualGeometryTarget(target))
+    {
+        result.check(true, "virtual", "this backend does not draw virtualized geometry: the meshes are drawn whole");
+        return result;
+    }
+
+    // The whole meshes, a few frames of them: every triangle of every ball is a long frame.
+    setWhole(true);
+    for (int i = 0; i < 3; ++i)
+    {
+        session->frame(scene, kDt, true, nullptr);
+    }
+    mh::Image wholeShot;
+    const bool wholeTaken = shoot(wholeShot, "whole");
+
+    setWhole(false);
+    MeasureOptions options;
+    options.warmup = 30;
+    options.frames = 200;
+    options.dt = kDt;
+    options.onDraw = session->onDraw;
+    const TimedRun run = session->measure(scene, options);
+    takeRun(result, run);
+    session->onDraw = options.onDraw;
+    mh::Image shot;
+    const bool taken = shoot(shot, "virtual");
+
+    // What was looked at and what was drawn: the counts come back from the GPU some frames later.
+    mh::VirtualGeometryStats stats;
+    for (int i = 0; i < 200; ++i)
+    {
+        session->frame(scene, kDt, true, nullptr);
+        stats = scene.virtualGeometryStats();
+        if (stats.visibleClusters + stats.hardwareClusters > 0 && stats.consideredClusters > 0)
+        {
+            break;
+        }
+    }
+    result.extra["instances"] = stats.instances;
+    result.extra["candidates"] = stats.candidates;
+    result.extra["consideredClusters"] = stats.consideredClusters;
+    result.extra["visibleClusters"] = stats.visibleClusters;
+    result.extra["hardwareClusters"] = stats.hardwareClusters;
+    result.extra["hiddenClusters"] = stats.hiddenClusters;
+    const std::uint32_t drawn = stats.visibleClusters + stats.hardwareClusters;
+    result.check(
+        stats.instances > places.size() / 4 && drawn > 0 && stats.visibleClusters < stats.visibleCapacity, "clusters",
+        std::to_string(stats.visibleClusters) + " clusters drawn in compute, " + std::to_string(stats.hardwareClusters) +
+            " by the rasterizer and " + std::to_string(stats.hiddenClusters) + " left out behind others, of " +
+            std::to_string(stats.candidates) + " in " + std::to_string(stats.instances) + " balls of " + std::to_string(ballTriangles) +
+            " triangles in view");
+    if (stats.consideredClusters >= stats.candidates)
+    {
+        // MH_VIRTUAL_HIERARCHY=0, to time the same field with every cluster looked at.
+        result.check(true, "walk", "no walk of the trees: the cull looked at every one of the " + std::to_string(stats.candidates) + " clusters");
+    }
+    else
+    {
+        // Everything drawn or hidden was listed, and it is a small part of what the balls
+        // have. The field is several parts of the walk: the balls' spans are more than one
+        // part holds.
+        result.check(
+            stats.consideredClusters >= drawn + stats.hiddenClusters && stats.consideredClusters < stats.candidates / 8,
+            "walk",
+            "the walk of the trees handed the cull " + std::to_string(stats.consideredClusters) + " clusters of " +
+                std::to_string(stats.candidates));
+    }
+
+    int ballPixels = 0;
+    int apart = 0;
+    double difference = 0.0;
+    const bool comparable = taken && wholeTaken && shot.width == wholeShot.width && shot.height == wholeShot.height;
+    if (comparable)
+    {
+        for (std::size_t i = 0; i + 3 < shot.pixels.size(); i += 4)
+        {
+            const int dr = std::abs(static_cast<int>(shot.pixels[i]) - static_cast<int>(wholeShot.pixels[i]));
+            const int dg = std::abs(static_cast<int>(shot.pixels[i + 1]) - static_cast<int>(wholeShot.pixels[i + 1]));
+            const int db = std::abs(static_cast<int>(shot.pixels[i + 2]) - static_cast<int>(wholeShot.pixels[i + 2]));
+            difference += dr + dg + db;
+            apart += dr + dg + db > 90 ? 1 : 0;
+            const int red = wholeShot.pixels[i];
+            const int blue = wholeShot.pixels[i + 2];
+            ballPixels += std::abs(red - blue) > 40 && wholeShot.pixels[i + 1] < std::max(red, blue) ? 1 : 0;
+        }
+    }
+    const int pixels = comparable ? shot.width * shot.height : 0;
+    const double mean = pixels > 0 ? difference / (3.0 * pixels) : 255.0;
+    result.extra["meanDifference"] = static_cast<float>(mean);
+    result.extra["pixelsApart"] = apart;
+    // The balls take a third of the picture and most of them are a few pixels wide, where a
+    // mesh of that many triangles and its coarse clusters shade differently: the bar is the
+    // other cases' for the pixels far apart, and twice theirs for the mean.
+    result.check(
+        comparable && ballPixels > pixels / 20 && mean < 3.0 && apart < ballPixels / 50 + 50,
+        "picture",
+        "mean difference " + num(static_cast<float>(mean)) + " of 255 from the meshes drawn whole, " + std::to_string(apart) +
+            " pixels far apart of " + std::to_string(ballPixels) + " of the balls");
+    result.check(true, "cost", "virtual " + num(run.medianWall) + " ms a frame (GPU " + num(run.medianGpu) + ")");
+    return result;
+}
+
+// T51: the shadows of many nodes of one virtual mesh. A grid of balls over a floor, lit in
+// turn by a sun, a spot light and a point light that cast: how many draws the shadow maps
+// take, against the same balls as meshes, and the picture, shadows and all, against theirs.
+CaseResult runT51(Session* session)
+{
+    CaseResult result;
+    result.id = "T51";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+    // MH_BENCH_VIRTUAL_PASSES: 6 is 81 920 triangles a ball, 7 is 327 680.
+    int passes = 6;
+    if (const char* asked = std::getenv("MH_BENCH_VIRTUAL_PASSES"))
+    {
+        passes = std::clamp(std::atoi(asked), 4, 9);
+    }
+    // MH_BENCH_T51_SIDE: how many balls along each side of the grid, 16 by default.
+    int side = 16;
+    if (const char* asked = std::getenv("MH_BENCH_T51_SIDE"))
+    {
+        side = std::clamp(std::atoi(asked), 2, 128);
+    }
+
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    mh::Material upperMaterial;
+    prepareLit(upperMaterial);
+    upperMaterial.setAlbedoColor({0.8f, 0.35f, 0.2f});
+    mh::Material lowerMaterial;
+    prepareLit(lowerMaterial);
+    lowerMaterial.setAlbedoColor({0.2f, 0.45f, 0.8f});
+    mh::Material groundMaterial;
+    prepareLit(groundMaterial);
+    groundMaterial.setAlbedoColor({0.6f, 0.6f, 0.6f});
+    // makeBox winds its faces inward: the floor is looked at and shadows fall on it, so its
+    // faces are turned out.
+    auto box = makeBox(0.f);
+    {
+        std::vector<std::uint32_t> outward(box->indices(), box->indices() + box->indexCount());
+        for (std::size_t at = 0; at + 2 < outward.size(); at += 3)
+        {
+            std::swap(outward[at + 1], outward[at + 2]);
+        }
+        box->setIndices(std::move(outward));
+    }
+    const float spacing = 3.5f;
+    const float depth = spacing * static_cast<float>(side);
+    // The three lights, one on at a time.
+    const auto addLight = [&](const char* name, mh::LightType type, const mh::vector3& at, const mh::vector3& turned, float intensity) {
+        mh::Node* node = scene.createLightNode(&scene.root(), name);
+        for (const auto& object : node->objects())
+        {
+            if (mh::Light* light = object ? object->asLight() : nullptr)
+            {
+                light->setType(type);
+                light->setCastShadows(true);
+                light->setIntensity(intensity);
+                light->setRange(60.f);
+                light->setInnerCone(40.f);
+                light->setOuterCone(55.f);
+            }
+        }
+        node->setPosition(at);
+        node->setEulerDegrees(turned);
+        node->setActive(false);
+        return node;
+    };
+    mh::Node* sun = addLight("Sun", mh::LightType::Directional, {0.f, 8.f, 2.f}, {-50.f, -40.f, 0.f}, 1.5f);
+    mh::Node* spot = addLight("Spot", mh::LightType::Spot, {0.f, 16.f, -14.f}, {-90.f, 0.f, 0.f}, 8.f);
+    mh::Node* lamp = addLight("Lamp", mh::LightType::Point, {0.9f, 4.5f, -10.f}, {0.f, 0.f, 0.f}, 8.f);
+    mh::Camera* camera = addCamera(scene, {0.f, 9.f, 8.f}, 60.f, depth + 100.f);
+    if (!camera)
+    {
+        result.check(false, "camera", "no camera");
+        return result;
+    }
+    camera->node()->setEulerDegrees({-28.f, 0.f, 0.f});
+
+    const std::unique_ptr<mh::Mesh> ball = makeBumpyBall(passes);
+    auto data = std::make_shared<mh::VirtualMeshData>();
+    if (!mh::buildVirtualMesh(*ball, {}, *data))
+    {
+        result.check(false, "cook", "the ball could not be cooked");
+        return result;
+    }
+
+    // Balls of three sizes, so what each is pushed back from a light by is not one number.
+    std::vector<mh::Matrix4> places;
+    for (int row = 0; row < side; ++row)
+    {
+        for (int column = 0; column < side; ++column)
+        {
+            const float size = 0.8f + 0.2f * static_cast<float>((row + column) % 3);
+            places.push_back(
+                mh::Matrix4::translation(
+                    {spacing * (static_cast<float>(column) - 0.5f * static_cast<float>(side - 1)), 1.35f * size,
+                     -2.f - spacing * static_cast<float>(row)}) *
+                mh::Matrix4::scale({size, size, size}));
+        }
+    }
+    std::vector<mh::Node*> nodes;
+    for (const mh::Matrix4& place : places)
+    {
+        mh::Node* node = scene.createVirtualGeometryNode(&scene.root(), "ball");
+        const mh::MeshInstance placed = mh::meshInstanceFrom(place);
+        node->setPosition(placed.position);
+        node->setScale(placed.scale);
+        for (const auto& object : node->objects())
+        {
+            if (mh::VirtualGeometry* virtualGeometry = object ? object->asVirtualGeometry() : nullptr)
+            {
+                virtualGeometry->setData(data);
+                virtualGeometry->setMaterials({&upperMaterial, &lowerMaterial});
+            }
+        }
+        nodes.push_back(node);
+    }
+    const mh::Matrix4 groundWorld =
+        mh::Matrix4::translation({0.f, -0.5f, -0.5f * depth}) * mh::Matrix4::scale({depth + 40.f, 1.f, depth + 40.f});
+    bool whole = false;
+    session->onDraw = [&]() {
+        renderer.drawMesh(*box, groundMaterial, groundWorld, 0, box->indexCount());
+        if (whole)
+        {
+            for (const mh::Matrix4& place : places)
+            {
+                renderer.drawMesh(*ball, upperMaterial, place, ball->subMeshes()[0].indexOffset, ball->subMeshes()[0].indexCount);
+                renderer.drawMesh(*ball, lowerMaterial, place, ball->subMeshes()[1].indexOffset, ball->subMeshes()[1].indexCount);
+            }
+        }
+    };
+    const auto setWhole = [&](bool on) {
+        whole = on;
+        for (mh::Node* node : nodes)
+        {
+            node->setActive(!on);
+        }
+    };
+    const auto shoot = [&](mh::Image& shot, const std::string& name) {
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        const bool taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+        const char* dump = std::getenv("MH_BENCH_DUMP");
+        if (dump && taken)
+        {
+            const std::filesystem::path file = std::filesystem::path(dump) /
+                (std::string(session->rendererName()) + "-t51-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+            if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+            {
+                std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                std::fclose(out);
+            }
+        }
+        return taken;
+    };
+
+    mh::VirtualGeometryTarget target;
+    sun->setActive(true);
+    session->frame(scene, kDt, true, nullptr);
+    if (!renderer.virtualGeometryTarget(target))
+    {
+        result.check(true, "virtual", "this backend does not draw virtualized geometry: the meshes are drawn whole");
+        return result;
+    }
+    sun->setActive(false);
+
+    // Under one light: the balls as meshes and as virtual geometry. The most draws a frame's
+    // shadow maps took of each (the first frames draw every map; a map that holds what it
+    // needs is then left alone), and the two pictures.
+    const auto under = [&](mh::Node* light, const char* name, double bar) {
+        light->setActive(true);
+        std::uint32_t draws[2] = {};
+        mh::Image shots[2];
+        bool taken[2] = {};
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            setWhole(pass == 0);
+            for (int i = 0; i < 8; ++i)
+            {
+                session->frame(scene, kDt, true, nullptr);
+                draws[pass] = std::max(draws[pass], renderer.lastFrameStats().drawsShadow);
+            }
+            taken[pass] = shoot(shots[pass], std::string(name) + (pass == 0 ? "-whole" : "-virtual"));
+        }
+        light->setActive(false);
+        result.extra[std::string(name) + "ShadowDraws"] = draws[1];
+        result.extra[std::string(name) + "WholeShadowDraws"] = draws[0];
+        // A light has six maps at most, and a map takes the floor and, of the coarse form,
+        // a draw for each of its two parts at each of its two levels of detail: every ball
+        // of a part and a level goes in together, whatever it is pushed back by. A mesh that
+        // is seen takes more, since each ball that is fading between its levels is a draw.
+        result.check(
+            draws[1] > 0 && draws[1] <= 6u * (2u * 2u + 1u) && draws[1] <= draws[0],
+            std::string(name) + " draws",
+            std::to_string(draws[1]) + " draws into the shadow maps for " + std::to_string(places.size()) + " balls, " +
+                std::to_string(draws[0]) + " for the same balls as meshes");
+        int apart = 0;
+        double difference = 0.0;
+        const bool comparable = taken[0] && taken[1] && shots[0].width == shots[1].width && shots[0].height == shots[1].height;
+        if (comparable)
+        {
+            for (std::size_t i = 0; i + 3 < shots[0].pixels.size(); i += 4)
+            {
+                const int sum = std::abs(static_cast<int>(shots[1].pixels[i]) - static_cast<int>(shots[0].pixels[i])) +
+                                std::abs(static_cast<int>(shots[1].pixels[i + 1]) - static_cast<int>(shots[0].pixels[i + 1])) +
+                                std::abs(static_cast<int>(shots[1].pixels[i + 2]) - static_cast<int>(shots[0].pixels[i + 2]));
+                difference += sum;
+                apart += sum > 90 ? 1 : 0;
+            }
+        }
+        const int pixels = comparable ? shots[0].width * shots[0].height : 0;
+        const double mean = pixels > 0 ? difference / (3.0 * pixels) : 255.0;
+        result.extra[std::string(name) + "MeanDifference"] = static_cast<float>(mean);
+        result.check(
+            comparable && mean < bar, std::string(name) + " picture",
+            "mean difference " + num(static_cast<float>(mean)) + " of 255 from the meshes drawn whole, " + std::to_string(apart) +
+                " pixels far apart");
+    };
+    under(sun, "sun", 3.0);
+    under(spot, "spot", 3.0);
+    under(lamp, "point", 3.0);
+    return result;
+}
+
+// T52: vertex colours and a material with two sides. A ball painted in stripes at its
+// vertices, and four open bowls (the lower part of the same ball) turned to show their
+// inside to the camera: one near, one far, one with a highlight and an outline, which a
+// mesh has on the side that faces the view alone, and one of a material that cuts squares
+// out, whose inside is lit as what faces the view is. Shot as virtual geometry and as meshes;
+// then the bowls' material is given one side, which leaves nothing of a bowl seen from
+// inside but its rim.
+CaseResult runT52(Session* session)
+{
+    CaseResult result;
+    result.id = "T52";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+    int passes = 6;
+    if (const char* asked = std::getenv("MH_BENCH_VIRTUAL_PASSES"))
+    {
+        passes = std::clamp(std::atoi(asked), 4, 9);
+    }
+
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    // White, so the paint is the colour of the ball.
+    mh::Material paintMaterial;
+    prepareLit(paintMaterial);
+    paintMaterial.setAlbedoColor({1.f, 1.f, 1.f});
+    mh::Material bowlMaterial;
+    prepareLit(bowlMaterial);
+    bowlMaterial.setAlbedoColor({0.85f, 0.15f, 0.8f});
+    bowlMaterial.setDoubleSided(true);
+    // A texture of squares, every other one with no alpha, for a material that cuts pixels
+    // out and has two sides: what faces away of it is lit as if it faced the view.
+    mh::Image squares;
+    squares.width = 64;
+    squares.height = 64;
+    squares.pixels.resize(64 * 64 * 4);
+    for (int y = 0; y < 64; ++y)
+    {
+        for (int x = 0; x < 64; ++x)
+        {
+            const bool solid = ((x / 8) + (y / 8)) % 2 == 0;
+            std::uint8_t* pixel = &squares.pixels[static_cast<std::size_t>(y * 64 + x) * 4];
+            pixel[0] = pixel[1] = pixel[2] = 255;
+            pixel[3] = solid ? 255 : 0;
+        }
+    }
+    const std::unique_ptr<mh::Texture> squaresTexture = renderer.createTexture(squares, mh::GpuSamplerMode::ClampNearest);
+    mh::Material cutMaterial;
+    prepareLit(cutMaterial);
+    cutMaterial.setAlbedoColor({0.9f, 0.8f, 0.1f});
+    cutMaterial.setAlbedo(squaresTexture.get());
+    cutMaterial.setCutout(true);
+    cutMaterial.setDoubleSided(true);
+    mh::Material groundMaterial;
+    prepareLit(groundMaterial);
+    groundMaterial.setAlbedoColor({0.3f, 0.3f, 0.3f});
+    auto box = makeBox(0.f);
+    addSun(scene, false);
+    if (mh::Camera* camera = addCamera(scene, {0.f, 1.4f, 8.f}, 60.f, 200.f))
+    {
+        camera->node()->setEulerDegrees({-4.f, 0.f, 0.f});
+    }
+
+    // The ball, painted by where each vertex is: stripes of red and green across it.
+    const std::unique_ptr<mh::Mesh> ball = makeBumpyBall(passes);
+    {
+        std::vector<mh::Vertex> vertices(ball->vertices(), ball->vertices() + ball->vertexCount());
+        for (mh::Vertex& vertex : vertices)
+        {
+            const float stripe = 0.5f + 0.5f * std::sin(7.f * vertex.position.x + 3.f * vertex.position.y);
+            vertex.color = {stripe, 1.f - stripe, 0.1f};
+        }
+        ball->setVertices(std::move(vertices));
+    }
+    // The bowl: the ball's triangles under a height, as one part, open at the top.
+    auto bowl = std::make_unique<mh::Mesh>();
+    {
+        std::vector<mh::Vertex> vertices(ball->vertices(), ball->vertices() + ball->vertexCount());
+        for (mh::Vertex& vertex : vertices)
+        {
+            vertex.color = {1.f, 1.f, 1.f};
+        }
+        std::vector<std::uint32_t> indices;
+        for (std::uint32_t i = 0; i + 2 < ball->indexCount(); i += 3)
+        {
+            const std::uint32_t* corner = ball->indices() + i;
+            if (vertices[corner[0]].position.y < 0.15f && vertices[corner[1]].position.y < 0.15f && vertices[corner[2]].position.y < 0.15f)
+            {
+                indices.insert(indices.end(), corner, corner + 3);
+            }
+        }
+        const std::uint32_t count = static_cast<std::uint32_t>(indices.size());
+        bowl->setVertices(std::move(vertices));
+        bowl->setIndices(std::move(indices));
+        bowl->addSubMesh({"bowl", 0, count});
+    }
+    auto ballData = std::make_shared<mh::VirtualMeshData>();
+    auto bowlData = std::make_shared<mh::VirtualMeshData>();
+    if (!mh::buildVirtualMesh(*ball, {}, *ballData) || !mh::buildVirtualMesh(*bowl, {}, *bowlData))
+    {
+        result.check(false, "cook", "the ball or the bowl could not be cooked");
+        return result;
+    }
+
+    // Each thing twice: as virtual geometry, and as a mesh for the picture to compare with.
+    struct Thing
+    {
+        mh::VirtualGeometry* virtualObject = nullptr;
+        mh::GameObject* meshObject = nullptr;
+        mh::Node* virtualNode = nullptr;
+        mh::Node* meshNode = nullptr;
+    };
+    const auto add = [&](mh::Mesh* mesh, const std::shared_ptr<mh::VirtualMeshData>& data, std::vector<mh::Material*> materials,
+                         const mh::vector3& place, const mh::vector3& turned, float size) {
+        Thing thing;
+        thing.virtualNode = scene.createVirtualGeometryNode(&scene.root(), "thing");
+        for (const auto& object : thing.virtualNode->objects())
+        {
+            if (mh::VirtualGeometry* virtualGeometry = object ? object->asVirtualGeometry() : nullptr)
+            {
+                virtualGeometry->setData(data);
+                virtualGeometry->setMaterials(std::vector<const mh::Material*>(materials.begin(), materials.end()));
+                thing.virtualObject = virtualGeometry;
+            }
+        }
+        thing.meshNode = scene.createEmptyNode(&scene.root(), "thing mesh");
+        auto object = std::make_unique<mh::GameObject>();
+        object->setMesh(mesh);
+        for (mh::Material* material : materials)
+        {
+            object->addMaterial(material);
+        }
+        thing.meshObject = object.get();
+        thing.meshNode->attach(std::move(object));
+        for (mh::Node* node : {thing.virtualNode, thing.meshNode})
+        {
+            node->setPosition(place);
+            node->setEulerDegrees(turned);
+            node->setScale({size, size, size});
+        }
+        thing.meshNode->setActive(false);
+        return thing;
+    };
+    // A bowl turned a quarter about x opens toward the camera: every triangle of it seen
+    // from there is seen from inside.
+    std::vector<Thing> things;
+    things.push_back(add(ball.get(), ballData, {&paintMaterial, &paintMaterial}, {-4.f, 1.3f, 0.f}, {0.f, 0.f, 0.f}, 1.f));
+    things.push_back(add(bowl.get(), bowlData, {&bowlMaterial}, {-0.9f, 1.3f, 3.2f}, {90.f, 0.f, 0.f}, 1.f));
+    things.push_back(add(bowl.get(), bowlData, {&bowlMaterial}, {1.5f, 1.6f, -14.f}, {90.f, 0.f, 0.f}, 2.2f));
+    things.push_back(add(bowl.get(), bowlData, {&bowlMaterial}, {3.6f, 1.3f, 0.f}, {90.f, 0.f, 0.f}, 1.f));
+    // And a bowl of the material that cuts squares out, seen from inside as well.
+    things.push_back(add(bowl.get(), bowlData, {&cutMaterial}, {1.2f, 3.5f, -1.f}, {90.f, 0.f, 0.f}, 1.2f));
+    for (const Thing& thing : things)
+    {
+        if (!thing.virtualObject)
+        {
+            result.check(false, "nodes", "the virtual geometry nodes were not made");
+            return result;
+        }
+    }
+    const auto setEffects = [&](bool on) {
+        const auto apply = [&](auto* object) {
+            object->setHighlight(on ? 1.f : 0.f);
+            object->setHighlightColor({0.2f, 1.f, 0.4f});
+            object->setOutline(on);
+            object->setOutlineColor({1.f, 0.9f, 0.1f});
+        };
+        apply(things[3].virtualObject);
+        apply(things[3].meshObject);
+    };
+    const mh::Matrix4 groundWorld = mh::Matrix4::translation({0.f, -0.5f, -10.f}) * mh::Matrix4::scale({60.f, 1.f, 80.f});
+    session->onDraw = [&]() { renderer.drawMesh(*box, groundMaterial, groundWorld, 0, box->indexCount()); };
+    // The bowl cut in squares, the last thing, is shown for its own two pictures only.
+    bool cutShown = false;
+    const auto setWhole = [&](bool on) {
+        for (std::size_t i = 0; i < things.size(); ++i)
+        {
+            const bool shown = i + 1 < things.size() || cutShown;
+            things[i].virtualNode->setActive(shown && !on);
+            things[i].meshNode->setActive(shown && on);
+        }
+    };
+    const auto shoot = [&](mh::Image& shot, const char* name) {
+        for (int i = 0; i < 6; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+        }
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        const bool taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+        const char* dump = std::getenv("MH_BENCH_DUMP");
+        if (dump && taken)
+        {
+            const std::filesystem::path file = std::filesystem::path(dump) /
+                (std::string(session->rendererName()) + "-t52-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+            if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+            {
+                std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                std::fclose(out);
+            }
+        }
+        return taken;
+    };
+
+    mh::VirtualGeometryTarget target;
+    session->frame(scene, kDt, true, nullptr);
+    if (!renderer.virtualGeometryTarget(target))
+    {
+        result.check(true, "virtual", "this backend does not draw virtualized geometry: the meshes are drawn whole");
+        return result;
+    }
+
+    // What a picture has of each thing: the bowls' own colour, and the ball's two stripes.
+    struct Counted
+    {
+        int bowl = 0;
+        int red = 0;
+        int green = 0;
+        // The cut bowl's yellow, and of it the pixels that are lit.
+        int cut = 0;
+        int cutLit = 0;
+    };
+    const auto count = [](const mh::Image& shot) {
+        Counted out;
+        for (std::size_t i = 0; i + 3 < shot.pixels.size(); i += 4)
+        {
+            const int r = shot.pixels[i];
+            const int g = shot.pixels[i + 1];
+            const int b = shot.pixels[i + 2];
+            // Lit or in its own shade: red and blue well over green.
+            out.bowl += r > 25 && r * 5 > g * 9 && b * 5 > g * 9 ? 1 : 0;
+            out.red += r > g + 50 && r > b + 50 ? 1 : 0;
+            out.green += g > r + 50 && g > b + 50 ? 1 : 0;
+            const bool yellow = r > 25 && g > 20 && r > b * 3 && g > b * 3 && std::abs(r - g) < r / 2;
+            out.cut += yellow ? 1 : 0;
+            out.cutLit += yellow && r > 120 ? 1 : 0;
+        }
+        return out;
+    };
+    struct Compared
+    {
+        bool ok = false;
+        double mean = 255.0;
+        int apart = 0;
+    };
+    const auto compare = [](const mh::Image& a, const mh::Image& b) {
+        Compared out;
+        if (a.empty() || b.empty() || a.width != b.width || a.height != b.height)
+        {
+            return out;
+        }
+        double difference = 0.0;
+        for (std::size_t i = 0; i + 3 < a.pixels.size(); i += 4)
+        {
+            const int sum = std::abs(static_cast<int>(a.pixels[i]) - static_cast<int>(b.pixels[i])) +
+                            std::abs(static_cast<int>(a.pixels[i + 1]) - static_cast<int>(b.pixels[i + 1])) +
+                            std::abs(static_cast<int>(a.pixels[i + 2]) - static_cast<int>(b.pixels[i + 2]));
+            difference += sum;
+            out.apart += sum > 90 ? 1 : 0;
+        }
+        out.mean = difference / (3.0 * a.width * a.height);
+        out.ok = true;
+        return out;
+    };
+
+    // The meshes, then the virtual geometry: plain, and with the last bowl's two effects.
+    mh::Image wholeShot;
+    mh::Image wholeEffects;
+    mh::Image shot;
+    mh::Image effects;
+    mh::Image oneSided;
+    setWhole(true);
+    const bool wholeTaken = shoot(wholeShot, "whole");
+    setEffects(true);
+    const bool wholeEffectsTaken = shoot(wholeEffects, "whole-effects");
+    setEffects(false);
+    setWhole(false);
+    const bool taken = shoot(shot, "virtual");
+    mh::VirtualGeometryStats stats;
+    for (int i = 0; i < 200; ++i)
+    {
+        session->frame(scene, kDt, true, nullptr);
+        stats = scene.virtualGeometryStats();
+        if (stats.visibleClusters + stats.hardwareClusters > 0)
+        {
+            break;
+        }
+    }
+    setEffects(true);
+    const bool effectsTaken = shoot(effects, "virtual-effects");
+    setEffects(false);
+    bowlMaterial.setDoubleSided(false);
+    const bool oneSidedTaken = shoot(oneSided, "virtual-one-side");
+    bowlMaterial.setDoubleSided(true);
+    // With the bowl cut in squares: as meshes, and as virtual geometry.
+    mh::Image wholeCut;
+    mh::Image cut;
+    cutShown = true;
+    setWhole(true);
+    const bool wholeCutTaken = shoot(wholeCut, "whole-cut");
+    setWhole(false);
+    const bool cutTaken = shoot(cut, "virtual-cut");
+    cutShown = false;
+    setWhole(false);
+
+    result.extra["visibleClusters"] = stats.visibleClusters;
+    result.extra["hardwareClusters"] = stats.hardwareClusters;
+    result.check(
+        stats.visibleClusters + stats.hardwareClusters > 0, "clusters",
+        std::to_string(stats.visibleClusters) + " clusters drawn in compute and " + std::to_string(stats.hardwareClusters) + " by the rasterizer");
+
+    const Counted wholeCount = wholeTaken ? count(wholeShot) : Counted{};
+    const Counted virtualCount = taken ? count(shot) : Counted{};
+    const Counted oneSidedCount = oneSidedTaken ? count(oneSided) : Counted{};
+    const int pixels = taken ? shot.width * shot.height : 0;
+    // The stripes are there, in the meshes' picture and in the virtual geometry's alike.
+    result.check(
+        taken && wholeTaken && wholeCount.red > pixels / 400 && wholeCount.green > pixels / 400 &&
+            std::abs(virtualCount.red - wholeCount.red) < wholeCount.red / 10 + 50 &&
+            std::abs(virtualCount.green - wholeCount.green) < wholeCount.green / 10 + 50,
+        "paint",
+        std::to_string(virtualCount.red) + " red and " + std::to_string(virtualCount.green) + " green pixels of the painted ball, " +
+            std::to_string(wholeCount.red) + " and " + std::to_string(wholeCount.green) + " as a mesh");
+    // The insides of the bowls are, with two sides, and are not with one.
+    result.check(
+        taken && wholeTaken && wholeCount.bowl > pixels / 50 && std::abs(virtualCount.bowl - wholeCount.bowl) < wholeCount.bowl / 10 + 50,
+        "two sides",
+        std::to_string(virtualCount.bowl) + " pixels of the bowls seen from inside, " + std::to_string(wholeCount.bowl) + " as meshes");
+    // What is left is the rim, whose outer side faces the camera.
+    result.check(
+        oneSidedTaken && oneSidedCount.bowl < virtualCount.bowl / 8,
+        "one side",
+        std::to_string(oneSidedCount.bowl) + " pixels of the bowls when their material has one side");
+    // The bowl that is cut in squares shows its inside lit: a material that cuts pixels out
+    // turns the normal of what faces away to the view. As the mesh's, where this renderer
+    // turns a mesh's (Vulkan and OpenGL do; WebGPU's mesh shaders do not, so its mesh's
+    // inside is in shade and only the virtual bowl's is asked for).
+    {
+        const Counted wholeCutCount = wholeCutTaken ? count(wholeCut) : Counted{};
+        const Counted cutCount = cutTaken ? count(cut) : Counted{};
+        const bool meshTurns = wholeCutCount.cutLit > wholeCutCount.cut / 4;
+        const Compared against = compare(cut, wholeCut);
+        const bool lit = cutTaken && cutCount.cut > pixels / 400 && cutCount.cutLit > cutCount.cut / 4;
+        const bool same = std::abs(cutCount.cut - wholeCutCount.cut) < wholeCutCount.cut / 10 + 50 &&
+                          std::abs(cutCount.cutLit - wholeCutCount.cutLit) < wholeCutCount.cutLit / 10 + 50 && against.ok &&
+                          against.mean < 1.5;
+        result.extra["cutLitPixels"] = cutCount.cutLit;
+        result.check(
+            lit && wholeCutTaken && (!meshTurns || same),
+            "cut, two sides",
+            std::to_string(cutCount.cut) + " pixels of the bowl cut in squares, " + std::to_string(cutCount.cutLit) + " of them lit; " +
+                std::to_string(wholeCutCount.cut) + " and " + std::to_string(wholeCutCount.cutLit) + " as a mesh" +
+                (meshTurns ? ", and the picture " + num(static_cast<float>(against.mean)) + " of 255 from the meshes'"
+                           : ": this renderer does not turn a mesh's normal there"));
+    }
+    const Compared plain = compare(shot, wholeShot);
+    result.extra["meanDifference"] = static_cast<float>(plain.mean);
+    result.extra["pixelsApart"] = plain.apart;
+    result.check(
+        plain.ok && plain.mean < 1.5 && plain.apart < (wholeCount.bowl + wholeCount.red + wholeCount.green) / 25 + 50,
+        "picture",
+        "mean difference " + num(static_cast<float>(plain.mean)) + " of 255 from the meshes, " + std::to_string(plain.apart) + " pixels far apart");
+    // The highlight and the outline of the last bowl: there as a mesh's are, on the side that
+    // faces the view. (WebGPU draws the two sides of a mesh, its mask among them: the ring
+    // goes all round the mesh's bowl there, and round the part of the virtual bowl's rim that
+    // faces the camera, so the bar leaves room for a mesh's whole ring.)
+    const Compared changed = wholeEffectsTaken && wholeTaken ? compare(wholeEffects, wholeShot) : Compared{};
+    const Compared withEffects = effectsTaken && wholeEffectsTaken ? compare(effects, wholeEffects) : Compared{};
+    const Compared virtualChanged = effectsTaken && taken ? compare(effects, shot) : Compared{};
+    result.extra["effectsMeanDifference"] = static_cast<float>(withEffects.mean);
+    result.check(
+        changed.ok && withEffects.ok && virtualChanged.ok && changed.apart > 200 && virtualChanged.apart > changed.apart / 2 &&
+            withEffects.mean < 1.5 && withEffects.apart < plain.apart + changed.apart + 50,
+        "effects",
+        "a highlight and an outline on a bowl change " + std::to_string(virtualChanged.apart) + " pixels, " + std::to_string(changed.apart) +
+            " as a mesh; with them the picture is " + num(static_cast<float>(withEffects.mean)) + " of 255 from the meshes', " +
+            std::to_string(withEffects.apart) + " pixels far apart");
     return result;
 }
 

@@ -11,6 +11,7 @@ in vec3 vN;
 in vec4 vT;
 in vec3 vObjectPos;
 flat in vec4 vDissolve;
+in vec3 vTint;
 
 layout(location = 0) out vec4 outAlbedo;
 layout(location = 1) out vec4 outNormal;
@@ -33,5 +34,5 @@ uniform vec4 uVirtualParams;
 
 void main()
 {
-    virtualHardwareSurface(vTexCoord, vN, vT, vObjectPos, vDissolve, outAlbedo, outNormal);
+    virtualHardwareSurface(vTexCoord, vN, vT, vObjectPos, vDissolve, vTint, outAlbedo, outNormal);
 }

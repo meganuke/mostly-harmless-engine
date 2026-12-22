@@ -220,6 +220,16 @@ Matrix4 vulkanClip(const Matrix4& projection)
     return convert * projection;
 }
 
+// The world a caster casts with into a light's maps when it is pushed back from the light: a
+// face by a few millimetres, a caster with a push of its own by that much, whatever its size
+// (casterShadowWorld). bounds are the caster's in the world.
+Matrix4 pushedCasterWorld(const LightData& light, const Matrix4& world, const Aabb& bounds, float push)
+{
+    const vector3 center = bounds.empty ? vector3{world.m[12], world.m[13], world.m[14]} : (bounds.min + bounds.max) * 0.5f;
+    const float radius = bounds.empty ? 0.f : (bounds.max - bounds.min).length() * 0.5f;
+    return push > 0.f ? casterShadowWorld(light, world, center, radius, push) : faceShadowWorld(light, world, center, kFaceShadowPush);
+}
+
 Matrix4 screenClip(const Matrix4& projection)
 {
     Matrix4 clip = vulkanClip(projection);
@@ -1788,6 +1798,14 @@ private:
     wgpu::ShaderModule m_virtualOverlayFrag;
     wgpu::RenderPipeline m_virtualOverlayPipeline;
     wgpu::RenderPipeline m_virtualMaskPipeline;
+    // The two pipelines that draw clusters into the G-buffer and the motion target, with no
+    // side left out, for the materials with two sides (Material::doubleSided). Where one is
+    // missing the far side is left out. The highlights and the outline's mask are drawn on
+    // the side that faces the view alone, whatever the material, as a mesh's are.
+    wgpu::RenderPipeline m_virtualHardwareTwoSidedPipeline;
+    wgpu::RenderPipeline m_virtualMotionHardwareTwoSidedPipeline;
+    // Some material of the frame's virtual geometry has two sides.
+    bool m_virtualTwoSided = false;
     void drawVirtualOverlay(wgpu::RenderPassEncoder& pass, bool mask);
     // The drawMesh being made is drawShadowCaster's.
     bool m_shadowOnlyNext = false;
@@ -5996,6 +6014,8 @@ void WebGpuRenderSystem::drawShadowCaster(
 
 void WebGpuRenderSystem::createVirtualPipelines()
 {
+    m_virtualHardwareTwoSidedPipeline = nullptr;
+    m_virtualMotionHardwareTwoSidedPipeline = nullptr;
     m_virtualMotionHardwarePipeline = nullptr;
     m_virtualMotionPipeline = nullptr;
     m_virtualMotionVert = nullptr;
@@ -6065,6 +6085,14 @@ void WebGpuRenderSystem::createVirtualPipelines()
     {
         m_virtualHardwarePipeline = nullptr;
     }
+    // And with no side left out, for the materials with two sides.
+    pipeline.primitive.cullMode = wgpu::CullMode::None;
+    m_device.PushErrorScope(wgpu::ErrorFilter::Validation);
+    m_virtualHardwareTwoSidedPipeline = m_device.CreateRenderPipeline(&pipeline);
+    if (!acceptShader("virtual geometry pipeline, two sides"))
+    {
+        m_virtualHardwareTwoSidedPipeline = nullptr;
+    }
     // The pixels of the others: a triangle over the picture that writes the depth kept.
     pipeline.vertex.module = m_tonemapVert;
     fragmentState.module = m_virtualResolveFrag;
@@ -6129,6 +6157,13 @@ void WebGpuRenderSystem::createVirtualPipelines()
         if (!acceptShader("virtual geometry motion pipeline"))
         {
             m_virtualMotionHardwarePipeline = nullptr;
+        }
+        motion.primitive.cullMode = wgpu::CullMode::None;
+        m_device.PushErrorScope(wgpu::ErrorFilter::Validation);
+        m_virtualMotionHardwareTwoSidedPipeline = m_device.CreateRenderPipeline(&motion);
+        if (!acceptShader("virtual geometry motion pipeline, two sides"))
+        {
+            m_virtualMotionHardwareTwoSidedPipeline = nullptr;
         }
     }
     if (!m_virtualMotionPipeline || !m_virtualMotionHardwarePipeline)
@@ -6298,6 +6333,11 @@ void WebGpuRenderSystem::drawVirtualGeometry(const VirtualGeometryDraw& draw)
     m_virtualDraw = draw;
     m_virtualMaterials.assign(draw.materials, draw.materials + draw.materialCount);
     m_virtualDraw.materials = nullptr;
+    m_virtualTwoSided = false;
+    for (const VirtualGeometryMaterial& entry : m_virtualMaterials)
+    {
+        m_virtualTwoSided = m_virtualTwoSided || entry.doubleSided;
+    }
     m_virtualPending = true;
 }
 
@@ -6338,16 +6378,40 @@ void WebGpuRenderSystem::drawVirtualMotion(wgpu::RenderPassEncoder& pass)
         }
         entries[i + 1] = bufferEntry(static_cast<std::uint32_t>(i + 1), buffer, m_compute.bufferBytes(ids[i]));
     }
-    wgpu::BindGroupDescriptor hardwareDesc;
-    hardwareDesc.layout = layoutOf(m_virtualMotionHardwarePipeline, 0);
-    hardwareDesc.entryCount = 6;
-    hardwareDesc.entries = entries;
-    if (const wgpu::BindGroup group = cachedGroup(hardwareDesc))
+    // The clusters once, the far side left out; in a frame with a material of two sides,
+    // once for each kind of material, the second with no side left out.
+    for (const bool twoSided : {false, true})
     {
-        pass.SetPipeline(m_virtualMotionHardwarePipeline);
-        pass.SetBindGroup(0, group);
-        pass.DrawIndirect(m_compute.buffer(m_virtualDraw.visible), m_virtualDraw.hardwareArgs);
-        recordDraw(DrawBucket::Pass, 3);
+        if (twoSided && !m_virtualTwoSided)
+        {
+            break;
+        }
+        const wgpu::RenderPipeline& hardware =
+            twoSided && m_virtualMotionHardwareTwoSidedPipeline ? m_virtualMotionHardwareTwoSidedPipeline : m_virtualMotionHardwarePipeline;
+        VirtualBlock kind = block;
+        kind.params[0] = !m_virtualTwoSided ? 0.f : (twoSided ? 32.f : 16.f);
+        const wgpu::Buffer kindUniform = m_virtualTwoSided ? frameUniformWith(&kind, sizeof(kind)) : uniform;
+        if (!kindUniform)
+        {
+            continue;
+        }
+        wgpu::BindGroupEntry kindEntries[6];
+        for (int i = 1; i < 6; ++i)
+        {
+            kindEntries[i] = entries[i];
+        }
+        kindEntries[0] = bufferEntry(0, kindUniform, sizeof(kind));
+        wgpu::BindGroupDescriptor hardwareDesc;
+        hardwareDesc.layout = layoutOf(hardware, 0);
+        hardwareDesc.entryCount = 6;
+        hardwareDesc.entries = kindEntries;
+        if (const wgpu::BindGroup group = cachedGroup(hardwareDesc))
+        {
+            pass.SetPipeline(hardware);
+            pass.SetBindGroup(0, group);
+            pass.DrawIndirect(m_compute.buffer(m_virtualDraw.visible), m_virtualDraw.hardwareArgs);
+            recordDraw(DrawBucket::Pass, 3);
+        }
     }
     wgpu::BindGroupDescriptor pixelDesc;
     pixelDesc.layout = layoutOf(m_virtualMotionPipeline, 0);
@@ -6408,8 +6472,9 @@ void WebGpuRenderSystem::drawVirtual(wgpu::RenderPassEncoder& pass)
         block.color[0] = surface.albedoColor.x;
         block.color[1] = surface.albedoColor.y;
         block.color[2] = surface.albedoColor.z;
-        // The alpha under which a pixel is cut out, for the rasterizer's clusters.
-        block.color[3] = entry.cutout ? surface.alphaCutoff : 0.f;
+        // The alpha under which a pixel is cut out, for the rasterizer's clusters; under 0
+        // for a material that cuts nothing out (virtual_surface_body.glsl).
+        block.color[3] = entry.cutout ? std::max(surface.alphaCutoff, 0.f) : -1.f;
         block.params[0] = static_cast<float>(mode == 3 ? 1 : mode);
         block.params[1] = readNormalMap && surface.normal && surface.normal->gpu() ? 1.f : 0.f;
         block.params[2] = static_cast<float>(entry.id);
@@ -6433,15 +6498,18 @@ void WebGpuRenderSystem::drawVirtual(wgpu::RenderPassEncoder& pass)
             entries[i + 1] = bufferEntry(static_cast<std::uint32_t>(i + 1), buffers[i], m_compute.bufferBytes(ids[i]));
         }
         // The rasterizer's part reads five of the buffers; the resolve reads the seven.
+        // With no side left out for a material that has two.
+        const wgpu::RenderPipeline& hardware =
+            entry.doubleSided && m_virtualHardwareTwoSidedPipeline ? m_virtualHardwareTwoSidedPipeline : m_virtualHardwarePipeline;
         wgpu::BindGroupDescriptor hardwareDesc;
-        hardwareDesc.layout = layoutOf(m_virtualHardwarePipeline, 0);
+        hardwareDesc.layout = layoutOf(hardware, 0);
         hardwareDesc.entryCount = 6;
         hardwareDesc.entries = entries;
         const wgpu::BindGroup hardwareGroup = cachedGroup(hardwareDesc);
-        const wgpu::BindGroup hardwareTextures = makeSurfaceBindGroup(m_virtualHardwarePipeline, surface);
+        const wgpu::BindGroup hardwareTextures = makeSurfaceBindGroup(hardware, surface);
         if (hardwareGroup && hardwareTextures)
         {
-            pass.SetPipeline(m_virtualHardwarePipeline);
+            pass.SetPipeline(hardware);
             pass.SetBindGroup(0, hardwareGroup);
             pass.SetBindGroup(1, hardwareTextures);
             pass.DrawIndirect(buffers[4], m_virtualDraw.hardwareArgs);
@@ -7954,7 +8022,9 @@ void WebGpuRenderSystem::shadowPass(wgpu::CommandEncoder& encoder)
                 }
                 const bool pushed = key.facePush && !(key.faceShade > 0.f && faceClip);
                 const bool clip = (key.cutout || key.faceShade != 0.f) && !point && clipReady;
-                if (batchPipeline && m_batchPipeline && !draw.skinned && !pushed && !clip && key.faceShade == 0.f)
+                // A pushed one goes in too, with the world it casts with: the coarse form of
+                // every node of a virtual mesh is then one draw a map, as a mesh's copies are.
+                if (batchPipeline && m_batchPipeline && !draw.skinned && !clip && key.faceShade == 0.f)
                 {
                     order.push_back(key.source);
                     continue;
@@ -8020,7 +8090,11 @@ void WebGpuRenderSystem::shadowPass(wgpu::CommandEncoder& encoder)
                 records.assign(order.size(), InstanceMatrices{});
                 for (std::size_t i = 0; i < order.size(); ++i)
                 {
-                    std::memcpy(records[i].world, m_geometry[order[i]].world.m, sizeof(records[i].world));
+                    // None of these is a masked face, so one that is pushed is pushed whole.
+                    const GeometryDraw& caster = m_geometry[order[i]];
+                    const Matrix4 world =
+                        caster.facePush ? pushedCasterWorld(light, caster.world, caster.bounds, caster.push) : caster.world;
+                    std::memcpy(records[i].world, world.m, sizeof(records[i].world));
                 }
                 std::uint32_t firstRecord = 0;
                 if (uploadRecords(records, work.batchRecords, firstRecord))
@@ -8355,17 +8429,7 @@ bool WebGpuRenderSystem::queueShadowDraw(
     block.clip[0] = clip && key.cutout ? key.alphaCutoff : -1.f;
     block.clip[1] = clip ? key.faceShade : 0.f;
     // A face casts pushed back along the light (FaceShade.h): it does not shade itself.
-    Matrix4 world = draw.world;
-    if (pushed)
-    {
-        const vector3 center = draw.bounds.empty ? vector3{draw.world.m[12], draw.world.m[13], draw.world.m[14]}
-                                                 : (draw.bounds.min + draw.bounds.max) * 0.5f;
-        // A face by a few millimetres; a caster with a push of its own by that much, whatever
-        // its size (casterShadowWorld).
-        const float radius = draw.bounds.empty ? 0.f : (draw.bounds.max - draw.bounds.min).length() * 0.5f;
-        world = draw.push > 0.f ? casterShadowWorld(light, draw.world, center, radius, draw.push)
-                                : faceShadowWorld(light, draw.world, center, kFaceShadowPush);
-    }
+    const Matrix4 world = pushed ? pushedCasterWorld(light, draw.world, draw.bounds, draw.push) : draw.world;
     const Matrix4 mvp = faceClip * world;
     std::memcpy(block.mvp, mvp.m, sizeof(block.mvp));
     std::memcpy(block.model, world.m, sizeof(block.model));

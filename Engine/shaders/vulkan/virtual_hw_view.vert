@@ -51,8 +51,9 @@ layout(location = 1) out vec3 vN;
 layout(location = 2) out vec4 vT;
 layout(location = 3) out vec3 vObjectPos;
 layout(location = 4) flat out vec4 vDissolve;
+layout(location = 5) out vec3 vTint;
 
 void main()
 {
-    gl_Position = virtualHardwareVertex(uint(gl_InstanceIndex), uint(gl_VertexIndex), vTexCoord, vN, vT, vObjectPos, vDissolve);
+    gl_Position = virtualHardwareVertex(uint(gl_InstanceIndex), uint(gl_VertexIndex), vTexCoord, vN, vT, vObjectPos, vDissolve, vTint);
 }

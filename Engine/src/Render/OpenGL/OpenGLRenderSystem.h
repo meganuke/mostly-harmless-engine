@@ -335,6 +335,8 @@ private:
     // Virtualized geometry of this frame, made into G-buffer pixels after the meshes.
     VirtualGeometryDraw m_virtualDraw;
     std::vector<VirtualGeometryMaterial> m_virtualMaterials;
+    // Some material of the frame's virtual geometry has two sides (Material::doubleSided).
+    bool m_virtualTwoSided = false;
     bool m_virtualPending = false;
     void drawVirtualMotion();
     // The frame's virtual geometry has highlights or dissolve edges to add to the lit

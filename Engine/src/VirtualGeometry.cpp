@@ -46,6 +46,39 @@ std::uint32_t floatWord(float value)
     return word;
 }
 
+// How large an error is seen from an eye, as virtualSeen of virtual_types.glsl.
+float seenFrom(const float sphere[4], float error, const vector3& eye, float scale, float nearest)
+{
+    if (error >= kVirtualNoParent)
+    {
+        return kVirtualNoParent;
+    }
+    const float dx = sphere[0] - eye.x;
+    const float dy = sphere[1] - eye.y;
+    const float dz = sphere[2] - eye.z;
+    return error * scale / std::max(std::sqrt(dx * dx + dy * dy + dz * dz) - sphere[3], nearest);
+}
+
+// A node and a span of a tree of pages, as virtual_types.glsl has them.
+struct TreeNode
+{
+    float sphere[4];
+    float error;
+    std::uint32_t clusterFirst;
+    std::uint32_t clusterCount;
+    std::uint32_t skip;
+};
+static_assert(sizeof(TreeNode) == VirtualGeometryPass::kTreeNodeWords * sizeof(std::uint32_t), "a node of the tree is eight words");
+
+struct TreeSpan
+{
+    std::uint32_t nodeFirst;
+    std::uint32_t nodeCount;
+    std::uint32_t aboveFirst;
+    std::uint32_t aboveCount;
+};
+static_assert(sizeof(TreeSpan) == VirtualGeometryPass::kTreeSpanWords * sizeof(std::uint32_t), "a span of the tree is four words");
+
 } // namespace
 
 VirtualGeometry::VirtualGeometry() : NodeObject(NodeObjectKind::VirtualGeometry), m_wholeObject(std::make_unique<GameObject>()) {}
@@ -150,6 +183,7 @@ void VirtualGeometryPass::add(
         MeshSlot slot;
         slot.data = data;
         linkVirtualPages(*data, slot.links);
+        buildPageTree(*data, slot.links, slot.tree);
         slot.pages.resize(data->pages.size());
         m_meshes.push_back(std::move(slot));
         m_meshOf.emplace(data.get(), mesh);
@@ -178,11 +212,15 @@ void VirtualGeometryPass::add(
         else
         {
             id = static_cast<std::uint32_t>(m_materials.size());
-            m_materials.push_back({material, id, material ? material->shader().c_str() : nullptr, material && material->cutout()});
+            m_materials.push_back(
+                {material, id, material ? material->shader().c_str() : nullptr, material && material->cutout(),
+                 material && material->doubleSided()});
             m_materialOf.emplace(material, id);
         }
-        // A texture that cuts pixels out is read by the rasterizer's shader only.
-        m_frameMaterials.push_back(id | (material && material->cutout() ? 0x80000000u : 0u));
+        // A texture that cuts pixels out is read by the rasterizer's shader only. A material
+        // with two sides has its triangles drawn whichever way they face.
+        m_frameMaterials.push_back(
+            id | (material && material->cutout() ? kMaterialCuts : 0u) | (material && material->doubleSided() ? kMaterialTwoSided : 0u));
     }
     m_frame.push_back(instance);
 }
@@ -341,6 +379,377 @@ void VirtualGeometryPass::viewPlanes(const Matrix4& viewProj, float planes[5][4]
             }
         }
     }
+}
+
+void VirtualGeometryPass::buildPageTree(const VirtualMeshData& data, const VirtualPageLinks& links, VirtualPageTree& out)
+{
+    out = {};
+    const std::uint32_t pageCount = static_cast<std::uint32_t>(std::min<std::size_t>(data.pages.size(), 0x0FFFFFFFu));
+    if (pageCount == 0)
+    {
+        return;
+    }
+    const std::size_t clusterCount = data.clusters.size();
+    // A page's clusters, kept within the mesh's.
+    const auto clustersOf = [&](std::uint32_t page, std::uint32_t& first) {
+        const VirtualPage& record = data.pages[page];
+        first = record.clusterFirst;
+        return record.clusterFirst < clusterCount
+                   ? static_cast<std::uint32_t>(std::min<std::size_t>(record.clusterCount, clusterCount - record.clusterFirst))
+                   : 0u;
+    };
+
+    // What each page is tested with: the sphere and the error its clusters share, those of the
+    // coarser form that replaces them. Page 0 has none, and a page whose clusters do not share
+    // them is not one a cook made: both always pass.
+    struct Test
+    {
+        float sphere[4];
+        float error;
+    };
+    std::vector<Test> tests(pageCount, Test{{0.f, 0.f, 0.f, -1.f}, kVirtualNoParent});
+    for (std::uint32_t p = 1; p < pageCount; ++p)
+    {
+        std::uint32_t first = 0;
+        const std::uint32_t count = clustersOf(p, first);
+        if (count == 0)
+        {
+            continue;
+        }
+        const VirtualCluster& lead = data.clusters[first];
+        bool shared = lead.parentError < kVirtualNoParent && lead.parentBounds[3] >= 0.f;
+        for (std::uint32_t c = 1; shared && c < count; ++c)
+        {
+            const VirtualCluster& cluster = data.clusters[first + c];
+            shared = cluster.parentError == lead.parentError &&
+                     std::memcmp(cluster.parentBounds, lead.parentBounds, sizeof(lead.parentBounds)) == 0;
+        }
+        if (shared)
+        {
+            std::memcpy(tests[p].sphere, lead.parentBounds, sizeof(lead.parentBounds));
+            tests[p].error = lead.parentError;
+        }
+    }
+    const auto always = [&tests](std::uint32_t page) { return tests[page].error >= kVirtualNoParent; };
+    // Whether a page that fails its test says the other fails too: its error is no smaller
+    // and its sphere holds the other's, so it is never seen smaller.
+    const auto holds = [&tests](std::uint32_t outer, std::uint32_t inner) {
+        const Test& a = tests[outer];
+        const Test& b = tests[inner];
+        const float dx = a.sphere[0] - b.sphere[0];
+        const float dy = a.sphere[1] - b.sphere[1];
+        const float dz = a.sphere[2] - b.sphere[2];
+        return a.error >= b.error && std::sqrt(dx * dx + dy * dy + dz * dz) + b.sphere[3] <= a.sphere[3];
+    };
+
+    // Each page hangs from one of its parents that holds it, the one with the least error (the
+    // first to fail as the eye moves away), or from the root.
+    std::vector<std::uint32_t> above(pageCount, 0u);
+    if (links.parentFirst.size() == static_cast<std::size_t>(pageCount) + 1)
+    {
+        for (std::uint32_t p = 1; p < pageCount; ++p)
+        {
+            if (always(p))
+            {
+                continue;
+            }
+            float least = kVirtualNoParent;
+            for (std::uint32_t i = links.parentFirst[p]; i < links.parentFirst[p + 1] && i < links.parents.size(); ++i)
+            {
+                const std::uint32_t parent = links.parents[i];
+                if (parent == 0 || parent >= pageCount || parent == p || always(parent) || !holds(parent, p))
+                {
+                    continue;
+                }
+                if (tests[parent].error < least)
+                {
+                    least = tests[parent].error;
+                    above[p] = parent;
+                }
+            }
+        }
+    }
+    std::vector<std::uint32_t> childFirst(static_cast<std::size_t>(pageCount) + 1, 0u);
+    for (std::uint32_t p = 1; p < pageCount; ++p)
+    {
+        ++childFirst[above[p] + 1];
+    }
+    for (std::uint32_t p = 0; p < pageCount; ++p)
+    {
+        childFirst[p + 1] += childFirst[p];
+    }
+    std::vector<std::uint32_t> children(pageCount - 1);
+    {
+        std::vector<std::uint32_t> next(childFirst.begin(), childFirst.end() - 1);
+        for (std::uint32_t p = 1; p < pageCount; ++p)
+        {
+            children[next[above[p]]++] = p;
+        }
+    }
+
+    // The order of a walk from the root that goes down before it goes across.
+    std::vector<std::uint32_t> order;
+    order.reserve(pageCount);
+    std::vector<std::uint32_t> depthOf(pageCount, 0u);
+    std::vector<unsigned char> met(pageCount, 0);
+    std::vector<std::uint32_t> stack;
+    std::vector<std::uint32_t> late;
+    const auto descend = [&](std::uint32_t from) {
+        stack.push_back(from);
+        while (!stack.empty())
+        {
+            const std::uint32_t page = stack.back();
+            stack.pop_back();
+            if (met[page])
+            {
+                continue;
+            }
+            met[page] = 1;
+            order.push_back(page);
+            for (std::uint32_t i = childFirst[page + 1]; i-- > childFirst[page];)
+            {
+                const std::uint32_t child = children[i];
+                if (met[child])
+                {
+                    continue;
+                }
+                if (depthOf[page] >= kTreeDepth)
+                {
+                    late.push_back(child);
+                    continue;
+                }
+                depthOf[child] = depthOf[page] + 1;
+                stack.push_back(child);
+            }
+        }
+    };
+    descend(0);
+    // From the root as well: a page too far down, and one the walk did not reach, which is a
+    // page of a ring of pages that hang from each other (never a cook's).
+    const auto fromRoot = [&](std::uint32_t page) {
+        if (!met[page])
+        {
+            above[page] = 0;
+            depthOf[page] = 1;
+            descend(page);
+        }
+    };
+    std::size_t lateAt = 0;
+    for (std::uint32_t p = 1; p <= pageCount; ++p)
+    {
+        for (; lateAt < late.size(); ++lateAt)
+        {
+            fromRoot(late[lateAt]);
+        }
+        if (p < pageCount)
+        {
+            fromRoot(p);
+        }
+    }
+
+    // A page takes a node for every kTreeNodeClusters of its clusters, in a row, and what hangs
+    // from it comes after them.
+    std::vector<std::uint32_t> slices(pageCount, 1u);
+    std::vector<std::uint32_t> under(pageCount, 1u);
+    std::vector<std::uint32_t> nodeOf(pageCount, 0u);
+    std::uint32_t nodeCount = 0;
+    for (const std::uint32_t page : order)
+    {
+        std::uint32_t first = 0;
+        const std::uint32_t count = clustersOf(page, first);
+        slices[page] = std::max(1u, (count + kTreeNodeClusters - 1) / kTreeNodeClusters);
+        under[page] = slices[page];
+        nodeOf[page] = nodeCount;
+        nodeCount += slices[page];
+        out.depth = std::max(out.depth, depthOf[page]);
+    }
+    for (std::size_t i = order.size(); i-- > 1;)
+    {
+        under[above[order[i]]] += under[order[i]];
+    }
+    std::vector<TreeNode> nodes;
+    nodes.reserve(nodeCount);
+    std::vector<std::uint32_t> pageOfNode;
+    pageOfNode.reserve(nodeCount);
+    for (const std::uint32_t page : order)
+    {
+        std::uint32_t first = 0;
+        const std::uint32_t count = clustersOf(page, first);
+        for (std::uint32_t slice = 0; slice < slices[page]; ++slice)
+        {
+            TreeNode node;
+            std::memcpy(node.sphere, tests[page].sphere, sizeof(node.sphere));
+            node.error = tests[page].error;
+            node.clusterFirst = first + slice * kTreeNodeClusters;
+            node.clusterCount = count > slice * kTreeNodeClusters ? std::min(kTreeNodeClusters, count - slice * kTreeNodeClusters) : 0u;
+            node.skip = under[page] - slice;
+            nodes.push_back(node);
+            pageOfNode.push_back(page);
+        }
+    }
+
+    // The spans, each with the nodes its first node hangs from, the highest first.
+    std::vector<TreeSpan> spans;
+    std::vector<std::uint32_t> lists;
+    std::vector<std::uint32_t> chain;
+    for (std::uint32_t n = 0; n < nodeCount;)
+    {
+        TreeSpan span{n, 0u, static_cast<std::uint32_t>(lists.size()), 0u};
+        std::uint32_t clusters = 0;
+        while (n < nodeCount && span.nodeCount < kTreeSpanNodes &&
+               (span.nodeCount == 0 || clusters + nodes[n].clusterCount <= kTreeSpanClusters))
+        {
+            clusters += nodes[n].clusterCount;
+            ++span.nodeCount;
+            ++n;
+        }
+        chain.clear();
+        for (std::uint32_t page = above[pageOfNode[span.nodeFirst]]; page != 0 && chain.size() <= kTreeDepth; page = above[page])
+        {
+            chain.push_back(nodeOf[page]);
+        }
+        span.aboveCount = static_cast<std::uint32_t>(chain.size());
+        lists.insert(lists.end(), chain.rbegin(), chain.rend());
+        spans.push_back(span);
+        if (out.spanClusters.empty())
+        {
+            out.spanClusters.push_back(0u);
+        }
+        out.spanClusters.push_back(out.spanClusters.back() + clusters);
+    }
+
+    out.spans = static_cast<std::uint32_t>(spans.size());
+    out.nodes = nodeCount;
+    const std::size_t nodesAt = kTreeHeader + spans.size() * kTreeSpanWords;
+    const std::size_t listsAt = nodesAt + static_cast<std::size_t>(nodeCount) * kTreeNodeWords;
+    out.words.assign(listsAt + lists.size(), 0u);
+    out.words[0] = static_cast<std::uint32_t>(nodesAt);
+    out.words[1] = static_cast<std::uint32_t>(listsAt);
+    out.words[2] = out.spans;
+    out.words[3] = out.nodes;
+    std::memcpy(&out.words[kTreeHeader], spans.data(), spans.size() * sizeof(TreeSpan));
+    std::memcpy(&out.words[nodesAt], nodes.data(), nodes.size() * sizeof(TreeNode));
+    if (!lists.empty())
+    {
+        std::memcpy(&out.words[listsAt], lists.data(), lists.size() * sizeof(std::uint32_t));
+    }
+}
+
+void VirtualGeometryPass::walkPageTree(
+    const VirtualPageTree& tree,
+    const vector3& eye,
+    float scale,
+    float nearest,
+    const float (*planes)[4],
+    std::vector<std::uint32_t>& clusters,
+    std::uint32_t* tests)
+{
+    clusters.clear();
+    std::uint32_t tested = 0;
+    if (tree.words.size() >= kTreeHeader)
+    {
+        const std::uint32_t* words = tree.words.data();
+        const std::uint32_t nodes = words[0];
+        const std::uint32_t lists = words[1];
+        const auto nodeAt = [&](std::uint32_t node) {
+            TreeNode record;
+            std::memcpy(&record, &words[nodes + node * kTreeNodeWords], sizeof(record));
+            return record;
+        };
+        const auto passes = [&](const TreeNode& node) {
+            ++tested;
+            if (seenFrom(node.sphere, node.error, eye, scale, nearest) <= kWalkSlack)
+            {
+                return false;
+            }
+            if (node.sphere[3] < 0.f || !planes)
+            {
+                return true;
+            }
+            for (int plane = 0; plane < 5; ++plane)
+            {
+                if (planes[plane][0] * node.sphere[0] + planes[plane][1] * node.sphere[1] + planes[plane][2] * node.sphere[2] +
+                        planes[plane][3] <
+                    -node.sphere[3])
+                {
+                    return false;
+                }
+            }
+            return true;
+        };
+        for (std::uint32_t s = 0; s < tree.spans; ++s)
+        {
+            TreeSpan span;
+            std::memcpy(&span, &words[kTreeHeader + s * kTreeSpanWords], sizeof(span));
+            std::uint32_t node = span.nodeFirst;
+            const std::uint32_t end = span.nodeFirst + span.nodeCount;
+            for (std::uint32_t i = 0; i < span.aboveCount; ++i)
+            {
+                const std::uint32_t over = words[lists + span.aboveFirst + i];
+                const TreeNode record = nodeAt(over);
+                if (!passes(record))
+                {
+                    node = std::max(node, over + record.skip);
+                    break;
+                }
+            }
+            while (node < end)
+            {
+                const TreeNode record = nodeAt(node);
+                if (!passes(record))
+                {
+                    node += std::max(record.skip, 1u);
+                    continue;
+                }
+                for (std::uint32_t c = 0; c < record.clusterCount; ++c)
+                {
+                    clusters.push_back(record.clusterFirst + c);
+                }
+                ++node;
+            }
+        }
+    }
+    if (tests)
+    {
+        *tests = tested;
+    }
+}
+
+void VirtualGeometryPass::addWalkSpans(
+    const VirtualPageTree& tree, std::uint32_t spans, std::uint64_t partClusters, VirtualWalkPart& open, std::vector<VirtualWalkPart>& parts)
+{
+    if (tree.spanClusters.size() != static_cast<std::size_t>(tree.spans) + 1)
+    {
+        return;
+    }
+    spans = std::min(spans, tree.spans);
+    for (std::uint32_t done = 0; done < spans;)
+    {
+        // The spans from here that the part still has room for: one at least in a part that
+        // has none yet.
+        const std::uint64_t room = partClusters > open.clusters ? partClusters - open.clusters : 0u;
+        const auto first = tree.spanClusters.begin() + done;
+        const auto last = tree.spanClusters.begin() + spans;
+        std::uint32_t taken = static_cast<std::uint32_t>(std::upper_bound(first, last + 1, *first + room) - first - 1);
+        if (taken == 0 && open.spanCount == 0)
+        {
+            taken = 1;
+        }
+        open.clusters += tree.spanClusters[done + taken] - tree.spanClusters[done];
+        open.spanCount += taken;
+        done += taken;
+        if (done < spans)
+        {
+            parts.push_back(open);
+            open = VirtualWalkPart{open.spanFirst + open.spanCount, 0u, 0u};
+        }
+    }
+}
+
+void VirtualGeometryPass::packTree(std::uint32_t* words, std::uint32_t treeFirst, std::uint32_t spans)
+{
+    words[90] = treeFirst;
+    words[91] = spans;
 }
 
 VirtualCluster VirtualGeometryPass::gpuCluster(const MeshSlot& slot, std::uint32_t index) const
@@ -671,12 +1080,15 @@ void VirtualGeometryPass::placeMeshes(GpuCompute& compute)
 {
     std::size_t clusterCount = 0;
     std::size_t pageCount = 0;
+    std::size_t treeWords = 0;
     for (MeshSlot& slot : m_meshes)
     {
         slot.clusterFirst = static_cast<std::uint32_t>(clusterCount);
         slot.pageFirst = static_cast<std::uint32_t>(pageCount);
+        slot.treeFirst = static_cast<std::uint32_t>(treeWords);
         clusterCount += slot.data->clusters.size();
         pageCount += slot.data->pages.size();
+        treeWords += slot.tree.words.size();
     }
     m_clusterCount = clusterCount;
     m_pageCount = pageCount;
@@ -707,8 +1119,35 @@ void VirtualGeometryPass::placeMeshes(GpuCompute& compute)
     {
         return;
     }
+    // The trees, one after another. With no buffer for them there is no walk, and the cull
+    // takes every cluster.
+    if (treeWords > 0 && treeWords < 0x7FFFFFFFu / sizeof(std::uint32_t) && (!m_tree || treeWords > m_treeRoom))
+    {
+        if (m_tree)
+        {
+            compute.destroyBuffer(m_tree);
+        }
+        m_treeRoom = treeWords + treeWords / 2 + 256;
+        m_tree = compute.createBuffer(m_treeRoom * sizeof(std::uint32_t));
+        if (!m_tree)
+        {
+            m_treeRoom = 0;
+        }
+    }
+    else if (treeWords > m_treeRoom && m_tree)
+    {
+        compute.destroyBuffer(m_tree);
+        m_tree = 0;
+        m_treeRoom = 0;
+    }
     for (MeshSlot& slot : m_meshes)
     {
+        if (m_tree && !slot.tree.words.empty())
+        {
+            compute.writeBuffer(
+                m_tree, static_cast<std::size_t>(slot.treeFirst) * sizeof(std::uint32_t), slot.tree.words.data(),
+                slot.tree.words.size() * sizeof(std::uint32_t));
+        }
         slot.placed = true;
         // The coarsest of a mesh is on the GPU as long as the mesh is drawn.
         if (!slot.pages.empty() && !slot.pages[0].here && !bringPage(compute, slot, 0, 0) && !m_pageFailedLogged)
@@ -731,12 +1170,13 @@ bool VirtualGeometryPass::ensureGpu(GpuCompute& compute, const VirtualGeometryTa
     if (m_compute && m_compute != &compute)
     {
         // Another renderer: what it gave is gone with it.
-        m_vertices = m_clusters = m_links = m_instances = m_visible = m_depth = m_ids = m_pyramid = m_wanted = 0;
-        m_programs[0] = m_programs[1] = m_programs[2] = m_programs[3] = 0;
+        m_vertices = m_clusters = m_links = m_instances = m_visible = m_depth = m_ids = m_pyramid = m_wanted = m_tree = m_candidates = 0;
+        m_programs[0] = m_programs[1] = m_programs[2] = m_programs[3] = m_programs[4] = 0;
         m_instanceWords = 0;
-        m_clusterRoom = m_wantedRoom = 0;
+        m_clusterRoom = m_wantedRoom = m_treeRoom = 0;
         m_width = m_height = 0;
         m_countTicket = 0;
+        m_candidateTicket = 0;
         m_wantedTicket = 0;
         forgetPages();
     }
@@ -747,6 +1187,8 @@ bool VirtualGeometryPass::ensureGpu(GpuCompute& compute, const VirtualGeometryTa
         m_programs[1] = compute.program("virtual_cull");
         m_programs[2] = compute.program("virtual_raster");
         m_programs[3] = compute.program("virtual_pyramid");
+        // Where this one does not build, the cull takes every cluster as before.
+        m_programs[4] = compute.program("virtual_walk");
     }
     if (!m_programs[0] || !m_programs[1] || !m_programs[2] || !m_programs[3])
     {
@@ -786,6 +1228,10 @@ bool VirtualGeometryPass::ensureGpu(GpuCompute& compute, const VirtualGeometryTa
         m_visible = compute.createBuffer(
             (kVisibleHeader + (static_cast<std::size_t>(kVisibleCapacity) + kHardwareCapacity + kAsideCapacity) * 2) * sizeof(std::uint32_t));
     }
+    if (!m_candidates)
+    {
+        m_candidates = compute.createBuffer((kCandidatesHeader + static_cast<std::size_t>(kCandidateCapacity) * 2) * sizeof(std::uint32_t));
+    }
     if (target.width != m_width || target.height != m_height || !m_depth || !m_ids || !m_pyramid)
     {
         // A new pyramid is all zeros, which hides nothing.
@@ -806,7 +1252,7 @@ bool VirtualGeometryPass::ensureGpu(GpuCompute& compute, const VirtualGeometryTa
         m_width = target.width;
         m_height = target.height;
     }
-    return m_clusters && m_wanted && m_visible && m_depth && m_ids && m_pyramid;
+    return m_clusters && m_wanted && m_visible && m_candidates && m_depth && m_ids && m_pyramid;
 }
 
 void VirtualGeometryPass::submit(RenderSystem& renderSystem, const VirtualGeometryTarget& target, const vector3& eye)
@@ -846,7 +1292,34 @@ void VirtualGeometryPass::submit(RenderSystem& renderSystem, const VirtualGeomet
     const std::size_t instanceCount = m_frame.size();
     const std::size_t tableAt = instanceCount * kInstanceWords;
     m_words.assign(tableAt + m_frameMaterials.size(), 0u);
+    // MH_VIRTUAL_HIERARCHY=0 leaves the walk of the trees out: every cluster of every instance
+    // is then looked at by the cull, to see what the walk saves.
+    static const bool hierarchyWanted = []() {
+        const char* asked = std::getenv("MH_VIRTUAL_HIERARCHY");
+        return !asked || std::atoi(asked) != 0;
+    }();
+    // A frame of more clusters than its parts have words to count in is not walked either.
+    std::uint64_t frameClusters = 0;
+    for (const FrameInstance& instance : m_frame)
+    {
+        const MeshSlot& mesh = m_meshes[instance.mesh];
+        frameClusters += mesh.placed && !mesh.pages.empty() && mesh.pages[0].here ? mesh.data->clusters.size() : 0u;
+    }
+    const bool walk =
+        hierarchyWanted && m_programs[4] != 0 && m_tree != 0 && frameClusters <= kWalkPartClusters * (kCandidatesHeader / 2);
+    // The clusters the instances have between them, and the spans of their trees.
     std::uint64_t candidates = 0;
+    std::uint64_t spans = 0;
+    // The parts of the walk: in the order of the instances, each as many spans as have
+    // kWalkPartClusters clusters between them, the last one what is left.
+    m_walkParts.clear();
+    VirtualWalkPart openPart;
+    // MH_VIRTUAL_CANDIDATES=<n> gives the candidates' list room for n, to see the walk cull
+    // by itself what does not fit: the picture and the counts are the same with any room.
+    static const std::uint32_t candidateRoom = []() {
+        const char* asked = std::getenv("MH_VIRTUAL_CANDIDATES");
+        return asked ? static_cast<std::uint32_t>(std::clamp(std::atoi(asked), 1, static_cast<int>(kCandidateCapacity))) : kCandidateCapacity;
+    }();
     // MH_VIRTUAL_MOTION=0 leaves the motion vectors out, to see what they do.
     static const bool motionWanted = []() {
         const char* asked = std::getenv("MH_VIRTUAL_MOTION");
@@ -870,14 +1343,19 @@ void VirtualGeometryPass::submit(RenderSystem& renderSystem, const VirtualGeomet
         const FrameInstance& instance = m_frame[i];
         const MeshSlot& mesh = m_meshes[instance.mesh];
         // A mesh whose coarsest page is not on the GPU has nothing to draw.
-        const std::uint32_t clusterCount =
-            mesh.placed && !mesh.pages.empty() && mesh.pages[0].here ? static_cast<std::uint32_t>(mesh.data->clusters.size()) : 0u;
+        const bool drawn = mesh.placed && !mesh.pages.empty() && mesh.pages[0].here;
+        const std::uint32_t clusterCount = drawn ? static_cast<std::uint32_t>(mesh.data->clusters.size()) : 0u;
+        const std::uint32_t spanCount = drawn && walk ? mesh.tree.spans : 0u;
         std::uint32_t* words = &m_words[i * kInstanceWords];
         packInstance(
             words, viewProj * instance.world, instance.world, eye, target.pixelScale, instance.pixelError,
-            target.nearW, mesh.clusterFirst, clusterCount, static_cast<std::uint32_t>(std::min<std::uint64_t>(candidates, 0xFFFFFFFFu)),
+            target.nearW, mesh.clusterFirst, clusterCount,
+            static_cast<std::uint32_t>(std::min<std::uint64_t>(walk ? spans : candidates, 0xFFFFFFFFu)),
             static_cast<std::uint32_t>(tableAt) + instance.materialFirst);
+        packTree(words, mesh.treeFirst, spanCount);
+        addWalkSpans(mesh.tree, spanCount, kWalkPartClusters, openPart, m_walkParts);
         candidates += clusterCount;
+        spans += spanCount;
         if (instance.hasEffects)
         {
             const std::uint32_t flags = packEffects(words, instance.effects);
@@ -910,7 +1388,12 @@ void VirtualGeometryPass::submit(RenderSystem& renderSystem, const VirtualGeomet
         past.world[slot] = instance.world;
         past.frame[slot] = m_frameNumber;
     }
+    if (openPart.spanCount > 0)
+    {
+        m_walkParts.push_back(openPart);
+    }
     candidates = std::min<std::uint64_t>(candidates, 0x7FFFFFFFu);
+    spans = std::min<std::uint64_t>(spans, 0x7FFFFFFFu);
     std::copy(m_frameMaterials.begin(), m_frameMaterials.end(), m_words.begin() + static_cast<std::ptrdiff_t>(tableAt));
     if (m_words.size() > m_instanceWords || !m_instances)
     {
@@ -997,22 +1480,64 @@ void VirtualGeometryPass::submit(RenderSystem& renderSystem, const VirtualGeomet
         std::max<std::uint64_t>(static_cast<std::uint64_t>(target.width) * static_cast<std::uint64_t>(target.height), m_pageCount),
         256);
 
-    // Each candidate is a thread, and a dispatch only holds so many.
-    const std::uint64_t perDispatch = static_cast<std::uint64_t>(kMaxGroups) * 64;
-    for (std::uint64_t first = 0; first < candidates; first += perDispatch)
+    ComputeDispatch cull;
+    cull.program = m_programs[1];
+    cull.buffers[0] = m_clusters;
+    cull.buffers[1] = m_instances;
+    cull.buffers[2] = m_visible;
+    cull.buffers[3] = m_pyramid;
+    cull.buffers[4] = m_wanted;
+    cull.buffers[5] = m_candidates;
+    cull.params = &params;
+    cull.paramBytes = sizeof(params);
+    if (walk)
     {
-        params.counts[1] = static_cast<std::int32_t>(first);
-        ComputeDispatch cull;
-        cull.program = m_programs[1];
-        cull.buffers[0] = m_clusters;
-        cull.buffers[1] = m_instances;
-        cull.buffers[2] = m_visible;
-        cull.buffers[3] = m_pyramid;
-        cull.buffers[4] = m_wanted;
-        cull.params = &params;
-        cull.paramBytes = sizeof(params);
-        cull.groupsX = groupsFor(std::min(perDispatch, candidates - first), 64);
-        compute->dispatch(cull);
+        // The walk, a thread for each span of each instance's tree, lists the clusters of the
+        // pages that may have one to draw, and the cull looks at those: a part of the spans
+        // at a time, in the instances' order, each part's cull after its walk. No part's
+        // count has anything in it yet.
+        m_candidateRead.assign(std::max<std::size_t>(m_walkParts.size(), 1), 0u);
+        compute->writeBuffer(m_candidates, 0, m_candidateRead.data(), m_candidateRead.size() * sizeof(std::uint32_t));
+        params.stream[1] = static_cast<std::int32_t>(candidateRoom);
+        ComputeDispatch go;
+        // The cull's buffers and the tree: what its list has no room for, the walk culls.
+        go.program = m_programs[4];
+        go.buffers[0] = m_clusters;
+        go.buffers[1] = m_instances;
+        go.buffers[2] = m_visible;
+        go.buffers[3] = m_pyramid;
+        go.buffers[4] = m_wanted;
+        go.buffers[5] = m_candidates;
+        go.buffers[6] = m_tree;
+        go.params = &params;
+        go.paramBytes = sizeof(params);
+        for (std::size_t p = 0; p < m_walkParts.size() && p < kCandidatesHeader; ++p)
+        {
+            const VirtualWalkPart& part = m_walkParts[p];
+            params.stream[2] = static_cast<std::int32_t>(p);
+            params.counts[1] = static_cast<std::int32_t>(part.spanFirst);
+            params.more[0] = static_cast<std::int32_t>(part.spanFirst + part.spanCount);
+            go.groupsX = groupsFor(part.spanCount, 64);
+            compute->dispatch(go);
+            // How many it listed is only known on the GPU: the cull has a thread for each
+            // place the part may have filled, and those past the count leave at once.
+            params.counts[1] = 0;
+            params.more[0] = static_cast<std::int32_t>(candidates);
+            cull.groupsX = groupsFor(std::min<std::uint64_t>(part.clusters, candidateRoom), 64);
+            compute->dispatch(cull);
+        }
+        params.stream[2] = 0;
+    }
+    else
+    {
+        // Each cluster of each instance is a thread, and a dispatch only holds so many.
+        const std::uint64_t perDispatch = static_cast<std::uint64_t>(kMaxGroups) * 64;
+        for (std::uint64_t first = 0; first < candidates; first += perDispatch)
+        {
+            params.counts[1] = static_cast<std::int32_t>(first);
+            cull.groupsX = groupsFor(std::min(perDispatch, candidates - first), 64);
+            compute->dispatch(cull);
+        }
     }
     params.counts[1] = 0;
 
@@ -1072,6 +1597,7 @@ void VirtualGeometryPass::submit(RenderSystem& renderSystem, const VirtualGeomet
         again.buffers[2] = m_visible;
         again.buffers[3] = m_pyramid;
         again.buffers[4] = m_wanted;
+        again.buffers[5] = m_candidates;
         again.params = &params;
         again.paramBytes = sizeof(params);
         again.groupsX = groupsFor(kAsideCapacity, 64);
@@ -1105,6 +1631,34 @@ void VirtualGeometryPass::submit(RenderSystem& renderSystem, const VirtualGeomet
     {
         m_countTicket = compute->requestReadback(m_visible, 0, kVisibleHeader * sizeof(std::uint32_t));
     }
+    // And how many clusters the walk listed: each part's count, added up.
+    if (m_candidateTicket != 0)
+    {
+        m_candidateRead.assign(m_candidateTicketParts, 0u);
+        if (!m_candidateRead.empty() &&
+            compute->takeReadback(m_candidateTicket, m_candidateRead.data(), m_candidateRead.size() * sizeof(std::uint32_t)))
+        {
+            m_candidateTicket = 0;
+            if (walk)
+            {
+                std::uint64_t listed = 0;
+                for (const std::uint32_t count : m_candidateRead)
+                {
+                    listed += count;
+                }
+                m_stats.consideredClusters = static_cast<std::uint32_t>(std::min<std::uint64_t>(listed, 0xFFFFFFFFu));
+            }
+        }
+    }
+    if (walk && m_candidateTicket == 0 && !m_walkParts.empty())
+    {
+        m_candidateTicketParts = static_cast<std::uint32_t>(m_walkParts.size());
+        m_candidateTicket = compute->requestReadback(m_candidates, 0, m_walkParts.size() * sizeof(std::uint32_t));
+    }
+    if (!walk)
+    {
+        m_stats.consideredClusters = static_cast<std::uint32_t>(candidates);
+    }
     m_stats.instances = static_cast<std::uint32_t>(instanceCount);
     m_stats.candidates = static_cast<std::uint32_t>(candidates);
     m_stats.visibleCapacity = kVisibleCapacity;
@@ -1135,7 +1689,8 @@ void VirtualGeometryPass::releaseGpu()
 {
     if (m_compute)
     {
-        for (std::uint32_t* buffer : {&m_vertices, &m_clusters, &m_links, &m_instances, &m_visible, &m_depth, &m_ids, &m_pyramid, &m_wanted})
+        for (std::uint32_t* buffer :
+             {&m_vertices, &m_clusters, &m_links, &m_instances, &m_visible, &m_depth, &m_ids, &m_pyramid, &m_wanted, &m_tree, &m_candidates})
         {
             if (*buffer)
             {
@@ -1143,13 +1698,14 @@ void VirtualGeometryPass::releaseGpu()
             }
         }
     }
-    m_vertices = m_clusters = m_links = m_instances = m_visible = m_depth = m_ids = m_pyramid = m_wanted = 0;
-    m_programs[0] = m_programs[1] = m_programs[2] = m_programs[3] = 0;
+    m_vertices = m_clusters = m_links = m_instances = m_visible = m_depth = m_ids = m_pyramid = m_wanted = m_tree = m_candidates = 0;
+    m_programs[0] = m_programs[1] = m_programs[2] = m_programs[3] = m_programs[4] = 0;
     m_instanceWords = 0;
-    m_clusterRoom = m_wantedRoom = 0;
+    m_clusterRoom = m_wantedRoom = m_treeRoom = 0;
     m_clusterCount = m_pageCount = 0;
     m_width = m_height = 0;
     m_countTicket = 0;
+    m_candidateTicket = 0;
     m_wantedTicket = 0;
     m_vertexPool.reset(0);
     m_linkPool.reset(0);

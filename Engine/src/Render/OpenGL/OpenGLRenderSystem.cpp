@@ -3266,7 +3266,19 @@ void OpenGLRenderSystem::drawShadowPass()
             glClear(GL_DEPTH_BUFFER_BIT);
 
             const OpenGLLinkedProgram* bound = nullptr;
-            // The casters that go in together, through the batched form of the shader.
+            // Where a caster that is pushed back from this light casts from: a face by a few
+            // millimetres, a caster with a push of its own by that much, whatever its size
+            // (casterShadowWorld).
+            const auto pushedWorld = [&light](const ShadowDraw& draw) {
+                const vector3 casterCenter = (draw.bounds.min + draw.bounds.max) * 0.5f;
+                return draw.push > 0.f
+                           ? casterShadowWorld(
+                                 light, draw.world, casterCenter, (draw.bounds.max - draw.bounds.min).length() * 0.5f, draw.push)
+                           : faceShadowWorld(light, draw.world, casterCenter, kFaceShadowPush);
+            };
+            // The casters that go in together, through the batched form of the shader. A pushed
+            // one too, with the world it casts with: the coarse form of every node of a
+            // virtual mesh is then one draw a map, as the copies of a mesh are.
             const OpenGLLinkedProgram* batchProgram = m_programs->get(point ? "shadow_point@batched" : "shadow@batched");
             m_batchOrder.clear();
             for (std::size_t shadowIndex = 0; shadowIndex < m_shadowDraws.size(); ++shadowIndex)
@@ -3281,7 +3293,7 @@ void OpenGLRenderSystem::drawShadowPass()
                 {
                     continue;
                 }
-                if (batchProgram && draw.skinOffset == 0 && draw.faceShade == 0.f && !draw.facePush &&
+                if (batchProgram && draw.skinOffset == 0 && draw.faceShade == 0.f &&
                     !(draw.cutout && !point && cutoutProgram != nullptr))
                 {
                     m_batchOrder.push_back(static_cast<std::uint32_t>(shadowIndex));
@@ -3295,15 +3307,7 @@ void OpenGLRenderSystem::drawShadowPass()
                     continue;
                 }
                 const bool pushed = draw.facePush && !(draw.faceShade > 0.f && faceClip);
-                // A face by a few millimetres; a caster with a push of its own by that much,
-                // whatever its size (casterShadowWorld).
-                const vector3 casterCenter = (draw.bounds.min + draw.bounds.max) * 0.5f;
-                const Matrix4 world = !pushed
-                    ? draw.world
-                    : (draw.push > 0.f
-                           ? casterShadowWorld(
-                                 light, draw.world, casterCenter, (draw.bounds.max - draw.bounds.min).length() * 0.5f, draw.push)
-                           : faceShadowWorld(light, draw.world, casterCenter, kFaceShadowPush));
+                const Matrix4 world = pushed ? pushedWorld(draw) : draw.world;
                 // The clipped shader: an alpha cutout, a masked face (FaceShade.h), or both.
                 const bool clip = (draw.cutout || faceClip) && !point && cutoutProgram != nullptr;
                 const OpenGLLinkedProgram* use = clip ? cutoutProgram : program;
@@ -3387,8 +3391,10 @@ void OpenGLRenderSystem::drawShadowPass()
                 for (std::size_t i = 0; i < m_batchOrder.size(); ++i)
                 {
                     const ShadowDraw& draw = m_shadowDraws[m_batchOrder[i]];
-                    const Matrix4 clip = faceClip * draw.world;
-                    std::memcpy(m_batchRecords[i].world, draw.world.m, sizeof(m_batchRecords[i].world));
+                    // None of these is a masked face, so one that is pushed is pushed whole.
+                    const Matrix4 world = draw.facePush ? pushedWorld(draw) : draw.world;
+                    const Matrix4 clip = faceClip * world;
+                    std::memcpy(m_batchRecords[i].world, world.m, sizeof(m_batchRecords[i].world));
                     std::memcpy(m_batchRecords[i].clip, clip.m, sizeof(m_batchRecords[i].clip));
                 }
                 if (uploadBatchRecords())
@@ -6171,17 +6177,36 @@ void OpenGLRenderSystem::drawVirtualMotion()
         static_cast<float>(m_virtualDraw.width), static_cast<float>(m_virtualDraw.height), 1.f,
         static_cast<float>(m_virtualDraw.hardwareFirst)};
     hardware->bind();
-    hardware->setUniform4fv("uVirtualParams", params, 1);
     hardware->setUniform4fv("uVirtualSize", size, 1);
-    glEnable(GL_CULL_FACE);
+    // Every material's clusters at once, the far side left out. In a frame with a material
+    // of two sides, those of the materials with one side that way, and then those of the
+    // materials with two with no side left out (kVirtualDrawOneSided and kVirtualDrawTwoSided
+    // of virtual_types.glsl).
     glCullFace(GL_BACK);
-    glDrawArraysIndirect(GL_TRIANGLES, reinterpret_cast<const void*>(m_virtualDraw.hardwareArgs));
+    for (const bool twoSided : {false, true})
+    {
+        if (twoSided && !m_virtualTwoSided)
+        {
+            break;
+        }
+        const float kind[4] = {!m_virtualTwoSided ? 0.f : (twoSided ? 32.f : 16.f), 0.f, 0.f, -1.f};
+        hardware->setUniform4fv("uVirtualParams", kind, 1);
+        if (twoSided)
+        {
+            glDisable(GL_CULL_FACE);
+        }
+        else
+        {
+            glEnable(GL_CULL_FACE);
+        }
+        glDrawArraysIndirect(GL_TRIANGLES, reinterpret_cast<const void*>(m_virtualDraw.hardwareArgs));
+        recordPassDraw();
+    }
     pixels->bind();
     pixels->setUniform4fv("uVirtualParams", params, 1);
     pixels->setUniform4fv("uVirtualSize", size, 1);
     glDisable(GL_CULL_FACE);
     glDrawArrays(GL_TRIANGLES, 0, 3);
-    recordPassDraw();
     recordPassDraw();
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
     for (GLuint i = 0; i < 7; ++i)
@@ -6277,6 +6302,7 @@ void OpenGLRenderSystem::drawVirtualOverlay(bool mask)
         glDepthFunc(GL_EQUAL);
     }
     glDepthMask(GL_FALSE);
+    // The side that faces the view, whatever the material: as a mesh's highlight and mask.
     glEnable(GL_CULL_FACE);
     glCullFace(GL_BACK);
     for (GLuint i = 0; i < 5; ++i)
@@ -6343,6 +6369,11 @@ void OpenGLRenderSystem::drawVirtualGeometry(const VirtualGeometryDraw& draw)
     m_virtualDraw = draw;
     m_virtualMaterials.assign(draw.materials, draw.materials + draw.materialCount);
     m_virtualDraw.materials = nullptr;
+    m_virtualTwoSided = false;
+    for (const VirtualGeometryMaterial& entry : m_virtualMaterials)
+    {
+        m_virtualTwoSided = m_virtualTwoSided || entry.doubleSided;
+    }
     m_virtualPending = true;
 }
 
@@ -6408,9 +6439,10 @@ void OpenGLRenderSystem::drawVirtual()
         bool readNormal = true;
         const int surfaceMode = visualStyleSurfaceMode(styled ? styled : material.shader().c_str(), &readNormal);
         const float mode = static_cast<float>(surfaceMode == 3 ? 1 : surfaceMode);
-        // The alpha is the one under which a pixel is cut out, for the rasterizer's clusters.
+        // The alpha is the one under which a pixel is cut out, for the rasterizer's clusters;
+        // under 0 for a material that cuts nothing out (virtual_surface_body.glsl).
         const float color[4] = {material.albedoColor().x, material.albedoColor().y, material.albedoColor().z,
-                                material.cutout() ? material.alphaCutoff() : 0.f};
+                                material.cutout() ? std::max(material.alphaCutoff(), 0.f) : -1.f};
         const float params[4] = {mode, readNormal && material.normal() ? 1.f : 0.f, static_cast<float>(entry.id), -1.f};
         const float size[4] = {
             static_cast<float>(m_virtualDraw.width), static_cast<float>(m_virtualDraw.height), 1.f,
@@ -6440,8 +6472,16 @@ void OpenGLRenderSystem::drawVirtual()
             program->setUniform4fv("uVirtualSize", size, 1);
             if (program == hardware)
             {
-                // The clusters with large triangles, as any mesh of this pass.
-                glEnable(GL_CULL_FACE);
+                // The clusters with large triangles, as any mesh of this pass: the side that
+                // faces the view, or both of a material that has two.
+                if (entry.doubleSided)
+                {
+                    glDisable(GL_CULL_FACE);
+                }
+                else
+                {
+                    glEnable(GL_CULL_FACE);
+                }
                 glDepthFunc(GL_GEQUAL);
                 glDrawArraysIndirect(GL_TRIANGLES, reinterpret_cast<const void*>(m_virtualDraw.hardwareArgs));
             }

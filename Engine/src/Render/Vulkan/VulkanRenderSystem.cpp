@@ -1367,6 +1367,11 @@ void VulkanRenderSystem::drawVirtualGeometry(const VirtualGeometryDraw& draw)
     m_virtualDraw = draw;
     m_virtualMaterials.assign(draw.materials, draw.materials + draw.materialCount);
     m_virtualDraw.materials = nullptr;
+    m_virtualTwoSided = false;
+    for (const VirtualGeometryMaterial& entry : m_virtualMaterials)
+    {
+        m_virtualTwoSided = m_virtualTwoSided || entry.doubleSided;
+    }
     m_virtualPending = true;
 }
 
@@ -1441,8 +1446,9 @@ void VulkanRenderSystem::drawVirtual(VkCommandBuffer commandBuffer)
         push.color[0] = material.albedoColor().x;
         push.color[1] = material.albedoColor().y;
         push.color[2] = material.albedoColor().z;
-        // The alpha under which a pixel is cut out, for the rasterizer's clusters.
-        push.color[3] = material.cutout() ? material.alphaCutoff() : 0.f;
+        // The alpha under which a pixel is cut out, for the rasterizer's clusters; under 0
+        // for a material that cuts nothing out (virtual_surface_body.glsl).
+        push.color[3] = material.cutout() ? std::max(material.alphaCutoff(), 0.f) : -1.f;
         push.params[0] = mode;
         push.params[1] = readNormal && material.normal() ? 1.f : 0.f;
         push.params[2] = static_cast<float>(entry.id);
@@ -1453,7 +1459,7 @@ void VulkanRenderSystem::drawVirtual(VkCommandBuffer commandBuffer)
         push.size[3] = static_cast<float>(m_virtualDraw.hardwareFirst);
         vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_virtual.layout(), 1, 1, &textures, 0, nullptr);
         vkCmdPushConstants(commandBuffer, m_virtual.layout(), VulkanVirtualGeometry::kPushStages, 0, sizeof(push), &push);
-        m_virtual.drawHardware(commandBuffer, buffers[4], m_virtualDraw.hardwareArgs);
+        m_virtual.drawHardware(commandBuffer, buffers[4], m_virtualDraw.hardwareArgs, entry.doubleSided);
         m_virtual.drawResolve(commandBuffer);
         recordIndexedDraw(m_frameStats.drawsOpaque, 3);
         recordIndexedDraw(m_frameStats.drawsOpaque, 3);
@@ -6115,9 +6121,23 @@ void VulkanRenderSystem::drawMotion(VkCommandBuffer commandBuffer)
             push.size[1] = static_cast<float>(m_virtualDraw.height);
             push.size[2] = 1.f;
             push.size[3] = static_cast<float>(m_virtualDraw.hardwareFirst);
+            // The clusters once, or in a frame with a material of two sides once for each
+            // kind; then the pixels, told nothing of that.
+            for (const bool twoSided : {false, true})
+            {
+                if (twoSided && !m_virtualTwoSided)
+                {
+                    break;
+                }
+                push.params[0] =
+                    !m_virtualTwoSided ? 0.f : (twoSided ? VulkanVirtualGeometry::kDrawTwoSided : VulkanVirtualGeometry::kDrawOneSided);
+                vkCmdPushConstants(commandBuffer, m_virtual.layout(), VulkanVirtualGeometry::kPushStages, 0, sizeof(push), &push);
+                m_virtual.drawMotionClusters(commandBuffer, visible, m_virtualDraw.hardwareArgs, twoSided);
+                recordPassDraw();
+            }
+            push.params[0] = 0.f;
             vkCmdPushConstants(commandBuffer, m_virtual.layout(), VulkanVirtualGeometry::kPushStages, 0, sizeof(push), &push);
-            m_virtual.drawMotion(commandBuffer, visible, m_virtualDraw.hardwareArgs);
-            recordPassDraw();
+            m_virtual.drawMotionPixels(commandBuffer);
             recordPassDraw();
         }
         m_virtualMotionReady = false;

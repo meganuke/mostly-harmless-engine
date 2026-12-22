@@ -221,6 +221,17 @@ MeshDrawPlan planMeshDraw(const MeshDrawInput& input, const MeshDrawView& view)
     plan.visible = inView(view, plan.worldBounds);
     if (input.shadowOnly)
     {
+        // It is never seen, so its detail changes at once and not by a fade. A fade is a
+        // number of each caster's own: the casters between the two levels would each be a
+        // draw of their own in every shadow map, where the rest of a mesh's go in together.
+        if (plan.spanCount == 2)
+        {
+            plan.spans[0] = plan.spans[plan.spans[0].fade >= 0.5f ? 1 : 0];
+            plan.spans[0].fade = 0.f;
+            plan.spans[0].invert = 0.f;
+            plan.spans[1] = {};
+            plan.spanCount = 1;
+        }
         plan.shadowOnly = true;
         plan.visible = false;
         return plan;

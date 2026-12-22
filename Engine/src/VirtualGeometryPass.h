@@ -19,8 +19,11 @@ namespace mh
 // result to the renderer:
 //
 //   1. virtual_clear    no pixel has a depth
-//   2. virtual_cull     the clusters each instance needs, into the visible list: those with
-//                       small triangles in its first part, the others in its second
+//      virtual_walk     the clusters of each instance the cull has to look at, the
+//                       candidates: those of the pages its tree does not leave out
+//   2. virtual_cull     of the candidates, the clusters each instance needs, into the visible
+//                       list: those with small triangles in its first part, the others in
+//                       its second
 //   3. virtual_raster   the triangles of the first part, into a buffer of depths
 //   4. virtual_raster   the depths of the second part's smaller triangles, for what they hide
 //      virtual_pyramid  the farthest of those depths over larger and larger blocks
@@ -38,6 +41,18 @@ namespace mh
 // The instances and their materials are written each frame. The layouts are in
 // virtual_types.glsl.
 //
+// The pages of a mesh hang in a tree (VirtualPageTree), made when the mesh is first drawn and
+// kept in a buffer every mesh shares. The walk goes through it for each instance, so a frame's
+// work grows with what is drawn and not with the clusters the instances in view have: a mesh
+// seen from afar costs a few tests, whatever its size. MH_VIRTUAL_HIERARCHY=0 leaves the walk
+// out, and every cluster of every instance is then a candidate.
+//
+// The walk and the cull of what it lists go in parts, the spans of some instances in their
+// order at a time (kWalkPartClusters clusters of theirs). When a frame's clusters are more
+// than the visible list holds it is then the last instances' that are left out, as when the
+// cull went over every cluster in dispatches that followed that order. The list of
+// candidates is no limit: what a part lists past its room, the walk culls itself.
+//
 // The record of every cluster of a mesh is written when the mesh is first drawn. Its vertices
 // and its links come by the page (VirtualMesh.h), into two buffers of a fixed size that the
 // pages share (setMemory): page 0 with the mesh, the others when a view asks for them. The
@@ -51,6 +66,34 @@ namespace mh
 // the world to clip space and the depth the near side has there (1, 0 or -1). For a view in
 // perspective that is the distance to the near side. 0 for a view with none.
 MH_API float virtualGeometryNearW(const Matrix4& viewProj, float nearDepth);
+
+// The pages of a mesh as a tree, in the words the GPU reads (virtual_types.glsl has the
+// layout and why a page that fails its test takes everything under it along). A page hangs
+// from one of its parents (VirtualPageLinks), one whose sphere holds its own and whose error
+// is no smaller; with none like that it hangs from the root, page 0, as does a page whose
+// clusters do not share one parent: such a page always passes. So whatever the data, the
+// walk leaves out no cluster the cull would take.
+struct VirtualPageTree
+{
+    std::vector<std::uint32_t> words;
+    std::uint32_t spans = 0;
+    std::uint32_t nodes = 0;
+    // For span s, how many clusters the spans before it have: one more entry than spans.
+    // Not on the GPU; the pass sizes the cull of a part of the spans with it.
+    std::vector<std::uint32_t> spanClusters;
+    // The most pages between a page and the root.
+    std::uint32_t depth = 0;
+};
+
+// A part of a frame's walk: a run of spans, counted over every instance's in the order of
+// the instances, and the clusters those spans have between them, which is the most the part
+// can list.
+struct VirtualWalkPart
+{
+    std::uint32_t spanFirst = 0;
+    std::uint32_t spanCount = 0;
+    std::uint64_t clusters = 0;
+};
 
 // Ranges of a buffer handed out and taken back: where the pages' vertices and links go.
 struct VirtualRangePool
@@ -184,6 +227,34 @@ public:
     static constexpr std::uint32_t kVisibleHeader = 8;
     // As virtual_types.glsl has them.
     static constexpr std::uint32_t kInstanceWords = 92;
+    // The bits of a material's number in an instance's list: its texture cuts pixels out,
+    // and it has two sides.
+    static constexpr std::uint32_t kMaterialCuts = 0x80000000u;
+    static constexpr std::uint32_t kMaterialTwoSided = 0x40000000u;
+    // The tree of pages (virtual_types.glsl): the words of a mesh's header, of a span and of a
+    // node, the most clusters a node has (a page with more takes several nodes), the most
+    // nodes and clusters a span has, which is the work of one thread, and the most pages
+    // between a page and the root; one further down hangs from the root.
+    static constexpr std::uint32_t kTreeHeader = 4;
+    static constexpr std::uint32_t kTreeSpanWords = 4;
+    static constexpr std::uint32_t kTreeNodeWords = 8;
+    static constexpr std::uint32_t kTreeNodeClusters = 64;
+    static constexpr std::uint32_t kTreeSpanNodes = 64;
+    static constexpr std::uint32_t kTreeSpanClusters = 512;
+    static constexpr std::uint32_t kTreeDepth = 48;
+    // The walk leaves a page out when its coarser form is seen this small or smaller; the
+    // cull's own test is against 1.
+    static constexpr float kWalkSlack = 0.999f;
+    // The candidates' list (virtual_types.glsl): how many it holds, and the words before the
+    // first, one for each part of a frame's walk. What a part lists past the list's room is
+    // not left out: the walk culls it itself. And the most clusters the instances of a part
+    // have between them: as many as a dispatch of the cull over every cluster took, so a
+    // frame that fills the visible list leaves out the same instances' as that cull did. A
+    // frame with more parts than there are words for is not walked: its cull takes every
+    // cluster, as with no walk.
+    static constexpr std::uint32_t kCandidateCapacity = 524288;
+    static constexpr std::uint32_t kCandidatesHeader = 1024;
+    static constexpr std::uint64_t kWalkPartClusters = 65535ull * 64ull;
     // How many frames back an instance's place is kept, for its motion vectors.
     static constexpr std::uint32_t kPastFrames = 4;
 
@@ -241,6 +312,31 @@ public:
     // The effect words of one instance, written after packInstance. Returns its flags (word
     // 76 of virtual_types.glsl).
     MH_API static std::uint32_t packEffects(std::uint32_t* words, const VirtualInstanceEffects& effects);
+    // The tree of a mesh's pages, from the mesh and how its pages hang together.
+    MH_API static void buildPageTree(const VirtualMeshData& data, const VirtualPageLinks& links, VirtualPageTree& out);
+    // What virtual_walk.comp does with a tree, for the tests: the clusters it hands over, as
+    // numbers in the mesh, from an eye in the mesh's space (scale and nearest as
+    // selectVirtualClusters takes them, for an error let go of 1). planes, when given, are
+    // five planes in the mesh's space, as viewPlanes makes them. tests gets how many nodes
+    // were tested.
+    MH_API static void walkPageTree(
+        const VirtualPageTree& tree,
+        const vector3& eye,
+        float scale,
+        float nearest,
+        const float (*planes)[4],
+        std::vector<std::uint32_t>& clusters,
+        std::uint32_t* tests = nullptr);
+    // The spans of the next instance of a frame, put into the parts of its walk: open is the
+    // part being filled, which takes spans until their clusters reach partClusters and then
+    // goes into parts for a new one to start. A span is in one part; a part has one span at
+    // least. After the last instance, open is the last part if it has any span.
+    MH_API static void addWalkSpans(
+        const VirtualPageTree& tree, std::uint32_t spans, std::uint64_t partClusters, VirtualWalkPart& open,
+        std::vector<VirtualWalkPart>& parts);
+    // The tree words of one instance, written after packInstance: where its mesh's tree is in
+    // the tree's buffer, and how many spans of it are walked.
+    MH_API static void packTree(std::uint32_t* words, std::uint32_t treeFirst, std::uint32_t spans);
     // The five planes of a view, for the tests: left, right, bottom, top and near, each a
     // unit normal and an offset, a point being in when the sum is not negative.
     MH_API static void viewPlanes(const Matrix4& viewProj, float planes[5][4]);
@@ -273,6 +369,9 @@ private:
         // Its clusters' records are in the buffer.
         bool placed = false;
         VirtualPageLinks links;
+        // Its pages as a tree, and the first word of it in the tree's buffer.
+        VirtualPageTree tree;
+        std::uint32_t treeFirst = 0;
         std::vector<PageState> pages;
     };
     struct FrameInstance
@@ -326,13 +425,25 @@ private:
     std::uint64_t m_frameNumber = 0;
     std::unordered_map<const void*, Past> m_past;
     GpuCompute* m_compute = nullptr;
-    std::uint32_t m_programs[4]{};
+    // clear, cull, raster, pyramid and walk. With no walk the cull takes every cluster.
+    std::uint32_t m_programs[5]{};
     std::uint32_t m_vertices = 0;
     std::uint32_t m_clusters = 0;
     std::uint32_t m_links = 0;
     // How many records the clusters' buffer holds, and how many every mesh has.
     std::size_t m_clusterRoom = 0;
     std::size_t m_clusterCount = 0;
+    // The trees of every mesh, one after another, and how many words the buffer holds.
+    std::uint32_t m_tree = 0;
+    std::size_t m_treeRoom = 0;
+    // What the walk hands the cull, and the counts of it, a part's after another's, on their
+    // way back from the GPU.
+    std::uint32_t m_candidates = 0;
+    std::uint32_t m_candidateTicket = 0;
+    std::uint32_t m_candidateTicketParts = 0;
+    std::vector<std::uint32_t> m_candidateRead;
+    // The parts of the frame's walk.
+    std::vector<VirtualWalkPart> m_walkParts;
     // The pages: their memory, the two buffers' free ranges, and the buffer the cull notes
     // the wanted ones in, a word for each page of each mesh.
     std::size_t m_memory = kDefaultMemory;

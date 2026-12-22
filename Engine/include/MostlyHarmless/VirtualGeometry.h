@@ -35,8 +35,10 @@ class Material;
 // a mesh costs more while it has one of them. Under the Soft toon style its ink line is the
 // coarse form's.
 //
-// What it does not do: its materials are single-sided and not transparent, and it takes no
-// pose.
+// Its mesh's vertex colours tint its materials, and a material with two sides
+// (Material::doubleSided) is drawn on both, as on a mesh.
+//
+// What it does not do: its materials are not transparent, and it takes no pose.
 //
 // A mesh is on the GPU by the page: the record of each cluster always, its triangles when a
 // view asks for them, within a memory the scene sets (Scene::setVirtualGeometryMemory).
@@ -127,7 +129,8 @@ private:
 // What the virtualized geometry of a scene's last frames came to (Scene::virtualGeometryStats).
 struct VirtualGeometryStats
 {
-    // Instances in view, and the clusters they have between them: what the GPU looks over.
+    // Instances in view, and the clusters they have between them. The GPU looks at
+    // consideredClusters of them (below).
     std::uint32_t instances = 0;
     std::uint32_t candidates = 0;
     // The clusters it took, some frames ago (the count comes back from the GPU), and the
@@ -155,6 +158,11 @@ struct VirtualGeometryStats
     std::uint64_t pagesAsked = 0;
     std::uint64_t pagesLoaded = 0;
     std::uint64_t pagesDropped = 0;
+    // Of candidates, the clusters the GPU looked at one by one, some frames ago: those of the
+    // pages that the walk of each mesh's tree of pages did not leave out, because their
+    // coarser form is not fine enough from the eye and they are in view. Every candidate,
+    // where there is no walk.
+    std::uint32_t consideredClusters = 0;
 };
 
 } // namespace mh

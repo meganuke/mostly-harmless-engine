@@ -45,10 +45,11 @@ out vec3 vN;
 out vec4 vT;
 out vec3 vObjectPos;
 flat out vec4 vDissolve;
+out vec3 vTint;
 
 invariant gl_Position;
 
 void main()
 {
-    gl_Position = virtualHardwareVertex(uint(gl_InstanceID), uint(gl_VertexID), vTexCoord, vN, vT, vObjectPos, vDissolve);
+    gl_Position = virtualHardwareVertex(uint(gl_InstanceID), uint(gl_VertexID), vTexCoord, vN, vT, vObjectPos, vDissolve, vTint);
 }
