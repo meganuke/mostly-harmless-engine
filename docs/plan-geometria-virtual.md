@@ -292,3 +292,29 @@ Each stage is handed over for a commit.
     player was not compiled with this stage's two engine functions.
   - Seen on the way: each node that casts is one draw a shadow cascade (1 030 shadow draws
     for 256 rocks from afar), which is in the Roadmap.
+- Review: on 2026-12-22 the nine stages went through three reviews, in three commits (the
+  mesh and the scene; the pass and the renderers; the tests, the editor and the documents).
+  Twenty-three of their twenty-six findings were real and are corrected:
+  - The scene: a collider of the coarse form takes it where it is made (a prefab's instance
+    and a pool's had the authored mesh); what a scene read of its meshes' files goes when
+    another scene is loaded, and when a mesh is added, removed or renamed; drawn whole, a
+    node that is not to cast casts none; at most 64 of the meshes' files are open at a time;
+    the coarse forms and the clusters that code made are not kept past their use; the
+    warning of a mesh with no clusters is said once a mesh.
+  - The pass and the renderers: letting go of the meshes left the pages' pools with no room,
+    so nothing was drawn after a mesh was cooked again under an open scene; a coarsest page
+    that did not fit is tried again; the clear and the pyramid are dispatched in parts above
+    16.7 million pixels; Vulkan writes the stencil; a spot's or a point light's caster
+    grows about the light; one rule for the surface mode; WebGPU reads no `Material`, and
+    draws a frame whose only solid content is virtual geometry; the outline's mask has no
+    jitter on OpenGL and Vulkan.
+  - The editor: Draw as a mesh keeps each material on its part; a stale `.mhvmesh` goes when
+    a mesh is imported or reimported; a reimport whose cook fails says so
+    (`virtualError`) and leaves the mesh drawn whole; `import_asset` with `virtual` cooks
+    only what it added; one rule of where the file is.
+  - Not found by the reviews, found by the test written for them (`T49`): drawn whole, the
+    node handed the renderer itself as the object of the draw, which the planner reads a
+    mesh's effects from as from a `GameObject`. The mesh came out black, or not, by what
+    lay in memory. It is now handed a `GameObject` of the node's own.
+  - Checked after: `EngineTests` in Debug and Release, with new checks for each of the
+    above that needs no window; `T44` to `T49` on the three renderers.

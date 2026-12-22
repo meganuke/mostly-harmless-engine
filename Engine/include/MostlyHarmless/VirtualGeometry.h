@@ -67,7 +67,8 @@ public:
     // draws fewer triangles.
     void setPixelError(float pixels);
     float pixelError() const { return m_pixelError; }
-    // Whether the coarse form of the mesh is drawn into the shadow maps. On by default.
+    // Whether it casts a shadow: the coarse form of its mesh into the shadow maps, or the
+    // mesh itself where it is drawn whole. On by default.
     void setCastShadows(bool cast) { m_castShadows = cast; }
     bool castShadows() const { return m_castShadows; }
 
@@ -97,6 +98,12 @@ public:
     // True once the scene looked for the mesh's file and found none: it stops looking.
     bool dataMissing() const { return m_dataMissing; }
     void setDataMissing(bool missing) { m_dataMissing = missing; }
+    // What the renderer is handed as the object of the draw when this is drawn whole
+    // (RenderSystem::drawMesh's motionObject). A renderer reads a mesh's effects from that
+    // object and takes it for a GameObject, which a VirtualGeometry is not: this is one of
+    // its own, with no effect on, that names the draw from one frame to the next so a node
+    // that moves has its motion vectors.
+    const GameObject* wholeObject() const { return m_wholeObject.get(); }
 
 private:
     std::string m_meshId;
@@ -113,6 +120,8 @@ private:
     vector3 m_highlightColor{1.f, 1.f, 1.f};
     bool m_outline = false;
     vector3 m_outlineColor{1.f, 1.f, 1.f};
+    // Appended. wholeObject's.
+    std::unique_ptr<GameObject> m_wholeObject;
 };
 
 // What the virtualized geometry of a scene's last frames came to (Scene::virtualGeometryStats).

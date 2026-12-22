@@ -27,7 +27,8 @@ layout(std430, set = 0, binding = 3) buffer Wanted
 
 void main()
 {
-    uint index = gl_GlobalInvocationID.x;
+    // The dispatch may be one part of several (counts.y is where this one starts).
+    uint index = gl_GlobalInvocationID.x + uint(uVirtual.counts.y);
     if (index < uint(uVirtual.view.x) * uint(uVirtual.view.y))
     {
         uDepth.data[index] = 0u;

@@ -48,7 +48,7 @@ std::uint32_t floatWord(float value)
 
 } // namespace
 
-VirtualGeometry::VirtualGeometry() : NodeObject(NodeObjectKind::VirtualGeometry) {}
+VirtualGeometry::VirtualGeometry() : NodeObject(NodeObjectKind::VirtualGeometry), m_wholeObject(std::make_unique<GameObject>()) {}
 
 VirtualGeometry::~VirtualGeometry() = default;
 
@@ -105,6 +105,18 @@ void VirtualGeometryPass::begin()
                 newest = std::max(newest, frame);
             }
             it = newest + kPastFrames < m_frameNumber ? m_past.erase(it) : std::next(it);
+        }
+        // A mesh that nothing but this list holds was let go by whoever drew it (clusters
+        // that code made, and replaced). The list is let go of, and what is drawn is taken
+        // again as new: its pages come back as they are asked for.
+        bool orphan = false;
+        for (const MeshSlot& slot : m_meshes)
+        {
+            orphan = orphan || slot.data.use_count() == 1;
+        }
+        if (orphan)
+        {
+            forgetMeshes();
         }
     }
     m_frame.clear();
@@ -166,7 +178,7 @@ void VirtualGeometryPass::add(
         else
         {
             id = static_cast<std::uint32_t>(m_materials.size());
-            m_materials.push_back({material, id, material ? material->shader().c_str() : nullptr});
+            m_materials.push_back({material, id, material ? material->shader().c_str() : nullptr, material && material->cutout()});
             m_materialOf.emplace(material, id);
         }
         // A texture that cuts pixels out is read by the rasterizer's shader only.
@@ -598,11 +610,23 @@ void VirtualGeometryPass::forgetPages()
             state = PageState{};
         }
     }
-    m_vertexPool.reset(0);
-    m_linkPool.reset(0);
+    // Every range of the two buffers is free again; with no buffers there is none to give.
+    const bool made = m_vertices != 0 && m_links != 0;
+    m_vertexPool.reset(made ? pageVertexRoom(m_memory) : 0u);
+    m_linkPool.reset(made ? pageLinkRoom(m_memory) : 0u);
     m_stats.pagesHere = 0;
     m_stats.pageBytes = 0;
     m_meshesDirty = !m_meshes.empty();
+}
+
+std::uint32_t VirtualGeometryPass::pageVertexRoom(std::size_t memory)
+{
+    return static_cast<std::uint32_t>(memory / 4 * 3 / sizeof(VirtualVertex));
+}
+
+std::uint32_t VirtualGeometryPass::pageLinkRoom(std::size_t memory)
+{
+    return static_cast<std::uint32_t>(memory / 4 / sizeof(std::uint32_t));
 }
 
 void VirtualGeometryPass::forgetMeshes()
@@ -740,16 +764,12 @@ bool VirtualGeometryPass::ensureGpu(GpuCompute& compute, const VirtualGeometryTa
                 *buffer = 0;
             }
         }
-        const std::size_t vertexRoom = m_memory / 4 * 3 / sizeof(VirtualVertex);
-        const std::size_t linkRoom = m_memory / 4 / sizeof(std::uint32_t);
+        const std::size_t vertexRoom = pageVertexRoom(m_memory);
+        const std::size_t linkRoom = pageLinkRoom(m_memory);
         m_vertices = compute.createBuffer(vertexRoom * sizeof(VirtualVertex));
         m_links = compute.createBuffer(linkRoom * sizeof(std::uint32_t));
+        // With the two made, their whole size is free to give out.
         forgetPages();
-        if (m_vertices && m_links)
-        {
-            m_vertexPool.reset(static_cast<std::uint32_t>(vertexRoom));
-            m_linkPool.reset(static_cast<std::uint32_t>(linkRoom));
-        }
         m_stats.memoryBytes = m_memory;
     }
     if (!m_vertices || !m_links)
@@ -810,6 +830,15 @@ void VirtualGeometryPass::submit(RenderSystem& renderSystem, const VirtualGeomet
     m_loadedBytes = 0;
     m_spareListed = false;
     readWanted(*compute);
+    // A mesh whose coarsest page did not fit when it was placed has no cluster to draw, so
+    // no answer of the GPU would ever ask for that page: it is tried again here.
+    for (MeshSlot& slot : m_meshes)
+    {
+        if (slot.placed && !slot.pages.empty() && !slot.pages[0].here)
+        {
+            bringPage(*compute, slot, 0, 0);
+        }
+    }
 
     // The instances, each with where its candidates start, then the materials of each.
     Matrix4 viewProj;
@@ -942,6 +971,20 @@ void VirtualGeometryPass::submit(RenderSystem& renderSystem, const VirtualGeomet
     params.split[3] = occlusion ? static_cast<std::int32_t>(kSecondCapacity) : 0;
     m_lastClip = viewProj;
 
+    // A dispatch only holds so many groups along an axis. One with a thread a pixel passes
+    // that at 16.7 million pixels: it is made in parts, each told where it starts (counts.y).
+    const auto inParts = [&](ComputeDispatch& dispatch, std::uint64_t threads, std::uint32_t groupSize) {
+        const std::uint64_t per = static_cast<std::uint64_t>(kMaxGroups) * groupSize;
+        threads = std::max<std::uint64_t>(threads, 1);
+        for (std::uint64_t first = 0; first < threads; first += per)
+        {
+            params.counts[1] = static_cast<std::int32_t>(first);
+            dispatch.groupsX = groupsFor(std::min(per, threads - first), groupSize);
+            compute->dispatch(dispatch);
+        }
+        params.counts[1] = 0;
+    };
+
     ComputeDispatch clear;
     clear.program = m_programs[0];
     clear.buffers[0] = m_depth;
@@ -949,9 +992,10 @@ void VirtualGeometryPass::submit(RenderSystem& renderSystem, const VirtualGeomet
     clear.buffers[2] = m_wanted;
     clear.params = &params;
     clear.paramBytes = sizeof(params);
-    clear.groupsX = groupsFor(
-        std::max<std::uint64_t>(static_cast<std::uint64_t>(target.width) * static_cast<std::uint64_t>(target.height), m_pageCount), 256);
-    compute->dispatch(clear);
+    inParts(
+        clear,
+        std::max<std::uint64_t>(static_cast<std::uint64_t>(target.width) * static_cast<std::uint64_t>(target.height), m_pageCount),
+        256);
 
     // Each candidate is a thread, and a dispatch only holds so many.
     const std::uint64_t perDispatch = static_cast<std::uint64_t>(kMaxGroups) * 64;
@@ -1011,9 +1055,10 @@ void VirtualGeometryPass::submit(RenderSystem& renderSystem, const VirtualGeomet
             build.buffers[2] = m_ids;
             build.params = &params;
             build.paramBytes = sizeof(params);
-            build.groupsX = groupsFor(
-                static_cast<std::uint64_t>((target.width + side - 1) / side) * static_cast<std::uint64_t>((target.height + side - 1) / side), 64);
-            compute->dispatch(build);
+            inParts(
+                build,
+                static_cast<std::uint64_t>((target.width + side - 1) / side) * static_cast<std::uint64_t>((target.height + side - 1) / side),
+                64);
         }
         params.occlusion[3] = 0;
     }

@@ -164,6 +164,11 @@ MH_API bool buildVirtualMesh(const Mesh& mesh, const VirtualMeshBuildOptions& op
 MH_API bool writeVirtualMesh(const VirtualMeshData& data, const std::filesystem::path& path);
 MH_API bool readVirtualMesh(const std::filesystem::path& path, VirtualMeshData& out);
 MH_API bool openVirtualMesh(const std::filesystem::path& path, VirtualMeshData& out);
+// The most files openVirtualMesh keeps open at a time, among every mesh's. Past it the one
+// read longest ago is closed, and opened again when a page of it is next asked for.
+constexpr std::size_t kVirtualOpenFiles = 64;
+// How many are open now.
+MH_API std::size_t openVirtualPageFiles();
 MH_API bool parseVirtualMesh(const std::vector<std::uint8_t>& bytes, VirtualMeshData& out);
 // One page's vertices and links, from memory or from the file, checked. One thread at a time
 // for a mesh whose pages stay in its file. False for a page the mesh does not have or that

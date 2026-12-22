@@ -4,6 +4,7 @@
 #include "MostlyHarmless/Log.h"
 #include "MostlyHarmless/Paths.h"
 #include "Platform.h"
+#include "MostlyHarmless/StencilLight.h"
 #include "Render/Vulkan/VulkanCommon.h"
 
 #include <algorithm>
@@ -157,6 +158,18 @@ bool VulkanVirtualGeometry::create(
         depth.depthTestEnable = VK_TRUE;
         depth.depthWriteEnable = VK_TRUE;
         depth.depthCompareOp = VK_COMPARE_OP_GREATER;
+        // And the stencil every mesh of this pass writes (VulkanPipelines.cpp): a lit model,
+        // with the skin's bit cleared, so the skin's scatter and the lights' volumes take a
+        // virtual mesh's pixels as they take a mesh's.
+        depth.stencilTestEnable = VK_TRUE;
+        depth.front.failOp = VK_STENCIL_OP_KEEP;
+        depth.front.passOp = VK_STENCIL_OP_REPLACE;
+        depth.front.depthFailOp = VK_STENCIL_OP_KEEP;
+        depth.front.compareOp = VK_COMPARE_OP_ALWAYS;
+        depth.front.compareMask = 0xFFu;
+        depth.front.writeMask = static_cast<std::uint32_t>(kStencilModelBits | kStencilSkinBit);
+        depth.front.reference = static_cast<std::uint32_t>(kStencilModelLit);
+        depth.back = depth.front;
         VkPipelineColorBlendAttachmentState blend[2]{};
         for (VkPipelineColorBlendAttachmentState& target : blend)
         {
@@ -202,6 +215,8 @@ bool VulkanVirtualGeometry::create(
                 vkCreateGraphicsPipelines(vk, device.pipelineCacheForCreate(), 1, &info, nullptr, &m_hardware),
                 "vkCreateGraphicsPipelines(virtual hardware)");
         }
+        // The draws after the G-buffer's write no stencil.
+        depth.stencilTestEnable = VK_FALSE;
         if (ok && motionPass)
         {
             // Into the motion target, over the depth the G-buffer kept: tested for equality
@@ -263,10 +278,21 @@ bool VulkanVirtualGeometry::create(
                 blendState.attachmentCount = 1;
                 if (maskPass)
                 {
+                    // The mask is drawn without the frame's jitter (the ring is drawn on the
+                    // resolved picture) over a depth that has it, so it is brought a little
+                    // nearer and passes where it is at least as near, as a mesh's mask.
                     info.renderPass = maskPass;
+                    depth.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+                    raster.depthBiasEnable = VK_TRUE;
+                    raster.depthBiasConstantFactor = 16.f;
+                    raster.depthBiasSlopeFactor = 2.f;
                     overlayOk = vkCheck(
                         vkCreateGraphicsPipelines(vk, device.pipelineCacheForCreate(), 1, &info, nullptr, &m_mask),
                         "vkCreateGraphicsPipelines(virtual outline mask)");
+                    depth.depthCompareOp = VK_COMPARE_OP_EQUAL;
+                    raster.depthBiasEnable = VK_FALSE;
+                    raster.depthBiasConstantFactor = 0.f;
+                    raster.depthBiasSlopeFactor = 0.f;
                 }
                 if (overlayOk && overlayPass)
                 {

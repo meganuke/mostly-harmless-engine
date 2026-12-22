@@ -749,7 +749,9 @@ void OpenGLRenderSystem::drawMesh(
 
     // Shadows are cast from outside the camera too: queued whether or not the mesh is visible.
     // A face casts pushed back along the light (FaceShade.h): it does not shade itself.
-    for (int span = 0; span < plan.spanCount; ++span)
+    // A mesh told not to cast (setMeshShadowCasting) queues none.
+    const int shadowSpans = m_noShadowNext ? 0 : plan.spanCount;
+    for (int span = 0; span < shadowSpans; ++span)
     {
         const MeshLodDraw& lod = plan.spans[span];
         if (lod.indexCount == 0)
@@ -3293,10 +3295,15 @@ void OpenGLRenderSystem::drawShadowPass()
                     continue;
                 }
                 const bool pushed = draw.facePush && !(draw.faceShade > 0.f && faceClip);
-                const Matrix4 world = pushed
-                    ? faceShadowWorld(
-                          light, draw.world, (draw.bounds.min + draw.bounds.max) * 0.5f, draw.push > 0.f ? draw.push : kFaceShadowPush)
-                    : draw.world;
+                // A face by a few millimetres; a caster with a push of its own by that much,
+                // whatever its size (casterShadowWorld).
+                const vector3 casterCenter = (draw.bounds.min + draw.bounds.max) * 0.5f;
+                const Matrix4 world = !pushed
+                    ? draw.world
+                    : (draw.push > 0.f
+                           ? casterShadowWorld(
+                                 light, draw.world, casterCenter, (draw.bounds.max - draw.bounds.min).length() * 0.5f, draw.push)
+                           : faceShadowWorld(light, draw.world, casterCenter, kFaceShadowPush));
                 // The clipped shader: an alpha cutout, a masked face (FaceShade.h), or both.
                 const bool clip = (draw.cutout || faceClip) && !point && cutoutProgram != nullptr;
                 const OpenGLLinkedProgram* use = clip ? cutoutProgram : program;
@@ -6255,7 +6262,20 @@ void OpenGLRenderSystem::drawVirtualOverlay(bool mask)
     glViewport(0, 0, m_width, m_height);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_EQUAL);
+    const GLboolean polygonOffset = glIsEnabled(GL_POLYGON_OFFSET_FILL);
+    if (mask)
+    {
+        // The mask is drawn without the frame's jitter (the ring is drawn on the resolved
+        // picture) over a depth that has it, so it is brought a little nearer and passes
+        // where it is at least as near, as a mesh's mask (drawOutlineMask).
+        glDepthFunc(GL_GEQUAL);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(2.f, 16.f);
+    }
+    else
+    {
+        glDepthFunc(GL_EQUAL);
+    }
     glDepthMask(GL_FALSE);
     glEnable(GL_CULL_FACE);
     glCullFace(GL_BACK);
@@ -6265,7 +6285,7 @@ void OpenGLRenderSystem::drawVirtualOverlay(bool mask)
     }
     glBindVertexArray(m_fullscreenVao);
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, buffers[4]);
-    const float params[4] = {mask ? 4.f : 10.f, 0.f, 0.f, -1.f};
+    const float params[4] = {mask ? 4.f : 10.f, mask ? m_taaJitterNdc[0] : 0.f, mask ? m_taaJitterNdc[1] : 0.f, -1.f};
     const float size[4] = {
         static_cast<float>(m_virtualDraw.width), static_cast<float>(m_virtualDraw.height), 1.f,
         static_cast<float>(m_virtualDraw.hardwareFirst)};
@@ -6283,6 +6303,10 @@ void OpenGLRenderSystem::drawVirtualOverlay(bool mask)
     if (mask)
     {
         m_outlineMasked = true;
+        if (!polygonOffset)
+        {
+            glDisable(GL_POLYGON_OFFSET_FILL);
+        }
     }
     else
     {
@@ -6378,23 +6402,12 @@ void OpenGLRenderSystem::drawVirtual()
         const Material& material = *entry.material;
         // What the G-buffer shader of this material under this style puts beside the
         // albedo and the normal.
+        // One rule for every renderer (visualStyleSurfaceMode). The skin's mark is a stencil
+        // bit here, which a virtual mesh does not set: its skin is packed as Disney's.
         const char* styled = visualStyleGeometryShader(visualStyle());
-        const std::string shader = styled ? styled : material.shader();
-        float mode = 0.f;
         bool readNormal = true;
-        if (shader.find("watercolor") != std::string::npos || shader.find("comic_nonormal") != std::string::npos)
-        {
-            mode = 1.f;
-            readNormal = false;
-        }
-        else if (shader.find("toon") != std::string::npos)
-        {
-            mode = 2.f;
-        }
-        else if (shader.find("disney") != std::string::npos || shader.find("comic") != std::string::npos)
-        {
-            mode = 1.f;
-        }
+        const int surfaceMode = visualStyleSurfaceMode(styled ? styled : material.shader().c_str(), &readNormal);
+        const float mode = static_cast<float>(surfaceMode == 3 ? 1 : surfaceMode);
         // The alpha is the one under which a pixel is cut out, for the rasterizer's clusters.
         const float color[4] = {material.albedoColor().x, material.albedoColor().y, material.albedoColor().z,
                                 material.cutout() ? material.alphaCutoff() : 0.f};

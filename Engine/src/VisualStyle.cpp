@@ -220,6 +220,35 @@ const char* visualStyleLightingShader(VisualStyleId id)
     }
 }
 
+int visualStyleSurfaceMode(const char* shaderName, bool* readNormalMap)
+{
+    bool unused = true;
+    bool& normalMap = readNormalMap ? *readNormalMap : unused;
+    normalMap = true;
+    if (!shaderName)
+    {
+        return 0;
+    }
+    if (std::strcmp(shaderName, "gbuffer_skin") == 0)
+    {
+        return 3;
+    }
+    if (std::strstr(shaderName, "watercolor") || std::strstr(shaderName, "comic_nonormal"))
+    {
+        normalMap = false;
+        return 1;
+    }
+    if (std::strstr(shaderName, "toon"))
+    {
+        return 2;
+    }
+    if (std::strstr(shaderName, "disney") || std::strstr(shaderName, "comic"))
+    {
+        return 1;
+    }
+    return 0;
+}
+
 const char* visualStyleGeometryShader(VisualStyleId id)
 {
     if (visualStyleIsPainted(id))

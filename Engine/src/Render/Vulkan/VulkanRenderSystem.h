@@ -99,6 +99,7 @@ public:
     void drawShadowCaster(
         const Mesh& mesh, const Material& material, const Matrix4& world, std::uint32_t indexOffset, std::uint32_t indexCount,
         float push, float dissolve, float dissolveStyle) override;
+    void setMeshShadowCasting(bool cast) override { m_noShadowNext = !cast; }
     void drawVirtualGeometry(const VirtualGeometryDraw& draw) override;
     Matrix4 instanceViewProjection() const override { return m_projection * m_view; }
     // Instance 0 is a single draw on the push constants (instance.inc.glsl).
@@ -586,6 +587,8 @@ private:
     void pushVirtualOverlay(VkCommandBuffer commandBuffer, float what);
     // The drawMesh being made is drawShadowCaster's.
     bool m_shadowOnlyNext = false;
+    // setMeshShadowCasting(false): the drawMesh being made is left out of the shadow maps.
+    bool m_noShadowNext = false;
     float m_shadowPushNext = 0.f;
     void drawVirtual(VkCommandBuffer commandBuffer);
     // drawMeshInstances of the frame, drawn into the G-buffer after the opaque meshes.

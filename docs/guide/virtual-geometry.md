@@ -36,6 +36,7 @@ In the editor: Virtual geometry in the create menu, or the button Draw as virtua
 - `get_asset` returns `virtual`: `true` for a mesh that has it.
 - `set_mesh_virtual(id, virtual=false)` removes the file. Nodes that drew it are drawn whole after.
 - Cooking, cooking again and removing are fine while the open scene draws the mesh: its nodes take the new state at once.
+- `reimport_asset` cooks it again from the reimported mesh and answers `virtual`. If that cook fails, `virtualError` says why, the old clusters are removed and the mesh is drawn whole until `set_mesh_virtual` cooks it again.
 - A mesh with a skin is refused (`skinned_mesh`).
 
 A Virtual geometry whose mesh has no cooked clusters is drawn whole, as a mesh node draws it, and the game's log says so once. `set_virtual_geometry` answers `virtual`: `false` for such a mesh.

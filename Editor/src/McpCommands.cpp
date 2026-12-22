@@ -12213,14 +12213,15 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             }
             if (params.value("virtual", false))
             {
-                // Every mesh this file gave that has no skin.
-                const std::string from = imported.value("source", "");
+                // Every mesh this import added that has no skin: not the ones an earlier
+                // import of the same file left in the library.
                 std::vector<std::string> ids;
-                for (const LibraryAsset& asset : m_library.assets())
+                for (const std::string& added : m_importedMeshIds)
                 {
-                    if (asset.type == "mesh" && !from.empty() && asset.source == from && asset.parts.empty())
+                    const LibraryAsset* asset = m_library.findOfType(added, "mesh");
+                    if (asset && asset->parts.empty())
                     {
-                        ids.push_back(asset.id);
+                        ids.push_back(added);
                     }
                 }
                 nlohmann::json made = nlohmann::json::array();
@@ -12341,9 +12342,20 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 return errResult(request, "restore_materials_invalid");
             }
         }
+        m_virtualRecookError.clear();
         if (!reimportLibraryAsset(id, scalePtr, imported, error, restoreMaterials))
         {
             return errResult(request, error.empty() ? "reimport_failed" : error);
+        }
+        // A mesh says whether it still has its virtualized form, and why not when the cook
+        // of the reimported mesh failed: it is then drawn whole.
+        if (const LibraryAsset* reimported = m_library.findOfType(id, "mesh"); reimported && imported.is_object())
+        {
+            imported["virtual"] = reimported->virtualGeometry;
+            if (!m_virtualRecookError.empty())
+            {
+                imported["virtualError"] = m_virtualRecookError;
+            }
         }
         return okResult(request, std::move(imported));
     }

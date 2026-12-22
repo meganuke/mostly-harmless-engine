@@ -10211,6 +10211,7 @@ bool Editor::importModelFromPath(
     const std::string* reuseMaterialId)
 {
     out = nlohmann::json::object();
+    m_importedMeshIds.clear();
     error.clear();
     if (m_prefabEdit)
     {
@@ -10322,7 +10323,7 @@ bool Editor::importModelFromPath(
             {
                 mesh.materialId = imported.materialId;
             }
-            if (!m_library.add(std::move(mesh)))
+            if (!addImportedMesh(std::move(mesh)))
             {
                 error = "library_update_failed";
                 setStatus("Failed to update project.json", 4.0);
@@ -10397,7 +10398,7 @@ bool Editor::importModelFromPath(
                         mesh.textureSources["normal"] = partMaterial->normalSource;
                     }
                 }
-                if (!m_library.add(std::move(mesh)))
+                if (!addImportedMesh(std::move(mesh)))
                 {
                     error = "library_update_failed";
                     setStatus("Failed to update project.json", 4.0);
@@ -10592,7 +10593,7 @@ bool Editor::importModelFromPath(
     {
         mesh.textureSources["normal"] = imported.normalSource;
     }
-    if (!m_library.add(std::move(mesh)))
+    if (!addImportedMesh(std::move(mesh)))
     {
         error = "library_update_failed";
         setStatus("Failed to update project.json", 4.0);
@@ -11277,16 +11278,69 @@ bool Editor::refreshImportedMesh(const std::string& meshId, std::string* error, 
     {
         return false;
     }
-    const LibraryAsset* asset = m_library.findOfType(meshId, "mesh");
-    if (asset && asset->virtualGeometry)
+    m_virtualRecookError.clear();
+    LibraryAsset* asset = m_library.findOfType(meshId, "mesh");
+    if (!asset)
     {
-        nlohmann::json cooked;
-        std::string why;
-        if (!cookVirtualMesh(*asset, cooked, why))
-        {
-            setStatus("Reimported " + meshId + ", but its virtualized form was not cooked: " + why, 5.0);
-        }
+        return true;
     }
+    if (!asset->virtualGeometry)
+    {
+        // A file left beside the mesh is of the mesh as it was.
+        dropVirtualMeshFile(asset->id, asset->file);
+        return true;
+    }
+    nlohmann::json cooked;
+    std::string why;
+    if (!cookVirtualMesh(*asset, cooked, why))
+    {
+        // The clusters there are of the mesh as it was: they go, and the mesh is drawn whole
+        // until it is virtualized again. If the file cannot be removed either, the record
+        // stays as it is, since the file is still what a scene draws.
+        m_virtualRecookError = why.empty() ? "virtual_failed" : why;
+        if (dropVirtualMeshFile(asset->id, asset->file))
+        {
+            asset->virtualGeometry = false;
+            m_library.save();
+        }
+        setStatus(
+            "Reimported " + meshId + ", but its virtualized form could not be cooked again (" + m_virtualRecookError +
+                "): it is drawn whole",
+            6.0);
+    }
+    return true;
+}
+
+bool Editor::dropVirtualMeshFile(const std::string& meshId, const std::string& meshFile)
+{
+    if (meshFile.empty())
+    {
+        return true;
+    }
+    const std::filesystem::path virtualPath = scene().virtualMeshFileOf(pathFromUtf8(meshFile));
+    std::error_code ignored;
+    if (virtualPath.empty() || !std::filesystem::exists(virtualPath, ignored))
+    {
+        return true;
+    }
+    // The open scene may hold the file open: it lets go of it first.
+    scene().forgetVirtualMesh(meshId);
+    std::filesystem::remove(virtualPath, ignored);
+    const bool left = std::filesystem::exists(virtualPath, ignored);
+    refreshCoarseColliders(meshId);
+    return !left;
+}
+
+bool Editor::addImportedMesh(LibraryAsset mesh)
+{
+    const std::string id = mesh.id;
+    const std::string file = mesh.file;
+    if (!m_library.add(std::move(mesh)))
+    {
+        return false;
+    }
+    m_importedMeshIds.push_back(id);
+    dropVirtualMeshFile(id, file);
     return true;
 }
 
@@ -11327,8 +11381,7 @@ bool Editor::cookVirtualMesh(const LibraryAsset& asset, nlohmann::json& out, std
         error = "virtual_build_failed";
         return false;
     }
-    std::filesystem::path virtualPath = meshPath;
-    virtualPath.replace_extension(".mhvmesh");
+    const std::filesystem::path virtualPath = scene().virtualMeshFileOf(pathFromUtf8(asset.file));
     // The open scene may be drawing the file there is: it lets go of it, and its nodes
     // read the new one when they are next drawn.
     scene().forgetVirtualMesh(asset.id);
@@ -11393,28 +11446,12 @@ bool Editor::setMeshVirtual(const std::string& id, bool on, nlohmann::json& out,
     }
     else
     {
-        std::filesystem::path virtualPath = pathFromUtf8(asset->file);
-        if (virtualPath.is_relative())
+        if (!dropVirtualMeshFile(id, asset->file))
         {
-            virtualPath = scene().sourcePath().parent_path() / virtualPath;
-        }
-        virtualPath.replace_extension(".mhvmesh");
-        std::error_code ignored;
-        if (!asset->file.empty())
-        {
-            // The open scene may hold the file open: it lets go of it first, and what drew
-            // it is drawn whole after.
-            scene().forgetVirtualMesh(id);
-            std::filesystem::remove(virtualPath, ignored);
-            const bool left = std::filesystem::exists(virtualPath, ignored);
-            refreshCoarseColliders(id);
-            if (left)
-            {
-                // Something else has it open (a game that is running): nothing changes.
-                error = "virtual_remove_failed";
-                setStatus("Could not remove the virtualized form of " + id + ": its file is in use", 4.0);
-                return false;
-            }
+            // Something else has it open (a game that is running): nothing changes.
+            error = "virtual_remove_failed";
+            setStatus("Could not remove the virtualized form of " + id + ": its file is in use", 4.0);
+            return false;
         }
         out = {{"id", id}, {"virtual", false}};
         setStatus(id + " is no longer virtualized", 3.0);
@@ -11520,16 +11557,18 @@ bool Editor::virtualNodeToMesh(mh::Node& node)
     object->setMesh(mesh);
     for (const std::string& id : drawn->materialIds())
     {
-        // A part with none takes the first, as the virtual geometry drew it.
+        // One for each part, so every part keeps its place: a part with none takes the
+        // first, and the first with none is untextured, as the virtual geometry drew them.
         mh::Material* material = !id.empty() && ensureMaterialInScene(id) ? scene().material(id) : nullptr;
-        if (!material && !object->materials().empty())
+        if (!material)
         {
-            material = object->materials().front();
+            material = object->materials().empty() ? scene().untexturedMaterial() : object->materials().front();
         }
-        if (material)
+        if (!material)
         {
-            object->addMaterial(material);
+            return false;
         }
+        object->addMaterial(material);
     }
     object->setDissolve(drawn->dissolve());
     object->setDissolveStyle(drawn->dissolveStyle());

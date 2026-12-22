@@ -646,6 +646,19 @@ private:
     // with a skin is refused.
     bool setMeshVirtual(const std::string& id, bool on, nlohmann::json& out, std::string& error);
     bool cookVirtualMesh(const LibraryAsset& asset, nlohmann::json& out, std::string& error);
+    // Removes the virtualized file beside a mesh's, if there is one, after the open scene
+    // let go of it; what drew it is drawn whole after. False when the file is still there
+    // (another program has it open).
+    bool dropVirtualMeshFile(const std::string& meshId, const std::string& meshFile);
+    // Adds to the library a mesh a model import just wrote, and notes its id
+    // (m_importedMeshIds). A virtualized file beside its mesh file is of another model, left
+    // by an asset that was deleted (its files are kept): it goes.
+    bool addImportedMesh(LibraryAsset mesh);
+    // The meshes the last importModelFromPath added.
+    std::vector<std::string> m_importedMeshIds;
+    // Why the last refreshImportedMesh could not cook the mesh's virtualized form again;
+    // empty when it did, or when the mesh has none.
+    std::string m_virtualRecookError;
     // The colliders of the open scene made of the coarse form of this mesh take the one
     // there is now: after its virtualized file was cooked or removed.
     void refreshCoarseColliders(const std::string& meshId);

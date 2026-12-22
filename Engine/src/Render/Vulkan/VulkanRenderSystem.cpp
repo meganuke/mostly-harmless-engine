@@ -1377,6 +1377,12 @@ void VulkanRenderSystem::pushVirtualOverlay(VkCommandBuffer commandBuffer, float
     m_virtual.bind(commandBuffer, m_frameIndex);
     VulkanVirtualGeometry::Push push{};
     push.params[0] = what;
+    // The outline's mask (4) is drawn without the frame's jitter, as a mesh's.
+    if (what < 5.f)
+    {
+        push.params[1] = m_taaJitterNdc[0];
+        push.params[2] = m_taaJitterNdc[1];
+    }
     push.params[3] = 1.f;
     push.size[0] = static_cast<float>(m_virtualDraw.width);
     push.size[1] = static_cast<float>(m_virtualDraw.height);
@@ -1415,23 +1421,12 @@ void VulkanRenderSystem::drawVirtual(VkCommandBuffer commandBuffer)
         const Material& material = *entry.material;
         // What the G-buffer shader of this material under this style puts beside the
         // albedo and the normal (gbuffer.frag, gbuffer_disney.frag, gbuffer_toon.frag).
+        // One rule for every renderer (visualStyleSurfaceMode). The skin's mark is a stencil
+        // bit here, which a virtual mesh does not set: its skin is packed as Disney's.
         const char* styled = visualStyleGeometryShader(visualStyle());
-        const std::string shader = styled ? styled : material.shader();
-        float mode = 0.f;
         bool readNormal = true;
-        if (shader.find("watercolor") != std::string::npos || shader.find("comic_nonormal") != std::string::npos)
-        {
-            mode = 1.f;
-            readNormal = false;
-        }
-        else if (shader.find("toon") != std::string::npos)
-        {
-            mode = 2.f;
-        }
-        else if (shader.find("disney") != std::string::npos || shader.find("comic") != std::string::npos)
-        {
-            mode = 1.f;
-        }
+        const int surfaceMode = visualStyleSurfaceMode(styled ? styled : material.shader().c_str(), &readNormal);
+        const float mode = static_cast<float>(surfaceMode == 3 ? 1 : surfaceMode);
         Texture* albedo = material.albedo() ? material.albedo() : m_white.get();
         Texture* normal = material.normal() ? material.normal() : m_flatNormal.get();
         Texture* metallic = material.metallicMap() ? material.metallicMap() : scalarTexture(material.metallic());
@@ -1784,7 +1779,9 @@ void VulkanRenderSystem::commitMesh(
     // Shadows are cast from outside the camera too: queued whether or not the mesh is visible.
     // A face casts pushed back along the light (FaceShade.h): it does not shade itself.
     const std::uint32_t shadowFirst = static_cast<std::uint32_t>(m_shadowDraws.size());
-    for (int span = 0; span < plan.spanCount; ++span)
+    // A mesh told not to cast (setMeshShadowCasting) queues none.
+    const int shadowSpans = m_noShadowNext ? 0 : plan.spanCount;
+    for (int span = 0; span < shadowSpans; ++span)
     {
         const MeshLodDraw& lod = plan.spans[span];
         if (lod.indexCount == 0)
@@ -2489,11 +2486,18 @@ void VulkanRenderSystem::drawShadowPass()
             const bool faceClip = lead.faceShade != 0.f && !point && m_pipelines.shadowCutout();
             const bool skipRun = lead.faceShade < 0.f && !faceClip;
             const bool pushed = lead.facePush && !(lead.faceShade > 0.f && faceClip);
+            // A face by a few millimetres; a caster with a push of its own by that much,
+            // whatever its size (casterShadowWorld).
             const auto casterWorld = [&](const ShadowDraw& draw) {
-                return pushed ? faceShadowWorld(
-                                    light, draw.world, (draw.bounds.min + draw.bounds.max) * 0.5f,
-                                    draw.push > 0.f ? draw.push : kFaceShadowPush)
-                              : draw.world;
+                if (!pushed)
+                {
+                    return draw.world;
+                }
+                const vector3 casterCenter = (draw.bounds.min + draw.bounds.max) * 0.5f;
+                return draw.push > 0.f
+                           ? casterShadowWorld(
+                                 light, draw.world, casterCenter, (draw.bounds.max - draw.bounds.min).length() * 0.5f, draw.push)
+                           : faceShadowWorld(light, draw.world, casterCenter, kFaceShadowPush);
             };
             if (skipRun)
             {

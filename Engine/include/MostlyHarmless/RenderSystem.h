@@ -196,6 +196,8 @@ struct VirtualGeometryMaterial
     // The material's shader name (Material::shader), as plain characters: a renderer may be
     // another module. Null for no material.
     const char* shader = nullptr;
+    // Material::cutout, for the same reason.
+    bool cutout = false;
 };
 
 // What RenderSystem::drawVirtualGeometry reads: the compute buffers of the frame
@@ -599,6 +601,11 @@ public:
         (void)indexCount;
         (void)push;
     }
+    // Appended. Whether the meshes handed to drawMesh from here on cast shadows: they do
+    // unless told otherwise. Whoever turns it off turns it on again after its draws (a
+    // VirtualGeometry drawn whole that is not to cast). A renderer that does not have it
+    // casts every mesh's.
+    virtual void setMeshShadowCasting(bool cast) { (void)cast; }
     const vector3& clearColor() const { return m_clearColor; }
     void setCullingMask(std::uint32_t mask) { m_cullingMask = mask; }
     std::uint32_t cullingMask() const { return m_cullingMask; }

@@ -20777,6 +20777,226 @@ void testVirtualMesh()
         std::filesystem::remove_all(folder, ignored);
     }
 
+    // What the scene remembers of a mesh's virtualized form follows its catalog: a mesh
+    // added after a node asked for it, renamed, removed, and another scene loaded over it.
+    {
+        const auto folder = std::filesystem::temp_directory_path() / "mh-virtual-catalog";
+        std::error_code ignored;
+        std::filesystem::remove_all(folder, ignored);
+        std::filesystem::create_directories(folder, ignored);
+        const auto meshFile = folder / "ball.mhmesh";
+        const auto virtualFile = folder / "ball.mhvmesh";
+        CHECK(mh::writeMeshBinary(mesh, meshFile));
+        CHECK(mh::writeMeshBinary(mesh, folder / "plain.mhmesh"));
+        CHECK(mh::writeVirtualMesh(data, virtualFile));
+        NullRenderSystem nullRenderer;
+        const auto colliderOf = [](mh::Node* node) {
+            mh::Collider* found = nullptr;
+            if (!node)
+            {
+                return found;
+            }
+            for (const auto& object : node->objects())
+            {
+                found = object && object->asCollider() ? object->asCollider() : found;
+            }
+            return found;
+        };
+        {
+            mh::Scene scene;
+            mh::Node* node = scene.createVirtualGeometryNode(&scene.root(), "Ball");
+            mh::VirtualGeometry* ball = nullptr;
+            for (const auto& object : node->objects())
+            {
+                ball = object && object->asVirtualGeometry() ? object->asVirtualGeometry() : ball;
+            }
+            CHECK(ball != nullptr);
+            ball->setMeshId("ball");
+            // Drawn before its mesh is in the scene, it finds none; the mesh added, it looks again.
+            CHECK(scene.virtualProxyMesh(*ball) == nullptr && ball->dataMissing());
+            CHECK(scene.virtualMeshFile("ball").empty());
+            CHECK(scene.addMeshAsset("ball", meshFile));
+            CHECK(!ball->dataMissing() && scene.virtualMeshFile("ball") == virtualFile);
+            CHECK(scene.virtualMeshFileOf("meshes/rock.mhmesh").filename() == "rock.mhvmesh");
+            CHECK(scene.virtualProxyMesh(*ball) != nullptr && ball->data() != nullptr);
+            // Renamed, the node names it by the new id and finds its clusters under it.
+            CHECK(scene.renameAsset("ball", "boulder"));
+            CHECK(ball->meshId() == "boulder" && ball->data() == nullptr && scene.virtualMeshData("ball") == nullptr);
+            const mh::Mesh* coarse = scene.virtualProxyMesh(*ball);
+            CHECK(coarse != nullptr && ball->data() != nullptr);
+            // A collider that asks for the coarse form is made of it where it is made: here a
+            // prefab's instance, which no walk over a loaded scene reaches.
+            const nlohmann::json wall =
+                nlohmann::json::parse(R"({"name": "Wall", "objects": [{"type": "collider", "shape": "mesh", "mesh": "boulder", "meshCoarse": true}]})");
+            mh::Collider* made = colliderOf(scene.instantiatePrefab(&scene.root(), wall, 1.f));
+            CHECK(made != nullptr && made->collisionMeshCoarse() && made->collisionMesh() == coarse);
+            const nlohmann::json whole =
+                nlohmann::json::parse(R"({"name": "Whole", "objects": [{"type": "collider", "shape": "mesh", "mesh": "boulder"}]})");
+            mh::Collider* authored = colliderOf(scene.instantiatePrefab(&scene.root(), whole, 1.f));
+            CHECK(authored != nullptr && !authored->collisionMeshCoarse() && authored->collisionMesh() == scene.mesh("boulder"));
+            // Removed, nothing of it stays, and its file is closed: it can be removed too.
+            CHECK(scene.removeAsset("boulder", nullRenderer));
+            CHECK(ball->data() == nullptr && scene.virtualMeshData("boulder") == nullptr);
+            std::error_code gone;
+            CHECK(std::filesystem::remove(virtualFile, gone) && !gone);
+            CHECK(mh::writeVirtualMesh(data, virtualFile));
+        }
+        {
+            // Two scene files that name another mesh by the same id, loaded one after the
+            // other into one scene: the second does not draw the first's clusters.
+            const auto sceneOf = [&](const char* name, const char* file) {
+                const auto path = folder / (std::string(name) + ".json");
+                std::ofstream out(path, std::ios::binary);
+                out << R"({"name": ")" << name << R"(", "kind": "world3d", "assets": [{"id": "ball", "type": "mesh", "file": ")" << file
+                    << R"("}], "nodes": [{"name": "Ball", "objects": [{"type": "virtualGeometry", "mesh": "ball"}]},)"
+                    << R"( {"name": "Wall", "objects": [{"type": "collider", "shape": "mesh", "mesh": "ball", "meshCoarse": true}]}]})";
+                return path;
+            };
+            mh::Scene scene;
+            CHECK(scene.load(sceneOf("first", "ball.mhmesh"), nullRenderer, 1.6f));
+            const std::shared_ptr<const mh::VirtualMeshData> first = scene.virtualMeshData("ball");
+            CHECK(first != nullptr);
+            // The loaded scene's collider is made of the coarse form too.
+            mh::Collider* wall = colliderOf(scene.root().find("Wall"));
+            CHECK(wall != nullptr && wall->collisionMesh() != nullptr && wall->collisionMesh() == scene.virtualProxyMesh("ball"));
+            CHECK(scene.load(sceneOf("second", "plain.mhmesh"), nullRenderer, 1.6f));
+            CHECK(scene.virtualMeshData("ball") == nullptr && scene.virtualProxyMesh("ball") == nullptr);
+            wall = colliderOf(scene.root().find("Wall"));
+            CHECK(wall != nullptr && wall->collisionMesh() == scene.mesh("ball"));
+        }
+        // Only so many files are open at a time, however many meshes are: the one read
+        // longest ago is closed, and a page of it opens it again.
+        {
+            const std::size_t before = mh::openVirtualPageFiles();
+            CHECK(before == 0);
+            std::vector<mh::VirtualMeshData> opened(mh::kVirtualOpenFiles + 6);
+            bool all = true;
+            for (mh::VirtualMeshData& one : opened)
+            {
+                all = all && mh::openVirtualMesh(virtualFile, one) && one.file != nullptr;
+            }
+            CHECK(all && mh::openVirtualPageFiles() == mh::kVirtualOpenFiles);
+            mh::VirtualPageData page;
+            CHECK(mh::readVirtualPage(opened.front(), 0, page) && page.vertices.size() == data.pages[0].vertexCount);
+            CHECK(mh::readVirtualPage(opened.back(), 0, page) && page.vertices.size() == data.pages[0].vertexCount);
+            CHECK(mh::openVirtualPageFiles() == mh::kVirtualOpenFiles);
+            opened.clear();
+            CHECK(mh::openVirtualPageFiles() == before);
+        }
+        std::filesystem::remove_all(folder, ignored);
+    }
+
+    // A caster pushed back from a light at a place grows about the light: no point of it
+    // comes nearer the light, which one direction for all of it does to the far side of a
+    // mesh the light is in.
+    {
+        const auto along = [](const mh::Matrix4& m, float x) { return m.m[0] * x + m.m[12]; };
+        mh::LightData lamp;
+        lamp.type = mh::LightType::Point;
+        lamp.position = {0.f, 0.f, 0.f};
+        const mh::vector3 center{0.5f, 0.f, 0.f};
+        const mh::Matrix4 grown = mh::casterShadowWorld(lamp, mh::Matrix4::identity(), center, 4.f, 0.2f);
+        CHECK(along(grown, 3.f) > 3.f && along(grown, -3.f) < -3.f);
+        // By the push where the caster reaches, less nearer the light.
+        CHECK(near(along(grown, 4.f), 4.2f, 1.0e-4f) && near(along(grown, 1.f), 1.05f, 1.0e-4f));
+        const mh::Matrix4 moved = mh::faceShadowWorld(lamp, mh::Matrix4::identity(), center, 0.2f);
+        CHECK(near(along(moved, -3.f), -2.8f, 1.0e-4f));
+        // Far from the light both come to the same, and along a sun both move along it.
+        const mh::vector3 far{40.f, 0.f, 0.f};
+        CHECK(near(along(mh::casterShadowWorld(lamp, mh::Matrix4::identity(), far, 1.f, 0.2f), 40.f), 40.2f, 1.0e-3f));
+        mh::LightData sun;
+        sun.type = mh::LightType::Directional;
+        sun.direction = {1.f, 0.f, 0.f};
+        const mh::Matrix4 sunA = mh::casterShadowWorld(sun, mh::Matrix4::identity(), center, 4.f, 0.2f);
+        const mh::Matrix4 sunB = mh::faceShadowWorld(sun, mh::Matrix4::identity(), center, 0.2f);
+        CHECK(near(along(sunA, 3.f), along(sunB, 3.f), 1.0e-5f) && near(std::fabs(along(sunA, 3.f) - 3.f), 0.2f, 1.0e-4f));
+        CHECK(along(mh::casterShadowWorld(lamp, mh::Matrix4::identity(), center, 4.f, 0.f), 3.f) == 3.f);
+    }
+
+    // Drawn whole (a mesh with no clusters cooked), a VirtualGeometry hands the renderer a
+    // mesh object of its own, which it reads a mesh's effects from, and not itself; and it
+    // is left out of the shadow maps when it is not to cast.
+    {
+        struct Recorder : NullRenderSystem
+        {
+            std::vector<const void*> objects;
+            std::vector<bool> castingThen;
+            bool casting = true;
+            void drawMesh(
+                const mh::Mesh&, const mh::Material&, const mh::Matrix4&, std::uint32_t, std::uint32_t, const mh::Matrix4*, std::uint32_t,
+                const void* object, std::uint32_t, float, float, const mh::vector3*, float, const mh::vector3*, bool, const mh::vector3*,
+                bool, const mh::vector3*) override
+            {
+                objects.push_back(object);
+                castingThen.push_back(casting);
+            }
+            void setMeshShadowCasting(bool cast) override { casting = cast; }
+        };
+        const auto folder = std::filesystem::temp_directory_path() / "mh-virtual-whole";
+        std::error_code ignored;
+        std::filesystem::remove_all(folder, ignored);
+        std::filesystem::create_directories(folder, ignored);
+        CHECK(mh::writeMeshBinary(mesh, folder / "plain.mhmesh"));
+        {
+            mh::Scene scene;
+            CHECK(scene.addMeshAsset("plain", folder / "plain.mhmesh"));
+            mh::Node* node = scene.createVirtualGeometryNode(&scene.root(), "Plain");
+            mh::VirtualGeometry* plain = nullptr;
+            for (const auto& object : node->objects())
+            {
+                plain = object && object->asVirtualGeometry() ? object->asVirtualGeometry() : plain;
+            }
+            CHECK(plain != nullptr && plain->wholeObject() != nullptr);
+            mh::Material material;
+            plain->setMeshId("plain");
+            plain->setMaterials({&material, &material});
+            Recorder recorder;
+            scene.submitGeometry(recorder, mh::Matrix4::identity(), {0.f, 0.f, 5.f});
+            // A draw for each of the mesh's two parts, each handed the mesh object.
+            CHECK(recorder.objects.size() == 2 && plain->dataMissing());
+            bool handed = !recorder.objects.empty();
+            for (std::size_t i = 0; i < recorder.objects.size(); ++i)
+            {
+                handed = handed && recorder.objects[i] == plain->wholeObject() && recorder.castingThen[i];
+            }
+            CHECK(handed);
+            CHECK(!plain->wholeObject()->decal() && !plain->wholeObject()->fresnel() && !plain->wholeObject()->water());
+            plain->setCastShadows(false);
+            recorder.objects.clear();
+            recorder.castingThen.clear();
+            scene.submitGeometry(recorder, mh::Matrix4::identity(), {0.f, 0.f, 5.f});
+            CHECK(recorder.objects.size() == 2 && recorder.casting);
+            CHECK(recorder.castingThen.size() == 2 && !recorder.castingThen[0] && !recorder.castingThen[1]);
+        }
+        std::filesystem::remove_all(folder, ignored);
+    }
+
+    // What a G-buffer shader packs, by its name: one rule for the three renderers.
+    {
+        bool normalMap = false;
+        CHECK(mh::visualStyleSurfaceMode("gbuffer", &normalMap) == 0 && normalMap);
+        CHECK(mh::visualStyleSurfaceMode("gbuffer_disney", &normalMap) == 1 && normalMap);
+        CHECK(mh::visualStyleSurfaceMode("gbuffer_comic", &normalMap) == 1 && normalMap);
+        CHECK(mh::visualStyleSurfaceMode("gbuffer_toon", &normalMap) == 2 && normalMap);
+        CHECK(mh::visualStyleSurfaceMode("gbuffer_skin", &normalMap) == 3 && normalMap);
+        CHECK(mh::visualStyleSurfaceMode("gbuffer_watercolor", &normalMap) == 1 && !normalMap);
+        CHECK(mh::visualStyleSurfaceMode("gbuffer_comic_nonormal", &normalMap) == 1 && !normalMap);
+        CHECK(mh::visualStyleSurfaceMode(nullptr, &normalMap) == 0 && normalMap && mh::visualStyleSurfaceMode("gbuffer_toon") == 2);
+    }
+
+    // The near side of a view, and the room the pages' memory has.
+    {
+        const mh::Matrix4 view = mh::Matrix4::perspective(60.f, 1.6f, 0.25f, 500.f);
+        const float nearW = mh::virtualGeometryNearW(view, 1.f);
+        const float nearAlt = mh::virtualGeometryNearW(view, -1.f);
+        CHECK(near(nearW, 0.25f, 1.0e-3f) || near(nearAlt, 0.25f, 1.0e-3f));
+        CHECK(mh::virtualGeometryNearW(mh::Matrix4::ortho(-1.f, 1.f, -1.f, 1.f, 0.1f, 10.f), 1.f) == 0.f);
+        const std::size_t memory = 128u * 1024u * 1024u;
+        CHECK(mh::VirtualGeometryPass::pageVertexRoom(memory) == memory / 4 * 3 / sizeof(mh::VirtualVertex));
+        CHECK(mh::VirtualGeometryPass::pageLinkRoom(memory) == memory / 4 / sizeof(std::uint32_t));
+        CHECK(mh::VirtualGeometryPass::pageVertexRoom(0) == 0);
+    }
+
     // The coarse form as a mesh of its own: the same triangles over the vertices they use,
     // a part for each material, and how far it stands out of the ball it was made from.
     {

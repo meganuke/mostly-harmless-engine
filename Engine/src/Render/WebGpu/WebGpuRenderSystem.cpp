@@ -609,29 +609,8 @@ struct EngineTextureDelete
 // for the styles whose shader uses the vertex normal.
 int surfaceStyleMode(const char* shaderName, bool& readNormalMap)
 {
-    readNormalMap = true;
-    if (!shaderName)
-    {
-        return 0;
-    }
-    if (std::strcmp(shaderName, "gbuffer_skin") == 0)
-    {
-        return 3;
-    }
-    if (std::strstr(shaderName, "watercolor") || std::strstr(shaderName, "comic_nonormal"))
-    {
-        readNormalMap = false;
-        return 1;
-    }
-    if (std::strstr(shaderName, "toon"))
-    {
-        return 2;
-    }
-    if (std::strstr(shaderName, "disney") || std::strstr(shaderName, "comic"))
-    {
-        return 1;
-    }
-    return 0;
+    // The engine's rule (VisualStyle.h), which the other renderers' virtual geometry follows.
+    return visualStyleSurfaceMode(shaderName, &readNormalMap);
 }
 
 // One entry of a bind group: a texture, a sampler, or a whole uniform buffer.
@@ -749,6 +728,7 @@ public:
     void drawShadowCaster(
         const Mesh& mesh, const Material& material, const Matrix4& world, std::uint32_t indexOffset, std::uint32_t indexCount,
         float push, float dissolve, float dissolveStyle) override;
+    void setMeshShadowCasting(bool cast) override { m_noShadowNext = !cast; }
     bool updateTexture(Texture* texture, const void* pixels) override;
     bool instancesCastShadows() const override { return m_shadowCopyPipeline != nullptr; }
     void drawTransparent(
@@ -1350,6 +1330,8 @@ private:
         bool facePush = false;
         // Not 0: pushed back by this much instead (drawShadowCaster). facePush is set too.
         float push = 0.f;
+        // False for a mesh told not to cast (setMeshShadowCasting): no shadow pass takes it.
+        bool castsShadow = true;
         // The mesh, for the content key of the shadow tiles it reaches (ShadowKeyDraw), and
         // the LOD span's fade and invert, which its shadow dithers by too.
         const Mesh* mesh = nullptr;
@@ -1810,6 +1792,8 @@ private:
     // The drawMesh being made is drawShadowCaster's.
     bool m_shadowOnlyNext = false;
     float m_shadowPushNext = 0.f;
+    // setMeshShadowCasting(false): the drawMesh being made is left out of the shadow maps.
+    bool m_noShadowNext = false;
     void createVirtualPipelines();
     void drawVirtual(wgpu::RenderPassEncoder& pass);
     void drawVirtualMotion(wgpu::RenderPassEncoder& pass);
@@ -3427,8 +3411,8 @@ void WebGpuRenderSystem::endFrame()
                 uiPass(readback);
             }
         }
-        else if ((!m_geometry.empty() || !m_instanced.empty()) && m_lightPipeline && m_tonemapPipeline && m_hdrView &&
-                 m_albedoView)
+        else if ((!m_geometry.empty() || !m_instanced.empty() || m_virtualPending) && m_lightPipeline && m_tonemapPipeline &&
+                 m_hdrView && m_albedoView)
         {
             shadowPass(readback);
             geometryPass(readback);
@@ -3499,7 +3483,7 @@ void WebGpuRenderSystem::endFrame()
         }
         else
         {
-            if (!m_geometry.empty() || !m_instanced.empty())
+            if (!m_geometry.empty() || !m_instanced.empty() || m_virtualPending)
             {
                 geometryPass(readback);
             }
@@ -6425,7 +6409,7 @@ void WebGpuRenderSystem::drawVirtual(wgpu::RenderPassEncoder& pass)
         block.color[1] = surface.albedoColor.y;
         block.color[2] = surface.albedoColor.z;
         // The alpha under which a pixel is cut out, for the rasterizer's clusters.
-        block.color[3] = entry.material->cutout() ? surface.alphaCutoff : 0.f;
+        block.color[3] = entry.cutout ? surface.alphaCutoff : 0.f;
         block.params[0] = static_cast<float>(mode == 3 ? 1 : mode);
         block.params[1] = readNormalMap && surface.normal && surface.normal->gpu() ? 1.f : 0.f;
         block.params[2] = static_cast<float>(entry.id);
@@ -7813,6 +7797,10 @@ void WebGpuRenderSystem::shadowPass(wgpu::CommandEncoder& encoder)
     for (std::size_t index = 0; index < m_geometry.size(); ++index)
     {
         const GeometryDraw& draw = m_geometry[index];
+        if (!draw.castsShadow)
+        {
+            continue;
+        }
         ShadowKeyDraw key;
         key.source = static_cast<std::uint32_t>(index);
         key.mesh = draw.indexCount > 0 ? draw.mesh : nullptr;
@@ -8372,7 +8360,11 @@ bool WebGpuRenderSystem::queueShadowDraw(
     {
         const vector3 center = draw.bounds.empty ? vector3{draw.world.m[12], draw.world.m[13], draw.world.m[14]}
                                                  : (draw.bounds.min + draw.bounds.max) * 0.5f;
-        world = faceShadowWorld(light, draw.world, center, draw.push > 0.f ? draw.push : kFaceShadowPush);
+        // A face by a few millimetres; a caster with a push of its own by that much, whatever
+        // its size (casterShadowWorld).
+        const float radius = draw.bounds.empty ? 0.f : (draw.bounds.max - draw.bounds.min).length() * 0.5f;
+        world = draw.push > 0.f ? casterShadowWorld(light, draw.world, center, radius, draw.push)
+                                : faceShadowWorld(light, draw.world, center, kFaceShadowPush);
     }
     const Matrix4 mvp = faceClip * world;
     std::memcpy(block.mvp, mvp.m, sizeof(block.mvp));
@@ -11452,6 +11444,7 @@ void WebGpuRenderSystem::queueSurfaceSpan(
                 draw.visible = onScreen;
                 draw.facePush = facePush;
         draw.push = m_shadowPushNext;
+        draw.castsShadow = !m_noShadowNext;
                 draw.motionObject = object;
                 draw.motionSlot = motionSlot;
                 draw.clipMvp = mvp;
@@ -11482,6 +11475,7 @@ void WebGpuRenderSystem::queueSurfaceSpan(
         draw.visible = false;
         draw.facePush = facePush;
         draw.push = m_shadowPushNext;
+        draw.castsShadow = !m_noShadowNext;
         draw.mesh = &mesh;
         draw.lodFade = span.fade;
         draw.lodInvert = span.invert;
@@ -11554,6 +11548,7 @@ void WebGpuRenderSystem::queueSurfaceSpan(
     draw.dissolve[3] = cube.surface2[3];
     draw.facePush = facePush;
         draw.push = m_shadowPushNext;
+        draw.castsShadow = !m_noShadowNext;
     draw.mesh = &mesh;
     draw.lodFade = span.fade;
     draw.lodInvert = span.invert;

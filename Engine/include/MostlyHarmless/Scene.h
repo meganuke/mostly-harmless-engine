@@ -296,6 +296,11 @@ public:
     // drawn. A collider made of the coarse form keeps the one it has until its mesh is set
     // again.
     void forgetVirtualMesh(const std::string& meshId);
+    // Where the virtualized form of a mesh of the scene's catalog is, or would be: beside
+    // the mesh's own file, with the extension `.mhvmesh`. Empty for an id the catalog has no
+    // mesh for. And the same for a mesh file, a relative one taken from the scene's folder.
+    std::filesystem::path virtualMeshFile(const std::string& meshId) const;
+    std::filesystem::path virtualMeshFileOf(const std::filesystem::path& meshFile) const;
     // The virtualized form of a library mesh, from the `.mhvmesh` beside its file: read the
     // first time it is asked for and shared by whoever asks after. Null when it has none.
     std::shared_ptr<const VirtualMeshData> virtualMeshData(const std::string& meshId);
@@ -716,6 +721,8 @@ private:
     struct VirtualMeshes;
     std::unique_ptr<VirtualMeshes> m_virtualMeshes;
     void ensureVirtualData(VirtualGeometry& object, const char* nodeName);
+    // Frees the coarse forms that nothing can ask for again and no collider is made of.
+    void sweepVirtualProxies();
     // Appended. setVirtualGeometryMemory's.
     std::size_t m_virtualMemoryMb = 128;
 };

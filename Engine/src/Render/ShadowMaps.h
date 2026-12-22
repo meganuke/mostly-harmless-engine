@@ -106,4 +106,15 @@ MH_API vector3 shadowFocus(const LightData& light, int face, const vector3& came
 MH_API Matrix4 faceShadowWorld(
     const LightData& light, const Matrix4& world, const vector3& casterCenter, float distance = kFaceShadowPush);
 
+// The world matrix a caster of any size casts with when it is pushed back from the light by
+// distance (RenderSystem::drawShadowCaster: the coarse form of a virtual mesh). Along a
+// directional light it is moved along the light, as a face is. From a spot or a point light
+// it grows about the light's place instead: every point goes away from the light along its
+// own ray, so the shadow falls where it did, and no part of the caster comes nearer the
+// light, which one direction for the whole caster would do to the far side of a mesh the
+// light is in or beside. A point as far from the light as the caster's centre, or as its
+// radius when the light is nearer than that, moves by distance; nearer points move less.
+MH_API Matrix4 casterShadowWorld(
+    const LightData& light, const Matrix4& world, const vector3& casterCenter, float casterRadius, float distance);
+
 } // namespace mh

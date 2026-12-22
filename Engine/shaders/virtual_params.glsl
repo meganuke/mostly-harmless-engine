@@ -8,7 +8,8 @@ layout(set = 0, binding = 0) uniform VirtualParams
     // x, y: the picture's size in pixels. z: the least w a corner is drawn with (the near
     // side). w: 1 when the top row of the picture is the top of the view, -1 when the bottom.
     vec4 view;
-    // x: instances. y: the candidates before this dispatch's first. z: the most clusters
+    // x: instances. y: the threads before this dispatch's first, when the work is made in
+    // several (the cull's candidates, the clear's and the pyramid's pixels). z: the most clusters
     // the visible list holds. w: what the rasterizer writes: 0 depths, 1 identifiers, 2 the
     // depths of the clusters the second phase of the cull took, 3 the depths of the
     // rasterizer's clusters, into the buffer of identifiers.

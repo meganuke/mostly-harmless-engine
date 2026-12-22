@@ -90,6 +90,7 @@ public:
     void drawShadowCaster(
         const Mesh& mesh, const Material& material, const Matrix4& world, std::uint32_t indexOffset, std::uint32_t indexCount,
         float push, float dissolve, float dissolveStyle) override;
+    void setMeshShadowCasting(bool cast) override { m_noShadowNext = !cast; }
     void drawMeshInstances(const Mesh& mesh, const Material& material, const InstancedMeshDraw& draw) override;
     bool instancesCastShadows() const override { return m_computeReady; }
     void drawTransparent(
@@ -344,6 +345,8 @@ private:
 
     // The drawMesh being made is drawShadowCaster's.
     bool m_shadowOnlyNext = false;
+    // setMeshShadowCasting(false): the drawMesh being made is left out of the shadow maps.
+    bool m_noShadowNext = false;
     float m_shadowPushNext = 0.f;    int m_subpixelSteps = 256;
     void drawVirtual();
     OpenGLCompute m_compute;

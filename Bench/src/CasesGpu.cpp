@@ -8382,4 +8382,193 @@ CaseResult runT48(Session* session)
     return result;
 }
 
+// T49: a mesh's virtualized file cooked again, and then removed, under a scene that draws
+// it and another mesh: what a tool does while the scene is open (Scene::forgetVirtualMesh).
+CaseResult runT49(Session* session)
+{
+    CaseResult result;
+    result.id = "T49";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+
+    // The scene holds the files open while it draws them: the folder goes once the scene is
+    // gone (what is declared first goes last).
+    const auto folder = std::filesystem::temp_directory_path() / "mh-bench-t49";
+    struct RemoveFolder
+    {
+        std::filesystem::path path;
+        ~RemoveFolder()
+        {
+            std::error_code ignored;
+            std::filesystem::remove_all(path, ignored);
+        }
+    } removeFolder{folder};
+    std::error_code ignored;
+    std::filesystem::remove_all(folder, ignored);
+    std::filesystem::create_directories(folder, ignored);
+
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    mh::Material upperMaterial;
+    prepareLit(upperMaterial);
+    upperMaterial.setAlbedoColor({0.8f, 0.35f, 0.2f});
+    mh::Material lowerMaterial;
+    prepareLit(lowerMaterial);
+    lowerMaterial.setAlbedoColor({0.2f, 0.45f, 0.8f});
+    mh::Material groundMaterial;
+    prepareLit(groundMaterial);
+    groundMaterial.setAlbedoColor({0.35f, 0.35f, 0.35f});
+    auto box = makeBox(0.f);
+    addSun(scene, false);
+    mh::Camera* camera = addCamera(scene, {0.f, 1.2f, 6.5f}, 60.f, 300.f);
+    if (!camera)
+    {
+        result.check(false, "camera", "no camera");
+        return result;
+    }
+
+    const std::unique_ptr<mh::Mesh> ball = makeBumpyBall(6);
+    mh::VirtualMeshData cooked;
+    const char* const ids[2] = {"left", "right"};
+    bool written = mh::buildVirtualMesh(*ball, {}, cooked);
+    for (const char* id : ids)
+    {
+        const auto meshFile = folder / (std::string(id) + ".mhmesh");
+        written = written && mh::writeMeshBinary(*ball, meshFile) && mh::writeVirtualMesh(cooked, scene.virtualMeshFileOf(meshFile)) &&
+                  scene.addMeshAsset(id, meshFile);
+    }
+    if (!written)
+    {
+        result.check(false, "cook", "the ball could not be cooked, written and added to the scene");
+        return result;
+    }
+    for (int i = 0; i < 2; ++i)
+    {
+        mh::Node* node = scene.createVirtualGeometryNode(&scene.root(), ids[i]);
+        node->setPosition({i == 0 ? -1.6f : 1.6f, 1.2f, 0.f});
+        for (const auto& object : node->objects())
+        {
+            if (mh::VirtualGeometry* virtualGeometry = object ? object->asVirtualGeometry() : nullptr)
+            {
+                virtualGeometry->setMeshId(ids[i]);
+                virtualGeometry->setMaterials({&upperMaterial, &lowerMaterial});
+            }
+        }
+    }
+    const mh::Matrix4 groundWorld = mh::Matrix4::translation({0.f, -1.5f, -10.f}) * mh::Matrix4::scale({120.f, 1.f, 120.f});
+    session->onDraw = [&]() { renderer.drawMesh(*box, groundMaterial, groundWorld, 0, box->indexCount()); };
+
+    mh::VirtualGeometryTarget target;
+    session->frame(scene, kDt, true, nullptr);
+    session->frame(scene, kDt, true, nullptr);
+    if (!renderer.virtualGeometryTarget(target))
+    {
+        result.check(true, "virtual", "this backend does not draw virtualized geometry: the meshes are drawn whole");
+        return result;
+    }
+
+    // Frames until no page was read for a while, then a picture and the counts.
+    struct Seen
+    {
+        bool taken = false;
+        mh::Image shot;
+        mh::VirtualGeometryStats stats;
+        int balls = 0;
+    };
+    const auto settle = [&](const char* name) {
+        Seen seen;
+        std::uint64_t loaded = scene.virtualGeometryStats().pagesLoaded;
+        int quiet = 0;
+        for (int frames = 0; frames < 900 && quiet < 40; ++frames)
+        {
+            session->frame(scene, kDt, true, nullptr);
+            seen.stats = scene.virtualGeometryStats();
+            quiet = seen.stats.pagesLoaded == loaded ? quiet + 1 : 0;
+            loaded = seen.stats.pagesLoaded;
+        }
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        seen.taken = wanted && renderer.takePresentedCapture(seen.shot) && !seen.shot.empty();
+        seen.stats = scene.virtualGeometryStats();
+        for (std::size_t i = 0; seen.taken && i + 3 < seen.shot.pixels.size(); i += 4)
+        {
+            const int red = seen.shot.pixels[i];
+            const int blue = seen.shot.pixels[i + 2];
+            seen.balls += std::abs(red - blue) > 40 && seen.shot.pixels[i + 1] < std::max(red, blue) ? 1 : 0;
+        }
+        const char* dump = std::getenv("MH_BENCH_DUMP");
+        if (dump && seen.taken)
+        {
+            const std::filesystem::path out = std::filesystem::path(dump) /
+                (std::string(session->rendererName()) + "-t49-" + name + "-" + std::to_string(seen.shot.width) + "x" +
+                 std::to_string(seen.shot.height) + ".rgba");
+            if (std::FILE* to = std::fopen(out.string().c_str(), "wb"))
+            {
+                std::fwrite(seen.shot.pixels.data(), 1, seen.shot.pixels.size(), to);
+                std::fclose(to);
+            }
+        }
+        return seen;
+    };
+    const auto apart = [](const mh::Image& a, const mh::Image& b) {
+        if (a.empty() || b.empty() || a.width != b.width || a.height != b.height)
+        {
+            return -1;
+        }
+        int count = 0;
+        for (std::size_t i = 0; i + 3 < a.pixels.size(); i += 4)
+        {
+            const int sum = std::abs(static_cast<int>(a.pixels[i]) - static_cast<int>(b.pixels[i])) +
+                            std::abs(static_cast<int>(a.pixels[i + 1]) - static_cast<int>(b.pixels[i + 1])) +
+                            std::abs(static_cast<int>(a.pixels[i + 2]) - static_cast<int>(b.pixels[i + 2]));
+            count += sum > 90 ? 1 : 0;
+        }
+        return count;
+    };
+    const auto drawn = [](const mh::VirtualGeometryStats& stats) { return stats.visibleClusters + stats.hardwareClusters; };
+
+    const Seen before = settle("before");
+    result.extra["ballPixels"] = before.balls;
+    result.extra["clusters"] = drawn(before.stats);
+    result.check(
+        before.taken && before.stats.instances == 2 && drawn(before.stats) > 0 && before.stats.pagesHere > 0 && before.balls > 20000, "drawn",
+        "two meshes from their files: " + std::to_string(drawn(before.stats)) + " clusters, " + std::to_string(before.stats.pagesHere) +
+            " pages on the GPU, " + std::to_string(before.balls) + " pixels of them");
+
+    // Cooked again: the scene lets go of the mesh, the file is written, and both meshes are
+    // drawn as before, the one that was not touched too.
+    scene.forgetVirtualMesh("left");
+    const bool rewritten = mh::writeVirtualMesh(cooked, scene.virtualMeshFile("left"));
+    const Seen again = settle("again");
+    const int againApart = apart(before.shot, again.shot);
+    result.extra["againPixelsApart"] = againApart;
+    result.extra["againClusters"] = drawn(again.stats);
+    result.check(
+        rewritten && again.taken && again.stats.instances == 2 && drawn(again.stats) > 0 && again.stats.pagesHere > 0 && againApart >= 0 &&
+            againApart < before.balls / 50 + 600,
+        "cooked again",
+        std::to_string(drawn(again.stats)) + " clusters and " + std::to_string(again.stats.pagesHere) + " pages after; " +
+            std::to_string(againApart) + " pixels far apart from before");
+
+    // Removed: the file is closed, so it can be; its node is drawn whole and the other mesh
+    // still by its clusters.
+    scene.forgetVirtualMesh("left");
+    std::error_code gone;
+    const bool removed = std::filesystem::remove(scene.virtualMeshFile("left"), gone) && !gone;
+    const Seen after = settle("removed");
+    const int afterApart = apart(before.shot, after.shot);
+    result.extra["removedPixelsApart"] = afterApart;
+    result.check(
+        removed && after.taken && after.stats.instances == 1 && drawn(after.stats) > 0 && afterApart >= 0 &&
+            afterApart < before.balls / 50 + 600,
+        "removed",
+        "the file removed under the open scene; one mesh drawn whole and one by " + std::to_string(drawn(after.stats)) + " clusters; " +
+            std::to_string(afterApart) + " pixels far apart from before");
+    return result;
+}
+
 } // namespace bench

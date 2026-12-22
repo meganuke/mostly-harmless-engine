@@ -516,7 +516,8 @@ What is cooked again depends on how the asset was imported:
 - A mesh that was cooked as one file: it stays one file.
 - A skinned asset: the node tree is kept.
 
-A mesh with a virtualized form has it cooked again.
+A mesh with a virtualized form (`set_mesh_virtual`) has it cooked again from the reimported mesh, and the answer of a mesh has `virtual`: whether it has one after. When that cook fails (the new mesh has a skin, or the file cannot be written) the reimport still succeeds, `virtualError` says why, the old clusters are removed, and the mesh is drawn whole (`virtual`: `false`) until `set_mesh_virtual` cooks it again.
+
 
 Errors: `restore_materials_invalid` when `restoreMaterials` is not a bool or a number. Refuses while a prefab is open for editing.
 

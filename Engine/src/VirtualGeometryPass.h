@@ -212,6 +212,10 @@ public:
     // and kMostMemory. Another size lets go of every page: they come back as they are asked for.
     void setMemory(std::size_t bytes);
     std::size_t memory() const { return m_memory; }
+    // How many vertices and how many links of pages a memory of that many bytes holds:
+    // three quarters of it for the vertices.
+    MH_API static std::uint32_t pageVertexRoom(std::size_t memory);
+    MH_API static std::uint32_t pageLinkRoom(std::size_t memory);
     // Lets go of every mesh and of its pages: a mesh drawn after this is taken as new, from
     // the data it comes with then. For when a mesh's file was written again.
     void forgetMeshes();

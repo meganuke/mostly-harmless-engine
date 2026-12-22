@@ -85,6 +85,11 @@ struct AssetCatalog
 {
     std::unordered_map<std::string, Mesh*> meshes;
     std::unordered_map<std::string, Material*> materials;
+    // The coarse form of a mesh's virtualized file, for a collider that asks for it
+    // (meshCoarse); null when the mesh has none. Set by a scene that loads nodes into itself
+    // (a prefab's instance). A scene being loaded has no catalog of its own yet, and gives
+    // its colliders theirs once it has (Scene::load).
+    std::function<Mesh*(const std::string&)> coarseMesh;
 
     bool hasId(const std::string& id) const
     {
@@ -2409,10 +2414,16 @@ MH_SCENE_NOINLINE bool loadColliderObject(
                 mesh = meshIt->second;
             }
         }
+        const bool coarse = json.value("meshCoarse", false);
+        if (coarse && mesh && catalog.coarseMesh)
+        {
+            if (Mesh* form = catalog.coarseMesh(meshId))
+            {
+                mesh = form;
+            }
+        }
         collider->setCollisionMesh(meshId, mesh);
-        // The coarse form of the mesh's virtualized file is found once the scene has
-        // its catalog (Scene::load).
-        collider->setCollisionMeshCoarse(json.value("meshCoarse", false));
+        collider->setCollisionMeshCoarse(coarse);
     }
     if (json.contains("mass") && json["mass"].is_number())
     {
@@ -7276,18 +7287,27 @@ struct Scene::VirtualMeshes
 {
     struct Proxy
     {
-        // Kept so the address stays this data's for as long as the entry lives.
-        std::shared_ptr<const VirtualMeshData> data;
+        // Whose coarse form it is. Not kept alive by this: an entry whose data went is
+        // stale, and so is one whose address another data took.
+        std::weak_ptr<const VirtualMeshData> data;
         std::unique_ptr<Mesh> mesh;
+    };
+    // A coarse form whose data went or was let go. A collider may still be made of it, and
+    // the frame being drawn may still hold it: it is freed later (sweepVirtualProxies).
+    struct Retired
+    {
+        std::unique_ptr<Mesh> mesh;
+        std::chrono::steady_clock::time_point at;
     };
     // By the mesh's id. Null: looked for, and the mesh has none.
     std::unordered_map<std::string, std::shared_ptr<const VirtualMeshData>> byId;
     std::unordered_map<const VirtualMeshData*, Proxy> proxies;
     // The meshes a collider asked the coarse form of and that have none: said once each.
     std::unordered_set<std::string> noCoarse;
-    // The coarse forms of data that was let go (Scene::forgetVirtualMesh): a collider may
-    // still be made of one.
-    std::vector<std::unique_ptr<Mesh>> retired;
+    // The meshes a VirtualGeometry was to draw and that have no virtualized form: said once
+    // each, however many nodes draw them.
+    std::unordered_set<std::string> noClusters;
+    std::vector<Retired> retired;
 };
 
 Scene::Scene()
@@ -8083,6 +8103,7 @@ Node* Scene::instantiatePrefab(
     AssetCatalog catalog;
     catalog.meshes = m_prefabMeshes;
     catalog.materials = m_prefabMaterials;
+    catalog.coarseMesh = [this](const std::string& meshId) { return colliderMesh(meshId, true); };
 
     nlohmann::json copy = nodeJson;
     if (copy.contains("name") && copy["name"].is_string())
@@ -8433,6 +8454,8 @@ bool Scene::addMeshAsset(const std::string& id, const std::filesystem::path& fil
     m_catalog->assets.push_back(std::move(record));
     invalidateInstantiateLookup();
     m_meshAssets.push_back(std::move(loaded));
+    // A VirtualGeometry drawn before its mesh was here found no virtualized form for the id.
+    forgetVirtualMesh(id);
     return true;
 }
 
@@ -8808,6 +8831,8 @@ bool Scene::removeAsset(const std::string& id, RenderSystem& renderSystem)
 
     if (record->type == "mesh")
     {
+        // Its virtualized form goes with it: the clusters read, the coarse form, the open file.
+        forgetVirtualMesh(id);
         Mesh* target = mesh(id);
         if (target)
         {
@@ -8894,6 +8919,8 @@ bool Scene::renameAsset(const std::string& oldId, const std::string& newId)
         return false;
     }
 
+    // What was read of its virtualized form is kept by the id: read again under the new one.
+    forgetVirtualMesh(oldId);
     record->id = newId;
     invalidateInstantiateLookup();
     if (record->name == oldId || record->name.empty())
@@ -8933,6 +8960,12 @@ bool Scene::renameAsset(const std::string& oldId, const std::string& newId)
                 if (emitter && emitter->meshId() == oldId)
                 {
                     emitter->setMeshId(newId);
+                }
+                // A VirtualGeometry names its mesh by the id too.
+                VirtualGeometry* drawn = object ? object->asVirtualGeometry() : nullptr;
+                if (drawn && drawn->meshId() == oldId)
+                {
+                    drawn->setMeshId(newId);
                 }
             }
             for (const auto& child : node->children())
@@ -9257,29 +9290,15 @@ std::shared_ptr<const VirtualMeshData> Scene::virtualMeshData(const std::string&
         return known->second;
     }
     std::shared_ptr<const VirtualMeshData> found;
-    for (const SaveCatalog::Asset& asset : m_catalog->assets)
+    const std::filesystem::path file = virtualMeshFile(meshId);
+    if (!file.empty() && files::exists(file))
     {
-        if (asset.id != meshId || asset.file.empty())
+        // Its clusters' records and its coarse form; the pages stay in the file.
+        auto data = std::make_shared<VirtualMeshData>();
+        if (openVirtualMesh(file, *data))
         {
-            continue;
+            found = std::move(data);
         }
-        // Beside the mesh's own file, with another extension.
-        std::filesystem::path file = pathFromUtf8(asset.file);
-        if (file.is_relative())
-        {
-            file = m_sourcePath.parent_path() / file;
-        }
-        file.replace_extension(".mhvmesh");
-        if (files::exists(file))
-        {
-            // Its clusters' records and its coarse form; the pages stay in the file.
-            auto data = std::make_shared<VirtualMeshData>();
-            if (openVirtualMesh(file, *data))
-            {
-                found = std::move(data);
-            }
-        }
-        break;
     }
     m_virtualMeshes->byId.emplace(meshId, found);
     return found;
@@ -9298,8 +9317,18 @@ Mesh* Scene::virtualProxyMesh(const std::shared_ptr<const VirtualMeshData>& data
     const auto known = m_virtualMeshes->proxies.find(data.get());
     if (known != m_virtualMeshes->proxies.end())
     {
-        return known->second.mesh.get();
+        if (known->second.data.lock() == data)
+        {
+            return known->second.mesh.get();
+        }
+        // Another data's, that went and left its address to this one.
+        if (known->second.mesh)
+        {
+            m_virtualMeshes->retired.push_back({std::move(known->second.mesh), std::chrono::steady_clock::now()});
+        }
+        m_virtualMeshes->proxies.erase(known);
     }
+    sweepVirtualProxies();
     VirtualMeshes::Proxy proxy;
     proxy.data = data;
     auto mesh = std::make_unique<Mesh>();
@@ -9359,15 +9388,17 @@ void Scene::forgetVirtualMesh(const std::string& meshId)
             m_virtualMeshes->byId.erase(known);
         }
         m_virtualMeshes->noCoarse.erase(meshId);
+        m_virtualMeshes->noClusters.erase(meshId);
         const auto proxy = data ? m_virtualMeshes->proxies.find(data.get()) : m_virtualMeshes->proxies.end();
         if (proxy != m_virtualMeshes->proxies.end())
         {
             if (proxy->second.mesh)
             {
-                m_virtualMeshes->retired.push_back(std::move(proxy->second.mesh));
+                m_virtualMeshes->retired.push_back({std::move(proxy->second.mesh), std::chrono::steady_clock::now()});
             }
             m_virtualMeshes->proxies.erase(proxy);
         }
+        sweepVirtualProxies();
     }
     // The nodes that draw it: the ones the scene gave this data to, and the ones that found
     // none. One that code gave its own clusters keeps them.
@@ -9407,6 +9438,107 @@ void Scene::forgetVirtualMesh(const std::string& meshId)
     }
 }
 
+void Scene::sweepVirtualProxies()
+{
+    if (!m_virtualMeshes)
+    {
+        return;
+    }
+    VirtualMeshes& meshes = *m_virtualMeshes;
+    // The coarse forms of data that went: nothing can ask for them again.
+    for (auto it = meshes.proxies.begin(); it != meshes.proxies.end();)
+    {
+        if (!it->second.data.expired())
+        {
+            ++it;
+            continue;
+        }
+        if (it->second.mesh)
+        {
+            meshes.retired.push_back({std::move(it->second.mesh), std::chrono::steady_clock::now()});
+        }
+        it = meshes.proxies.erase(it);
+    }
+    // One let go a moment ago may be in the frame being drawn: it waits a second.
+    const auto now = std::chrono::steady_clock::now();
+    bool due = false;
+    for (const VirtualMeshes::Retired& entry : meshes.retired)
+    {
+        due = due || now - entry.at >= std::chrono::seconds(1);
+    }
+    if (!due)
+    {
+        return;
+    }
+    // And the ones a collider is still made of stay for as long as it is.
+    std::unordered_set<const Mesh*> held;
+    if (m_root)
+    {
+        std::vector<Node*> stack{m_root.get()};
+        while (!stack.empty())
+        {
+            Node* node = stack.back();
+            stack.pop_back();
+            for (const auto& object : node->objects())
+            {
+                const Collider* collider = object ? object->asCollider() : nullptr;
+                if (collider && collider->collisionMesh())
+                {
+                    held.insert(collider->collisionMesh());
+                }
+            }
+            for (const auto& child : node->children())
+            {
+                if (child)
+                {
+                    stack.push_back(child.get());
+                }
+            }
+        }
+    }
+    meshes.retired.erase(
+        std::remove_if(
+            meshes.retired.begin(),
+            meshes.retired.end(),
+            [&](const VirtualMeshes::Retired& entry) {
+                return now - entry.at >= std::chrono::seconds(1) && held.count(entry.mesh.get()) == 0;
+            }),
+        meshes.retired.end());
+}
+
+std::filesystem::path Scene::virtualMeshFile(const std::string& meshId) const
+{
+    if (meshId.empty() || !m_catalog)
+    {
+        return {};
+    }
+    for (const SaveCatalog::Asset& asset : m_catalog->assets)
+    {
+        if (asset.id != meshId || asset.type != "mesh" || asset.file.empty())
+        {
+            continue;
+        }
+        return virtualMeshFileOf(pathFromUtf8(asset.file));
+    }
+    return {};
+}
+
+std::filesystem::path Scene::virtualMeshFileOf(const std::filesystem::path& meshFile) const
+{
+    if (meshFile.empty())
+    {
+        return {};
+    }
+    // Beside the mesh's own file, with another extension.
+    std::filesystem::path file = meshFile;
+    if (file.is_relative())
+    {
+        file = m_sourcePath.parent_path() / file;
+    }
+    file.replace_extension(".mhvmesh");
+    return file;
+}
+
 void Scene::ensureVirtualData(VirtualGeometry& object, const char* nodeName)
 {
     if (object.data() || object.dataMissing() || object.meshId().empty())
@@ -9419,7 +9551,13 @@ void Scene::ensureVirtualData(VirtualGeometry& object, const char* nodeName)
         return;
     }
     object.setDataMissing(true);
-    logWarn("Virtual geometry '%s': mesh '%s' has no virtualized form; it is drawn whole", nodeName, object.meshId().c_str());
+    // Said once a mesh: a scene may draw it under hundreds of nodes.
+    if (m_virtualMeshes && m_virtualMeshes->noClusters.insert(object.meshId()).second)
+    {
+        logWarn(
+            "Virtual geometry '%s': mesh '%s' has no virtualized form; it is drawn whole, and so is every other node of it", nodeName,
+            object.meshId().c_str());
+    }
 }
 
 Node* Scene::createMeshInstancesNode(Node* parent, std::string name)
@@ -10601,10 +10739,18 @@ void Scene::submitVirtualGeometry(RenderSystem& renderSystem, VirtualGeometry& o
     {
         return;
     }
-    // Drawn whole, it has what a mesh has.
+    // Drawn whole, it has what a mesh has, and casts or not as it was told. The renderer
+    // takes the object of a mesh draw for a GameObject and reads the mesh's effects from it:
+    // it is handed the one this keeps for that (VirtualGeometry::wholeObject), not this.
+    const bool unshadowing = !object.castShadows();
+    if (unshadowing)
+    {
+        renderSystem.setMeshShadowCasting(false);
+    }
     const auto drawWhole = [&](std::size_t slot, std::uint32_t indexOffset, std::uint32_t indexCount) {
         renderSystem.drawMesh(
-            *whole, *materialOf(slot), node.worldMatrix(), indexOffset, indexCount, nullptr, 0, &object, static_cast<std::uint32_t>(slot),
+            *whole, *materialOf(slot), node.worldMatrix(), indexOffset, indexCount, nullptr, 0, object.wholeObject(),
+            static_cast<std::uint32_t>(slot),
             object.dissolve(), static_cast<float>(object.dissolveStyle()), &object.dissolveEdgeColor(), object.highlight(),
             &object.highlightColor(), object.outline(), &object.outlineColor());
     };
@@ -10616,6 +10762,10 @@ void Scene::submitVirtualGeometry(RenderSystem& renderSystem, VirtualGeometry& o
     {
         const SubMesh& part = whole->subMeshes()[slot];
         drawWhole(slot, part.indexOffset, part.indexCount);
+    }
+    if (unshadowing)
+    {
+        renderSystem.setMeshShadowCasting(true);
     }
 }
 
@@ -12173,6 +12323,10 @@ bool Scene::load(const nlohmann::json& json, const std::filesystem::path& source
     m_textures = std::move(pending.textures);
     m_untexturedMaterial = std::move(pending.untexturedMaterial);
     m_sourcePath = sourcePath;
+    // What was read of the last scene's virtualized meshes is of its catalog and its
+    // folder: the files it held open, their coarse forms, and the ids found to have none.
+    // The pass let go of its meshes with its buffers (destroyGpu).
+    m_virtualMeshes.reset();
     m_catalog = std::make_unique<SaveCatalog>();
     m_catalog->meshIds = std::move(pending.meshIds);
     m_catalog->materialIds = std::move(pending.materialIds);
@@ -12194,6 +12348,31 @@ bool Scene::load(const nlohmann::json& json, const std::filesystem::path& source
 
     clearPools();
 
+    if (m_root)
+    {
+        // The colliders that asked for the coarse form of their mesh, before their bodies
+        // are made: none is ever made of the authored mesh.
+        const std::function<void(Node&)> coarseColliders = [&](Node& node) {
+            for (const auto& object : node.objects())
+            {
+                Collider* collider = object ? object->asCollider() : nullptr;
+                if (collider && collider->shape() == ColliderShape::Mesh && collider->collisionMeshCoarse() &&
+                    !collider->collisionMeshId().empty())
+                {
+                    const std::string meshId = collider->collisionMeshId();
+                    collider->setCollisionMesh(meshId, colliderMesh(meshId, true));
+                }
+            }
+            for (const auto& child : node.children())
+            {
+                if (child)
+                {
+                    coarseColliders(*child);
+                }
+            }
+        };
+        coarseColliders(*m_root);
+    }
     if (PhysicsWorld* world = boundPhysics(); world && m_root)
     {
         bindColliders(*world, *m_root);
@@ -12245,26 +12424,6 @@ bool Scene::load(const nlohmann::json& json, const std::filesystem::path& source
     if (m_root)
     {
         rebindLoadedTerrainLayers(*this, *m_root);
-        // The colliders that asked for the coarse form of their mesh.
-        const std::function<void(Node&)> coarseColliders = [&](Node& node) {
-            for (const auto& object : node.objects())
-            {
-                Collider* collider = object ? object->asCollider() : nullptr;
-                if (collider && collider->shape() == ColliderShape::Mesh && collider->collisionMeshCoarse() &&
-                    !collider->collisionMeshId().empty())
-                {
-                    collider->setCollisionMesh(collider->collisionMeshId(), colliderMesh(collider->collisionMeshId(), true));
-                }
-            }
-            for (const auto& child : node.children())
-            {
-                if (child)
-                {
-                    coarseColliders(*child);
-                }
-            }
-        };
-        coarseColliders(*m_root);
     }
     // Prefab catalog is already readable. Instances stay inactive under Pool.
     // onStart and onWorldReady run after this, so the warm is not on the frame the player sees.

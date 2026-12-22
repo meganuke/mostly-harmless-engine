@@ -60,7 +60,12 @@ vec4 virtualOverlayVertex(
         }
     }
     // The expression of virtual_hw_body.glsl, so the depth is the one the G-buffer kept.
-    return virtualInstanceMatrix(instance, 0u) * vec4(virtualPosition(vertex), 1.0);
+    vec4 clip = virtualInstanceMatrix(instance, 0u) * vec4(virtualPosition(vertex), 1.0);
+    // The outline's mask is drawn without the frame's jitter, which VIRTUAL_PARAMS.yz then
+    // holds (0 for the other draw and where a renderer keeps it): the ring is drawn on the
+    // resolved picture, where the jitter has averaged out.
+    clip.xy -= VIRTUAL_PARAMS.yz * clip.w;
+    return clip;
 }
 #endif
 

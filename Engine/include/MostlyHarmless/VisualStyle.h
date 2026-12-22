@@ -63,6 +63,12 @@ MH_API const VisualStyleDesc& visualStyleDesc(VisualStyleId id);
 MH_API const VisualStyleShader* visualStyleShader(const std::string& shaderId);
 MH_API const char* visualStyleLightingShader(VisualStyleId id);
 MH_API const char* visualStyleGeometryShader(VisualStyleId id);
+// What a G-buffer shader packs beside the albedo and the normal, by its name, for a renderer
+// that draws several of them with one program and a mode (the virtual geometry's resolve,
+// WebGPU's meshes). 0: default. 1: the metallic and roughness maps as they are (Disney,
+// Comic, Watercolor). 2: Toon. 3: Disney's skin, which is mode 1 with the skin mark.
+// readNormalMap, when given, is false for the shaders that use the vertex normal. Null is 0.
+MH_API int visualStyleSurfaceMode(const char* shaderName, bool* readNormalMap = nullptr);
 // Opaque surface shader for a style. Fresnel and decal effects do not change this name.
 MH_API const char* visualStyleSurfaceShader(VisualStyleId id);
 // Cutout surface for this style. Every style has its own discard shader, so a

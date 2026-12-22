@@ -3847,6 +3847,12 @@ def reimport_asset(
     doubleSided, and refreshes albedo and normal. restoreMaterials true writes
     the cooked shading back onto those materials. A material that does not exist
     yet is created from the file. Refuses while prefab edit is open.
+
+    A mesh with a virtualized form (set_mesh_virtual) has it cooked again from the
+    reimported mesh. The reply of a mesh has virtual: whether it has one after. When
+    that cook fails (the new mesh has a skin, or the file cannot be written) the
+    reimport still succeeds, virtualError says why, the old clusters are removed and
+    the mesh is drawn whole (virtual false) until set_mesh_virtual cooks it again.
     """
     params: dict[str, Any] = {"id": id}
     if scale is not None:

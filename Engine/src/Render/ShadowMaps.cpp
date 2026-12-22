@@ -191,6 +191,23 @@ Matrix4 faceShadowWorld(const LightData& light, const Matrix4& world, const vect
     return Matrix4::translation(away * distance) * world;
 }
 
+Matrix4 casterShadowWorld(
+    const LightData& light, const Matrix4& world, const vector3& casterCenter, float casterRadius, float distance)
+{
+    if (light.type == LightType::Directional)
+    {
+        return Matrix4::translation(lightDirection(light) * distance) * world;
+    }
+    const float reach = std::max((casterCenter - light.position).length(), casterRadius);
+    if (reach < 0.001f || distance <= 0.f)
+    {
+        return world;
+    }
+    const float grow = 1.f + distance / reach;
+    return Matrix4::translation(light.position) * Matrix4::scale(vector3{grow, grow, grow}) *
+           Matrix4::translation(light.position * -1.f) * world;
+}
+
 vector3 shadowFocus(const LightData& light, int face, const vector3& camera, const Matrix4& cameraView)
 {
     if (light.type != LightType::Directional)

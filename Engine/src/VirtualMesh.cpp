@@ -8,16 +8,24 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <mutex>
 
 namespace mh
 {
 
-// The file of a mesh whose pages are read as they are asked for.
+// The file of a mesh whose pages are read as they are asked for. Only so many are open at a
+// time (kVirtualOpenFiles): a process has a few hundred streams for everything it reads, and
+// a scene may draw more meshes than that. One that was closed is opened again when a page
+// of it is asked for.
 struct VirtualPageFile
 {
+    ~VirtualPageFile();
+    files::Section section;
     files::SectionReader reader;
     // Where the pages start in the section.
     std::uint64_t pagesAt = 0;
+    // When it was last read, on the clock every file shares.
+    std::uint64_t used = 0;
 };
 
 namespace
@@ -368,12 +376,63 @@ bool readVirtualMesh(const std::filesystem::path& path, VirtualMeshData& out)
     return parseVirtualMesh(bytes, out);
 }
 
+namespace
+{
+
+// The files whose reader is open, and the clock that says which was read longest ago.
+std::mutex g_openMutex;
+std::vector<VirtualPageFile*> g_open;
+std::uint64_t g_openClock = 0;
+
+// Makes the file ready to be read, closing the one read longest ago when as many as may be
+// are open. With g_openMutex held.
+bool readyToRead(VirtualPageFile& file)
+{
+    file.used = ++g_openClock;
+    if (file.reader.isOpen())
+    {
+        return true;
+    }
+    while (g_open.size() >= kVirtualOpenFiles)
+    {
+        const auto oldest = std::min_element(
+            g_open.begin(), g_open.end(), [](const VirtualPageFile* a, const VirtualPageFile* b) { return a->used < b->used; });
+        (*oldest)->reader.close();
+        g_open.erase(oldest);
+    }
+    if (!file.reader.open(file.section))
+    {
+        return false;
+    }
+    g_open.push_back(&file);
+    return true;
+}
+
+} // namespace
+
+VirtualPageFile::~VirtualPageFile()
+{
+    std::lock_guard<std::mutex> lock(g_openMutex);
+    g_open.erase(std::remove(g_open.begin(), g_open.end(), this), g_open.end());
+}
+
+std::size_t openVirtualPageFiles()
+{
+    std::lock_guard<std::mutex> lock(g_openMutex);
+    return g_open.size();
+}
+
 bool openVirtualMesh(const std::filesystem::path& path, VirtualMeshData& out)
 {
     out = {};
     files::Section section;
     auto file = std::make_shared<VirtualPageFile>();
-    if (!files::section(path, section) || !file->reader.open(section))
+    std::lock_guard<std::mutex> lock(g_openMutex);
+    if (files::section(path, section))
+    {
+        file->section = section;
+    }
+    if (file->section.file.empty() || !readyToRead(*file))
     {
         // Not a file that can be read a part at a time: all of it, then.
         return readVirtualMesh(path, out);
@@ -453,7 +512,10 @@ bool readVirtualPage(const VirtualMeshData& data, std::uint32_t index, VirtualPa
         const std::size_t vertexBytes = out.vertices.size() * sizeof(VirtualVertex);
         const std::size_t placeBytes = out.clusterVertices.size() * sizeof(std::uint32_t);
         const std::size_t triangleBytes = out.triangles.size() * sizeof(std::uint32_t);
-        if (!file.reader.seek(file.pagesAt + pageStart(page)) || file.reader.read(out.vertices.data(), vertexBytes) != vertexBytes ||
+        // Held to the end of the read: another file's read may not close this one under it.
+        std::lock_guard<std::mutex> lock(g_openMutex);
+        if (!readyToRead(file) || !file.reader.seek(file.pagesAt + pageStart(page)) ||
+            file.reader.read(out.vertices.data(), vertexBytes) != vertexBytes ||
             file.reader.read(out.clusterVertices.data(), placeBytes) != placeBytes ||
             file.reader.read(out.triangles.data(), triangleBytes) != triangleBytes)
         {
