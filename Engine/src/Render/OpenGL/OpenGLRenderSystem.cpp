@@ -896,6 +896,15 @@ void OpenGLRenderSystem::tagTransparentOrder(int order, float tie)
     draw.sortTie = tie;
 }
 
+void OpenGLRenderSystem::tagTransparentSorted()
+{
+    if (!m_transparentPending || m_transparentDraws.empty())
+    {
+        return;
+    }
+    m_transparentDraws.back().sorted = true;
+}
+
 void OpenGLRenderSystem::tagSpriteFx(const SpriteFxBlock& fx)
 {
     if (!m_transparentPending || m_transparentDraws.empty())
@@ -2659,41 +2668,13 @@ void OpenGLRenderSystem::drawTransparentPass()
     }
 
     // Emissive overlays draw first. Alpha and Multiply then sort far to near
-    // inside the slots they already occupy. Additive and opaque keep their slots.
+    // inside the slots they already occupy. Additive and opaque keep their slots, but
+    // for an additive draw tagged sorted, which sorts with them (TransparentSort.h).
     partitionEmissiveFirst(m_transparentDraws);
-    {
-        std::vector<std::size_t> alphaSlots;
-        std::vector<TransparentDraw> alphaDraws;
-        alphaSlots.reserve(m_transparentDraws.size());
-        alphaDraws.reserve(m_transparentDraws.size());
-        for (std::size_t i = 0; i < m_transparentDraws.size(); ++i)
-        {
-            const TransparentDraw& d = m_transparentDraws[i];
-            if (!d.opaque && !d.manualOrder &&
-                (d.blend == TransparentBlend::Alpha || d.blend == TransparentBlend::Multiply))
-            {
-                alphaSlots.push_back(i);
-                alphaDraws.push_back(d);
-            }
-        }
-        if (alphaDraws.size() > 1)
-        {
-            std::stable_sort(
-                alphaDraws.begin(),
-                alphaDraws.end(),
-                [this](const TransparentDraw& a, const TransparentDraw& b) {
-                    const vector3 pa{a.world.m[12], a.world.m[13], a.world.m[14]};
-                    const vector3 pb{b.world.m[12], b.world.m[13], b.world.m[14]};
-                    const vector3 da = pa - m_cameraPos;
-                    const vector3 db = pb - m_cameraPos;
-                    return da.lengthSquared() > db.lengthSquared();
-                });
-            for (std::size_t k = 0; k < alphaSlots.size(); ++k)
-            {
-                m_transparentDraws[alphaSlots[k]] = alphaDraws[k];
-            }
-        }
-    }
+    sortTransparentByDistance(m_transparentDraws, [this](const TransparentDraw& draw) {
+        const vector3 from = vector3{draw.world.m[12], draw.world.m[13], draw.world.m[14]} - m_cameraPos;
+        return from.lengthSquared();
+    });
     sortSpriteOrder(m_transparentDraws);
 
     auto isDistortion = [](const std::string& shader) {

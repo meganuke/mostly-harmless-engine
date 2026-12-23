@@ -18,6 +18,7 @@ class Animator;
 class Mesh;
 class RenderSystem;
 class Scene;
+struct MeshMorph;
 
 // Solid clip while ghost is up. Shadow draws keep the real dissolve.
 // Amount 0 leaves the dissolve alone. Amount 1 removes every solid pixel.
@@ -68,6 +69,14 @@ public:
     // Not saved: an ExpressionRig sets them every frame.
     void setMorphWeights(const float* weights, std::size_t count);
     const std::vector<float>& morphWeights() const { return m_morphWeights; }
+    // The same, with shapes that are not the mesh's mixed in as well: what an ExpressionRig
+    // makes of its deformers (a cheek that puffs), which no mesh has. extra are shapes of
+    // the mesh's vertices, with a weight for each; null takes them away. Not saved either.
+    void setMorphs(
+        const float* weights, std::size_t count, std::shared_ptr<const std::vector<MeshMorph>> extra, const float* extraWeights,
+        std::size_t extraCount);
+    // True while it draws a copy of the mesh with shapes mixed in.
+    bool morphed() const { return m_morphed != nullptr; }
     // The mesh it draws: the deformed copy while there is one, its own copy while a shape is
     // on, the mesh otherwise.
     const Mesh* drawnMesh() const { return m_deformed ? m_deformed.get() : (m_morphed ? m_morphed.get() : m_mesh); }
@@ -244,6 +253,12 @@ private:
     std::vector<float> m_morphWeights;
     std::unique_ptr<Mesh> m_morphed;
     std::unique_ptr<Mesh> m_deformed;
+    // Appended. setMorphs' shapes and their weights; none while every weight is 0.
+    std::shared_ptr<const std::vector<MeshMorph>> m_extraMorphs;
+    std::vector<float> m_extraWeights;
+    // The mesh's content when m_morphed was made of it: the copy is made again when the
+    // mesh changes under it, and only then.
+    std::uint32_t m_morphedContent = 0;
 };
 
 } // namespace mh

@@ -29,6 +29,10 @@ namespace mh
 // they are; then each deformer above it, the nearest first, each in its own form; then the
 // pieces are put in order (a higher order is drawn over a lower one) and a piece with
 // clips is cut to the meshes of the pieces it names.
+//
+// A piece may be a shape and not a region of the atlas: an outline through some points,
+// filled with a colour or drawn as a line (PuppetShape). A puppet of shapes alone needs
+// no atlas.
 
 // The keys of a piece or a deformer: the parameters they are on (none, one or two), and
 // for each the values where a form is given, ascending. The forms are in rows: with two
@@ -67,21 +71,59 @@ struct PuppetLayer
     std::vector<PuppetLayerForm> forms;
 };
 
+// A piece drawn from its outline and not from the picture. The piece's vertices, and
+// those of its forms, are the points the outline goes through: a smooth curve, but at the
+// points that are sharp, where it turns a corner. Closed, it is filled with a colour, and
+// with a line the outline is drawn over the fill that wide. Open, it is the line alone,
+// which may thin to a point toward its ends. It moves as any piece does (key forms,
+// layers, the deformers above it), is cut to other pieces, and other pieces are cut to
+// what a closed one encloses.
+struct PuppetShape
+{
+    bool closed = true;
+    // Closed: whether what it encloses is drawn.
+    bool fill = true;
+    // Red, green, blue and alpha of the fill, as a material's colour.
+    float color[4] = {1.f, 1.f, 1.f, 1.f};
+    // The line's width in canvas pixels, 0 for none, and its colour.
+    float line = 0.f;
+    float lineColor[4] = {0.f, 0.f, 0.f, 1.f};
+    // Open: how much of the line's length thins to a point, from its first end and from
+    // its last (0 to 1 each).
+    float taper[2] = {0.f, 0.f};
+    // How many straight parts the curve between two points is drawn with.
+    int steps = 8;
+    // How wide its edge fades out, in canvas pixels, where edges are soft.
+    float feather = 1.f;
+    // For each point, not 0 where the outline turns a corner. Short: the rest do not.
+    std::vector<std::uint8_t> sharp;
+};
+
 // How a piece is laid over what is drawn before it.
 enum class PuppetBlend
 {
     // Over it, by its alpha.
     Normal = 0,
     // What is behind is multiplied by its colour, as much as its alpha says: shading.
-    Multiply = 1
+    Multiply = 1,
+    // Its colour is added to what is behind, as much as its alpha says: light. A glint, a
+    // glow. PuppetPiece::glow says how many times over.
+    Add = 2
 };
 
 struct PuppetPiece
 {
     std::string name;
     PuppetBlend blend = PuppetBlend::Normal;
+    // For a piece that adds: how many times its colour is added. Over 1 the light goes past
+    // white where the picture keeps that (a scene, not the UI), and a camera with bloom
+    // spreads it round the piece. Not read for the other blends.
+    float glow = 1.f;
     // The deformer it hangs from, -1 for none.
     int parent = -1;
+    // A shape: its vertices are the points of its outline, and it has no uvs or indices.
+    bool isShape = false;
+    PuppetShape shape;
     // u, v for each vertex, in the atlas (0 to 1, v down).
     std::vector<float> uvs;
     std::vector<std::uint32_t> indices;
@@ -131,12 +173,14 @@ struct PuppetDeformer
 // alpha and its colour (PuppetPieceColors, white without one) in the vertices' colour. position.z is the piece's place in that order, 0 for the first drawn: what draws
 // with a depth buffer spreads the pieces by it, what does not ignores it.
 // A run of the pose's indices drawn the same way. The runs are in order and cover all of
-// them; a puppet with no multiply pieces has one.
+// them; a puppet whose pieces are all laid over what is behind has one.
 struct PuppetRun
 {
     std::uint32_t indexOffset = 0;
     std::uint32_t indexCount = 0;
     PuppetBlend blend = PuppetBlend::Normal;
+    // A run that adds: what its colour is multiplied by (PuppetPiece::glow). 1 for the rest.
+    float glow = 1.f;
 };
 
 struct PuppetPose
@@ -165,8 +209,15 @@ public:
     float originY() const { return m_origin[1]; }
     // How many pixels of the canvas are a metre.
     float pixelsPerUnit() const { return m_pixelsPerUnit; }
-    // The atlas, a path as a scene has them (from the project's folder).
+    // The atlas, a path as a scene has them (from the project's folder). Empty for a
+    // puppet of shapes alone, which is drawn with a white picture.
     const std::string& texture() const { return m_texture; }
+    // Whether a piece is a shape.
+    bool hasShapes() const { return m_shapes; }
+    // The point of the atlas the shapes are drawn with (u, v): opaque white. The file's
+    // "plain", which a puppet with shapes and an atlas has to have.
+    float plainU() const { return m_plain[0]; }
+    float plainV() const { return m_plain[1]; }
 
     const std::vector<ExpressionParameter>& parameters() const { return m_parameters; }
     const std::vector<Expression>& expressions() const { return m_expressions; }
@@ -182,6 +233,13 @@ public:
     // The same, each piece with a colour its picture is multiplied by: red, green and blue
     // for each of pieces() in their order, pieceCount of them (missing ones are white).
     void evaluate(const float* values, std::size_t count, const float* colors, std::size_t pieceCount, PuppetPose& out) const;
+    // The same, saying what the edge of a shape is. Soft (what the other two give): it
+    // fades out over the shape's feather, for what is drawn by its alpha. Not soft: it
+    // ends where the outline is, for what is cut out by the picture's alpha and ignores
+    // the vertices'; but a shape that multiplies or adds, drawn by its alpha either way,
+    // stays soft.
+    void evaluate(
+        const float* values, std::size_t count, const float* colors, std::size_t pieceCount, bool softEdges, PuppetPose& out) const;
     // The piece of that name, -1 when there is none.
     int findPiece(const std::string& name) const;
     // One piece alone for those values, for an editor: x, y of each of its vertices where
@@ -202,6 +260,8 @@ private:
     float m_origin[2] = {0.f, 0.f};
     float m_pixelsPerUnit = 100.f;
     std::string m_texture;
+    float m_plain[2] = {0.5f, 0.5f};
+    bool m_shapes = false;
     std::vector<ExpressionParameter> m_parameters;
     std::vector<Expression> m_expressions;
     std::string m_life;

@@ -114,7 +114,8 @@ bool readForms(const Json& piece, PieceForms& out, std::string& error)
 {
     out = {};
     std::vector<float> rest;
-    if (!piece.contains("vertices") || !numbers(piece["vertices"], rest) || rest.size() < 6)
+    // A shape that is a line may have two points.
+    if (!piece.contains("vertices") || !numbers(piece["vertices"], rest) || rest.size() < (piece.contains("shape") ? 4u : 6u))
     {
         error = "the piece has no vertices";
         return false;
@@ -716,6 +717,11 @@ bool puppetRemeshPiece(Json& puppet, const PuppetAtlas& atlas, const std::string
     {
         return false;
     }
+    if (piece->contains("shape"))
+    {
+        error = "'" + pieceName + "' is a shape, with no picture to make a mesh of: setShape changes its points";
+        return false;
+    }
     if (atlas.rgba.empty())
     {
         error = "the atlas is not read";
@@ -767,6 +773,11 @@ bool puppetSetPieceVertices(
     Json* piece = pieceOf(trial, pieceName, error);
     if (!piece)
     {
+        return false;
+    }
+    if (piece->contains("shape"))
+    {
+        error = "'" + pieceName + "' is a shape: setShape changes its points";
         return false;
     }
     if (given.size() < 6 || given.size() % 2 != 0)
@@ -2048,13 +2059,29 @@ bool puppetRemovePiece(Json& puppet, const std::string& name, std::string& error
     return true;
 }
 
-void puppetMergeRig(Json& made, const Json& old, int atlasSize, PuppetRigMerge& merge)
+bool puppetMergeRig(Json& made, const Json& old, int atlasSize, PuppetRigMerge& merge, std::string& error)
 {
     merge = {};
+    // A layer of the drawing with the name of a shape of the puppet: the two cannot both be
+    // kept under one name, and the shape would be lost without a word. Said before anything
+    // is changed.
+    for (const auto& piece : made["pieces"])
+    {
+        const std::string name = piece.value("name", "");
+        const int at = findPuppetPiece(old, name);
+        if (at >= 0 && old["pieces"][static_cast<std::size_t>(at)].contains("shape"))
+        {
+            error = "the drawing has a layer '" + name + "' and the puppet has a shape of that name: rename the layer, or the shape "
+                    "(renamePiece), or import without keeping the rig";
+            return false;
+        }
+    }
     // What is of the whole puppet: all of the old one's but its size, picture and pieces.
     for (auto it = old.begin(); it != old.end(); ++it)
     {
-        if (it.key() != "width" && it.key() != "height" && it.key() != "texture" && it.key() != "pieces" && it.key() != "version")
+        // The white point for shapes is of the new atlas.
+        if (it.key() != "width" && it.key() != "height" && it.key() != "texture" && it.key() != "pieces" && it.key() != "version" &&
+            it.key() != "plain")
         {
             made[it.key()] = *it;
         }
@@ -2182,12 +2209,117 @@ void puppetMergeRig(Json& made, const Json& old, int atlasSize, PuppetRigMerge& 
     for (const auto& piece : old.value("pieces", Json::array()))
     {
         const std::string name = piece.value("name", "");
-        if (present.count(name) == 0)
+        if (present.count(name) != 0)
         {
-            merge.dropped.push_back(name);
-            unclip(made, name);
+            continue;
+        }
+        // A shape is of no layer: it stays as it was, when the new atlas has a white point for it.
+        if (piece.contains("shape") && made.contains("plain"))
+        {
+            made["pieces"].push_back(piece);
+            merge.kept.push_back(name);
+            continue;
+        }
+        merge.dropped.push_back(name);
+    }
+    // Once every piece is there: a shape kept after the piece it was cut to went would
+    // name a piece that is not there, and the puppet would not be read.
+    for (const std::string& name : merge.dropped)
+    {
+        unclip(made, name);
+    }
+    return true;
+}
+
+bool puppetSetShape(Json& puppet, const std::string& name, const std::vector<float>* points, const Json& shape, std::string& error)
+{
+    if (name.empty())
+    {
+        error = "a shape needs a name";
+        return false;
+    }
+    if (!shape.is_null() && !shape.is_object())
+    {
+        error = "shape is an object: closed, fill, color, line, lineColor, taper, steps, feather, sharp";
+        return false;
+    }
+    for (std::size_t i = 0; points && i < points->size(); ++i)
+    {
+        if (!std::isfinite((*points)[i]))
+        {
+            error = "a point is not a number";
+            return false;
         }
     }
+    Json trial = puppet;
+    if (!trial.contains("pieces") || !trial["pieces"].is_array())
+    {
+        trial["pieces"] = Json::array();
+    }
+    const int at = findPuppetPiece(trial, name);
+    if (at < 0)
+    {
+        if (!points)
+        {
+            error = "there is no piece '" + name + "': a new shape needs points";
+            return false;
+        }
+        if (!trial.value("texture", "").empty() && !trial.contains("plain"))
+        {
+            error = "the atlas of this puppet has no white point for shapes: import its drawing again (it keeps the rig), which makes one";
+            return false;
+        }
+        // Over everything there is, until it is given an order.
+        float top = 0.f;
+        for (const auto& other : trial["pieces"])
+        {
+            top = std::max(top, other.is_object() ? other.value("order", 0.f) : 0.f);
+        }
+        Json piece;
+        piece["name"] = name;
+        piece["order"] = top + 10.f;
+        piece["shape"] = shape.is_object() ? shape : Json::object();
+        piece["vertices"] = floats(*points);
+        trial["pieces"].push_back(piece);
+    }
+    else
+    {
+        Json& piece = trial["pieces"][static_cast<std::size_t>(at)];
+        if (!piece.contains("shape") || !piece["shape"].is_object())
+        {
+            error = "'" + name + "' is a piece of the picture, not a shape";
+            return false;
+        }
+        for (auto it = shape.begin(); shape.is_object() && it != shape.end(); ++it)
+        {
+            // A null takes the setting away: it is as the engine has it by itself again.
+            if (it->is_null())
+            {
+                piece["shape"].erase(it.key());
+            }
+            else
+            {
+                piece["shape"][it.key()] = *it;
+            }
+        }
+        if (points)
+        {
+            const std::size_t before = piece.value("vertices", Json::array()).size();
+            piece["vertices"] = floats(*points);
+            if (before != points->size())
+            {
+                // Its forms and layers were of the points it had: it is at rest in all of them again.
+                piece.erase("forms");
+                piece.erase("layers");
+            }
+        }
+    }
+    if (!reads(trial, error))
+    {
+        return false;
+    }
+    puppet = std::move(trial);
+    return true;
 }
 
 bool applyPuppetOp(Json& puppet, const PuppetAtlas* atlas, const Json& op, std::string& error)
@@ -2470,6 +2602,105 @@ bool applyPuppetOp(Json& puppet, const PuppetAtlas* atlas, const Json& op, std::
     {
         return text("piece", name) && puppetRemovePiece(puppet, name, error);
     }
+    if (kind == "setShape")
+    {
+        if (!text("piece", name))
+        {
+            return false;
+        }
+        std::vector<float> points;
+        const bool hasPoints = op.contains("points");
+        if (hasPoints && (!numbers(op["points"], points) || points.size() % 2 != 0))
+        {
+            error = "points are x and y for each point of the outline";
+            return false;
+        }
+        // All of it or none: the shape, then where it is among the others.
+        Json trial = puppet;
+        if (!puppetSetShape(trial, name, hasPoints ? &points : nullptr, op.value("shape", Json()), error))
+        {
+            return false;
+        }
+        Json* piece = pieceOf(trial, name, error);
+        if (!piece)
+        {
+            return false;
+        }
+        for (const char* key : {"order", "opacity"})
+        {
+            if (op.contains(key))
+            {
+                if (!op[key].is_number())
+                {
+                    error = std::string(key) + " must be a number";
+                    return false;
+                }
+                // A piece with keys is drawn with each form's own, where the form says one:
+                // the piece's would change nothing, and say it had.
+                const auto forms = piece->find("forms");
+                bool everyForm = piece->contains("keys") && forms != piece->end() && forms->is_array() && !forms->empty();
+                for (std::size_t f = 0; everyForm && f < forms->size(); ++f)
+                {
+                    everyForm = (*forms)[f].is_object() && (*forms)[f].contains(key);
+                }
+                if (everyForm)
+                {
+                    error = "'" + name + "' has keys, and each of its forms has its own " + key + ": set it with setForm, a form at a time";
+                    return false;
+                }
+                (*piece)[key] = op[key];
+            }
+        }
+        if (op.contains("blend"))
+        {
+            if (!op["blend"].is_string())
+            {
+                error = "blend is normal, multiply or add";
+                return false;
+            }
+            (*piece)["blend"] = op["blend"];
+        }
+        if (op.contains("glow"))
+        {
+            if (!op["glow"].is_number())
+            {
+                error = "glow must be a number";
+                return false;
+            }
+            (*piece)["glow"] = op["glow"];
+        }
+        if (op.contains("parent") && (!op["parent"].is_string() || !puppetSetParent(trial, false, name, op["parent"].get<std::string>(), error)))
+        {
+            error = error.empty() ? std::string("parent is a deformer's name") : error;
+            return false;
+        }
+        if (op.contains("clip"))
+        {
+            std::vector<std::string> clips;
+            for (const auto& clip : op["clip"].is_array() ? op["clip"] : Json::array())
+            {
+                if (clip.is_string())
+                {
+                    clips.push_back(clip.get<std::string>());
+                }
+            }
+            if (!op["clip"].is_array() || clips.size() != op["clip"].size())
+            {
+                error = "clip is a list of pieces' names";
+                return false;
+            }
+            if (!puppetSetClip(trial, name, clips, error))
+            {
+                return false;
+            }
+        }
+        if (!reads(trial, error))
+        {
+            return false;
+        }
+        puppet = std::move(trial);
+        return true;
+    }
     error = "there is no op '" + kind + "'";
     return false;
 }
@@ -2499,6 +2730,19 @@ Json describePuppet(const Json& puppet)
              {"triangles", piece.value("indices", Json::array()).size() / 3},
              {"keys", keys},
              {"forms", forms}});
+        if (piece.contains("shape"))
+        {
+            // A shape: its vertices are the points of its outline, and it has no triangles of its own.
+            pieces.back()["shape"] = piece["shape"];
+        }
+        // How it is laid over what is behind, when it is not just over it.
+        for (const char* key : {"blend", "glow"})
+        {
+            if (piece.contains(key))
+            {
+                pieces.back()[key] = piece[key];
+            }
+        }
     }
     Json deformers = Json::array();
     for (const auto& deformer : puppet.value("deformers", Json::array()))
@@ -2529,6 +2773,7 @@ Json describePuppet(const Json& puppet)
             {"origin", puppet.value("origin", Json::array())},
             {"pixelsPerUnit", puppet.value("pixelsPerUnit", 0.f)},
             {"texture", puppet.value("texture", "")},
+            {"plain", puppet.value("plain", Json::array())},
             {"parameters", puppet.value("parameters", Json::array())},
             {"deformers", deformers},
             {"expressions", puppet.value("expressions", Json::array())},
@@ -2558,6 +2803,9 @@ PuppetLayersResult makePuppetFromLayers(
         result.error = "there is no layer with a picture";
         return result;
     }
+    // And a small block of opaque white, last: what the puppet's shapes are drawn with.
+    constexpr int kPlain = 4;
+    sizes.push_back({0, 0, kPlain, kPlain});
     // The smallest square atlas they fit, two pixels apart.
     constexpr int kPadding = 2;
     constexpr int kMaxAtlas = 8192;
@@ -2576,6 +2824,12 @@ PuppetLayersResult makePuppetFromLayers(
     PuppetAtlas atlas;
     atlas.width = atlas.height = side;
     atlas.rgba.assign(static_cast<std::size_t>(side) * static_cast<std::size_t>(side) * 4, 0);
+    const PackRect plainAt = placed[kept.size()];
+    for (int y = 0; y < kPlain; ++y)
+    {
+        const std::size_t row = (static_cast<std::size_t>(plainAt.y + y) * side + plainAt.x) * 4;
+        std::fill(atlas.rgba.begin() + static_cast<std::ptrdiff_t>(row), atlas.rgba.begin() + static_cast<std::ptrdiff_t>(row + kPlain * 4), 255);
+    }
     Json pieces = Json::array();
     std::set<std::string> names;
     for (std::size_t k = 0; k < kept.size(); ++k)
@@ -2634,11 +2888,6 @@ PuppetLayersResult makePuppetFromLayers(
     mh::Image sheet;
     sheet.width = sheet.height = side;
     sheet.pixels = std::move(atlas.rgba);
-    if (!mh::saveImage(atlasPath, sheet))
-    {
-        result.error = "could not write the atlas";
-        return result;
-    }
     result.textureFile = "Content/" + name + "_atlas.png";
     result.puppetFile = "Content/" + name + ".mhpuppet";
     Json puppet;
@@ -2648,6 +2897,9 @@ PuppetLayersResult makePuppetFromLayers(
     puppet["origin"] = {static_cast<float>(width) * 0.5f, static_cast<float>(height)};
     puppet["pixelsPerUnit"] = pixelsPerUnit > 0.f ? pixelsPerUnit : 1000.f;
     puppet["texture"] = result.textureFile;
+    // The middle of the white block.
+    puppet["plain"] = {(static_cast<float>(plainAt.x) + kPlain * 0.5f) / static_cast<float>(side),
+                       (static_cast<float>(plainAt.y) + kPlain * 0.5f) / static_cast<float>(side)};
     puppet["parameters"] = Json::array();
     puppet["deformers"] = Json::array();
     puppet["pieces"] = pieces;
@@ -2659,13 +2911,28 @@ PuppetLayersResult makePuppetFromLayers(
         std::string oldError;
         if (loadPuppetFile(puppetPath, old, oldError))
         {
-            puppetMergeRig(puppet, old, side, result.merge);
+            if (!puppetMergeRig(puppet, old, side, result.merge, result.error))
+            {
+                return result;
+            }
             result.merged = true;
             if (pixelsPerUnit > 0.f)
             {
                 puppet["pixelsPerUnit"] = pixelsPerUnit;
             }
         }
+    }
+    // The atlas is written once the puppet is known to be read: the old puppet's pieces are
+    // where they are in the old atlas, and a new atlas under an old puppet would leave every
+    // one of them out of place.
+    if (!reads(puppet, result.error))
+    {
+        return result;
+    }
+    if (!mh::saveImage(atlasPath, sheet))
+    {
+        result.error = "could not write the atlas";
+        return result;
     }
     if (!savePuppetFile(puppetPath, puppet, result.error))
     {

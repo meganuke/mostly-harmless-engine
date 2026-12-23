@@ -25,6 +25,8 @@ Every mesh carries a set of coarse triangles that the engine generates by itself
 
 A mesh large enough to enter the depth pre-pass is always drawn whole.
 
+A lit puppet is always drawn whole too, whatever its size on screen: the coarse triangles would close the lines of a face. A mesh that a behaviour builds in code can ask for the same with `mesh.setCoarseLod(false)` (`Mesh.h`).
+
 ## Swarms
 
 The distances of a swarm (`lodDistance`, `shadowDistance`, `animationDistance`, `drawDistance`) are multiplied by `bias`. See `guide(topic="swarm")`.

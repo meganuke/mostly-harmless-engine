@@ -95,8 +95,13 @@ bool VulkanSwapchain::create(VulkanDevice& device, uint32_t width, uint32_t heig
         return false;
     }
 
-    return createSwapchain(width, height) &&
-           createImageViews() &&
+    m_noSize = false;
+    if (!createSwapchain(width, height))
+    {
+        // No size, no pictures: the pass alone, for what is built on it.
+        return m_noSize && createRenderPass();
+    }
+    return createImageViews() &&
            createDepth() &&
            createRenderPass() &&
            createFramebuffers();
@@ -110,7 +115,7 @@ bool VulkanSwapchain::recreate(uint32_t width, uint32_t height)
     }
     VulkanDevice* device = m_device;
     destroy();
-    return create(*device, width, height);
+    return create(*device, width, height) && m_swapchain != VK_NULL_HANDLE;
 }
 
 void VulkanSwapchain::destroy()
@@ -180,6 +185,8 @@ bool VulkanSwapchain::createSwapchain(uint32_t width, uint32_t height)
 
     if (m_extent.width == 0 || m_extent.height == 0)
     {
+        // A minimized window: the surface has no size until it is shown.
+        m_noSize = true;
         return false;
     }
 

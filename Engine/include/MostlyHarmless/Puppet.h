@@ -29,6 +29,15 @@ class Texture;
 // surface, up to a quarter of the way round. With a radius of 0 the sheet stays flat.
 MH_API void wrapPuppetPoint(const vector3& radii, float x, float y, float lift, vector3& position, vector3& normal);
 
+// Cuts the triangles of a pose until none has a side longer than maxSide, measured along
+// its positions' x and y. A new corner is the middle of a side, and has the middle of
+// everything the two ends carry (position, texture coordinate, colour, alpha). Each
+// triangle's pieces take its place, facing the way it did, so the runs keep their order
+// and cover the same. Two triangles that share a side are cut at the same point of it.
+// What it is for: a sheet wrapped over an ellipsoid is flat between its corners, so a wide
+// triangle sinks under the surface, behind the pieces drawn before it.
+MH_API void refinePuppetPose(PuppetPose& pose, float maxSide);
+
 // A 2D character drawn from a puppet file (PuppetAsset.h): a drawing cut in pieces that
 // parameters bend, in a 2D scene or standing in a 3D one. The parameters are those of the
 // ExpressionRig on the same node, which Scene::addPuppet puts there: the puppet gives it
@@ -126,12 +135,13 @@ private:
     bool m_built = false;
     const ExpressionRig* m_seeded = nullptr;
     Mesh m_mesh;
-    // The mesh's runs of indices (PuppetRun): over what is behind, or multiplying it.
+    // The mesh's runs of indices (PuppetRun): over what is behind, multiplying it or adding to it.
     struct Run
     {
         std::uint32_t indexOffset = 0;
         std::uint32_t indexCount = 0;
-        bool multiply = false;
+        PuppetBlend blend = PuppetBlend::Normal;
+        float glow = 1.f;
     };
     std::vector<Run> m_runs;
 };

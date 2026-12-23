@@ -34,6 +34,26 @@ Blend shapes come from the model file. The importer reads them only on character
 
 If the meshes of an already imported model have no blend shapes, reimport it (`reimport_asset`) so that they get them.
 
+### Soft parts with no blend shape: deformers
+
+A deformer moves a soft part of the face with a parameter, on a mesh that has no blend shape for it: a cheek that puffs out, a lip that pouts, a nose that wrinkles.
+
+```
+set_expression_rig(name, deformers=[
+  {"parameter": "cheekPuffL", "center": [0.04, 1.52, 0.07], "radius": 0.035, "push": 0.006},
+  {"parameter": "poutL", "center": [0.03, 1.49, 0.08], "radius": 0.03, "push": 0.004, "shift": [0.003, 0, 0]}])
+```
+
+- Every vertex within `radius` of `center` moves as the parameter grows: all of the way at the centre and less toward the rim, which stays where it is.
+- `push` moves it out along the surface (negative: in). `shift` moves it in a direction. Both are for the parameter at 1.
+- All four are in the mesh's own space and units, as its vertices are. `get_mesh_bounds` returns the mesh's box in that space: place the centre from it. For a character with a skeleton it is where the mesh stands at rest.
+- `mesh` names the node whose mesh it moves. Leave it out and it moves every mesh under the rig that has vertices there, which is wrong when hair or a hat passes through the place: name the skin then.
+- `deformers` is the whole list, and `[]` removes them. The state returned has `vertices` for each: 0 means it reaches no mesh, so the centre or the radius is wrong.
+
+The parameter is created from 0 to 1 when it does not exist. Add it with `parameters=[{"name": "cheekPuffL", "min": -1, "max": 1}]` for a cheek that can also sink. It is a parameter like any other: an expression can set it, a clip can animate it, and `life` can drive it (a breath that puffs the cheeks).
+
+A face moves by millimetres. Start with a `push` of about a tenth of the radius and look at it with `capture_viewport`.
+
 ### Life: what the character does by itself
 
 `life` in `set_expression_rig` describes what the character does by itself. It is given all at once: whatever is not included stays off, and `life={}` turns everything off.
@@ -169,6 +189,49 @@ A head turn is a grid around the face with the central column of points shifted 
 
 **Renaming and removing.** `renamePiece`, `renameDeformer` and `renameParameter` (with `to`) change the name everywhere it is used. `removePiece` removes a piece.
 
+### Shapes: pieces drawn from an outline
+
+A piece can be a shape instead of a part of the drawing: an outline through a few points, filled with a colour or drawn as a line. Eyes, irises, glints, mouths, teeth and brows made this way stay sharp at any size, change form freely, and need no art.
+
+`{"op": "setShape", "piece": "irisL", "points": [x, y, ...], "shape": {...}}` creates the shape, on top of the other pieces, or changes the one of that name.
+
+- The outline passes through the points as a smooth curve. Four points around a centre (right, bottom, left, top) draw an ellipse. `"sharp": [0, 4]` makes points 0 and 4 corners (the two corners of an eye or a mouth).
+- Closed (the default) it is filled with `color`. With `line` (pixels) its outline is drawn over the fill in `lineColor`.
+- `"closed": false` draws only the line: a lid, a brow, a mouth line. `"taper": 0.3` thins 30 % of its length to a point at each end (`[first, last]` for different ends).
+- `order`, `opacity`, `parent` and `clip` can go in the same op. Once the shape has keys, its order and opacity are those of each form: set them with `setForm`.
+
+A shape moves like any piece. Its points are its vertices:
+
+- `setKeys` and `setForm` give it forms. An eye closes by moving its upper points down onto its lower points in the form at 0: a closed shape that encloses nothing draws nothing, and the pieces clipped to it disappear with it.
+- A rotation deformer above it turns and scales it (a glint that grows into a star and turns), and a form of the deformer with another `pivot` moves everything that hangs from it (the iris, the pupil and the glint following the gaze).
+- `clip` cuts it to other pieces, and a piece clipped to a closed shape is drawn only inside its outline: the iris inside the white of the eye, the teeth and the tongue inside the mouth.
+- `Puppet::setPieceColor` multiplies its colour, as for any piece.
+
+`remesh` and `setVertices` do not apply to a shape: change its points with `setShape`.
+
+**A puppet made only of shapes** needs no drawing: `puppet_edit(file="Content/Cara.mhpuppet", create={"width": 1024, "height": 512, "pixelsPerUnit": 4000}, ops=[...])` creates the file. `origin` in `create` is the point of the canvas that sits at the node (the middle of the bottom edge if left out). `puppet_edit` only writes files inside the project, new or existing.
+
+**Shapes on a puppet made from a drawing** use a white point of its atlas, which `import_puppet` reserves (`plain` in the state). A puppet imported before shapes existed, or an Inochi2D model, has none and `setShape` is refused: import the drawing again with the same `name`, which keeps the rig.
+
+**Colours** are multipliers like a material's `albedoColor`, so on a lit puppet a colour looks lighter than the same numbers in a paint program. Use darker values for dark irises and lines.
+
+**Lit puppets** (`set_puppet(lit=true)`) have hard edges and ignore the alpha of a colour. A shape with `"blend": "multiply"` or `"blend": "add"` in the op is the exception: it keeps its soft edge (`feather`, in pixels) and its alpha. Multiply is how a blush or a shadow is made, and add is how light is made.
+
+**Light: a glint that shines.** A shape with `"blend": "add"` adds its colour to what is behind it. `"glow"` in the same op says how many times: 1 is its colour once, and above 1 it goes past white, which a camera with bloom spreads around it as a glow (**Add bloom** in the camera's inspector; no MCP tool adds it). Without bloom it only brightens what it covers.
+
+- For a glint that shines, copy the glint's shape into a second piece over it with `"blend": "add"` and `"glow": 3` to `5`, and give it the same keys and forms.
+- To turn the light on with a parameter, give the piece `"opacity": 0` in the form where it is off (`setForm`).
+- A larger soft shape under the glint (a circle with a wide `feather` and a low alpha in `color`) is a halo that needs no bloom.
+- `clip` keeps the light inside the eye.
+- The UI and the puppet editor do not draw these pieces.
+
+### A face of shapes on a 3D head
+
+A face of shapes goes on a 3D head as any puppet face does: `set_puppet(lit=true, wrap=[rx, ry, rz])` under the head bone, following the rig on the character's root.
+
+- One wrap fits a head whose face is round. Where the eyes sit in a hollow between the brow and the cheeks, one ellipsoid floats in front of them. Use one puppet for each part then (eyes, brows, mouth), each node placed, tilted and wrapped to its own part of the skin, a millimetre or two in front of it. They all follow the same rig.
+- A deformer of the rig (above) moves the skin and not the puppet in front of it. Keep its centre and radius clear of the eyes and the mouth, or the skin comes through them.
+
 **The puppet editor.** `open=true` opens the file in the puppet editor, where the same things are done by hand: drag vertices at the key the parameters are at, add and remove vertices, create keys. In that window, **Play** shows the puppet as in the game: it blinks, breathes, looks at the pointer, and the mouth follows a voice slider.
 
 ### Change the drawing without losing the rig
@@ -182,6 +245,8 @@ The response says which pieces:
 - are new (`added`),
 - disappeared (`dropped`).
 
+Shapes are not layers of the drawing, so they stay as they were. A shape that was clipped to a layer that disappeared is no longer clipped to it. If the new drawing has a layer with the same name as a shape, the import is refused and nothing changes: rename the layer or the shape (`renamePiece`) and import again.
+
 With `keepRig=false` the puppet starts without a rig.
 
 ### Write the `.mhpuppet` by hand
@@ -193,7 +258,8 @@ The `.mhpuppet` file is JSON and can be written by hand. The format is in `Engin
 - On each piece or deformer, its `keys` (one or two parameters and the values where there is a form) and its `forms` (what it looks like at each key: vertices, opacity, order; pivot, angle and scale; or the points of the grid).
 - `clip` clips a piece to the mesh of other pieces (the pupil inside the white of the eye).
 - `layers` adds to the form of a piece what other parameters move. Each layer has its `keys` (one or two parameters) and its `forms` with `offsets` (dx, dy of each vertex) and `order` (how much the order changes). Layers add up, so a piece can follow many parameters.
-- `blend: "multiply"` makes the piece multiply what is behind it (shadows). In the UI and in the puppet editor those pieces are not drawn.
+- `shape` on a piece makes it a shape: its `vertices` are the points of its outline, and it has no `uvs` or `indices`. A file with shapes and a `texture` needs `plain`, `[u, v]` of an opaque white point of the atlas; a file with no `texture` is drawn with shapes alone.
+- `blend: "multiply"` makes the piece multiply what is behind it (shadows). `blend: "add"` makes it add its colour to what is behind it (light), `glow` times (1 if left out; above 1 a camera's bloom spreads it). In the UI and in the puppet editor those pieces are not drawn.
 
 Everything is in pixels of the drawing's canvas, with y down.
 
@@ -205,7 +271,7 @@ In the world a puppet is a flat sheet in the XY plane of the node, facing +Z, wi
 
 By default it is drawn unlit, like a sprite.
 
-With `set_puppet(name, lit=true)` it receives the light, the visual style, the fog and the shadows of the scene and casts its own shadow. This is what you want for a character standing in a 3D set. With light, soft edges become hard.
+With `set_puppet(name, lit=true)` it receives the light, the visual style, the fog and the shadows of the scene and casts its own shadow. This is what you want for a character standing in a 3D set. With light, soft edges become hard, also those of shapes.
 
 ### A colour for one piece
 

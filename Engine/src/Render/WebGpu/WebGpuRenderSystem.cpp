@@ -773,6 +773,7 @@ public:
         const Matrix4* skinPalette = nullptr,
         std::uint32_t skinCount = 0) override;
     void tagTransparentOrder(int order, float tie) override;
+    void tagTransparentSorted() override;
     void tagSpriteFx(const SpriteFxBlock& fx) override;
     void tagSecondTexture(Texture* texture, const SpriteFxBlock& how) override;
     void drawUi(const Mesh& mesh, Texture* texture, const Matrix4& canvasProj, const UiScissor* scissor = nullptr)
@@ -1170,6 +1171,8 @@ private:
         int sortOrder = 0;
         float sortTie = 0.f;
         bool manualOrder = false;
+        // A draw that adds, sorted by distance with those that blend (tagTransparentSorted).
+        bool sorted = false;
         bool opaque = false;
         // The ink line of a mesh: that mesh's motion key (hullMotionPass).
         const void* motionObject = nullptr;
@@ -13320,41 +13323,13 @@ void WebGpuRenderSystem::transparentPass(wgpu::CommandEncoder& encoder)
     }
 
     // Emissive overlays draw first. Alpha and Multiply then sort far to near
-    // inside the slots they already occupy. Additive and opaque keep their slots.
+    // inside the slots they already occupy. Additive and opaque keep their slots, but
+    // for an additive draw tagged sorted, which sorts with them (TransparentSort.h).
     partitionEmissiveFirst(m_transparent);
-    {
-        std::vector<std::size_t> alphaSlots;
-        std::vector<TransparentItem> alphaDraws;
-        alphaSlots.reserve(m_transparent.size());
-        alphaDraws.reserve(m_transparent.size());
-        for (std::size_t i = 0; i < m_transparent.size(); ++i)
-        {
-            const TransparentItem& draw = m_transparent[i];
-            if (!draw.opaque && !draw.manualOrder &&
-                (draw.blend == TransparentBlend::Alpha || draw.blend == TransparentBlend::Multiply))
-            {
-                alphaSlots.push_back(i);
-                alphaDraws.push_back(draw);
-            }
-        }
-        if (alphaDraws.size() > 1)
-        {
-            std::stable_sort(
-                alphaDraws.begin(),
-                alphaDraws.end(),
-                [this](const TransparentItem& a, const TransparentItem& b) {
-                    const vector3 pa{a.world.m[12], a.world.m[13], a.world.m[14]};
-                    const vector3 pb{b.world.m[12], b.world.m[13], b.world.m[14]};
-                    const vector3 da = pa - m_cameraPos;
-                    const vector3 db = pb - m_cameraPos;
-                    return da.lengthSquared() > db.lengthSquared();
-                });
-            for (std::size_t k = 0; k < alphaSlots.size(); ++k)
-            {
-                m_transparent[alphaSlots[k]] = alphaDraws[k];
-            }
-        }
-    }
+    sortTransparentByDistance(m_transparent, [this](const TransparentItem& draw) {
+        const vector3 from = vector3{draw.world.m[12], draw.world.m[13], draw.world.m[14]} - m_cameraPos;
+        return from.lengthSquared();
+    });
     sortSpriteOrder(m_transparent);
 
     // The heat haze bends the lit picture as it stands now: one copy for all of it, as on
@@ -13895,6 +13870,15 @@ void WebGpuRenderSystem::tagTransparentOrder(int order, float tie)
     draw.manualOrder = true;
     draw.sortOrder = order;
     draw.sortTie = tie;
+}
+
+void WebGpuRenderSystem::tagTransparentSorted()
+{
+    if (!m_transparentPending || m_transparent.empty())
+    {
+        return;
+    }
+    m_transparent.back().sorted = true;
 }
 
 void WebGpuRenderSystem::tagSecondTexture(Texture* texture, const SpriteFxBlock& how)

@@ -7814,6 +7814,58 @@ void testEmissiveDrawsBeforeTransparent()
     CHECK(plain[1].id == 2);
 }
 
+// Draws that blend and multiply go far to near; one that adds keeps its slot unless it is
+// tagged sorted, and then it stays between the draws it was queued between.
+void testTransparentSortByDistance()
+{
+    struct Draw
+    {
+        mh::TransparentBlend blend = mh::TransparentBlend::Alpha;
+        float far = 0.f;
+        int id = 0;
+        bool sorted = false;
+        bool opaque = false;
+        bool manualOrder = false;
+    };
+    const auto order = [](std::vector<Draw> draws) {
+        mh::sortTransparentByDistance(draws, [](const Draw& draw) { return draw.far * draw.far; });
+        std::string ids;
+        for (const Draw& draw : draws)
+        {
+            ids += static_cast<char>('0' + draw.id);
+        }
+        return ids;
+    };
+    const mh::TransparentBlend alpha = mh::TransparentBlend::Alpha;
+    const mh::TransparentBlend add = mh::TransparentBlend::Additive;
+    // A puppet 5 away: its iris (1), the light of its glint (2), its lid (3). And a pane of
+    // glass (4), nearer or farther, queued before it or after.
+    for (bool tagged : {false, true})
+    {
+        const std::string nearFirst = order({{alpha, 2.f, 4}, {alpha, 5.f, 1}, {add, 5.f, 2, tagged}, {alpha, 5.f, 3}});
+        const std::string farLast = order({{alpha, 5.f, 1}, {add, 5.f, 2, tagged}, {alpha, 5.f, 3}, {alpha, 9.f, 4}});
+        const std::string alone = order({{alpha, 5.f, 1}, {add, 5.f, 2, tagged}, {alpha, 5.f, 3}});
+        CHECK(alone == "123");
+        if (tagged)
+        {
+            CHECK(nearFirst == "1234" && farLast == "4123");
+        }
+        else
+        {
+            // What a draw that adds does when it is not tagged: it stays in its slot, so
+            // the light ends over the lid, or under the iris.
+            CHECK(nearFirst == "1324" && farLast == "4213");
+        }
+    }
+    // Tagged, it is sorted with the ones that multiply too, and by its own distance.
+    CHECK(order({{add, 1.f, 1, true}, {mh::TransparentBlend::Multiply, 3.f, 2}, {alpha, 2.f, 3}}) == "231");
+    // The tag is of draws that add: the others are as they were, and so are an opaque draw
+    // and one with a sprite order, tagged or not.
+    CHECK(order({{mh::TransparentBlend::Subtract, 1.f, 1, true}, {alpha, 3.f, 2}, {alpha, 9.f, 3}}) == "132");
+    CHECK(order({{add, 1.f, 1, true, true}, {alpha, 3.f, 2}, {add, 2.f, 3, true, false, true}, {alpha, 9.f, 4}}) == "1432");
+    CHECK(order({}) == "" && order({{add, 1.f, 1, true}}) == "1");
+}
+
 void testCameraFrustumCullsOffscreen()
 {
     const mh::vector3 eye{0.f, 2.f, 8.f};
@@ -19731,11 +19783,19 @@ void testPuppetWrap()
         CHECK(near(widest, 0.08f, 1.0e-4f));
         puppet->setWrap(radii);
         puppet->update(0.f, *face);
+        // Wrapped, the sheet is cut finer so it follows the ellipsoid between its corners:
+        // every vertex is on it, and the four corners, which stay the first four, are
+        // round its sides.
+        CHECK(puppet->mesh().vertexCount() > 4);
         for (std::uint32_t v = 0; v < puppet->mesh().vertexCount(); ++v)
         {
             const mh::Vertex& vertex = puppet->mesh().vertices()[v];
-            CHECK(near(onIt(vertex.position), 1.f, 1.0e-3f) && vertex.position.z < -0.01f);
-            CHECK(std::abs(vertex.normal.x) > 0.3f);
+            CHECK(near(onIt(vertex.position), 1.f, 1.0e-3f));
+            if (v < 4)
+            {
+                CHECK(vertex.position.z < -0.01f);
+                CHECK(std::abs(vertex.normal.x) > 0.3f);
+            }
         }
         // The character's rig moves the face: the mouth opens.
         const float before = puppet->mesh().vertices()[0].position.y;
@@ -19978,6 +20038,761 @@ void testPuppetAsset()
     std::filesystem::remove(file, removed);
 }
 
+// The pieces of a puppet that are shapes: an outline through points, filled or drawn as a line.
+void testPuppetShapes()
+{
+    // The area of the triangles of a pose from one index to another, all of them or only
+    // those that are opaque at their three corners.
+    const auto area = [](const mh::PuppetPose& pose, std::size_t from, std::size_t to, bool opaqueOnly) {
+        double sum = 0.0;
+        for (std::size_t i = from; i + 2 < to && i + 2 < pose.indices.size(); i += 3)
+        {
+            const mh::Vertex& a = pose.vertices[pose.indices[i]];
+            const mh::Vertex& b = pose.vertices[pose.indices[i + 1]];
+            const mh::Vertex& c = pose.vertices[pose.indices[i + 2]];
+            if (opaqueOnly && (a.alpha < 0.999f || b.alpha < 0.999f || c.alpha < 0.999f))
+            {
+                continue;
+            }
+            sum += std::fabs((b.position.x - a.position.x) * (c.position.y - a.position.y) -
+                             (b.position.y - a.position.y) * (c.position.x - a.position.x)) * 0.5;
+        }
+        return static_cast<float>(sum);
+    };
+    std::string error;
+
+    // A disc through four points, of shapes alone: no atlas.
+    {
+        mh::PuppetAsset disc;
+        CHECK(disc.parse(R"json({"width": 400, "height": 400, "parameters": [{"name": "big", "min": 0, "max": 1}],
+            "pieces": [{"name": "disc", "shape": {"color": [0.25, 0.5, 1, 0.5]},
+                        "vertices": [300, 200, 200, 300, 100, 200, 200, 100],
+                        "keys": {"parameters": ["big"], "points": [[0, 1]]},
+                        "forms": [{}, {"vertices": [400, 200, 200, 400, 0, 200, 200, 0]}]}]})json", error));
+        CHECK(disc.hasShapes() && disc.texture().empty() && disc.plainU() == 0.5f && disc.plainV() == 0.5f);
+        CHECK(disc.pieces().size() == 1 && disc.pieces()[0].isShape && disc.pieces()[0].uvs.empty());
+        mh::PuppetPose pose;
+        disc.evaluate(nullptr, 0, pose);
+        // Eight parts between each two points; its edge fades over a ring of as many points.
+        CHECK(pose.vertices.size() == 64 && pose.indices.size() == (30 + 64) * 3 && pose.runs.size() == 1);
+        bool round = true;
+        bool painted = true;
+        for (std::size_t v = 0; v < 32 && v < pose.vertices.size(); ++v)
+        {
+            const mh::Vertex& vertex = pose.vertices[v];
+            const float away = std::sqrt((vertex.position.x - 200.f) * (vertex.position.x - 200.f) +
+                                         (vertex.position.y - 200.f) * (vertex.position.y - 200.f));
+            // A circle to a tenth of a pixel in a hundred.
+            round = round && near(away, 100.f, 0.1f);
+            painted = painted && near(vertex.color.x, 0.25f) && near(vertex.color.y, 0.5f) && near(vertex.color.z, 1.f) &&
+                      near(vertex.alpha, 0.5f) && vertex.texCoord.x == 0.5f && vertex.texCoord.y == 0.5f;
+        }
+        CHECK(round && painted);
+        bool faded = true;
+        for (std::size_t v = 32; v < pose.vertices.size(); ++v)
+        {
+            const mh::Vertex& vertex = pose.vertices[v];
+            const float away = std::sqrt((vertex.position.x - 200.f) * (vertex.position.x - 200.f) +
+                                         (vertex.position.y - 200.f) * (vertex.position.y - 200.f));
+            faded = faded && near(away, 101.f, 0.15f) && vertex.alpha == 0.f;
+        }
+        CHECK(faded);
+        CHECK(near(area(pose, 0, 90, false), 31214.f, 60.f));
+        // With edges that do not fade: the disc alone.
+        mh::PuppetPose hard;
+        disc.evaluate(nullptr, 0, nullptr, 0, false, hard);
+        CHECK(hard.vertices.size() == 32 && hard.indices.size() == 90 && near(area(hard, 0, 90, false), 31214.f, 60.f));
+        // Half way to its other form: half as big again.
+        const float half = 0.5f;
+        disc.evaluate(&half, 1, nullptr, 0, false, hard);
+        CHECK(near(area(hard, 0, 90, false), 31214.f * 2.25f, 140.f));
+        // A colour for the piece goes over the shape's own.
+        const float tint[3] = {0.5f, 0.5f, 0.5f};
+        disc.evaluate(nullptr, 0, tint, 1, false, hard);
+        CHECK(near(hard.vertices[0].color.x, 0.125f) && near(hard.vertices[0].color.z, 0.5f));
+    }
+
+    // Corners, a hollow side and both ways round: an L of three squares.
+    {
+        mh::PuppetAsset ell;
+        CHECK(ell.parse(R"json({"width": 400, "height": 400,
+            "pieces": [{"name": "ell", "shape": {"sharp": [0, 1, 2, 3, 4, 5], "feather": 0},
+                        "vertices": [0, 0, 200, 0, 200, 100, 100, 100, 100, 200, 0, 200]},
+                       {"name": "back", "shape": {"sharp": [0, 1, 2, 3, 4, 5], "feather": 0},
+                        "vertices": [0, 200, 100, 200, 100, 100, 200, 100, 200, 0, 0, 0]}]})json", error));
+        mh::PuppetPose pose;
+        ell.evaluate(nullptr, 0, pose);
+        // Straight sides are one part each: six points, four triangles, the L's area exactly.
+        CHECK(pose.vertices.size() == 12 && pose.indices.size() == 24);
+        CHECK(near(area(pose, 0, 12, false), 30000.f, 0.5f) && near(area(pose, 12, 24, false), 30000.f, 0.5f));
+        // The second is over the first by the order of the file: a layer further.
+        CHECK(pose.vertices[0].position.z == 1.f && pose.vertices[6].position.z == 2.f);
+    }
+
+    // A line: open, it is the line alone, and it may thin to a point at its ends.
+    {
+        mh::PuppetAsset brow;
+        CHECK(brow.parse(R"json({"width": 400, "height": 400,
+            "pieces": [{"name": "brow", "shape": {"closed": false, "line": 10, "lineColor": [1, 0, 0], "steps": 4},
+                        "vertices": [0, 100, 100, 100]},
+                       {"name": "lash", "shape": {"closed": false, "line": 10, "taper": [0.5, 0.5], "steps": 4},
+                        "vertices": [0, 300, 50, 300, 100, 300]}]})json", error));
+        CHECK(!brow.pieces()[0].shape.fill && brow.pieces()[0].shape.lineColor[3] == 1.f);
+        mh::PuppetPose pose;
+        brow.evaluate(nullptr, 0, nullptr, 0, false, pose);
+        // Two points, two sides each: a strip ten wide.
+        CHECK(pose.vertices.size() >= 4 && near(pose.vertices[0].position.y, 95.f) && near(pose.vertices[1].position.y, 105.f));
+        CHECK(near(pose.vertices[0].color.x, 1.f) && pose.vertices[0].color.y == 0.f && pose.vertices[0].alpha == 1.f);
+        CHECK(near(area(pose, 0, 6, false), 1000.f, 0.5f));
+        // The other: nothing wide at its ends, all of its width in the middle.
+        const std::size_t first = 4;
+        CHECK(pose.vertices.size() == first + 9 * 2);
+        CHECK(near(pose.vertices[first].position.y, 300.f) && near(pose.vertices[first + 1].position.y, 300.f));
+        CHECK(near(pose.vertices[first + 8].position.y, 295.f) && near(pose.vertices[first + 9].position.y, 305.f));
+        CHECK(near(pose.vertices[first + 16].position.y, 300.f) && near(pose.vertices[first + 17].position.y, 300.f));
+        // Soft: each side has an edge that fades, no wider than the line's half.
+        mh::PuppetPose soft;
+        brow.evaluate(nullptr, 0, soft);
+        CHECK(soft.vertices.size() == 8 + 9 * 4);
+        CHECK(near(soft.vertices[0].position.y, 94.f) && soft.vertices[0].alpha == 0.f && near(soft.vertices[1].position.y, 95.f) &&
+              soft.vertices[1].alpha == 1.f && near(soft.vertices[3].position.y, 106.f) && soft.vertices[3].alpha == 0.f);
+        CHECK(near(soft.vertices[8].position.y, 300.f) && near(soft.vertices[8 + 3].position.y, 300.f));
+    }
+
+    // A fill with a line over it: the line is a layer further, and the fill needs no fading edge.
+    {
+        mh::PuppetAsset eye;
+        CHECK(eye.parse(R"json({"width": 400, "height": 400,
+            "pieces": [{"name": "white", "shape": {"line": 4, "sharp": [0, 1, 2, 3]}, "vertices": [100, 100, 300, 100, 300, 200, 100, 200]}]})json",
+            error));
+        mh::PuppetPose pose;
+        eye.evaluate(nullptr, 0, pose);
+        CHECK(pose.vertices.size() == 4 + 16 && pose.indices.size() == 6 + 4 * 18);
+        CHECK(pose.vertices[0].position.z == 1.f && pose.vertices[4].position.z == 2.f);
+        CHECK(pose.vertices[0].color.x == 1.f && pose.vertices[4].color.x == 0.f);
+        // Round a square corner the line keeps its width: its side is two out along each axis.
+        CHECK(near(pose.vertices[5].position.x, 98.f) && near(pose.vertices[5].position.y, 98.f));
+    }
+
+    // Cut to another: an iris to the white of its eye, both shapes; and a shape and a
+    // piece of the atlas to each other.
+    {
+        mh::PuppetAsset eye;
+        CHECK(eye.parse(R"json({"width": 400, "height": 400, "texture": "Content/none.png", "plain": [0.25, 0.75],
+            "parameters": [{"name": "turn", "min": 0, "max": 90}],
+            "deformers": [{"name": "spin", "type": "rotation", "pivot": [200, 200],
+                           "keys": {"parameters": ["turn"], "points": [[0, 90]]}, "forms": [{}, {"angle": 90}]}],
+            "pieces": [{"name": "white", "shape": {"sharp": [0, 1, 2, 3], "feather": 0}, "vertices": [100, 150, 300, 150, 300, 250, 100, 250]},
+                       {"name": "iris", "clip": ["white"], "shape": {"color": [0, 0, 1], "feather": 0},
+                        "vertices": [280, 200, 200, 280, 120, 200, 200, 120]},
+                       {"name": "patch", "clip": ["white"], "vertices": [0, 0, 400, 0, 400, 400, 0, 400], "uvs": [0, 0, 1, 0, 1, 1, 0, 1],
+                        "indices": [0, 1, 2, 0, 2, 3]},
+                       {"name": "card", "vertices": [150, 0, 250, 0, 250, 400, 150, 400], "uvs": [0, 0, 1, 0, 1, 1, 0, 1],
+                        "indices": [0, 1, 2, 0, 2, 3]},
+                       {"name": "dot", "parent": "spin", "clip": ["card"], "shape": {"sharp": [0, 1, 2, 3], "feather": 0},
+                        "vertices": [100, 190, 300, 190, 300, 210, 100, 210]}]})json", error));
+        CHECK(eye.hasShapes() && near(eye.plainU(), 0.25f) && near(eye.plainV(), 0.75f));
+        mh::PuppetPose pose;
+        eye.evaluate(nullptr, 0, pose);
+        // The white whole; the iris only where it is over the white.
+        CHECK(near(area(pose, 0, 6, false), 20000.f, 1.f));
+        std::size_t irisEnd = 6;
+        bool within = true;
+        while (irisEnd + 2 < pose.indices.size() && pose.vertices[pose.indices[irisEnd]].color.x == 0.f)
+        {
+            for (int c = 0; c < 3; ++c)
+            {
+                const mh::Vertex& vertex = pose.vertices[pose.indices[irisEnd + static_cast<std::size_t>(c)]];
+                within = within && vertex.position.y > 149.99f && vertex.position.y < 250.01f && near(vertex.texCoord.x, 0.25f) &&
+                         near(vertex.texCoord.y, 0.75f);
+            }
+            irisEnd += 3;
+        }
+        CHECK(within && irisEnd > 6);
+        // A disc of 80 with what is over 50 from its middle taken off above and below.
+        const float whole = 3.14159265f * 6400.f;
+        const float cap = 6400.f * std::acos(50.f / 80.f) - 50.f * std::sqrt(6400.f - 2500.f);
+        CHECK(near(area(pose, 6, irisEnd, false), whole - 2.f * cap, whole * 0.01f));
+        // The piece of the atlas cut to the shape: the white's rectangle, with its own uvs.
+        std::size_t patchEnd = irisEnd;
+        float patchArea = 0.f;
+        while (patchEnd + 2 < pose.indices.size() && pose.vertices[pose.indices[patchEnd]].position.z == 3.f)
+        {
+            patchEnd += 3;
+        }
+        patchArea = area(pose, irisEnd, patchEnd, false);
+        CHECK(near(patchArea, 20000.f, 1.f));
+        CHECK(near(pose.vertices[pose.indices[irisEnd]].texCoord.x, pose.vertices[pose.indices[irisEnd]].position.x / 400.f, 1.0e-4f));
+        // The shape cut to the piece of the atlas: of a bar 200 long, the 100 over the card.
+        const std::size_t dotStart = patchEnd + 6;
+        CHECK(near(area(pose, dotStart, pose.indices.size(), false), 2000.f, 1.f));
+        // Turned a quarter by the deformer it hangs from, it stands inside the card whole.
+        const float quarter = 90.f;
+        eye.evaluate(&quarter, 1, pose);
+        CHECK(near(area(pose, dotStart, pose.indices.size(), false), 4000.f, 2.f));
+    }
+
+    // A lid shut on the other, point over point: the outline goes out along a curve and
+    // back along the same one, and nothing of it is filled.
+    {
+        mh::PuppetAsset shut;
+        CHECK(shut.parse(R"json({"width": 400, "height": 400, "parameters": [{"name": "open", "min": 0, "max": 1, "rest": 0}],
+            "pieces": [{"name": "white", "shape": {"sharp": [0, 4], "feather": 0},
+                        "vertices": [100, 200, 150, 240, 200, 255, 250, 240, 300, 200, 250, 240, 200, 255, 150, 240],
+                        "keys": {"parameters": ["open"], "points": [[0, 1]]},
+                        "forms": [{}, {"vertices": [100, 200, 150, 160, 200, 145, 250, 160, 300, 200, 250, 240, 200, 255, 150, 240]}]}]})json",
+            error));
+        mh::PuppetPose pose;
+        shut.evaluate(nullptr, 0, pose);
+        CHECK(area(pose, 0, pose.indices.size(), false) < 0.01f);
+        // A hair open, a sliver: no more than it encloses.
+        const float hair = 0.02f;
+        shut.evaluate(&hair, 1, pose);
+        CHECK(area(pose, 0, pose.indices.size(), false) < 400.f);
+        const float open = 1.f;
+        shut.evaluate(&open, 1, pose);
+        CHECK(area(pose, 0, pose.indices.size(), false) > 12000.f);
+    }
+
+    // What encloses nothing, and what crosses itself: nothing breaks.
+    {
+        mh::PuppetAsset odd;
+        CHECK(odd.parse(R"json({"width": 400, "height": 400,
+            "pieces": [{"name": "shut", "shape": {}, "vertices": [0, 100, 50, 100, 100, 100, 50, 100]},
+                       {"name": "bow", "shape": {"sharp": [0, 1, 2, 3]}, "vertices": [0, 0, 100, 100, 100, 0, 0, 100]},
+                       {"name": "spot", "shape": {}, "vertices": [10, 10, 10, 10, 10, 10]}]})json", error));
+        mh::PuppetPose pose;
+        odd.evaluate(nullptr, 0, pose);
+        CHECK(pose.indices.size() % 3 == 0 && pose.indices.size() < 600);
+        bool finite = true;
+        for (const mh::Vertex& vertex : pose.vertices)
+        {
+            finite = finite && std::isfinite(vertex.position.x) && std::isfinite(vertex.position.y);
+        }
+        CHECK(finite);
+    }
+
+    // What is not a shape says why.
+    {
+        mh::PuppetAsset bad;
+        CHECK(!bad.parse(R"json({"width": 10, "height": 10, "pieces": [{"name": "a", "shape": {}, "vertices": [0, 0, 1, 1]}]})json", error));
+        CHECK(bad.parse(R"json({"width": 10, "height": 10, "pieces": [{"name": "a", "shape": {"closed": false, "line": 1}, "vertices": [0, 0, 1, 1]}]})json", error));
+        CHECK(!bad.parse(R"json({"width": 10, "height": 10, "pieces": [{"name": "a", "shape": {"closed": false}, "vertices": [0, 0, 1, 1]}]})json", error));
+        CHECK(!bad.parse(R"json({"width": 10, "height": 10, "pieces": [{"name": "a", "shape": {"fill": false}, "vertices": [0, 0, 1, 1, 0, 1]}]})json", error));
+        CHECK(!bad.parse(R"json({"width": 10, "height": 10, "pieces": [{"name": "a", "shape": {"sharp": [3]}, "vertices": [0, 0, 1, 1, 0, 1]}]})json", error));
+        CHECK(!bad.parse(R"json({"width": 10, "height": 10, "pieces": [{"name": "a", "shape": {"color": [1, 1]}, "vertices": [0, 0, 1, 1, 0, 1]}]})json", error));
+        CHECK(!bad.parse(R"json({"width": 10, "height": 10, "pieces": [{"name": "a", "shape": {"taper": "x", "line": 1}, "vertices": [0, 0, 1, 1, 0, 1]}]})json", error));
+        // With an atlas, the file has to say where its white point is.
+        CHECK(!bad.parse(R"json({"width": 10, "height": 10, "texture": "Content/a.png", "pieces": [{"name": "a", "shape": {}, "vertices": [0, 0, 1, 1, 0, 1]}]})json", error));
+        CHECK(error.find("plain") != std::string::npos);
+        CHECK(bad.parse(R"json({"width": 10, "height": 10, "texture": "Content/a.png", "plain": [0, 0], "pieces": [{"name": "a", "shape": {}, "vertices": [0, 0, 1, 1, 0, 1]}]})json", error));
+        // A form of a shape has its points, as many.
+        CHECK(!bad.parse(R"json({"width": 10, "height": 10, "parameters": [{"name": "p"}], "pieces": [{"name": "a", "shape": {}, "vertices": [0, 0, 1, 1, 0, 1],
+            "keys": {"parameters": ["p"], "points": [[0, 1]]}, "forms": [{}, {"vertices": [0, 0, 1, 1]}]}]})json", error));
+    }
+
+    // On a node: with no atlas it is drawn all the same, lit with edges that do not fade.
+    {
+        const std::filesystem::path file = std::filesystem::temp_directory_path() / "mh-puppet-shapes.mhpuppet";
+        {
+            std::ofstream out(file, std::ios::binary);
+            out << R"json({"width": 400, "height": 400, "parameters": [{"name": "open", "min": 0, "max": 1, "rest": 1}],
+                "pieces": [{"name": "white", "shape": {}, "vertices": [300, 200, 200, 260, 100, 200, 200, 140],
+                            "keys": {"parameters": ["open"], "points": [[0, 1]]},
+                            "forms": [{"vertices": [300, 200, 200, 200, 100, 200, 200, 200]}, {}]},
+                           {"name": "lid", "shape": {"closed": false, "line": 6, "taper": 0.2}, "vertices": [100, 200, 200, 140, 300, 200]}]})json";
+        }
+        mh::PuppetAsset::forget(file);
+        mh::Scene scene;
+        mh::Node* node = scene.createPuppetNode(&scene.root(), "Eye");
+        mh::Puppet* puppet = nullptr;
+        mh::ExpressionRig* rig = nullptr;
+        for (const auto& object : node->objects())
+        {
+            puppet = object && object->asPuppet() ? object->asPuppet() : puppet;
+            rig = object && object->asExpressionRig() ? object->asExpressionRig() : rig;
+        }
+        CHECK(puppet != nullptr && rig != nullptr);
+        puppet->setFile(file.string());
+        rig->update(0.f, *node);
+        puppet->update(0.f, *node);
+        CHECK(puppet->asset() != nullptr && puppet->asset()->hasShapes() && puppet->textureFile().empty());
+        const int soft = puppet->triangleCount();
+        CHECK(soft > 0);
+        puppet->setLit(true);
+        puppet->update(0.f, *node);
+        const int hard = puppet->triangleCount();
+        CHECK(hard > 0 && hard < soft);
+        // Lit, it is drawn as a mesh, and never by a coarse form of it: however small it is
+        // on screen its lines are whole.
+        {
+            const mh::Mesh& drawn = puppet->mesh();
+            CHECK(!drawn.coarseLod());
+            CHECK(drawn.coarseIndexCount() == 0);
+            mh::MeshLodDraw small[2];
+            CHECK(drawn.lodDraws(0, drawn.indexCount(), 0.01f, true, small) == 1);
+            CHECK(small[0].indexOffset == 0 && small[0].indexCount == drawn.indexCount());
+        }
+        // Shut, the white encloses nothing: only the lid is left.
+        rig->setParameter("open", 0.f);
+        rig->update(0.f, *node);
+        puppet->update(0.f, *node);
+        CHECK(puppet->triangleCount() == 16 * 2);
+        mh::PuppetAsset::forget(file);
+        std::error_code removed;
+        std::filesystem::remove(file, removed);
+    }
+
+    // The switch itself (Mesh::setCoarseLod), on a mesh that has a coarse form: a sheet of
+    // 16 by 16 squares with a line 0.02 thick across it, as a face has a mouth.
+    {
+        const auto build = [](mh::Mesh& mesh) {
+            const int cells = 16;
+            std::vector<mh::Vertex> vertices;
+            std::vector<std::uint32_t> indices;
+            for (int row = 0; row <= cells; ++row)
+            {
+                for (int column = 0; column <= cells; ++column)
+                {
+                    mh::Vertex vertex;
+                    vertex.position = {static_cast<float>(column) / cells, static_cast<float>(row) / cells, 0.f};
+                    vertex.normal = {0.f, 0.f, 1.f};
+                    vertices.push_back(vertex);
+                }
+            }
+            for (int row = 0; row < cells; ++row)
+            {
+                for (int column = 0; column < cells; ++column)
+                {
+                    const auto a = static_cast<std::uint32_t>(row * (cells + 1) + column);
+                    const auto c = a + static_cast<std::uint32_t>(cells + 1);
+                    for (std::uint32_t index : {a, c, c + 1u, a, c + 1u, a + 1u})
+                    {
+                        indices.push_back(index);
+                    }
+                }
+            }
+            // The line: 24 thin pieces in front of the sheet.
+            const auto first = static_cast<std::uint32_t>(vertices.size());
+            for (int step = 0; step <= 24; ++step)
+            {
+                for (float y : {0.44f, 0.46f})
+                {
+                    mh::Vertex vertex;
+                    vertex.position = {0.2f + 0.6f * static_cast<float>(step) / 24.f, y, 0.01f};
+                    vertex.normal = {0.f, 0.f, 1.f};
+                    vertices.push_back(vertex);
+                }
+            }
+            for (std::uint32_t step = 0; step < 24u; ++step)
+            {
+                const std::uint32_t a = first + step * 2u;
+                for (std::uint32_t index : {a, a + 2u, a + 3u, a, a + 3u, a + 1u})
+                {
+                    indices.push_back(index);
+                }
+            }
+            mesh.setVertices(std::move(vertices));
+            mesh.setIndices(std::move(indices));
+            mesh.addSubMesh({"", 0, mesh.indexCount()});
+        };
+        // The line's own triangles, by the vertices they use.
+        const auto lineTriangles = [](const mh::Mesh& mesh, const std::uint32_t* indices, std::uint32_t count) {
+            int found = 0;
+            for (std::uint32_t i = 0; i + 2 < count; i += 3)
+            {
+                const mh::Vertex* all = mesh.vertices();
+                found += all[indices[i]].position.z > 0.005f && all[indices[i + 1]].position.z > 0.005f &&
+                         all[indices[i + 2]].position.z > 0.005f;
+            }
+            return found;
+        };
+        mh::Mesh mesh;
+        build(mesh);
+        CHECK(mesh.coarseLod());
+        CHECK(mesh.coarseIndexCount() > 0);
+        CHECK(lineTriangles(mesh, mesh.indices(), mesh.indexCount()) == 48);
+        // What the switch is for: the coarse form has lost the line.
+        CHECK(lineTriangles(mesh, mesh.coarseIndices(), mesh.coarseIndexCount()) == 0);
+        mh::MeshLodDraw draws[2];
+        CHECK(mesh.lodDraws(0, mesh.indexCount(), 0.01f, true, draws) == 1 && draws[0].indexOffset >= mesh.indexCount());
+
+        const std::uint32_t before = mesh.contentVersion();
+        mesh.setCoarseLod(false);
+        CHECK(!mesh.coarseLod());
+        CHECK(mesh.coarseIndexCount() == 0);
+        // The index buffer on the GPU changes with it.
+        CHECK(mesh.contentVersion() != before);
+        for (float size : {0.f, 0.01f, mh::kMeshLodCoarseExtent, 0.08f, 1.f})
+        {
+            CHECK(mesh.lodDraws(0, mesh.indexCount(), size, true, draws) == 1);
+            CHECK(draws[0].indexOffset == 0 && draws[0].indexCount == mesh.indexCount() && draws[0].fade == 0.f);
+        }
+        // It holds when the mesh is made again, as a puppet's is at each change of its face.
+        mesh.clear();
+        CHECK(!mesh.coarseLod());
+        build(mesh);
+        CHECK(mesh.coarseIndexCount() == 0);
+        mesh.setCoarseLod(true);
+        CHECK(mesh.coarseIndexCount() > 0);
+    }
+}
+
+// A piece that adds: light laid over what is behind, as many times its colour as its glow.
+void testPuppetGlow()
+{
+    std::string error;
+    const std::string source = R"json({"width": 400, "height": 400, "parameters": [{"name": "glint", "min": 0, "max": 1, "rest": 1}],
+        "pieces": [{"name": "iris", "order": 1, "shape": {"color": [0.5, 0.25, 0.1]}, "vertices": [300, 200, 200, 300, 100, 200, 200, 100]},
+                   {"name": "star", "order": 2, "blend": "add", "glow": 3, "shape": {"color": [1, 0.9, 0.8], "feather": 4},
+                    "vertices": [230, 200, 200, 230, 170, 200, 200, 170],
+                    "keys": {"parameters": ["glint"], "points": [[0, 1]]}, "forms": [{"opacity": 0}, {}]},
+                   {"name": "halo", "order": 3, "blend": "add", "glow": 3, "shape": {"color": [1, 1, 1, 0.5]},
+                    "vertices": [260, 200, 200, 260, 140, 200, 200, 140]},
+                   {"name": "spark", "order": 4, "blend": "add", "glow": 1.5, "shape": {}, "vertices": [250, 150, 240, 160, 230, 150, 240, 140]},
+                   {"name": "lid", "order": 5, "glow": 7, "shape": {"closed": false, "line": 6}, "vertices": [100, 200, 200, 140, 300, 200]}]})json";
+    mh::PuppetAsset asset;
+    CHECK(asset.parse(source, error));
+    CHECK(asset.pieces().size() == 5 && asset.pieces()[1].blend == mh::PuppetBlend::Add && near(asset.pieces()[1].glow, 3.f, 1.0e-6f));
+    CHECK(asset.pieces()[0].blend == mh::PuppetBlend::Normal && asset.pieces()[0].glow == 1.f);
+
+    // Lit, where the edges of the rest do not fade: iris, then the star and the halo
+    // together, then the spark with its own glow, then the lid.
+    const auto pose = [&asset](float glint, bool soft) {
+        mh::PuppetPose made;
+        asset.evaluate(&glint, 1, nullptr, 0, soft, made);
+        return made;
+    };
+    const mh::PuppetPose hard = pose(1.f, false);
+    CHECK(hard.runs.size() == 4);
+    if (hard.runs.size() == 4)
+    {
+        CHECK(hard.runs[0].blend == mh::PuppetBlend::Normal && hard.runs[0].glow == 1.f);
+        CHECK(hard.runs[1].blend == mh::PuppetBlend::Add && near(hard.runs[1].glow, 3.f, 1.0e-6f));
+        CHECK(hard.runs[2].blend == mh::PuppetBlend::Add && near(hard.runs[2].glow, 1.5f, 1.0e-6f));
+        // A glow is of a piece that adds: the lid's is not read.
+        CHECK(hard.runs[3].blend == mh::PuppetBlend::Normal && hard.runs[3].glow == 1.f);
+        std::uint32_t next = 0;
+        bool whole = true;
+        for (const mh::PuppetRun& run : hard.runs)
+        {
+            whole = whole && run.indexOffset == next && run.indexCount > 0 && run.indexCount % 3 == 0;
+            next = run.indexOffset + run.indexCount;
+        }
+        CHECK(whole && next == hard.indices.size());
+        // What adds is drawn by its alpha, so its edge fades there too; the rest ends hard.
+        // Its colour is as drawn: the glow is the run's, for what draws it.
+        const auto faintest = [&hard](const mh::PuppetRun& run, float& brightest) {
+            float least = 1.f;
+            brightest = 0.f;
+            for (std::uint32_t i = 0; i < run.indexCount; ++i)
+            {
+                const mh::Vertex& vertex = hard.vertices[hard.indices[run.indexOffset + i]];
+                least = std::min(least, vertex.alpha);
+                brightest = std::max(brightest, std::max(vertex.color.x, std::max(vertex.color.y, vertex.color.z)));
+            }
+            return least;
+        };
+        float brightest = 0.f;
+        CHECK(faintest(hard.runs[0], brightest) == 1.f);
+        CHECK(faintest(hard.runs[1], brightest) == 0.f && near(brightest, 1.f, 1.0e-6f));
+        CHECK(faintest(hard.runs[3], brightest) == 1.f);
+        // With no glint the star is not there: the halo is alone in its run.
+        const mh::PuppetPose without = pose(0.f, false);
+        CHECK(without.runs.size() == 4 && without.runs[1].indexCount < hard.runs[1].indexCount);
+    }
+
+    // No glow said is once; a glow of 0 adds nothing, so the piece is not drawn.
+    {
+        mh::PuppetAsset plain;
+        CHECK(plain.parse(R"json({"width": 10, "height": 10, "pieces": [
+            {"name": "a", "blend": "add", "shape": {}, "vertices": [0, 0, 8, 0, 4, 8]},
+            {"name": "b", "order": 1, "blend": "add", "glow": 0, "shape": {}, "vertices": [0, 0, 8, 0, 4, 8]}]})json", error));
+        CHECK(plain.pieces()[0].glow == 1.f && plain.pieces()[1].glow == 0.f);
+        mh::PuppetPose made;
+        plain.evaluate(nullptr, 0, made);
+        CHECK(made.runs.size() == 1 && made.runs[0].blend == mh::PuppetBlend::Add && made.runs[0].glow == 1.f);
+    }
+
+    // What is not a blend or a glow says so.
+    {
+        mh::PuppetAsset bad;
+        CHECK(!bad.parse(R"json({"width": 10, "height": 10, "pieces": [{"name": "a", "blend": "screen", "shape": {}, "vertices": [0, 0, 8, 0, 4, 8]}]})json", error));
+        CHECK(error.find("normal, multiply or add") != std::string::npos);
+        CHECK(!bad.parse(R"json({"width": 10, "height": 10, "pieces": [{"name": "a", "blend": "add", "glow": -1, "shape": {}, "vertices": [0, 0, 8, 0, 4, 8]}]})json", error));
+        CHECK(error.find("glow") != std::string::npos);
+        CHECK(!bad.parse(R"json({"width": 10, "height": 10, "pieces": [{"name": "a", "blend": "add", "glow": "much", "shape": {}, "vertices": [0, 0, 8, 0, 4, 8]}]})json", error));
+    }
+
+    // On a node: what adds goes to the renderer as light, its colour times its glow, lit or not.
+    {
+        struct Recorder : NullRenderSystem
+        {
+            struct Laid
+            {
+                mh::TransparentBlend blend = mh::TransparentBlend::Alpha;
+                float color[4] = {0.f, 0.f, 0.f, 0.f};
+                std::uint32_t count = 0;
+                std::string shader;
+                bool sorted = false;
+            };
+            void tagTransparentSorted() override
+            {
+                if (!laid.empty())
+                {
+                    laid.back().sorted = true;
+                }
+            }
+            std::vector<Laid> laid;
+            int meshes = 0;
+            void drawMesh(
+                const mh::Mesh&, const mh::Material&, const mh::Matrix4&, std::uint32_t, std::uint32_t, const mh::Matrix4*, std::uint32_t,
+                const void*, std::uint32_t, float, float, const mh::vector3*, float, const mh::vector3*, bool, const mh::vector3*, bool,
+                const mh::vector3*) override
+            {
+                ++meshes;
+            }
+            void drawTransparent(
+                const mh::Mesh&, mh::Texture*, const mh::Matrix4&, std::uint32_t, std::uint32_t count, mh::TransparentBlend blend,
+                const float* color, const char* shader, const mh::Matrix4*, std::uint32_t, bool, float, float) override
+            {
+                Laid one;
+                one.blend = blend;
+                one.count = count;
+                one.shader = shader ? shader : "";
+                for (int c = 0; color && c < 4; ++c)
+                {
+                    one.color[c] = color[c];
+                }
+                laid.push_back(one);
+            }
+        };
+        const std::filesystem::path file = std::filesystem::temp_directory_path() / "mh-puppet-glow.mhpuppet";
+        {
+            std::ofstream out(file, std::ios::binary);
+            out << source;
+        }
+        mh::PuppetAsset::forget(file);
+        mh::Scene scene;
+        mh::Node* node = scene.createPuppetNode(&scene.root(), "Eye");
+        mh::Puppet* puppet = nullptr;
+        mh::ExpressionRig* rig = nullptr;
+        for (const auto& object : node->objects())
+        {
+            puppet = object && object->asPuppet() ? object->asPuppet() : puppet;
+            rig = object && object->asExpressionRig() ? object->asExpressionRig() : rig;
+        }
+        CHECK(puppet != nullptr && rig != nullptr);
+        puppet->setFile(file.string());
+        puppet->setColor({0.5f, 1.f, 1.f});
+        puppet->setOpacity(0.8f);
+        rig->update(0.f, *node);
+        puppet->update(0.f, *node);
+        mh::Texture picture;
+        // Not lit: every run by its alpha, in order.
+        {
+            Recorder recorder;
+            puppet->submit(recorder, &picture, mh::Matrix4::identity());
+            CHECK(recorder.meshes == 0 && recorder.laid.size() == 4);
+            if (recorder.laid.size() == 4)
+            {
+                CHECK(recorder.laid[0].blend == mh::TransparentBlend::Alpha && near(recorder.laid[0].color[0], 0.5f, 1.0e-6f));
+                CHECK(recorder.laid[1].blend == mh::TransparentBlend::Additive && recorder.laid[1].shader.empty());
+                CHECK(near(recorder.laid[1].color[0], 1.5f, 1.0e-6f) && near(recorder.laid[1].color[1], 3.f, 1.0e-6f));
+                // How much of it is seen is the puppet's opacity: the glow does not touch it.
+                CHECK(near(recorder.laid[1].color[3], 0.8f, 1.0e-6f));
+                CHECK(recorder.laid[2].blend == mh::TransparentBlend::Additive && near(recorder.laid[2].color[1], 1.5f, 1.0e-6f));
+                CHECK(recorder.laid[3].blend == mh::TransparentBlend::Alpha && near(recorder.laid[3].color[1], 1.f, 1.0e-6f));
+                // The light is tagged to be sorted with the rest, so it stays between the
+                // runs it was laid between; the rest is sorted anyway.
+                CHECK(!recorder.laid[0].sorted && recorder.laid[1].sorted && recorder.laid[2].sorted && !recorder.laid[3].sorted);
+            }
+        }
+        // Lit: the rest is a mesh in the scene's light, and the light it adds goes over it.
+        puppet->setLit(true);
+        puppet->update(0.f, *node);
+        {
+            Recorder recorder;
+            puppet->submit(recorder, &picture, mh::Matrix4::identity());
+            CHECK(recorder.meshes == 2 && recorder.laid.size() == 2);
+            if (recorder.laid.size() == 2)
+            {
+                CHECK(recorder.laid[0].blend == mh::TransparentBlend::Additive && near(recorder.laid[0].color[1], 3.f, 1.0e-6f));
+                CHECK(recorder.laid[1].blend == mh::TransparentBlend::Additive && near(recorder.laid[1].color[1], 1.5f, 1.0e-6f));
+                CHECK(recorder.laid[0].sorted && recorder.laid[1].sorted);
+            }
+        }
+        mh::PuppetAsset::forget(file);
+        std::error_code removed;
+        std::filesystem::remove(file, removed);
+    }
+}
+
+// A lit puppet's mesh: every triangle faces out of the sheet, whichever way its piece was
+// drawn, and wrapped, the sheet stays on the ellipsoid between its corners.
+void testPuppetLitMesh()
+{
+    // A pose cut to sides of 10 at most: two triangles of 80 by 60 with a side in common,
+    // each with corners of its own, in two runs.
+    {
+        mh::PuppetPose pose;
+        const auto corner = [&pose](float x, float y) {
+            mh::Vertex vertex;
+            vertex.position = {x, y, 2.f};
+            vertex.texCoord = {x / 80.f, y / 60.f};
+            vertex.alpha = 1.f - x / 80.f;
+            vertex.color = {x / 80.f, y / 60.f, 0.25f};
+            pose.vertices.push_back(vertex);
+        };
+        corner(0.f, 0.f);
+        corner(80.f, 0.f);
+        corner(0.f, 60.f);
+        corner(80.f, 0.f);
+        corner(80.f, 60.f);
+        corner(0.f, 60.f);
+        pose.indices = {0, 1, 2, 3, 4, 5};
+        pose.runs = {{0, 3, mh::PuppetBlend::Normal, 1.f}, {3, 3, mh::PuppetBlend::Add, 2.f}};
+        mh::PuppetPose same = pose;
+        mh::refinePuppetPose(same, 0.f);
+        CHECK(same.indices == pose.indices && same.vertices.size() == 6);
+        mh::refinePuppetPose(same, 200.f);
+        CHECK(same.indices == pose.indices && same.vertices.size() == 6);
+
+        mh::refinePuppetPose(pose, 10.f);
+        CHECK(pose.runs.size() == 2 && pose.runs[0].indexOffset == 0 && pose.runs[0].indexCount > 3);
+        CHECK(pose.runs[1].indexOffset == pose.runs[0].indexCount && pose.runs[1].indexOffset + pose.runs[1].indexCount == pose.indices.size());
+        CHECK(pose.runs[1].blend == mh::PuppetBlend::Add && pose.runs[1].glow == 2.f && pose.indices.size() % 3 == 0);
+        std::set<std::pair<float, float>> onSide[2];
+        for (int r = 0; r < 2 && pose.runs.size() == 2; ++r)
+        {
+            double area = 0.0;
+            float longest = 0.f;
+            bool turned = false;
+            bool carried = true;
+            for (std::uint32_t i = 0; i + 2 < pose.runs[r].indexCount; i += 3)
+            {
+                const mh::Vertex* at[3];
+                for (int c = 0; c < 3; ++c)
+                {
+                    at[c] = &pose.vertices[pose.indices[pose.runs[r].indexOffset + i + static_cast<std::uint32_t>(c)]];
+                    const mh::vector3& p = at[c]->position;
+                    // What a corner carries is what it would have there: all of it is linear.
+                    carried = carried && p.z == 2.f && near(at[c]->texCoord.x, p.x / 80.f, 1.0e-5f) && near(at[c]->texCoord.y, p.y / 60.f, 1.0e-5f) &&
+                              near(at[c]->alpha, 1.f - p.x / 80.f, 1.0e-5f) && near(at[c]->color.x, p.x / 80.f, 1.0e-5f) &&
+                              near(at[c]->color.z, 0.25f, 1.0e-6f);
+                    // The side the two triangles share.
+                    if (std::fabs(60.f * p.x + 80.f * p.y - 4800.f) < 1.0e-2f)
+                    {
+                        onSide[r].insert({p.x, p.y});
+                    }
+                }
+                for (int c = 0; c < 3; ++c)
+                {
+                    longest = std::max(longest, (at[c]->position - at[(c + 1) % 3]->position).length());
+                }
+                const float twice = (at[1]->position.x - at[0]->position.x) * (at[2]->position.y - at[0]->position.y) -
+                                    (at[1]->position.y - at[0]->position.y) * (at[2]->position.x - at[0]->position.x);
+                turned = turned || twice <= 0.f;
+                area += static_cast<double>(twice) * 0.5;
+            }
+            // No side is too long, it covers what it covered, and it faces the way it did.
+            CHECK(longest <= 10.0001f && longest > 5.f);
+            CHECK(near(static_cast<float>(area), 2400.f, 0.05f) && !turned && carried);
+        }
+        // Both were cut at the same points of the side they share: no gap between them.
+        CHECK(onSide[0].size() > 9 && onSide[0] == onSide[1]);
+    }
+
+    // On a node: two rounds drawn opposite ways and two lines drawn opposite ways.
+    const std::filesystem::path file = std::filesystem::temp_directory_path() / "mh-puppet-lit.mhpuppet";
+    {
+        std::ofstream out(file, std::ios::binary);
+        out << R"json({"width": 200, "height": 200, "origin": [100, 100], "pixelsPerUnit": 1000,
+            "pieces": [{"name": "wide", "order": 1, "shape": {}, "vertices": [130, 100, 100, 130, 70, 100, 100, 70]},
+                       {"name": "back", "order": 2, "shape": {}, "vertices": [110, 100, 100, 90, 90, 100, 100, 110]},
+                       {"name": "line", "order": 3, "shape": {"closed": false, "line": 4}, "vertices": [130, 60, 70, 60]},
+                       {"name": "enil", "order": 4, "shape": {"closed": false, "line": 4}, "vertices": [70, 140, 130, 140]}]})json";
+    }
+    mh::PuppetAsset::forget(file);
+    mh::Scene scene;
+    mh::Node* node = scene.createPuppetNode(&scene.root(), "Face");
+    mh::Puppet* puppet = nullptr;
+    for (const auto& object : node->objects())
+    {
+        puppet = object && object->asPuppet() ? object->asPuppet() : puppet;
+    }
+    CHECK(puppet != nullptr);
+    puppet->setFile(file.string());
+    puppet->setLit(true);
+    puppet->update(0.f, *node);
+    CHECK(puppet->asset() != nullptr);
+    if (puppet->asset())
+    {
+        // As drawn, its triangles go round both ways.
+        mh::PuppetPose pose;
+        puppet->asset()->evaluate(nullptr, 0, nullptr, 0, false, pose);
+        int oneWay = 0;
+        int otherWay = 0;
+        for (std::size_t i = 0; i + 2 < pose.indices.size(); i += 3)
+        {
+            const mh::vector3& a = pose.vertices[pose.indices[i]].position;
+            const mh::vector3& b = pose.vertices[pose.indices[i + 1]].position;
+            const mh::vector3& c = pose.vertices[pose.indices[i + 2]].position;
+            const float twice = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            oneWay += twice > 0.f;
+            otherWay += twice < 0.f;
+        }
+        CHECK(oneWay > 0 && otherWay > 0);
+    }
+    // In the mesh a lit puppet is drawn with, every one faces +Z: a renderer turns the
+    // normal of a back face, and what faced away would be lit from behind.
+    const auto facing = [&puppet](int& away) {
+        const mh::Mesh& mesh = puppet->mesh();
+        int toward = 0;
+        away = 0;
+        for (std::uint32_t i = 0; i + 2 < mesh.indexCount(); i += 3)
+        {
+            const mh::Vertex& a = mesh.vertices()[mesh.indices()[i]];
+            const mh::vector3 across = cross(mesh.vertices()[mesh.indices()[i + 1]].position - a.position,
+                                             mesh.vertices()[mesh.indices()[i + 2]].position - a.position);
+            const float side = dot(across, a.normal);
+            toward += side > 0.f;
+            away += side < 0.f;
+        }
+        return toward;
+    };
+    int away = 0;
+    const int flat = facing(away);
+    CHECK(flat > 0 && away == 0);
+
+    // Wrapped over a ball of 10 cm: the sheet is cut finer, still faces out, and no
+    // triangle's middle is more than a tenth of a millimetre under its corners. The wide
+    // round is 6 cm across: whole, its middle would be some 4 mm under, behind the rest.
+    puppet->setWrap({0.1f, 0.1f, 0.1f});
+    puppet->update(0.f, *node);
+    const int wrapped = facing(away);
+    CHECK(wrapped > flat * 2 && away == 0);
+    {
+        const mh::Mesh& mesh = puppet->mesh();
+        const mh::vector3 middle{0.f, 0.f, -0.1f};
+        float deepest = 0.f;
+        float longest = 0.f;
+        for (std::uint32_t i = 0; i + 2 < mesh.indexCount(); i += 3)
+        {
+            const mh::vector3& a = mesh.vertices()[mesh.indices()[i]].position;
+            const mh::vector3& b = mesh.vertices()[mesh.indices()[i + 1]].position;
+            const mh::vector3& c = mesh.vertices()[mesh.indices()[i + 2]].position;
+            const float corners = std::min((a - middle).length(), std::min((b - middle).length(), (c - middle).length()));
+            deepest = std::max(deepest, corners - ((a + b + c) * (1.f / 3.f) - middle).length());
+            longest = std::max(longest, std::max((b - a).length(), std::max((c - b).length(), (a - c).length())));
+        }
+        CHECK(deepest < 0.000105f && longest < 0.0079f);
+    }
+    mh::PuppetAsset::forget(file);
+    std::error_code removed;
+    std::filesystem::remove(file, removed);
+}
+
 void testExpressionRig()
 {
     // A square of four vertices with two blend shapes: one lifts its top edge, one pushes
@@ -20116,6 +20931,372 @@ void testExpressionRig()
     rig->update(0.01f, *node);
     CHECK(near(rig->expressionWeight("shy"), 0.f, 1.0e-6f) && rig->expression().empty());
     object->setMesh(nullptr);
+}
+
+// A ball of the given radius about the origin, of rings and slices, with the seam a texture
+// would have: the vertices of its first and last slice are at the same places.
+void makeSeamedBall(float radius, bool inward, mh::Mesh& mesh)
+{
+    const int rings = 24;
+    const int slices = 32;
+    std::vector<mh::Vertex> vertices;
+    std::vector<std::uint32_t> indices;
+    for (int r = 0; r <= rings; ++r)
+    {
+        const float polar = 3.14159265f * static_cast<float>(r) / static_cast<float>(rings);
+        for (int s = 0; s <= slices; ++s)
+        {
+            // The last slice is the first one again, to the bit.
+            const float around = 6.28318531f * static_cast<float>(s % slices) / static_cast<float>(slices);
+            mh::Vertex vertex;
+            vertex.normal = {std::sin(polar) * std::cos(around), std::cos(polar), std::sin(polar) * std::sin(around)};
+            vertex.position = vertex.normal * radius;
+            vertices.push_back(vertex);
+        }
+    }
+    for (int r = 0; r < rings; ++r)
+    {
+        for (int s = 0; s < slices; ++s)
+        {
+            const std::uint32_t a = static_cast<std::uint32_t>(r * (slices + 1) + s);
+            const std::uint32_t b = a + 1;
+            const std::uint32_t c = a + static_cast<std::uint32_t>(slices + 1);
+            const std::uint32_t d = c + 1;
+            if (inward)
+            {
+                indices.insert(indices.end(), {a, c, b, b, c, d});
+            }
+            else
+            {
+                indices.insert(indices.end(), {a, b, c, b, d, c});
+            }
+        }
+    }
+    const std::uint32_t count = static_cast<std::uint32_t>(indices.size());
+    mesh.setVertices(std::move(vertices));
+    mesh.setIndices(std::move(indices));
+    mesh.addSubMesh({"", 0, count});
+}
+
+// The deformers of an expression rig: a soft part of a face a parameter moves.
+void testExpressionDeformers()
+{
+    const float radius = 0.1f;
+    mh::Mesh ball;
+    makeSeamedBall(radius, false, ball);
+    // A cheek on the seam, where the ball meets +x.
+    mh::ExpressionDeformer cheek;
+    cheek.parameter = "cheek";
+    cheek.center = {radius, 0.f, 0.f};
+    cheek.radius = 0.04f;
+    cheek.push = 0.01f;
+    mh::MeshMorph morph;
+    CHECK(mh::buildDeformerMorph(ball, cheek, morph));
+    CHECK(morph.name == "cheek" && !morph.vertices.empty() && morph.vertices.size() < ball.vertexCount() / 4);
+    CHECK(morph.positions.size() == morph.vertices.size() && morph.normals.size() == morph.vertices.size());
+    {
+        float most = 0.f;
+        bool inside = true;
+        bool outward = true;
+        bool together = true;
+        int pairs = 0;
+        bool leans = true;
+        int slopes = 0;
+        for (std::size_t i = 0; i < morph.vertices.size(); ++i)
+        {
+            const mh::Vertex& vertex = ball.vertices()[morph.vertices[i]];
+            const float away = (vertex.position - cheek.center).length();
+            const float moved = morph.positions[i].length();
+            inside = inside && away < cheek.radius;
+            most = std::max(most, moved);
+            // All of it at the centre, less toward the rim, never more than the push.
+            const float part = 1.f - (away / cheek.radius) * (away / cheek.radius);
+            outward = outward && near(moved, cheek.push * part * part, 1.0e-6f) && mh::dot(morph.positions[i], vertex.normal) > 0.f;
+            for (std::size_t j = i + 1; j < morph.vertices.size(); ++j)
+            {
+                const mh::Vertex& other = ball.vertices()[morph.vertices[j]];
+                if (other.position.x == vertex.position.x && other.position.y == vertex.position.y &&
+                    other.position.z == vertex.position.z)
+                {
+                    // The two sides of the seam move as one.
+                    ++pairs;
+                    together = together && morph.positions[i].x == morph.positions[j].x && morph.positions[i].y == morph.positions[j].y &&
+                               morph.positions[i].z == morph.positions[j].z && near(morph.normals[i].x, morph.normals[j].x, 1.0e-6f) &&
+                               near(morph.normals[i].y, morph.normals[j].y, 1.0e-6f) && near(morph.normals[i].z, morph.normals[j].z, 1.0e-6f);
+                }
+            }
+            if (away > cheek.radius * 0.35f && away < cheek.radius * 0.75f)
+            {
+                // On the slope of the bump the normal leans away from its top.
+                ++slopes;
+                const mh::vector3 turned = (vertex.normal + morph.normals[i]).normalized();
+                leans = leans && turned.x < vertex.normal.x - 0.01f;
+            }
+        }
+        CHECK(inside && outward && together && leans);
+        CHECK(pairs > 2 && slopes > 4);
+        CHECK(near(most, cheek.push, 1.0e-6f));
+    }
+    // A mesh that winds the other way gets the same shape: its normals say which side is out.
+    {
+        mh::Mesh turned;
+        makeSeamedBall(radius, true, turned);
+        mh::MeshMorph other;
+        CHECK(mh::buildDeformerMorph(turned, cheek, other) && other.vertices == morph.vertices);
+        bool same = other.normals.size() == morph.normals.size();
+        for (std::size_t i = 0; same && i < morph.normals.size(); ++i)
+        {
+            same = near(other.normals[i].x, morph.normals[i].x, 1.0e-5f) && near(other.normals[i].y, morph.normals[i].y, 1.0e-5f) &&
+                   near(other.normals[i].z, morph.normals[i].z, 1.0e-5f);
+        }
+        CHECK(same);
+    }
+    // To a side and not out: every vertex goes the same way, the centre all of it.
+    {
+        mh::ExpressionDeformer pull = cheek;
+        pull.push = 0.f;
+        pull.shift = {0.f, 0.005f, 0.f};
+        mh::MeshMorph pulled;
+        CHECK(mh::buildDeformerMorph(ball, pull, pulled) && pulled.vertices == morph.vertices);
+        float most = 0.f;
+        bool up = true;
+        for (const mh::vector3& moved : pulled.positions)
+        {
+            up = up && moved.x == 0.f && moved.z == 0.f && moved.y > 0.f;
+            most = std::max(most, moved.y);
+        }
+        CHECK(up && near(most, 0.005f, 1.0e-6f));
+    }
+    // Where the mesh is not, and with no size: no shape.
+    {
+        mh::ExpressionDeformer far = cheek;
+        far.center = {1.f, 1.f, 1.f};
+        mh::MeshMorph none;
+        CHECK(!mh::buildDeformerMorph(ball, far, none) && none.vertices.empty());
+        far = cheek;
+        far.radius = 0.f;
+        CHECK(!mh::buildDeformerMorph(ball, far, none));
+    }
+
+    // On a rig: the mesh has no blend shape of its own and still follows the parameter.
+    mh::Scene scene;
+    mh::Node* head = scene.createEmptyNode(&scene.root(), "Head");
+    mh::Node* skin = scene.createEmptyNode(head, "Skin");
+    auto drawn = std::make_unique<mh::GameObject>();
+    mh::GameObject* object = drawn.get();
+    object->setMesh(&ball);
+    skin->attach(std::move(drawn));
+    mh::ExpressionRig* rig = scene.addExpressionRig(head);
+    CHECK(rig != nullptr);
+    rig->update(0.f, *head);
+    CHECK(rig->meshCount() == 0 && rig->parameterCount() == 0);
+    mh::ExpressionDeformer nothing;
+    nothing.radius = 0.02f;
+    mh::ExpressionDeformer flat = cheek;
+    flat.parameter = "flat";
+    flat.radius = 0.f;
+    rig->setDeformers({cheek, nothing, flat});
+    // The one with no parameter and the one with no size are dropped; the parameter is made.
+    CHECK(rig->deformers().size() == 1 && rig->parameterCount() == 1 && rig->findParameter("cheek") == 0);
+    rig->update(0.f, *head);
+    CHECK(rig->meshCount() == 1 && rig->deformerVertices(0) == static_cast<int>(morph.vertices.size()));
+    CHECK(rig->deformerVertices(1) == 0 && rig->deformerVertices(-1) == 0);
+    // At rest: the mesh itself.
+    CHECK(object->drawnMesh() == &ball && !object->morphed());
+    // The vertex at the middle of the cheek.
+    std::uint32_t middle = 0;
+    for (std::uint32_t v = 0; v < ball.vertexCount(); ++v)
+    {
+        if ((ball.vertices()[v].position - cheek.center).length() < (ball.vertices()[middle].position - cheek.center).length())
+        {
+            middle = v;
+        }
+    }
+    CHECK(rig->setParameter("cheek", 0.5f));
+    rig->update(0.f, *head);
+    CHECK(object->drawnMesh() != &ball && object->morphed());
+    CHECK(object->drawnMesh()->vertexCount() == ball.vertexCount() && object->drawnMesh()->indexCount() == ball.indexCount());
+    CHECK(near(object->drawnMesh()->vertices()[middle].position.x, radius + 0.005f, 1.0e-6f));
+    CHECK(near(object->drawnMesh()->vertices()[0].position.y, radius, 1.0e-7f));
+    // The same value again: nothing is made again.
+    const mh::Mesh* copy = object->drawnMesh();
+    const std::uint32_t version = copy->contentVersion();
+    rig->update(0.f, *head);
+    CHECK(object->drawnMesh() == copy && copy->contentVersion() == version);
+    // Under 0 it goes the other way.
+    rig->addParameter("cheek", -1.f, 1.f, 0.f);
+    rig->setParameter("cheek", -1.f);
+    rig->update(0.f, *head);
+    CHECK(near(object->drawnMesh()->vertices()[middle].position.x, radius - 0.01f, 1.0e-6f));
+    // An expression moves it as it moves any parameter.
+    mh::Expression puffed;
+    puffed.name = "puffed";
+    puffed.entries = {{"cheek", 1.f, mh::ExpressionMode::Set}};
+    rig->setExpressions({puffed});
+    CHECK(rig->setExpression("puffed", 0.f));
+    rig->update(0.01f, *head);
+    CHECK(near(object->drawnMesh()->vertices()[middle].position.x, radius + 0.01f, 1.0e-6f));
+    rig->clearExpressions(0.f);
+    rig->update(0.01f, *head);
+    rig->setParameter("cheek", 1.f);
+
+    // Only of the meshes on the nodes it names.
+    mh::ExpressionDeformer named = cheek;
+    named.mesh = "Hair";
+    rig->setDeformers({named});
+    rig->update(0.f, *head);
+    CHECK(rig->deformerVertices(0) == 0 && object->drawnMesh() == &ball);
+    named.mesh = "Skin";
+    rig->setDeformers({named});
+    rig->update(0.f, *head);
+    CHECK(rig->deformerVertices(0) > 0 && object->drawnMesh() != &ball);
+    // The node is given another name: the deformer names a mesh that is not there any more,
+    // and is of this one again when the name comes back.
+    skin->setName("Face");
+    rig->update(0.f, *head);
+    CHECK(rig->deformerVertices(0) == 0 && object->drawnMesh() == &ball);
+    skin->setName("Skin");
+    rig->update(0.f, *head);
+    CHECK(rig->deformerVertices(0) > 0 && object->drawnMesh() != &ball);
+    // A deformer that is moved, as the inspector moves one each frame it is dragged, is
+    // blended into the copy there is: the renderer is not handed a new mesh each time.
+    {
+        const mh::Mesh* kept = object->drawnMesh();
+        const std::uint64_t id = kept->gpuId();
+        for (int step = 1; step <= 5; ++step)
+        {
+            mh::ExpressionDeformer moved = cheek;
+            moved.push = 0.01f + 0.001f * static_cast<float>(step);
+            rig->setDeformers({moved});
+            rig->update(0.f, *head);
+            CHECK(object->drawnMesh() == kept && object->drawnMesh()->gpuId() == id);
+            CHECK(near(object->drawnMesh()->vertices()[middle].position.x, radius + moved.push, 1.0e-6f));
+        }
+        // The mesh itself changes under it (imported again): the copy is made of the new one.
+        std::vector<mh::Vertex> again(ball.vertices(), ball.vertices() + ball.vertexCount());
+        ball.setVertices(std::move(again));
+        rig->update(0.f, *head);
+        CHECK(object->drawnMesh() != &ball && object->drawnMesh()->gpuId() != id);
+        CHECK(object->drawnMesh()->indexCount() == ball.indexCount());
+        CHECK(near(object->drawnMesh()->vertices()[middle].position.x, radius + 0.015f, 1.0e-6f));
+    }
+    // Two of them on one parameter add up.
+    mh::ExpressionDeformer second = cheek;
+    second.push = 0.f;
+    second.shift = {0.f, 0.004f, 0.f};
+    rig->setDeformers({cheek, second});
+    rig->update(0.f, *head);
+    CHECK(near(object->drawnMesh()->vertices()[middle].position.x, radius + 0.01f, 1.0e-6f));
+    CHECK(near(object->drawnMesh()->vertices()[middle].position.y, ball.vertices()[middle].position.y + 0.004f, 1.0e-6f));
+    // The deformers go: the mesh is itself again, with the parameter still at 1.
+    rig->setDeformers({});
+    rig->update(0.f, *head);
+    CHECK(object->drawnMesh() == &ball && rig->meshCount() == 0 && near(rig->value("cheek"), 1.f));
+
+    // With blend shapes of the mesh's own, both are mixed.
+    {
+        mh::Mesh shaped;
+        makeSeamedBall(radius, false, shaped);
+        mh::MeshMorph lift;
+        lift.name = "lift";
+        lift.vertices = {middle};
+        lift.positions = {{0.f, 0.f, 0.02f}};
+        lift.normals = {{0.f, 0.f, 0.f}};
+        shaped.setMorphs({lift});
+        object->setMesh(&shaped);
+        rig->setDeformers({cheek});
+        rig->setParameter("cheek", 1.f);
+        rig->update(0.f, *head);
+        CHECK(rig->findParameter("lift") >= 0);
+        rig->setParameter("lift", 0.5f);
+        rig->update(0.f, *head);
+        const mh::Vertex& at = object->drawnMesh()->vertices()[middle];
+        CHECK(near(at.position.x, radius + 0.01f, 1.0e-6f) && near(at.position.z, shaped.vertices()[middle].position.z + 0.01f, 1.0e-6f));
+        // Only the mesh's own: the deformer's part goes and the other stays.
+        rig->setParameter("cheek", 0.f);
+        rig->update(0.f, *head);
+        CHECK(near(object->drawnMesh()->vertices()[middle].position.x, radius, 1.0e-6f));
+        CHECK(near(object->drawnMesh()->vertices()[middle].position.z, shaped.vertices()[middle].position.z + 0.01f, 1.0e-6f));
+        // Another mesh on the object: the shapes are made for it.
+        object->setMesh(&ball);
+        rig->setParameter("cheek", 1.f);
+        rig->update(0.f, *head);
+        CHECK(object->drawnMesh() != &ball && near(object->drawnMesh()->vertices()[middle].position.x, radius + 0.01f, 1.0e-6f));
+        rig->setDeformers({});
+        rig->update(0.f, *head);
+    }
+
+    // As JSON: what is not a list of deformers says why and changes nothing.
+    std::string error;
+    rig->setDeformers({cheek});
+    CHECK(!rig->setDeformersJson("{}", error) && !error.empty());
+    CHECK(!rig->setDeformersJson(R"([{"center": [0, 0, 0], "radius": 1}])", error));
+    CHECK(!rig->setDeformersJson(R"([{"parameter": "a", "radius": 1}])", error));
+    CHECK(!rig->setDeformersJson(R"([{"parameter": "a", "center": [0, 0], "radius": 1}])", error));
+    CHECK(!rig->setDeformersJson(R"([{"parameter": "a", "center": [0, 0, 0], "radius": 0}])", error));
+    CHECK(!rig->setDeformersJson(R"([{"parameter": "a", "center": [0, 0, 0], "radius": 1, "shift": 2}])", error));
+    CHECK(!rig->setDeformersJson(R"([{"parameter": "a", "center": [0, 0, 0], "radius": 1, "mesh": 2}])", error));
+    CHECK(rig->deformers().size() == 1 && rig->deformers()[0].parameter == "cheek");
+    CHECK(rig->setDeformersJson(
+        R"([{"parameter": "poutL", "mesh": "Skin", "center": [0.1, 0, 0], "radius": 0.03, "push": 0.004, "shift": [0, 0.001, 0]},
+            {"parameter": "poutR", "center": [-0.1, 0, 0], "radius": 0.03}])",
+        error));
+    CHECK(rig->deformers().size() == 2 && rig->findParameter("poutL") >= 0 && rig->findParameter("poutR") >= 0);
+    CHECK(rig->deformers()[0].mesh == "Skin" && near(rig->deformers()[0].push, 0.004f, 1.0e-7f) &&
+          near(rig->deformers()[0].shift.y, 0.001f, 1.0e-7f) && near(rig->deformers()[1].center.x, -0.1f, 1.0e-7f) &&
+          rig->deformers()[1].push == 0.f);
+    {
+        mh::ExpressionRig copy;
+        CHECK(copy.setDeformersJson(rig->deformersJson(), error) && copy.deformers().size() == 2);
+        CHECK(copy.deformers()[0].parameter == "poutL" && copy.deformers()[0].mesh == "Skin" &&
+              copy.deformers()[0].radius == rig->deformers()[0].radius && copy.deformers()[1].center.x == rig->deformers()[1].center.x);
+    }
+    object->setMesh(nullptr);
+
+    // A scene file keeps them, and a rig with none writes nothing of them.
+    {
+        const auto dir = std::filesystem::temp_directory_path() / "mh-engine-tests";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        NullRenderSystem renderer;
+        mh::Scene written;
+        const nlohmann::json bare = nlohmann::json::parse(R"({ "name": "cheeks", "kind": "world3d", "nodes": [] })");
+        const auto path = dir / "cheeks.json";
+        CHECK(written.load(bare, path.string(), renderer, 1.6f));
+        mh::Node* face = written.createEmptyNode(&written.root(), "Face");
+        mh::Node* plain = written.createEmptyNode(&written.root(), "Plain");
+        mh::ExpressionRig* faceRig = written.addExpressionRig(face);
+        CHECK(faceRig != nullptr && written.addExpressionRig(plain) != nullptr);
+        faceRig->addParameter("poutL", -1.f, 1.f, 0.f);
+        CHECK(faceRig->setDeformersJson(rig->deformersJson(), error));
+        // The parameter there was keeps its ends.
+        CHECK(near(faceRig->parameterAt(faceRig->findParameter("poutL"))->minimum, -1.f));
+        CHECK(written.save(path));
+        std::ifstream in(path);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+        CHECK(text.find("\"deformers\"") != std::string::npos && text.find("\"deformers\"") == text.rfind("\"deformers\""));
+        mh::Scene again;
+        CHECK(again.load(path, renderer, 1.6f));
+        const mh::Node* back = again.root().find("Face");
+        const mh::ExpressionRig* read = nullptr;
+        CHECK(back != nullptr);
+        for (std::size_t i = 0; back && i < back->objects().size(); ++i)
+        {
+            const mh::NodeObject* item = back->objects()[i].get();
+            read = item && item->asExpressionRig() ? item->asExpressionRig() : read;
+        }
+        CHECK(read != nullptr);
+        if (read)
+        {
+            CHECK(read->deformers().size() == 2 && read->deformers()[0].parameter == "poutL" && read->deformers()[0].mesh == "Skin");
+            CHECK(near(read->deformers()[0].radius, 0.03f, 1.0e-7f) && near(read->deformers()[0].push, 0.004f, 1.0e-7f) &&
+                  near(read->deformers()[0].center.x, 0.1f, 1.0e-7f) && near(read->deformers()[1].center.x, -0.1f, 1.0e-7f));
+            const mh::ExpressionParameter* kept = read->parameterAt(read->findParameter("poutL"));
+            CHECK(kept && near(kept->minimum, -1.f));
+        }
+        std::filesystem::remove(path, ec);
+    }
 }
 
 // The edges of some clusters of a virtual mesh, by the places of their two ends, with how many
@@ -32122,12 +33303,16 @@ int main()
     testLiquidSurfaceShore();
     testVirtualMesh();
     testExpressionRig();
+    testExpressionDeformers();
     testPuppetAsset();
     testPuppetLayers();
     testExpressionLife();
     testExpressionClipAndVoice();
     testPuppetWrap();
     testPuppetPieceColors();
+    testPuppetShapes();
+    testPuppetGlow();
+    testPuppetLitMesh();
     testSpringBones();
     testFrustumAndShadowSlots();
     testSelectFrameLights();
@@ -32181,6 +33366,7 @@ int main()
     testTemporalJitter();
     testOrthoCameraAndSpriteOrder();
     testEmissiveDrawsBeforeTransparent();
+    testTransparentSortByDistance();
     testCameraFrustumCullsOffscreen();
     testDepthPrepass();
     testOcclusionSkip();

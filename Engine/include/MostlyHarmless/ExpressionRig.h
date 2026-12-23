@@ -5,13 +5,17 @@
 #include "MostlyHarmless/Vector3.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace mh
 {
 
+class GameObject;
+class Mesh;
 class Node;
+struct MeshMorph;
 
 // One dial of a character: a name and a value between two ends. "eyeOpenL", "mouthOpen",
 // "headAngleX". What a parameter does is not said here: a mesh's blend shape of the same
@@ -125,6 +129,30 @@ struct ExpressionLife
     std::string lipSound;
 };
 
+// A soft part of a face that a parameter moves, with no blend shape made for it: a cheek
+// that puffs out or is pulled to a side. Every vertex within radius of center moves as the
+// parameter grows, all of the way at the centre and less and less toward the rim, where it
+// stays: out along the surface by push, and by shift, both for the parameter at 1 (under 0
+// it moves the other way). Center, radius and the two movements are in the mesh's own space
+// and units, as its vertices are: for a character with a skeleton, where it stands at rest.
+// With no mesh named it is of every mesh under the rig's node that has vertices there;
+// with a name, of the meshes on the nodes of that name.
+struct ExpressionDeformer
+{
+    std::string parameter;
+    std::string mesh;
+    vector3 center{0.f, 0.f, 0.f};
+    float radius = 0.05f;
+    float push = 0.f;
+    vector3 shift{0.f, 0.f, 0.f};
+};
+
+// A deformer as a blend shape of a mesh, named as its parameter: what the rig mixes into
+// the mesh by the parameter's value. Vertices at one place (a seam of the texture splits a
+// vertex) move together, along the mean of their normals, so no seam opens; the normals
+// turn as the triangles around them do. False when it moves no vertex of the mesh.
+MH_API bool buildDeformerMorph(const Mesh& mesh, const ExpressionDeformer& deformer, MeshMorph& out);
+
 // The parameters of a character and the expressions that play on them. Put it on the
 // character's node: every mesh on that node and under it that has blend shapes
 // (Mesh::morph) follows the parameter that has the name of each shape, and a parameter
@@ -137,11 +165,15 @@ struct ExpressionLife
 // last the springs, which read the others), held to the parameter's ends. A clip's
 // parameter tracks come between the base and the expressions (setClipValue). An expression comes on and goes off over its fade, so faces blend into each other.
 //
+// It also moves parts of a face that have no blend shape (setDeformers): each deformer
+// is a shape the rig makes of a mesh by itself, and mixes in with the mesh's own.
+//
 // It runs in the editor too, so a face can be set and looked at there.
 class MH_API ExpressionRig : public NodeObject
 {
 public:
     ExpressionRig();
+    ~ExpressionRig() override;
 
     // Adds a parameter, or changes the ends and the rest of the one with that name. Its
     // index. An empty name is refused (-1).
@@ -225,6 +257,20 @@ public:
     // How many meshes under the node followed it at the last update.
     int meshCount() const { return m_meshes; }
 
+    // The deformers (ExpressionDeformer), all of them. A parameter from 0 to 1 is made for
+    // one that names a parameter there is not; one with no parameter or no radius is dropped.
+    void setDeformers(std::vector<ExpressionDeformer> deformers);
+    const std::vector<ExpressionDeformer>& deformers() const { return m_deformers; }
+    // The same as JSON, for a scene file and the editor:
+    //   [{"parameter": "cheekPuffL", "mesh": "", "center": [0.04, 1.52, 0.07], "radius": 0.035,
+    //     "push": 0.006, "shift": [0, 0, 0]}]
+    // False, with why, for what is not that; nothing is changed then.
+    bool setDeformersJson(const std::string& json, std::string& error);
+    std::string deformersJson() const;
+    // How many vertices a deformer moved at the last update, of every mesh together: 0 for
+    // one that reaches nothing, and past the end.
+    int deformerVertices(int index) const;
+
     // Scene::update, in the editor too. node is the one that carries it.
     void update(float dt, Node& node);
     // The first half of update alone: the expressions fade and the values are worked out,
@@ -283,6 +329,30 @@ private:
     float m_voiceLevel = 0.f;
     bool m_voiceHeld = false;
     float m_mouth = 0.f;
+
+    // The deformers, and what they are on each mesh under the node: made when a mesh is
+    // first met, and again when the mesh or the deformers change.
+    std::vector<ExpressionDeformer> m_deformers;
+    std::uint64_t m_deformerVersion = 0;
+    struct Soft
+    {
+        const GameObject* object = nullptr;
+        const Mesh* mesh = nullptr;
+        std::uint32_t content = 0;
+        std::uint64_t version = 0;
+        // The node's name they were made under: a deformer may name the mesh it is of.
+        std::string node;
+        std::shared_ptr<std::vector<MeshMorph>> morphs;
+        // For each of morphs, the deformer it is of.
+        std::vector<int> deformer;
+        bool met = false;
+    };
+    std::vector<Soft> m_soft;
+    // Where in m_soft the next mesh of the walk is, when the tree is as it was.
+    std::size_t m_softNext = 0;
+    std::vector<int> m_deformerVertices;
+    // The deformers went: the objects that had their shapes are told once.
+    bool m_softGone = false;
 };
 
 } // namespace mh

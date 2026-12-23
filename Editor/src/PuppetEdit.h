@@ -132,6 +132,15 @@ bool puppetRenameParameter(nlohmann::json& puppet, const std::string& name, cons
 // Takes a piece away, and out of the clips of others. Its pixels stay in the atlas until
 // the drawing is imported again.
 bool puppetRemovePiece(nlohmann::json& puppet, const std::string& name, std::string& error);
+// A piece that is a shape (Engine PuppetShape): makes one of that name over the others, or
+// changes the one there is. points are x, y of each point of its outline at rest (null:
+// as they are; a new one needs them); with another number of them, its forms and layers
+// go back to rest. shape is what of {"closed", "fill", "color", "line", "lineColor",
+// "taper", "steps", "feather", "sharp"} to set, a null value taking one away. A puppet
+// with an atlas needs "plain", its white point, which importing its drawing makes.
+bool puppetSetShape(
+    nlohmann::json& puppet, const std::string& name, const std::vector<float>* points, const nlohmann::json& shape,
+    std::string& error);
 
 // What importing a drawing again did to the rig of the puppet that was there.
 struct PuppetRigMerge
@@ -151,7 +160,11 @@ struct PuppetRigMerge
 // parameters, deformers, expressions, life, origin and size in the world, and for each
 // piece of the same name what it hangs from, what it is cut to, its order, its opacity,
 // its keys and forms. atlasSize is the new atlas's side, for the kept meshes' uvs.
-void puppetMergeRig(nlohmann::json& made, const nlohmann::json& old, int atlasSize, PuppetRigMerge& merge);
+// The old one's shapes are of no layer and stay as they were; one cut to a layer that is
+// gone is no longer cut to it. False, with why and made left as it was, when the drawing
+// has a layer with the name of one of those shapes: one of the two would be lost.
+bool puppetMergeRig(
+    nlohmann::json& made, const nlohmann::json& old, int atlasSize, PuppetRigMerge& merge, std::string& error);
 
 // One change as MCP gives it: also {"op": "renamePiece", "piece", "to"}, {"op": "renameDeformer", "deformer", "to"},
 // {"op": "renameParameter", "name", "to"}, {"op": "removePiece", "piece"},
@@ -164,7 +177,8 @@ void puppetMergeRig(nlohmann::json& made, const nlohmann::json& old, int atlasSi
 // {"op": "setParameter", "name", "min", "max", "rest"},
 // {"op": "removeParameter", "name"}, {"op": "remesh", "piece", "cell"},
 // {"op": "setVertices", "piece", "vertices"}, {"op": "setKeys", "piece", "parameters", "points"},
-// {"op": "setForm", "piece", "form", "vertices"?, "opacity"?, "order"?}.
+// {"op": "setForm", "piece", "form", "vertices"?, "opacity"?, "order"?},
+// {"op": "setShape", "piece", "points"?, "shape"?, "order"?, "opacity"?, "blend"?, "parent"?, "clip"?}.
 bool applyPuppetOp(nlohmann::json& puppet, const PuppetAtlas* atlas, const nlohmann::json& op, std::string& error);
 
 // What a puppet has, for an answer: its size, its parameters, and for each piece its
@@ -172,7 +186,8 @@ bool applyPuppetOp(nlohmann::json& puppet, const PuppetAtlas* atlas, const nlohm
 nlohmann::json describePuppet(const nlohmann::json& puppet);
 
 // Makes a puppet of layers: each is a piece, in their order (the first at the back), with
-// a mesh of cells over what it shows, packed into one atlas. Writes
+// a mesh of cells over what it shows, packed into one atlas with a small block of white
+// for the shapes the puppet may be given ("plain"). Writes
 // Content/<name>.mhpuppet and Content/<name>_atlas.png under projectDir, over any that
 // are there. The pieces made, by name; empty with an error.
 struct PuppetLayersResult

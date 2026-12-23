@@ -608,6 +608,13 @@ public:
     // VirtualGeometry drawn whole that is not to cast). A renderer that does not have it
     // casts every mesh's.
     virtual void setMeshShadowCasting(bool cast) { (void)cast; }
+    // Appended. Tags the transparent draw just queued, one that adds, as sorted: it takes
+    // its place by distance with the draws that blend and multiply, where a draw that adds
+    // otherwise keeps the slot it was queued in. For light laid between two draws of one
+    // thing, which has to stay between them whatever else is in the scene (a puppet's
+    // glint between its iris and its lid). No-op when that call did not queue a draw.
+    // Leaves the pending flag, so tagTransparentOrder may follow.
+    virtual void tagTransparentSorted() {}
     const vector3& clearColor() const { return m_clearColor; }
     void setCullingMask(std::uint32_t mask) { m_cullingMask = mask; }
     std::uint32_t cullingMask() const { return m_cullingMask; }

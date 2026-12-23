@@ -3150,7 +3150,7 @@ void DungeonBuilder::instanceRepeats(Scene& scene, Node* built)
             const Mesh* mesh = drawn ? drawn->mesh() : nullptr;
             if (!mesh || mesh->hasSkin() || ownMaterial(*drawn) || drawn->dissolve() > 0.f ||
                 drawn->highlight() > 0.f || drawn->ghost() > 0.f || drawn->outline() || drawn->water() || drawn->decal() ||
-                drawn->fresnel() || !drawn->morphWeights().empty())
+                drawn->fresnel() || drawn->morphed())
             {
                 continue;
             }
@@ -3276,7 +3276,7 @@ bool DungeonBuilder::tileCopies(Scene& scene, Node* built, const std::string& pr
             }
             if (!mesh || mesh->hasSkin() || blended || ownMaterial(*drawn) || drawn->dissolve() > 0.f ||
                 drawn->highlight() > 0.f || drawn->ghost() > 0.f || drawn->outline() || drawn->water() || drawn->decal() ||
-                drawn->fresnel() || !drawn->morphWeights().empty() || !scene.meshObjectIds(*drawn, part.mesh, part.materials))
+                drawn->fresnel() || drawn->morphed() || !scene.meshObjectIds(*drawn, part.mesh, part.materials))
             {
                 plain = false;
                 return;

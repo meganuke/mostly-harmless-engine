@@ -230,6 +230,19 @@ bool VulkanRenderSystem::init(Window& window)
     // The scene's size. It is the swapchain's here: a project's render scale arrives after
     // init, and beginFrame makes the targets again when it does.
     m_renderExtent = wantedRenderExtent();
+    if (!m_swapchain.handle())
+    {
+        // The window was opened minimized: it has no size, so there is no swapchain to
+        // draw into. The rest is made as for the size the window says it will have, and
+        // no frame is drawn until beginFrame finds the window with a size and makes the
+        // swapchain, and the targets again at its size (m_needsResize).
+        int width = 0;
+        int height = 0;
+        scaledRenderSize(std::max(window.width(), 64), std::max(window.height(), 64), activeRenderScale(), width, height);
+        m_renderExtent = {static_cast<uint32_t>(std::max(width, 1)), static_cast<uint32_t>(std::max(height, 1))};
+        m_needsResize = true;
+        logInfo("Vulkan: the window has no size yet (minimized); drawing starts when it is shown");
+    }
     if (!createFrames() ||
         !m_targets.createPasses(m_device.device()) ||
         !m_targets.createTargets(m_device, *m_textureFactory, m_renderExtent.width, m_renderExtent.height) ||
@@ -1938,6 +1951,15 @@ void VulkanRenderSystem::tagTransparentOrder(int order, float tie)
     draw.sortTie = tie;
 }
 
+void VulkanRenderSystem::tagTransparentSorted()
+{
+    if (!m_transparentPending || m_transparentDraws.empty())
+    {
+        return;
+    }
+    m_transparentDraws.back().sorted = true;
+}
+
 void VulkanRenderSystem::tagSpriteFx(const SpriteFxBlock& fx)
 {
     if (!m_transparentPending || m_transparentDraws.empty())
@@ -3126,41 +3148,13 @@ void VulkanRenderSystem::drawTransparentPass()
     m_liquidDraws.clear();
 
     // Emissive overlays draw first. Alpha and Multiply then sort far to near
-    // inside the slots they already occupy. Additive and opaque keep their slots.
+    // inside the slots they already occupy. Additive and opaque keep their slots, but
+    // for an additive draw tagged sorted, which sorts with them (TransparentSort.h).
     partitionEmissiveFirst(m_transparentDraws);
-    {
-        std::vector<std::size_t> alphaSlots;
-        std::vector<TransparentDraw> alphaDraws;
-        alphaSlots.reserve(m_transparentDraws.size());
-        alphaDraws.reserve(m_transparentDraws.size());
-        for (std::size_t i = 0; i < m_transparentDraws.size(); ++i)
-        {
-            const TransparentDraw& d = m_transparentDraws[i];
-            if (!d.opaque && !d.manualOrder &&
-                (d.blend == TransparentBlend::Alpha || d.blend == TransparentBlend::Multiply))
-            {
-                alphaSlots.push_back(i);
-                alphaDraws.push_back(d);
-            }
-        }
-        if (alphaDraws.size() > 1)
-        {
-            std::stable_sort(
-                alphaDraws.begin(),
-                alphaDraws.end(),
-                [this](const TransparentDraw& a, const TransparentDraw& b) {
-                    const vector3 pa{a.world.m[12], a.world.m[13], a.world.m[14]};
-                    const vector3 pb{b.world.m[12], b.world.m[13], b.world.m[14]};
-                    const vector3 da = pa - m_cameraPos;
-                    const vector3 db = pb - m_cameraPos;
-                    return da.lengthSquared() > db.lengthSquared();
-                });
-            for (std::size_t k = 0; k < alphaSlots.size(); ++k)
-            {
-                m_transparentDraws[alphaSlots[k]] = alphaDraws[k];
-            }
-        }
-    }
+    sortTransparentByDistance(m_transparentDraws, [this](const TransparentDraw& draw) {
+        const vector3 from = vector3{draw.world.m[12], draw.world.m[13], draw.world.m[14]} - m_cameraPos;
+        return from.lengthSquared();
+    });
     sortSpriteOrder(m_transparentDraws);
 
     bool sceneReady = false;

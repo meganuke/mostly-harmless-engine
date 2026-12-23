@@ -1123,7 +1123,8 @@ def import_puppet(path: str, name: str, pixelsPerUnit: float | None = None, keep
     (letters, digits, _ and -; bad_name), over any that are there.
 
     Every visible layer with pixels becomes a piece, in the file's order, with a mesh of cells over what
-    it shows, and the pieces are packed in one atlas. The puppet has no parameters and no deformers yet:
+    it shows, and the pieces are packed in one atlas, with a small block of white for the shapes it may be
+    given (puppet_edit setShape). The puppet has no parameters and no deformers yet:
     it is the drawing, cut in pieces, and it draws as the drawing does. pixelsPerUnit is how many pixels
     of the drawing are a metre (1000 by default). Returns the files, the size of the canvas and each
     piece with its name, its rectangle [x, y, width, height] in the canvas and its triangles.
@@ -1134,7 +1135,9 @@ def import_puppet(path: str, name: str, pixelsPerUnit: float | None = None, keep
     mesh as it was, made by hand too (kept); one that moved or changed size gets a new mesh and its forms are
     carried over, each vertex doing what the old one at the same place of the layer did (remeshed). The
     answer lists kept, remeshed, added (layers with no piece before) and dropped (pieces with no layer now,
-    also taken out of what others are cut to), and rigKept. keepRig false starts with no rig.
+    also taken out of what others are cut to), and rigKept. keepRig false starts with no rig. A shape of the
+    puppet is of no layer and is kept. A drawing with a layer named as one of the puppet's shapes is refused
+    and nothing is written: rename the layer or the shape (puppet_edit renamePiece), or pass keepRig false.
     An Inochi2D model (.inp or .inx, PNG or TGA textures) comes in rigged: its parts in the order it draws
     them, its parameters (a two-axis one as "<name> X" and "<name> Y"), what each does to each part as that
     piece's layers, masks as clips to an outline of the source's texture, Multiply parts that multiply, and
@@ -1158,6 +1161,7 @@ def puppet_edit(
     ops: list[dict[str, Any]] | None = None,
     piece: str | None = None,
     open: bool | None = None,
+    create: dict[str, Any] | None = None,
 ) -> str:
     """Change a puppet's file (file is from the project's folder, "Content/Hero.mhpuppet"), or with no ops
     read what it has. The ops are done in order, all of them or none: one that is refused leaves the file
@@ -1206,6 +1210,37 @@ def puppet_edit(
                                                                 a new name, free, everywhere the old one is used: clips, what hangs
                                                                 from a deformer, keys, expressions, the life
       {"op": "removePiece", "piece"}                            takes a piece away, and out of what others are cut to
+      {"op": "setShape", "piece", "points"?: [x, y, ...], "shape"?: {...}, "order"?, "opacity"?, "blend"?, "glow"?, "parent"?, "clip"?}
+                                                                a piece that is a shape, drawn from its outline and not from
+                                                                the picture: makes one of that name over the others, or changes
+                                                                the one there is. See below.
+
+    A shape is an outline through points, a smooth curve but at the points that are sharp. points are x, y
+    of each at rest (a new shape needs them: three or more closed, two or more open; with another number of
+    them the shape's forms go back to rest). shape sets how it is drawn, each key optional and null taking
+    one away:
+      closed (true): closed it is filled; open it is its line alone
+      fill (true), color [r, g, b] or [r, g, b, a] (white): the fill of a closed one, a colour as a material's
+      line (0), lineColor (black): the outline drawn over it, that many pixels wide
+      taper, a number or [first, last] (0): open, how much of the line's length thins to a point from each end
+      sharp [point indices]: where the outline turns a corner
+      steps (8): straight parts between two points; feather (1): pixels its edge fades over where edges are soft
+    Four points round a centre draw an ellipse. Its points move as a piece's vertices do: setKeys and setForm
+    with as many vertices as it has points (an eye that shuts: the upper points down onto the lower ones, and
+    what encloses nothing draws nothing), a deformer over it (setParent, or parent here), setClip (or clip
+    here) to cut it to other pieces, and other pieces cut to what a closed one encloses. remesh and
+    setVertices are not for a shape. A lit puppet has hard edges and ignores alpha, but for a shape with
+    blend "multiply" (a blush, a shadow) or "add" (light), which stays soft. On a shape with keys, order
+    and opacity are each form's own: setShape refuses them there, and setForm sets them a form at a time. A shape that adds puts its
+    colour over what is behind glow times (1 if left out): above 1 it is brighter than white in the scene
+    and a camera with a bloom pass spreads it, a glint that shines. A form with opacity 0 turns it off.
+    The UI and the puppet editor do not draw the pieces that multiply or add.
+    create {"width", "height", "pixelsPerUnit"? (1000), "origin"?: [x, y]} makes file, a puppet with no
+    picture, for shapes alone (puppet_exists when it is there). A call that writes, with ops or create, is
+    refused with bad_file when file is not inside the project (an absolute path elsewhere, or one with ".."). A puppet made of a drawing takes shapes too:
+    import_puppet puts a white point for them in its atlas ("plain" in the state); one imported before that,
+    or from Inochi2D, has none and setShape says so: import its drawing again, which keeps the rig.
+
     To make a head turn: addDeformer a warp around the face, setParent the eyes, brows and mouth to it,
     setDeformerKeys on a parameter with points [[-1, 0, 1]], and setDeformerForm forms 0 and 2 with the
     middle column of points moved to the side.
@@ -1224,6 +1259,8 @@ def puppet_edit(
         params["piece"] = piece
     if open is not None:
         params["open"] = open
+    if create is not None:
+        params["create"] = create
     return _call("puppet_edit", params, timeout=60.0)
 
 
@@ -1293,6 +1330,7 @@ def set_expression_rig(
     lookAt: list[float] | None = None,
     voice: float | None = None,
     clearVoice: bool = False,
+    deformers: list[dict[str, Any]] | None = None,
 ) -> str:
     """Expression rig on a node (put one on a character's root with create_node kind=expressionRig, parent = that
     node): the dials of a character and the faces made of them. Every mesh on the node and under it that has
@@ -1309,6 +1347,18 @@ def set_expression_rig(
     expression puts one of them on alone ("" for none), coming on over fade seconds (0.25 by default) while
     the others go off (unknown_expression). The value drawn is the parameter's value with the expressions
     that are on over it.
+
+    deformers moves soft parts of a face that have no blend shape, all of them at once ([] takes them away):
+      [{"parameter": "cheekPuffL", "mesh": "", "center": [0.04, 1.52, 0.07], "radius": 0.035, "push": 0.006,
+        "shift": [0, 0, 0]}]
+    Every vertex within radius of center moves as the parameter grows, all of the way at the centre and less
+    toward the rim, which stays: out along the surface by push and by shift, both for the parameter at 1
+    (under 0 the other way). center, radius, push and shift are in the mesh's own space and units, as its
+    vertices are (get_mesh_bounds gives its box there); for a character with a skeleton, where it stands at
+    rest. mesh is the name of the node whose mesh it moves; "" is every mesh under the rig that has vertices
+    there. A parameter from 0 to 1 is made for one that names a parameter there is not: give it min -1 in
+    parameters for a cheek that also sinks. Several on one parameter add up, so a pout is a push and a
+    shift. The state has each with vertices, how many it moves: 0 is one that reaches nothing (bad_deformers).
 
     life is what the character does by itself, all of it at once (a part left out is off; {} turns it all off):
       {"blink": {"targets": [{"parameter": "eyeOpen", "closed": 0}], "interval": 3.5},
@@ -1350,6 +1400,7 @@ def set_expression_rig(
         ("look", look),
         ("lookAt", lookAt),
         ("voice", voice),
+        ("deformers", deformers),
     ):
         if val is not None:
             params[key] = val

@@ -55,6 +55,8 @@ The renderer and the size apply to the Game and to Build output only. The editor
 
 While the game runs, `Window::setResolution` and `Window::setFullscreen` (borderless, at the desktop's resolution) change the window. A behaviour reaches them through `Session::window`. The new size arrives as the resize event, so the renderer and the camera follow on the next frame. `savePlayerWindow` writes the size and the mode back into `engine.json` when a settings menu asks.
 
+A minimized window has no size, and a game may be opened that way. It runs all the same: it updates, and no frame is drawn until the window is shown. Vulkan has no swapchain for a window with no size. `VulkanSwapchain::create` then makes only the pass that draws into the window, `VulkanRenderSystem::init` makes its targets at the size the window says it will have, and `beginFrame` makes the swapchain, and the targets again at its size, at the first frame the window has one (`m_needsResize`), as it does after a resize.
+
 ## Frame
 
 `BaseGame` owns the window, renderer, scene, input, and timer.
@@ -1580,6 +1582,7 @@ Expressions move a character by parameters: a name and a value between two ends.
 - The model importer reads them from the file's animation meshes when it cooks a skinned character, and `.mhmesh` stores them in a blob of their own (`docs/mesh-format.md`).
 - `blendMeshMorphs` mixes them on the CPU.
 - `GameObject::setMorphWeights` gives an object a copy of its mesh with the shapes mixed in, made again only when a weight changes, which it draws in place of the shared mesh. The skin is the same, so the Animator's palette poses the copy as it poses the mesh.
+- A rig's deformers (`ExpressionDeformer`: a parameter, a centre, a radius, a push along the surface and a shift) are blend shapes the rig makes by itself. `buildDeformerMorph` makes one of a mesh: each vertex within the radius takes `(1 - (d / r)^2)^2` of the movement, vertices at one place move along the mean of their normals so a texture seam does not open, and the normals turn as the triangles around them do. The rig keeps the shapes per object, makes them again when the mesh, the deformers or the node's name change (a deformer may name the node whose mesh it is of), and gives them to `GameObject::setMorphs` beside the weights of the mesh's own shapes, so a mesh with no blend shape gets a copy too. The object blends other shapes into the copy it has, and makes a new copy only when the mesh itself changed: a deformer dragged in the inspector does not hand the renderer a new mesh each frame.
 
 The rig walks the meshes on its node and under it every update and hands each the weights of its shapes, by name. One parameter moves every shape of that name, so a face split into brows, eyes and mouth moves as one. A shape with no parameter gets one from 0 to 1 by itself.
 
@@ -1590,10 +1593,19 @@ The rig walks the meshes on its node and under it every update and hands each th
 - A piece is a region of the atlas with a mesh over it. It keeps the rectangle of the canvas its picture covers (`region`), so its mesh can be made again.
 - A deformer moves what hangs from it, pieces or other deformers. A rotation deformer turns and scales about a pivot. A warp deformer bends a rectangle with a grid of points.
 - Pieces and deformers have key forms at some values of one or two parameters, blended in between (along one, or across the four corners of two) and held past the ends.
+- A piece may be a shape (`PuppetShape`) and not a region of the atlas: its vertices are the points of an outline, filled with a colour or drawn as a line. A file with no atlas is drawn with shapes alone, over the scene's white texture (or a white pixel of its own in a UI widget); one with an atlas names a white point of it (`plain`) for them.
 
 `evaluate` works a pose out on the CPU, in this order: each deformer's form, each piece's form, the piece through the deformers above it from the nearest out, the pieces in their order, and a piece with clips cut triangle by triangle to the meshes of the pieces it names (to their meshes, not to their pictures' transparency).
 
-The pose is one list of triangles in drawing order with each piece's opacity in its vertices' alpha, so a puppet is one draw whatever its pieces. `evaluate` also takes a colour for each piece and writes it in that piece's vertices' colour, which the sprite, cutout and UI shaders multiply the atlas by; `PuppetPieceColors` keeps those colours by piece name for `Puppet::setPieceColor` and `PuppetWidget::setPieceColor`.
+A shape is made into triangles each time, between its form and the deformers:
+
+- `shapeOutline` draws the outline through the blended points: a cubic between each two, leaving each point the way the outline goes there (between the way it comes and the way it leaves), straight at a sharp point and at the ends of an open one. The pull at each end grows with the turn between the two points, so points spaced round a circle draw a circle.
+- The deformers above move the outline's points, not the few it is given by, so a warp bends the curve.
+- `fillOutline` cuts ears off a closed outline for the fill. It never covers more than the outline encloses, so an outline that goes back over itself (an eye shut) draws nothing. Those triangles are also what another piece is cut to.
+- `buildShape` adds the line as a strip along the outline, thinning toward the ends of an open one, and where edges are soft a ring that fades out past the fill and past each side of the line. The fill and the line are a layer apart.
+- The vertices carry the shape's colour over the piece's colour, the alpha in the vertices' alpha, and the atlas's white point as texture coordinates. `Puppet` asks for hard edges when it is lit, since the cutout shaders ignore the vertices' alpha; a shape that multiplies or adds stays soft.
+
+The pose is one list of triangles in drawing order with each piece's opacity in its vertices' alpha, in runs (`PuppetRun`) of the pieces laid the same way: over what is behind, multiplying it (`"blend": "multiply"`) or adding to it (`"blend": "add"`). A puppet whose pieces are all laid over is one run and one draw. A run that adds carries its pieces' `glow`, how many times their colour is added, so pieces of different glow are runs of their own; the colours in the vertices stay as drawn. `evaluate` also takes a colour for each piece and writes it in that piece's vertices' colour, which the sprite, cutout and UI shaders multiply the atlas by; `PuppetPieceColors` keeps those colours by piece name for `Puppet::setPieceColor` and `PuppetWidget::setPieceColor`.
 
 ### Puppet node object
 
@@ -1606,11 +1618,14 @@ The pose is one list of triangles in drawing order with each piece's opacity in 
 Lit (`Puppet::setLit`), it goes through `drawMesh` with a material of its own, the atlas cut out with the cutout shader of the scene's style. It takes the scene's light, style, fog and shadows and casts a shadow.
 
 - The pose carries each piece's place in the drawing order in its z. Lit, the pieces stand 0.3 mm apart by it so the depth buffer keeps their order.
-- The triangles are turned to face +Z when the canvas's y is turned up, or a renderer that turns the normal of a back face would light the sheet from behind.
+- The runs that multiply or add are not in that mesh's draw: they go through `drawTransparent` over the lit picture (`TransparentBlend::Multiply`, `TransparentBlend::Additive`), behind what is drawn after them by that depth. What adds is light: its colour times its glow, which over 1 is past white in the HDR picture, where the camera's bloom takes it. Unlit, every run goes through `drawTransparent` in order, the same way.
+- A run that adds is tagged `RenderSystem::tagTransparentSorted`. The renderers sort the transparent draws that blend and multiply far to near and leave one that adds in the slot it was queued in (`sortTransparentByDistance`, `Render/TransparentSort.h`, one rule for the three); a tagged one is sorted with them, and draws equally far keep their order, so the light stays between the runs it was laid between whatever else transparent is in view.
+- Every triangle is turned to face +Z, by the way it goes round in the node's plane: the canvas has y down and the plane y up, a shape goes round the way its outline was drawn, and a deformer may turn a piece over. A renderer turns the normal of a back face, so a triangle left facing away would be lit from behind.
+- Its mesh has no coarse form (`Mesh::setCoarseLod(false)`), so it is drawn as authored at every size on screen. The coarse form of a mesh joins the vertices that are near each other (`Mesh::rebuildCoarse`), which closes a drawn line and lays the pieces over each other, and a face on a head is small enough on screen to be drawn with it.
 
 A face of sprites on a 3D character is a `Puppet` under the head's bone: the Animator poses the bones' nodes, so the puppet's node goes with the head.
 
-`Puppet::setWrap` wraps the sheet over an ellipsoid of the head's half sizes that touches the node's origin from behind (`wrapPuppetPoint`). A distance along the sheet becomes that distance round the surface, up to a quarter of the way; each vertex takes the ellipsoid's normal; and lit, each piece stands 0.3 mm further off the surface than the one before. It is worked out on the CPU when a parameter changes, with no extra pass.
+`Puppet::setWrap` wraps the sheet over an ellipsoid of the head's half sizes that touches the node's origin from behind (`wrapPuppetPoint`). A distance along the sheet becomes that distance round the surface, up to a quarter of the way; each vertex takes the ellipsoid's normal; and lit, each piece stands 0.3 mm further off the surface than the one before. A triangle is flat between its corners, so the pose's triangles are cut first (`refinePuppetPose`) until no point of one is more than 0.1 mm under the ellipsoid where it curves the most: a wide piece would otherwise sink behind the pieces under it and into the head. It is worked out on the CPU when a parameter changes, with no extra pass.
 
 ### Puppet in the UI
 
@@ -1639,7 +1654,7 @@ What a character does by itself is the rig's too (`ExpressionLife`, `setLife`, o
 A puppet is made in the editor.
 
 - `PuppetImport` makes a puppet of a layered drawing: a reader of Photoshop layers, an atlas, and a mesh of cells over what each layer shows.
-- `Editor/src/PuppetEdit.h` has the changes to a `.mhpuppet`: parameters, a piece's mesh made again from its picture or from vertices given, its keys, its forms. It also adds and removes deformers (kept in an order where each comes after the one it hangs from), hangs pieces and deformers, gives a deformer its keys and forms, cuts a piece to others, and sets the expressions and the life.
+- `Editor/src/PuppetEdit.h` has the changes to a `.mhpuppet`: parameters, a piece's mesh made again from its picture or from vertices given, its keys, its forms, and shapes made or changed (`puppetSetShape`). The atlas `makePuppetFromLayers` packs has a block of white for them, and importing a drawing again keeps the shapes; it writes the atlas only once the new puppet is known to be read, and refuses a drawing with a layer named as one of the puppet's shapes. It also adds and removes deformers (kept in an order where each comes after the one it hangs from), hangs pieces and deformers, gives a deformer its keys and forms, cuts a piece to others, and sets the expressions and the life.
 - Each change is made on the file's JSON, so what the editor does not know of a file is kept, and is tried on a `PuppetAsset` before it is taken.
 - The MCP tool `puppet_edit` exposes those changes, and the puppet editor window (`EditorPuppet.cpp`) does them by hand on a canvas.
 - `PuppetAsset::shapePiece`, `deformPoint` and `poseDeformer` give an editor one piece as it is drawn, a point through the deformers and a deformer's own form.

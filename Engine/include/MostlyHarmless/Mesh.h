@@ -117,6 +117,12 @@ public:
         bool allow,
         MeshLodDraw out[2]) const;
 
+    // Whether the mesh has a coarse form. It is made by joining the vertices that are near
+    // each other, which closes what is thin (a drawn line, a lash): a mesh of such parts
+    // turns it off and is drawn as authored at every size. On by default; clear() keeps it.
+    void setCoarseLod(bool on);
+    bool coarseLod() const { return m_coarseLod; }
+
     const std::vector<SubMesh>& subMeshes() const { return m_subMeshes; }
 
     const MeshSkin* skin() const { return m_skin ? m_skin.get() : nullptr; }
@@ -160,6 +166,8 @@ private:
     std::unique_ptr<std::vector<MeshMorph>> m_morphs;
     // Appended: storedBounds().
     Aabb m_storedBounds;
+    // Appended: setCoarseLod().
+    bool m_coarseLod = true;
 };
 
 // palette[binding] transforms a bind vertex. A short palette leaves the mesh posed as stored.
@@ -196,6 +204,12 @@ MH_API void mhMeshHullNormals(const Mesh* mesh, std::int8_t* out, std::uint32_t 
 // same way and made unit again. weights holds one number for each shape, in the mesh's
 // order; missing ones are 0. A weight may pass 1 or be negative.
 MH_API void blendMeshMorphs(const Mesh& mesh, const float* weights, std::size_t count, std::vector<Vertex>& out);
+// The same with shapes that are not the mesh's own mixed in as well: extraCount of them
+// at extra, of the mesh's vertices, each by its weight in extraWeights. A vertex such a
+// shape names that the mesh does not have is left out.
+MH_API void blendMeshMorphs(
+    const Mesh& mesh, const float* weights, std::size_t count, const MeshMorph* extra, const float* extraWeights,
+    std::size_t extraCount, std::vector<Vertex>& out);
 
 MH_API void deformSkinnedMesh(
     const Mesh& bind,

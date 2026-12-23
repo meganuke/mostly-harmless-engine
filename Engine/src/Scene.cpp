@@ -3329,6 +3329,14 @@ MH_SCENE_NOINLINE bool loadExpressionRigObject(
             logError("Scene: an expression rig's life was left out: %s", lifeError.c_str());
         }
     }
+    if (const auto deformers = json.find("deformers"); deformers != json.end() && deformers->is_array())
+    {
+        std::string deformersError;
+        if (!rig->setDeformersJson(deformers->dump(), deformersError))
+        {
+            logError("Scene: an expression rig's deformers were left out: %s", deformersError.c_str());
+        }
+    }
     // The face the scene starts with is there at once, with no fade.
     rig->setExpression(json.value("expression", ""), 0.f);
     node.attach(std::move(rig));
@@ -6162,6 +6170,10 @@ nlohmann::json writeNodeObject(
         if (rig->alive())
         {
             json["life"] = nlohmann::json::parse(rig->lifeJson(), nullptr, false);
+        }
+        if (!rig->deformers().empty())
+        {
+            json["deformers"] = nlohmann::json::parse(rig->deformersJson(), nullptr, false);
         }
         if (!rig->expression().empty())
         {
@@ -10838,6 +10850,11 @@ void Scene::submitEffects(RenderSystem& renderSystem)
                 {
                     puppet->submit(renderSystem, atlas, node->worldMatrix());
                 }
+            }
+            else if (puppet->asset() && puppet->asset()->hasShapes())
+            {
+                // Shapes alone: no atlas, and white is all they need of one.
+                puppet->submit(renderSystem, defaultWhiteTexture(renderSystem), node->worldMatrix());
             }
         }
         else if (Sprite* sprite = object.asSprite())

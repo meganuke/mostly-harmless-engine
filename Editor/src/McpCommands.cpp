@@ -3732,7 +3732,62 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         const std::filesystem::path path = mh::contentDir() / mh::pathFromUtf8(file);
         nlohmann::json puppet;
         std::string error;
-        if (!mh::editor::loadPuppetFile(path, puppet, error))
+        // create: a puppet with no picture, for shapes alone, where there is no file yet.
+        const bool creating = params.contains("create");
+        // What this call writes is in the project and nowhere else, a new file (and the
+        // folders it needs) as one that is there: an absolute path or one with ".." would
+        // write wherever it says. Looking at a file, with no ops, is as it was.
+        const bool changing = params.contains("ops") && params["ops"].is_array() && !params["ops"].empty();
+        if (creating || changing)
+        {
+            std::filesystem::path inside;
+            std::string outside;
+            if (!resolveUnderContent(mh::contentDir(), file, inside, outside))
+            {
+                return errResult(request, "bad_file: a puppet's file is inside the project");
+            }
+        }
+        if (creating)
+        {
+            const nlohmann::json& create = params["create"];
+            std::error_code there;
+            if (std::filesystem::exists(path, there))
+            {
+                return errResult(request, "puppet_exists");
+            }
+            if (path.extension() != ".mhpuppet")
+            {
+                return errResult(request, "bad_file: a puppet's file ends in .mhpuppet");
+            }
+            const auto positive = [&](const char* key) {
+                return create.is_object() && create.contains(key) && create[key].is_number() && create[key].get<float>() > 0.f;
+            };
+            if (!positive("width") || !positive("height") || (create.contains("pixelsPerUnit") && !positive("pixelsPerUnit")))
+            {
+                return errResult(request, "bad_create");
+            }
+            const float width = create["width"].get<float>();
+            const float height = create["height"].get<float>();
+            nlohmann::json origin = {width * 0.5f, height};
+            if (create.contains("origin"))
+            {
+                const nlohmann::json& given = create["origin"];
+                if (!given.is_array() || given.size() != 2 || !given[0].is_number() || !given[1].is_number())
+                {
+                    return errResult(request, "bad_create");
+                }
+                origin = given;
+            }
+            puppet = {{"version", 1},
+                      {"width", width},
+                      {"height", height},
+                      {"origin", origin},
+                      {"pixelsPerUnit", create.contains("pixelsPerUnit") ? create["pixelsPerUnit"].get<float>() : 1000.f},
+                      {"parameters", nlohmann::json::array()},
+                      {"deformers", nlohmann::json::array()},
+                      {"pieces", nlohmann::json::array()}};
+        }
+        else if (!mh::editor::loadPuppetFile(path, puppet, error))
         {
             return errResult(request, "puppet_not_read: " + error);
         }
@@ -3741,7 +3796,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             return errResult(request, "bad_ops");
         }
-        if (!ops.empty())
+        if (!ops.empty() || creating)
         {
             mh::editor::PuppetAtlas atlas;
             std::string atlasError;
@@ -3752,6 +3807,11 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 {
                     return errResult(request, "op " + std::to_string(i) + ": " + error);
                 }
+            }
+            if (creating)
+            {
+                std::error_code made;
+                std::filesystem::create_directories(path.parent_path(), made);
             }
             if (!mh::editor::savePuppetFile(path, puppet, error))
             {
@@ -3954,9 +4014,28 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 removeParameters.push_back(entry.get<std::string>());
             }
         }
-        // A value may name a parameter this same call adds.
+        // The deformers are tried on a rig of their own, so a bad list changes nothing.
+        std::string deformersText;
+        std::vector<std::string> deformerParameters;
+        const bool hasDeformers = params.contains("deformers");
+        if (hasDeformers)
+        {
+            mh::ExpressionRig trial;
+            std::string deformersError;
+            deformersText = params["deformers"].dump();
+            if (!trial.setDeformersJson(deformersText, deformersError))
+            {
+                return errResult(request, "bad_deformers: " + deformersError);
+            }
+            for (const mh::ExpressionDeformer& deformer : trial.deformers())
+            {
+                deformerParameters.push_back(deformer.parameter);
+            }
+        }
+        // A value may name a parameter this same call adds, or one a deformer of it makes.
         auto known = [&](const std::string& parameter) {
-            if (rig->findParameter(parameter) >= 0)
+            if (rig->findParameter(parameter) >= 0 ||
+                std::find(deformerParameters.begin(), deformerParameters.end(), parameter) != deformerParameters.end())
             {
                 return true;
             }
@@ -4114,6 +4193,11 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             rig->addParameter(made.name, made.minimum, made.maximum, made.rest);
         }
+        if (hasDeformers)
+        {
+            std::string deformersError;
+            rig->setDeformersJson(deformersText, deformersError);
+        }
         if (params.value("reset", false))
         {
             rig->reset();
@@ -4182,6 +4266,12 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             }
             list.push_back({{"name", expression.name}, {"entries", entries}});
         }
+        // Each deformer with how many vertices it moves: 0 is one that reaches no mesh.
+        nlohmann::json deformers = nlohmann::json::parse(rig->deformersJson(), nullptr, false);
+        for (std::size_t i = 0; deformers.is_array() && i < deformers.size(); ++i)
+        {
+            deformers[i]["vertices"] = rig->deformerVertices(static_cast<int>(i));
+        }
         return okResult(
             request,
             {{"name", node->name()},
@@ -4190,6 +4280,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"parameters", parameters},
              {"expressions", list},
              {"expression", rig->expression()},
+             {"deformers", deformers},
              {"life", nlohmann::json::parse(rig->lifeJson(), nullptr, false)},
              {"look", {rig->lookX(), rig->lookY()}},
              {"voice", rig->voice()}});

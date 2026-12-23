@@ -240,6 +240,92 @@ bool readFloats(const nlohmann::json& json, const char* key, std::vector<float>&
     return true;
 }
 
+// Reads a piece that is a shape: how it is drawn (shape) and the points of its outline
+// (the piece's vertices).
+bool readShape(const nlohmann::json& json, const nlohmann::json& entry, PuppetPiece& piece, std::vector<float>& points, std::string& error)
+{
+    PuppetShape& shape = piece.shape;
+    const auto flag = [&](const char* key, bool fallback) {
+        const auto found = json.find(key);
+        return found != json.end() && found->is_boolean() ? found->get<bool>() : fallback;
+    };
+    const auto number = [&](const char* key, float fallback) {
+        const auto found = json.find(key);
+        return found != json.end() && found->is_number() ? found->get<float>() : fallback;
+    };
+    shape.closed = flag("closed", true);
+    shape.fill = shape.closed && flag("fill", true);
+    shape.line = std::max(number("line", 0.f), 0.f);
+    shape.steps = std::clamp(static_cast<int>(number("steps", 8.f)), 1, 32);
+    shape.feather = std::clamp(number("feather", 1.f), 0.f, 64.f);
+    std::vector<float> numbers;
+    for (const char* key : {"color", "lineColor"})
+    {
+        if (json.contains(key))
+        {
+            if (!readFloats(json, key, numbers) || (numbers.size() != 3 && numbers.size() != 4))
+            {
+                error = "the shape '" + piece.name + "' has a " + key + " that is not [r, g, b] or [r, g, b, a]";
+                return false;
+            }
+            float* color = std::string(key) == "color" ? shape.color : shape.lineColor;
+            color[3] = 1.f;
+            std::copy(numbers.begin(), numbers.end(), color);
+        }
+    }
+    if (const auto taper = json.find("taper"); taper != json.end())
+    {
+        if (taper->is_number())
+        {
+            shape.taper[0] = shape.taper[1] = taper->get<float>();
+        }
+        else if (readFloats(json, "taper", numbers) && numbers.size() == 2)
+        {
+            shape.taper[0] = numbers[0];
+            shape.taper[1] = numbers[1];
+        }
+        else
+        {
+            error = "the shape '" + piece.name + "' has a taper that is not a number or two";
+            return false;
+        }
+        shape.taper[0] = std::clamp(shape.taper[0], 0.f, 1.f);
+        shape.taper[1] = std::clamp(shape.taper[1], 0.f, 1.f);
+        // The two ends cannot thin over more than the whole line.
+        const float both = shape.taper[0] + shape.taper[1];
+        if (both > 1.f)
+        {
+            shape.taper[0] /= both;
+            shape.taper[1] /= both;
+        }
+    }
+    if (!readFloats(entry, "vertices", points) || points.size() % 2 != 0 || points.size() < (shape.closed ? 6u : 4u))
+    {
+        error = "the shape '" + piece.name + "' needs the points of its outline: three or more closed, two or more open";
+        return false;
+    }
+    const std::size_t count = points.size() / 2;
+    shape.sharp.assign(count, 0);
+    if (const auto sharp = json.find("sharp"); sharp != json.end() && sharp->is_array())
+    {
+        for (const auto& index : *sharp)
+        {
+            if (!index.is_number_unsigned() || index.get<std::size_t>() >= count)
+            {
+                error = "the shape '" + piece.name + "' has a sharp point that is not one of its points";
+                return false;
+            }
+            shape.sharp[index.get<std::size_t>()] = 1;
+        }
+    }
+    if (!shape.fill && !(shape.line > 0.f))
+    {
+        error = "the shape '" + piece.name + "' draws nothing: it needs a fill or a line";
+        return false;
+    }
+    return true;
+}
+
 std::mutex g_sharedMutex;
 std::unordered_map<std::string, std::shared_ptr<const PuppetAsset>> g_shared;
 
@@ -320,6 +406,15 @@ bool PuppetAsset::parse(const std::string& text, std::string& error)
     }
     m_pixelsPerUnit = std::max(json.value("pixelsPerUnit", 100.f), 1.0e-3f);
     m_texture = json.value("texture", "");
+    // A puppet with no atlas is drawn with a white picture: any point of it does.
+    m_plain[0] = m_plain[1] = 0.5f;
+    const bool hasPlain = readFloats(json, "plain", pair) && pair.size() == 2;
+    if (hasPlain)
+    {
+        m_plain[0] = pair[0];
+        m_plain[1] = pair[1];
+    }
+    m_shapes = false;
 
     m_parameters.clear();
     const auto parameters = json.find("parameters");
@@ -518,27 +613,45 @@ bool PuppetAsset::parse(const std::string& text, std::string& error)
             rest.opacity = entry.value("opacity", 1.f);
             rest.order = entry.value("order", 0.f);
             std::vector<float> numbers;
-            if (!readFloats(entry, "vertices", rest.vertices) || rest.vertices.size() < 6 || rest.vertices.size() % 2 != 0 ||
-                !readFloats(entry, "uvs", piece.uvs) || piece.uvs.size() != rest.vertices.size())
+            const auto shape = entry.find("shape");
+            piece.isShape = shape != entry.end() && shape->is_object();
+            if (piece.isShape)
             {
-                error = "the piece '" + piece.name + "' needs vertices and as many uvs";
-                return false;
-            }
-            const auto indices = entry.find("indices");
-            if (indices != entry.end() && indices->is_array())
-            {
-                for (const auto& index : *indices)
+                if (!readShape(*shape, entry, piece, rest.vertices, error))
                 {
-                    if (index.is_number_unsigned() && index.get<std::uint32_t>() < rest.vertices.size() / 2)
+                    return false;
+                }
+                if (!m_texture.empty() && !hasPlain)
+                {
+                    error = "the shape '" + piece.name + "' needs \"plain\" in the file: [u, v] of an opaque white point of the atlas";
+                    return false;
+                }
+                m_shapes = true;
+            }
+            else
+            {
+                if (!readFloats(entry, "vertices", rest.vertices) || rest.vertices.size() < 6 || rest.vertices.size() % 2 != 0 ||
+                    !readFloats(entry, "uvs", piece.uvs) || piece.uvs.size() != rest.vertices.size())
+                {
+                    error = "the piece '" + piece.name + "' needs vertices and as many uvs";
+                    return false;
+                }
+                const auto indices = entry.find("indices");
+                if (indices != entry.end() && indices->is_array())
+                {
+                    for (const auto& index : *indices)
                     {
-                        piece.indices.push_back(index.get<std::uint32_t>());
+                        if (index.is_number_unsigned() && index.get<std::uint32_t>() < rest.vertices.size() / 2)
+                        {
+                            piece.indices.push_back(index.get<std::uint32_t>());
+                        }
                     }
                 }
-            }
-            if (piece.indices.size() < 3 || piece.indices.size() % 3 != 0)
-            {
-                error = "the piece '" + piece.name + "' needs triangles over its own vertices";
-                return false;
+                if (piece.indices.size() < 3 || piece.indices.size() % 3 != 0)
+                {
+                    error = "the piece '" + piece.name + "' needs triangles over its own vertices";
+                    return false;
+                }
             }
             std::size_t formCount = 1;
             if (!readKeys(entry, m_parameters, piece.keys, formCount, error))
@@ -572,12 +685,22 @@ bool PuppetAsset::parse(const std::string& text, std::string& error)
                 }
             }
             const std::string blendName = entry.value("blend", "normal");
-            if (blendName != "normal" && blendName != "multiply")
+            if (blendName != "normal" && blendName != "multiply" && blendName != "add")
             {
-                error = "the piece '" + piece.name + "' has the blend '" + blendName + "': it is normal or multiply";
+                error = "the piece '" + piece.name + "' has the blend '" + blendName + "': it is normal, multiply or add";
                 return false;
             }
-            piece.blend = blendName == "multiply" ? PuppetBlend::Multiply : PuppetBlend::Normal;
+            piece.blend = blendName == "multiply" ? PuppetBlend::Multiply : (blendName == "add" ? PuppetBlend::Add : PuppetBlend::Normal);
+            if (const auto glow = entry.find("glow"); glow != entry.end())
+            {
+                const float times = glow->is_number() ? glow->get<float>() : -1.f;
+                if (!(times >= 0.f) || !std::isfinite(times))
+                {
+                    error = "the piece '" + piece.name + "' has a glow that is not a number from 0 up";
+                    return false;
+                }
+                piece.glow = times;
+            }
             const auto layers = entry.find("layers");
             if (layers != entry.end() && layers->is_array())
             {
@@ -692,6 +815,357 @@ std::vector<Posed> poseDeformers(const std::vector<PuppetDeformer>& deformers, c
         made.sine = std::sin(radians);
     }
     return posed;
+}
+
+// The outline of a shape through its points: x, y of each point of it, in order. Between
+// two points it is a curve that leaves each the way the outline is going there, which at a
+// sharp point and at the ends of an open one is straight to the next.
+void shapeOutline(const PuppetShape& shape, const std::vector<float>& control, std::vector<float>& out)
+{
+    out.clear();
+    const int count = static_cast<int>(control.size() / 2);
+    if (count < 2)
+    {
+        return;
+    }
+    const bool closed = shape.closed && count >= 3;
+    const auto at = [&](int i, int axis) { return control[static_cast<std::size_t>(i) * 2 + static_cast<std::size_t>(axis)]; };
+    const auto corner = [&](int i) {
+        return (!closed && (i == 0 || i == count - 1)) ||
+               (static_cast<std::size_t>(i) < shape.sharp.size() && shape.sharp[static_cast<std::size_t>(i)] != 0);
+    };
+    // The way the outline goes at each point: between the way it comes and the way it leaves.
+    std::vector<float> way(static_cast<std::size_t>(count) * 2, 0.f);
+    for (int i = 0; i < count; ++i)
+    {
+        const int before = (i + count - 1) % count;
+        const int after = (i + 1) % count;
+        const float in[2] = {at(i, 0) - at(before, 0), at(i, 1) - at(before, 1)};
+        const float to[2] = {at(after, 0) - at(i, 0), at(after, 1) - at(i, 1)};
+        const float inLength = std::sqrt(in[0] * in[0] + in[1] * in[1]);
+        const float toLength = std::sqrt(to[0] * to[0] + to[1] * to[1]);
+        float x = 0.f;
+        float y = 0.f;
+        if (inLength > 1.0e-6f)
+        {
+            x += in[0] / inLength;
+            y += in[1] / inLength;
+        }
+        if (toLength > 1.0e-6f)
+        {
+            x += to[0] / toLength;
+            y += to[1] / toLength;
+        }
+        const float length = std::sqrt(x * x + y * y);
+        if (length > 1.0e-6f)
+        {
+            way[static_cast<std::size_t>(i) * 2] = x / length;
+            way[static_cast<std::size_t>(i) * 2 + 1] = y / length;
+        }
+    }
+    const int spans = closed ? count : count - 1;
+    const int steps = std::clamp(shape.steps, 1, 32);
+    for (int s = 0; s < spans; ++s)
+    {
+        const int a = s;
+        const int b = (s + 1) % count;
+        const float chord[2] = {at(b, 0) - at(a, 0), at(b, 1) - at(a, 1)};
+        const float length = std::sqrt(chord[0] * chord[0] + chord[1] * chord[1]);
+        const bool cornerA = corner(a);
+        const bool cornerB = corner(b);
+        const float* wayA = &way[static_cast<std::size_t>(a) * 2];
+        const float* wayB = &way[static_cast<std::size_t>(b) * 2];
+        // How long the pull at each end is: the chord, and more the more the outline turns
+        // between the two, which is what makes points spaced round a circle draw a circle.
+        float pull = length;
+        if (!cornerA && !cornerB)
+        {
+            const float turn = std::acos(std::clamp(wayA[0] * wayB[0] + wayA[1] * wayB[1], -1.f, 1.f));
+            const float cosine = std::cos(turn * 0.25f);
+            pull = length / (cosine * cosine);
+        }
+        const float fromA[2] = {cornerA ? chord[0] : wayA[0] * pull, cornerA ? chord[1] : wayA[1] * pull};
+        const float intoB[2] = {cornerB ? chord[0] : wayB[0] * pull, cornerB ? chord[1] : wayB[1] * pull};
+        const int parts = cornerA && cornerB ? 1 : steps;
+        for (int k = 0; k < parts; ++k)
+        {
+            const float t = static_cast<float>(k) / static_cast<float>(parts);
+            const float t2 = t * t;
+            const float t3 = t2 * t;
+            const float h00 = 2.f * t3 - 3.f * t2 + 1.f;
+            const float h10 = t3 - 2.f * t2 + t;
+            const float h01 = -2.f * t3 + 3.f * t2;
+            const float h11 = t3 - t2;
+            out.push_back(h00 * at(a, 0) + h10 * fromA[0] + h01 * at(b, 0) + h11 * intoB[0]);
+            out.push_back(h00 * at(a, 1) + h10 * fromA[1] + h01 * at(b, 1) + h11 * intoB[1]);
+        }
+    }
+    if (!closed)
+    {
+        out.push_back(at(count - 1, 0));
+        out.push_back(at(count - 1, 1));
+    }
+}
+
+// Triangles over what a closed outline encloses (x, y of each of its points): the corners
+// of each, as the outline's points. An ear at a time is cut off it. None for an outline
+// that encloses nothing.
+void fillOutline(const std::vector<float>& outline, std::vector<std::uint32_t>& indices)
+{
+    indices.clear();
+    const std::size_t count = outline.size() / 2;
+    if (count < 3)
+    {
+        return;
+    }
+    double area = 0.0;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const std::size_t j = (i + 1) % count;
+        area += static_cast<double>(outline[i * 2]) * outline[j * 2 + 1] - static_cast<double>(outline[j * 2]) * outline[i * 2 + 1];
+    }
+    // Under a thousandth of a pixel of the canvas there is nothing to see.
+    if (std::fabs(area) < 1.0e-3)
+    {
+        return;
+    }
+    const float side = area > 0.0 ? 1.f : -1.f;
+    const auto turn = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c) {
+        const float* pa = &outline[static_cast<std::size_t>(a) * 2];
+        const float* pb = &outline[static_cast<std::size_t>(b) * 2];
+        const float* pc = &outline[static_cast<std::size_t>(c) * 2];
+        return ((pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0])) * side;
+    };
+    std::vector<std::uint32_t> ring(count);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        ring[i] = static_cast<std::uint32_t>(i);
+    }
+    constexpr float kFlat = 1.0e-7f;
+    // The triangles cannot cover more than the outline encloses. One that would is of an
+    // outline that goes back over itself (a lid shut on the other, point over point): it is
+    // left out, so what encloses nothing draws nothing.
+    double left = std::fabs(area) * 1.001 + 1.0e-4;
+    const auto take = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c, float size) {
+        if (size > kFlat && static_cast<double>(size) <= left)
+        {
+            left -= static_cast<double>(size);
+            indices.insert(indices.end(), {a, b, c});
+        }
+    };
+    std::size_t at = 0;
+    std::size_t passed = 0;
+    while (ring.size() > 3)
+    {
+        const std::size_t n = ring.size();
+        at %= n;
+        const std::uint32_t before = ring[(at + n - 1) % n];
+        const std::uint32_t here = ring[at];
+        const std::uint32_t after = ring[(at + 1) % n];
+        const float bend = turn(before, here, after);
+        // An ear has no other point in it or on its sides: one on the side it is cut
+        // along would be left touching the rest. Points at its own corners do not count.
+        const auto same = [&](std::uint32_t a, std::uint32_t b) {
+            return outline[static_cast<std::size_t>(a) * 2] == outline[static_cast<std::size_t>(b) * 2] &&
+                   outline[static_cast<std::size_t>(a) * 2 + 1] == outline[static_cast<std::size_t>(b) * 2 + 1];
+        };
+        bool ear = bend > kFlat;
+        for (std::size_t k = 0; ear && k < n; ++k)
+        {
+            const std::uint32_t other = ring[k];
+            if (other != before && other != here && other != after && !same(other, before) && !same(other, here) &&
+                !same(other, after) && turn(before, here, other) >= 0.f && turn(here, after, other) >= 0.f &&
+                turn(after, before, other) >= 0.f)
+            {
+                ear = false;
+            }
+        }
+        // A point on a straight run encloses nothing and goes with no triangle. With no
+        // ear left to find, the outline crosses itself: a corner goes anyway.
+        if (ear || std::fabs(bend) <= kFlat || passed >= n)
+        {
+            take(before, here, after, bend);
+            ring.erase(ring.begin() + static_cast<std::ptrdiff_t>(at));
+            passed = 0;
+        }
+        else
+        {
+            ++at;
+            ++passed;
+        }
+    }
+    take(ring[0], ring[1], ring[2], turn(ring[0], ring[1], ring[2]));
+}
+
+// What is drawn of a shape: the triangles of its fill and, apart, those of its line. A
+// corner's u is how opaque it is there (1, and 0 at the far side of a soft edge).
+struct ShapeMesh
+{
+    std::vector<Corner> fill;
+    std::vector<std::uint32_t> fillIndices;
+    std::vector<Corner> line;
+    std::vector<std::uint32_t> lineIndices;
+};
+
+// outline is the shape's outline as it is drawn and triangles those over what it encloses
+// (fillOutline). soft: the edges fade out over the shape's feather.
+void buildShape(
+    const PuppetShape& shape, const std::vector<float>& outline, const std::vector<std::uint32_t>& triangles, bool soft, ShapeMesh& out)
+{
+    out = {};
+    const std::size_t count = outline.size() / 2;
+    const bool closed = shape.closed && count >= 3;
+    if (count < 2)
+    {
+        return;
+    }
+    // Which way is out of a closed one, by the way its points go round.
+    double area = 0.0;
+    for (std::size_t i = 0; closed && i < count; ++i)
+    {
+        const std::size_t j = (i + 1) % count;
+        area += static_cast<double>(outline[i * 2]) * outline[j * 2 + 1] - static_cast<double>(outline[j * 2]) * outline[i * 2 + 1];
+    }
+    const float side = area < 0.0 ? -1.f : 1.f;
+    // At each point, the way across the outline (out of a closed one), long enough to keep
+    // the width round a corner, and how far along the outline the point is, 0 to 1.
+    std::vector<float> across(count * 2, 0.f);
+    std::vector<float> along(count, 0.f);
+    float total = 0.f;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const bool hasBefore = closed || i > 0;
+        const bool hasAfter = closed || i + 1 < count;
+        const std::size_t before = (i + count - 1) % count;
+        const std::size_t after = (i + 1) % count;
+        float in[2] = {outline[i * 2] - outline[before * 2], outline[i * 2 + 1] - outline[before * 2 + 1]};
+        float to[2] = {outline[after * 2] - outline[i * 2], outline[after * 2 + 1] - outline[i * 2 + 1]};
+        float inLength = hasBefore ? std::sqrt(in[0] * in[0] + in[1] * in[1]) : 0.f;
+        float toLength = hasAfter ? std::sqrt(to[0] * to[0] + to[1] * to[1]) : 0.f;
+        if (i > 0)
+        {
+            total += inLength;
+            along[i] = total;
+        }
+        if (inLength <= 1.0e-6f && toLength <= 1.0e-6f)
+        {
+            continue;
+        }
+        if (inLength <= 1.0e-6f)
+        {
+            in[0] = to[0];
+            in[1] = to[1];
+            inLength = toLength;
+        }
+        if (toLength <= 1.0e-6f)
+        {
+            to[0] = in[0];
+            to[1] = in[1];
+            toLength = inLength;
+        }
+        const float first[2] = {in[1] / inLength * side, -in[0] / inLength * side};
+        const float second[2] = {to[1] / toLength * side, -to[0] / toLength * side};
+        float x = first[0] + second[0];
+        float y = first[1] + second[1];
+        const float length = std::sqrt(x * x + y * y);
+        if (length < 1.0e-4f)
+        {
+            // It turns right back: across the way it leaves.
+            x = second[0];
+            y = second[1];
+        }
+        else
+        {
+            // No longer than twice the width, however sharp the corner.
+            const float reach = 1.f / std::max((x * second[0] + y * second[1]) / length, 0.5f);
+            x = x / length * reach;
+            y = y / length * reach;
+        }
+        across[i * 2] = x;
+        across[i * 2 + 1] = y;
+    }
+    if (closed)
+    {
+        const float last[2] = {outline[0] - outline[(count - 1) * 2], outline[1] - outline[(count - 1) * 2 + 1]};
+        total += std::sqrt(last[0] * last[0] + last[1] * last[1]);
+    }
+    const float feather = soft ? shape.feather : 0.f;
+    const std::uint32_t points = static_cast<std::uint32_t>(count);
+    const std::uint32_t segments = closed ? points : points - 1;
+
+    if (closed && shape.fill && !triangles.empty())
+    {
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            out.fill.push_back({outline[i * 2], outline[i * 2 + 1], 1.f, 0.f});
+        }
+        out.fillIndices = triangles;
+        // Its edge fades out past the outline, unless a line is drawn over it.
+        if (feather > 0.f && !(shape.line > 0.f))
+        {
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                out.fill.push_back({outline[i * 2] + across[i * 2] * feather, outline[i * 2 + 1] + across[i * 2 + 1] * feather, 0.f, 0.f});
+            }
+            for (std::uint32_t i = 0; i < segments; ++i)
+            {
+                const std::uint32_t j = (i + 1) % points;
+                out.fillIndices.insert(out.fillIndices.end(), {i, j, points + j, i, points + j, points + i});
+            }
+        }
+    }
+    if (!(shape.line > 0.f))
+    {
+        return;
+    }
+    // The line: at each point its two sides and, soft, the far side of each one's edge.
+    const std::uint32_t wide = feather > 0.f ? 4u : 2u;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        float half = shape.line * 0.5f;
+        if (!closed && total > 0.f)
+        {
+            // Thinner toward an end: fast at first, so the point is not a needle.
+            const float where = along[i] / total;
+            if (shape.taper[0] > 0.f)
+            {
+                const float part = std::min(where / shape.taper[0], 1.f);
+                half *= part * (2.f - part);
+            }
+            if (shape.taper[1] > 0.f)
+            {
+                const float part = std::min((1.f - where) / shape.taper[1], 1.f);
+                half *= part * (2.f - part);
+            }
+        }
+        const float x = outline[i * 2];
+        const float y = outline[i * 2 + 1];
+        const float ax = across[i * 2];
+        const float ay = across[i * 2 + 1];
+        if (wide == 4u)
+        {
+            // The edge is no wider than the line's half: a point stays a point.
+            const float edge = half + std::min(feather, half);
+            out.line.push_back({x + ax * edge, y + ay * edge, 0.f, 0.f});
+            out.line.push_back({x + ax * half, y + ay * half, 1.f, 0.f});
+            out.line.push_back({x - ax * half, y - ay * half, 1.f, 0.f});
+            out.line.push_back({x - ax * edge, y - ay * edge, 0.f, 0.f});
+        }
+        else
+        {
+            out.line.push_back({x + ax * half, y + ay * half, 1.f, 0.f});
+            out.line.push_back({x - ax * half, y - ay * half, 1.f, 0.f});
+        }
+    }
+    for (std::uint32_t i = 0; i < segments; ++i)
+    {
+        const std::uint32_t a = i * wide;
+        const std::uint32_t b = ((i + 1) % points) * wide;
+        for (std::uint32_t k = 0; k + 1 < wide; ++k)
+        {
+            out.lineIndices.insert(out.lineIndices.end(), {a + k, b + k, b + k + 1, a + k, b + k + 1, a + k + 1});
+        }
+    }
 }
 
 // What a piece's layers add for some values: to each of its vertices, and to its order.
@@ -825,6 +1299,12 @@ int PuppetAsset::findPiece(const std::string& name) const
 void PuppetAsset::evaluate(
     const float* values, std::size_t count, const float* colors, std::size_t pieceCount, PuppetPose& out) const
 {
+    evaluate(values, count, colors, pieceCount, true, out);
+}
+
+void PuppetAsset::evaluate(
+    const float* values, std::size_t count, const float* colors, std::size_t pieceCount, bool softEdges, PuppetPose& out) const
+{
     out.vertices.clear();
     out.indices.clear();
     out.runs.clear();
@@ -869,7 +1349,10 @@ void PuppetAsset::evaluate(
     // Each piece in its own form, then through the deformers above it.
     struct Shaped
     {
+        // A shape's are those of its outline, not the few it is given by.
         std::vector<float> points;
+        // A closed shape's triangles over them. Another piece's are its own.
+        std::vector<std::uint32_t> indices;
         float opacity = 1.f;
         float order = 0.f;
     };
@@ -894,6 +1377,13 @@ void PuppetAsset::evaluate(
             }
         }
         addLayers(piece, at, made.points, made.order);
+        if (piece.isShape)
+        {
+            // The outline first, then the deformers: a warp bends the curve, not its few points.
+            std::vector<float> outline;
+            shapeOutline(piece.shape, made.points, outline);
+            made.points = std::move(outline);
+        }
         for (int d = piece.parent; d >= 0; d = m_deformers[static_cast<std::size_t>(d)].parent)
         {
             for (std::size_t i = 0; i + 1 < made.points.size(); i += 2)
@@ -901,7 +1391,16 @@ void PuppetAsset::evaluate(
                 deform(m_deformers[static_cast<std::size_t>(d)], posed[static_cast<std::size_t>(d)], made.points[i], made.points[i + 1]);
             }
         }
+        if (piece.isShape && piece.shape.closed)
+        {
+            fillOutline(made.points, made.indices);
+        }
     }
+    // The triangles a piece is as a mask: a shape's are over what its outline encloses.
+    const auto trianglesOf = [&](int index) -> const std::vector<std::uint32_t>& {
+        const PuppetPiece& piece = m_pieces[static_cast<std::size_t>(index)];
+        return piece.isShape ? shaped[static_cast<std::size_t>(index)].indices : piece.indices;
+    };
 
     // In order, the lowest first; pieces of the same order keep the file's.
     std::vector<int> sequence(m_pieces.size());
@@ -927,12 +1426,102 @@ void PuppetAsset::evaluate(
         vertex.alpha = opacity;
         out.vertices.push_back(vertex);
     };
+    // The boxes of the meshes a piece is cut to: of each whole mesh (left, right, top,
+    // bottom), then of each of its triangles.
+    const auto boxMasks = [&](const PuppetPiece& piece) {
+        for (int mask : piece.clips)
+        {
+            std::vector<float>& boxes = maskBoxes[static_cast<std::size_t>(mask)];
+            if (!boxes.empty())
+            {
+                continue;
+            }
+            const std::vector<std::uint32_t>& maskTriangles = trianglesOf(mask);
+            const std::vector<float>& points = shaped[static_cast<std::size_t>(mask)].points;
+            boxes = {1.0e30f, -1.0e30f, 1.0e30f, -1.0e30f};
+            for (std::size_t m = 0; m + 2 < maskTriangles.size(); m += 3)
+            {
+                float box[4] = {1.0e30f, -1.0e30f, 1.0e30f, -1.0e30f};
+                for (std::size_t k = 0; k < 3; ++k)
+                {
+                    const float* p = &points[static_cast<std::size_t>(maskTriangles[m + k]) * 2];
+                    box[0] = std::min(box[0], p[0]);
+                    box[1] = std::max(box[1], p[0]);
+                    box[2] = std::min(box[2], p[1]);
+                    box[3] = std::max(box[3], p[1]);
+                }
+                boxes.insert(boxes.end(), box, box + 4);
+                boxes[0] = std::min(boxes[0], box[0]);
+                boxes[1] = std::max(boxes[1], box[1]);
+                boxes[2] = std::min(boxes[2], box[2]);
+                boxes[3] = std::max(boxes[3], box[3]);
+            }
+        }
+    };
+    // One triangle of a piece cut to the meshes it names: against each of their triangles,
+    // but for those whose boxes do not meet. put lays down a corner of what is left.
+    const auto cut = [&](const PuppetPiece& piece, const Corner* triangle, const auto& put) {
+        // Its box: a triangle of the mask wholly outside it cuts nothing.
+        const float boxLeft = std::min({triangle[0].x, triangle[1].x, triangle[2].x});
+        const float boxRight = std::max({triangle[0].x, triangle[1].x, triangle[2].x});
+        const float boxTop = std::min({triangle[0].y, triangle[1].y, triangle[2].y});
+        const float boxBottom = std::max({triangle[0].y, triangle[1].y, triangle[2].y});
+        for (int mask : piece.clips)
+        {
+            const std::vector<std::uint32_t>& maskTriangles = trianglesOf(mask);
+            const std::vector<float>& points = shaped[static_cast<std::size_t>(mask)].points;
+            const std::vector<float>& boxes = maskBoxes[static_cast<std::size_t>(mask)];
+            if (boxes[1] < boxLeft || boxes[0] > boxRight || boxes[3] < boxTop || boxes[2] > boxBottom)
+            {
+                continue;
+            }
+            for (std::size_t m = 0; m + 2 < maskTriangles.size(); m += 3)
+            {
+                const float* box = &boxes[4 + m / 3 * 4];
+                if (box[1] < boxLeft || box[0] > boxRight || box[3] < boxTop || box[2] > boxBottom)
+                {
+                    continue;
+                }
+                const float* a = &points[static_cast<std::size_t>(maskTriangles[m]) * 2];
+                const float* b = &points[static_cast<std::size_t>(maskTriangles[m + 1]) * 2];
+                const float* c = &points[static_cast<std::size_t>(maskTriangles[m + 2]) * 2];
+                const float area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+                if (std::fabs(area) < 1.0e-9f)
+                {
+                    continue;
+                }
+                const float side = area > 0.f ? 1.f : -1.f;
+                Corner first[kMostCorners];
+                Corner second[kMostCorners];
+                int corners = cutByEdge(triangle, 3, first, a, b, side);
+                corners = corners >= 3 ? cutByEdge(first, corners, second, b, c, side) : 0;
+                corners = corners >= 3 ? cutByEdge(second, corners, first, c, a, side) : 0;
+                if (corners < 3)
+                {
+                    continue;
+                }
+                const std::uint32_t base = static_cast<std::uint32_t>(out.vertices.size());
+                for (int k = 0; k < corners; ++k)
+                {
+                    put(first[k]);
+                }
+                for (std::uint32_t k = 1; k + 1 < static_cast<std::uint32_t>(corners); ++k)
+                {
+                    out.indices.push_back(base);
+                    out.indices.push_back(base + k);
+                    out.indices.push_back(base + k + 1);
+                }
+            }
+        }
+    };
     for (int index : sequence)
     {
         const PuppetPiece& piece = m_pieces[static_cast<std::size_t>(index)];
         const Shaped& made = shaped[static_cast<std::size_t>(index)];
         const float opacity = std::clamp(made.opacity, 0.f, 1.f);
-        if (opacity <= 0.f)
+        const bool adds = piece.blend == PuppetBlend::Add;
+        // Nothing to draw: it is not seen, or the light it adds is none.
+        if (opacity <= 0.f || (adds && piece.glow <= 0.f))
         {
             continue;
         }
@@ -943,15 +1532,61 @@ void PuppetAsset::evaluate(
             const float* color = colors + static_cast<std::size_t>(index) * 3;
             pieceColor = {color[0], color[1], color[2]};
         }
-        // A new run where the way it is laid over changes.
-        if (out.runs.empty() || out.runs.back().blend != piece.blend)
+        // A new run where the way it is laid over changes, or how much light it adds.
+        const float glow = adds ? piece.glow : 1.f;
+        if (out.runs.empty() || out.runs.back().blend != piece.blend || out.runs.back().glow != glow)
         {
             const std::uint32_t start = static_cast<std::uint32_t>(out.indices.size());
             if (!out.runs.empty())
             {
                 out.runs.back().indexCount = start - out.runs.back().indexOffset;
             }
-            out.runs.push_back({start, 0, piece.blend});
+            out.runs.push_back({start, 0, piece.blend, glow});
+        }
+        boxMasks(piece);
+        if (piece.isShape)
+        {
+            // Its fill, then its line over it a layer further: each in its colour over the
+            // white point of the atlas, the piece's colour over both.
+            // A piece that multiplies or adds is drawn by its alpha whatever the rest is: its edge fades.
+            ShapeMesh mesh;
+            buildShape(piece.shape, made.points, made.indices, softEdges || piece.blend != PuppetBlend::Normal, mesh);
+            const vector3 tint = pieceColor;
+            bool laid = false;
+            const auto lay = [&](const std::vector<Corner>& points, const std::vector<std::uint32_t>& triangles, const float* rgba) {
+                const float most = rgba[3] * opacity;
+                if (triangles.empty() || most <= 0.f)
+                {
+                    return;
+                }
+                if (laid)
+                {
+                    layer += 1.f;
+                }
+                laid = true;
+                pieceColor = {tint.x * rgba[0], tint.y * rgba[1], tint.z * rgba[2]};
+                if (piece.clips.empty())
+                {
+                    const std::uint32_t base = static_cast<std::uint32_t>(out.vertices.size());
+                    for (const Corner& point : points)
+                    {
+                        corner(point.x, point.y, m_plain[0], m_plain[1], point.u * most);
+                    }
+                    for (std::uint32_t vertex : triangles)
+                    {
+                        out.indices.push_back(base + vertex);
+                    }
+                    return;
+                }
+                for (std::size_t t = 0; t + 2 < triangles.size(); t += 3)
+                {
+                    const Corner triangle[3] = {points[triangles[t]], points[triangles[t + 1]], points[triangles[t + 2]]};
+                    cut(piece, triangle, [&](const Corner& point) { corner(point.x, point.y, m_plain[0], m_plain[1], point.u * most); });
+                }
+            };
+            lay(mesh.fill, mesh.fillIndices, piece.shape.color);
+            lay(mesh.line, mesh.lineIndices, piece.shape.lineColor);
+            continue;
         }
         if (piece.clips.empty())
         {
@@ -966,37 +1601,6 @@ void PuppetAsset::evaluate(
             }
             continue;
         }
-        // Cut to the meshes it names: each of its triangles against each of theirs, but for
-        // those whose boxes do not meet.
-        for (int mask : piece.clips)
-        {
-            std::vector<float>& boxes = maskBoxes[static_cast<std::size_t>(mask)];
-            if (!boxes.empty())
-            {
-                continue;
-            }
-            const PuppetPiece& other = m_pieces[static_cast<std::size_t>(mask)];
-            const std::vector<float>& points = shaped[static_cast<std::size_t>(mask)].points;
-            // The box of the whole mesh (left, right, top, bottom), then each triangle's.
-            boxes = {1.0e30f, -1.0e30f, 1.0e30f, -1.0e30f};
-            for (std::size_t m = 0; m + 2 < other.indices.size(); m += 3)
-            {
-                float box[4] = {1.0e30f, -1.0e30f, 1.0e30f, -1.0e30f};
-                for (std::size_t k = 0; k < 3; ++k)
-                {
-                    const float* p = &points[static_cast<std::size_t>(other.indices[m + k]) * 2];
-                    box[0] = std::min(box[0], p[0]);
-                    box[1] = std::max(box[1], p[0]);
-                    box[2] = std::min(box[2], p[1]);
-                    box[3] = std::max(box[3], p[1]);
-                }
-                boxes.insert(boxes.end(), box, box + 4);
-                boxes[0] = std::min(boxes[0], box[0]);
-                boxes[1] = std::max(boxes[1], box[1]);
-                boxes[2] = std::min(boxes[2], box[2]);
-                boxes[3] = std::max(boxes[3], box[3]);
-            }
-        }
         for (std::size_t t = 0; t + 2 < piece.indices.size(); t += 3)
         {
             Corner triangle[3];
@@ -1005,58 +1609,7 @@ void PuppetAsset::evaluate(
                 const std::size_t v = static_cast<std::size_t>(piece.indices[t + static_cast<std::size_t>(c)]) * 2;
                 triangle[c] = {made.points[v], made.points[v + 1], piece.uvs[v], piece.uvs[v + 1]};
             }
-            // Its box: a triangle of the mask wholly outside it cuts nothing.
-            const float boxLeft = std::min({triangle[0].x, triangle[1].x, triangle[2].x});
-            const float boxRight = std::max({triangle[0].x, triangle[1].x, triangle[2].x});
-            const float boxTop = std::min({triangle[0].y, triangle[1].y, triangle[2].y});
-            const float boxBottom = std::max({triangle[0].y, triangle[1].y, triangle[2].y});
-            for (int mask : piece.clips)
-            {
-                const PuppetPiece& other = m_pieces[static_cast<std::size_t>(mask)];
-                const std::vector<float>& points = shaped[static_cast<std::size_t>(mask)].points;
-                const std::vector<float>& boxes = maskBoxes[static_cast<std::size_t>(mask)];
-                if (boxes[1] < boxLeft || boxes[0] > boxRight || boxes[3] < boxTop || boxes[2] > boxBottom)
-                {
-                    continue;
-                }
-                for (std::size_t m = 0; m + 2 < other.indices.size(); m += 3)
-                {
-                    const float* box = &boxes[4 + m / 3 * 4];
-                    if (box[1] < boxLeft || box[0] > boxRight || box[3] < boxTop || box[2] > boxBottom)
-                    {
-                        continue;
-                    }
-                    const float* a = &points[static_cast<std::size_t>(other.indices[m]) * 2];
-                    const float* b = &points[static_cast<std::size_t>(other.indices[m + 1]) * 2];
-                    const float* c = &points[static_cast<std::size_t>(other.indices[m + 2]) * 2];
-                    const float area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-                    if (std::fabs(area) < 1.0e-9f)
-                    {
-                        continue;
-                    }
-                    const float side = area > 0.f ? 1.f : -1.f;
-                    Corner first[kMostCorners];
-                    Corner second[kMostCorners];
-                    int corners = cutByEdge(triangle, 3, first, a, b, side);
-                    corners = corners >= 3 ? cutByEdge(first, corners, second, b, c, side) : 0;
-                    corners = corners >= 3 ? cutByEdge(second, corners, first, c, a, side) : 0;
-                    if (corners < 3)
-                    {
-                        continue;
-                    }
-                    const std::uint32_t base = static_cast<std::uint32_t>(out.vertices.size());
-                    for (int k = 0; k < corners; ++k)
-                    {
-                        corner(first[k].x, first[k].y, first[k].u, first[k].v, opacity);
-                    }
-                    for (std::uint32_t k = 1; k + 1 < static_cast<std::uint32_t>(corners); ++k)
-                    {
-                        out.indices.push_back(base);
-                        out.indices.push_back(base + k);
-                        out.indices.push_back(base + k + 1);
-                    }
-                }
-            }
+            cut(piece, triangle, [&](const Corner& point) { corner(point.x, point.y, point.u, point.v, opacity); });
         }
     }
     if (!out.runs.empty())

@@ -2239,9 +2239,13 @@ bool packageGame(
     {
         return false;
     }
-    // Dev may refresh an allowlisted DLL from the editor folder. Prod stays on
-    // the Release player. A DLL that was not copied above is not added here.
-    if (devPackage && !overlayNewerDlls(editorExecutableDir, outDir, exeName, true, error))
+    // Dev may refresh an allowlisted DLL from the editor folder, when that editor is of the
+    // package's configuration. The optimized editor makes a development package too, and its
+    // own DLLs are Release ones: a Release MostlyHarmless.dll beside the Debug player asks
+    // for an SDL2.dll the package does not carry. Prod stays on the Release player. A DLL
+    // that was not copied above is not added here.
+    const bool editorOfPackageConfig = lowerUtf8(editorExecutableDir.filename()) == lowerUtf8(configName);
+    if (devPackage && editorOfPackageConfig && !overlayNewerDlls(editorExecutableDir, outDir, exeName, true, error))
     {
         return false;
     }
@@ -3013,7 +3017,7 @@ bool buildStandaloneGame(
     }
     std::filesystem::path cmake = findOnPath(L"cmake.exe");
     const std::filesystem::path vsCmake =
-        L"C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe";
+        L"C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe";
     if (cmake.empty() && std::filesystem::is_regular_file(vsCmake, ec))
     {
         cmake = vsCmake;

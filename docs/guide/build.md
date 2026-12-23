@@ -124,7 +124,7 @@ Left out of the runtime: PDB and ILK files, Assimp, the `*d.dll` debug DLLs in a
 
 ### Newer engine DLLs
 
-After the copy, an engine DLL from `bin/<Config>` or, in a development build, from the editor's folder replaces the one in the package only if it is already in the list above and is not newer than the packaged executable. If it is newer, the DLL that came with the executable stays and the log notes it.
+After the copy, an engine DLL from `bin/<Config>` or, in a development build made by the development editor, from the editor's folder replaces the one in the package only if it is already in the list above and is not newer than the packaged executable. The optimized editor's own DLLs never go into a development package. If it is newer, the DLL that came with the executable stays and the log notes it.
 
 - This step never replaces `GameBehaviours.dll`: that DLL comes from the project.
 - An optimized build does not use the editor's Debug folder.

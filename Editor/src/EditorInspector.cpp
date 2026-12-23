@@ -4714,6 +4714,103 @@ void Editor::drawExpressionRigInspector(mh::ExpressionRig& rig)
         m_parameterNameEdit[0] = '\0';
     }
 
+    // The soft parts: places of a face a parameter moves with no blend shape made for them.
+    ImGui::Separator();
+    ImGui::TextDisabled("Soft parts");
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("A cheek that puffs out, a lip that pouts: every vertex within Radius of Center moves with\n"
+                          "the parameter, most at the centre and none at the rim. Push is out along the surface, Shift\n"
+                          "any way. All four are in the mesh's own space and units.");
+    }
+    {
+        std::vector<mh::ExpressionDeformer> deformers = rig.deformers();
+        bool deformersChanged = false;
+        int removedDeformer = -1;
+        for (std::size_t d = 0; d < deformers.size(); ++d)
+        {
+            mh::ExpressionDeformer& deformer = deformers[d];
+            ImGui::PushID(3000 + static_cast<int>(d));
+            if (ImGui::TreeNode("soft", "%s (%d vertices)", deformer.parameter.c_str(), rig.deformerVertices(static_cast<int>(d))))
+            {
+                if (ImGui::BeginCombo("Parameter", deformer.parameter.c_str()))
+                {
+                    for (int i = 0; i < rig.parameterCount(); ++i)
+                    {
+                        const std::string& name = rig.parameterAt(i)->name;
+                        if (ImGui::Selectable(name.c_str(), name == deformer.parameter) && name != deformer.parameter)
+                        {
+                            deformer.parameter = name;
+                            deformersChanged = true;
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+                char meshName[128];
+                std::snprintf(meshName, sizeof(meshName), "%s", deformer.mesh.c_str());
+                if (ImGui::InputTextWithHint("Mesh node", "every mesh", meshName, sizeof(meshName)))
+                {
+                    deformer.mesh = meshName;
+                    deformersChanged = true;
+                }
+                if (ImGui::IsItemHovered())
+                {
+                    ImGui::SetTooltip("The name of the node whose mesh it moves. Empty: every mesh under the rig that is there.");
+                }
+                float center[3] = {deformer.center.x, deformer.center.y, deformer.center.z};
+                if (ImGui::DragFloat3("Center", center, 0.001f, 0.f, 0.f, "%.4f"))
+                {
+                    deformer.center = {center[0], center[1], center[2]};
+                    deformersChanged = true;
+                }
+                deformersChanged |=
+                    ImGui::DragFloat("Radius", &deformer.radius, 0.0005f, 0.0001f, 100000.f, "%.4f", ImGuiSliderFlags_AlwaysClamp);
+                deformersChanged |= ImGui::DragFloat("Push", &deformer.push, 0.0002f, 0.f, 0.f, "%.4f");
+                if (ImGui::IsItemHovered())
+                {
+                    ImGui::SetTooltip("How far out along the surface the centre goes with the parameter at 1. Under 0 it sinks.");
+                }
+                float shift[3] = {deformer.shift.x, deformer.shift.y, deformer.shift.z};
+                if (ImGui::DragFloat3("Shift", shift, 0.0002f, 0.f, 0.f, "%.4f"))
+                {
+                    deformer.shift = {shift[0], shift[1], shift[2]};
+                    deformersChanged = true;
+                }
+                if (ImGui::SmallButton("Remove"))
+                {
+                    removedDeformer = static_cast<int>(d);
+                }
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
+        if (removedDeformer >= 0)
+        {
+            deformers.erase(deformers.begin() + removedDeformer);
+            deformersChanged = true;
+        }
+        if (rig.parameterCount() > 0)
+        {
+            if (ImGui::SmallButton("Add soft part"))
+            {
+                // On the last parameter, the one just added; the combo changes it.
+                mh::ExpressionDeformer made;
+                made.parameter = rig.parameterAt(rig.parameterCount() - 1)->name;
+                made.push = 0.01f;
+                deformers.push_back(made);
+                deformersChanged = true;
+            }
+        }
+        else
+        {
+            ImGui::TextDisabled("Add a parameter first: a soft part moves with one.");
+        }
+        if (deformersChanged)
+        {
+            rig.setDeformers(std::move(deformers));
+        }
+    }
+
     // What it does by itself. Which parameters each part moves is set in the puppet's file
     // or over MCP; here, how it does it.
     if (rig.alive())

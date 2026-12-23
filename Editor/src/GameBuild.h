@@ -15,7 +15,8 @@ using PackageProgressFn = void (*)(void* user, float fraction, const char* label
 // editorExecutableDir is the folder that contains the running Editor.exe.
 // runtimeConfig null uses that folder name (Debug while developing).
 // "Debug" reads build/bin/Game/Debug. "Release" reads build/bin/Game/Release and does
-// not copy the editor's Debug DLLs. A DLL newer than the packaged exe is not copied
+// not copy the editor's Debug DLLs, and "Debug" does not copy the DLLs of an editor that
+// runs from a Release folder. A DLL newer than the packaged exe is not copied
 // over the one that shipped with it, and a DLL that is not already in the package stays out.
 // progress may be called from a worker thread. It must not touch the editor or OpenGL.
 bool packageGame(

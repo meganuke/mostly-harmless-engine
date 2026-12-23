@@ -2628,8 +2628,22 @@ Every mesh on the node and under it that has blend shapes follows the parameter 
 | `lookAt` | `[x, y, z]` | A point of the world it keeps looking at. |
 | `voice` | number, 0 to 1 | Holds the loudness of the lip sync at a number in place of the Sound's, to try a mouth in the editor, where sounds do not play. |
 | `clearVoice` | bool, default `false` | Gives the loudness back to the Sound. |
+| `deformers` | list of objects | The soft parts of the face that have no blend shape, all of them at once. `[]` takes them away. |
 
 The value drawn is the parameter's value with the expressions that are on over it.
+
+`deformers` moves parts of a face that have no blend shape: a cheek that puffs out, a lip that pouts.
+
+```json
+[{"parameter": "cheekPuffL", "mesh": "", "center": [0.04, 1.52, 0.07], "radius": 0.035, "push": 0.006, "shift": [0, 0, 0]}]
+```
+
+- Every vertex within `radius` of `center` moves as the parameter grows: all of the way at the centre, less toward the rim, which stays.
+- `push` is how far it goes out along the surface and `shift` how far in a direction, both for the parameter at 1. Under 0 it moves the other way.
+- `center`, `radius`, `push` and `shift` are in the mesh's own space and units, as its vertices are (`get_mesh_bounds` gives its box there). For a character with a skeleton that is where it stands at rest.
+- `mesh` is the name of the node whose mesh it moves. `""` is every mesh under the rig that has vertices there.
+- A parameter from 0 to 1 is made for a deformer that names one there is not. Give it `min` -1 in `parameters` for a cheek that also sinks.
+- Several deformers on one parameter add up, and a mesh's own blend shapes are mixed with them.
 
 `life` has these parts:
 
@@ -2656,7 +2670,7 @@ Other sources of parameters:
 - A clip's parameter tracks (`"parameters": [{"name", "keys": [{"t", "v"}]}]` in a `.mhclip`) go to this rig from the Animator on the same node, over it or right under it, between the base and the expressions.
 - A puppet's file may carry a life of its own, which its rig takes unless the scene has one.
 
-Returns the state: each parameter with its value and the value drawn, the expressions, the one that is on, the life, the look, the voice, and how many meshes follow.
+Returns the state: each parameter with its value and the value drawn, the expressions, the one that is on, the life, the look, the voice, how many meshes follow, and each deformer with `vertices`, how many it moves (0 is one that reaches no mesh).
 
 Errors:
 
@@ -2668,6 +2682,7 @@ Errors:
 | `bad_expressions`, `bad_expression_mode` | A bad `expressions`. |
 | `unknown_expression` | `expression` names none of the rig's. |
 | `bad_life: <why>` | A bad `life`. |
+| `bad_deformers: <why>` | A bad `deformers`. |
 | `bad_look`, `bad_look_at` | A bad `look` or `lookAt`. |
 | `bad_voice` | A bad `voice`. |
 
@@ -2690,7 +2705,7 @@ Sources:
 - A folder with a picture for each part (PNG, TGA, BMP, JPG). The pictures are taken by file name, the first at the back, each laid at the top left of a canvas as big as the biggest and cut to what it shows, so a set of pictures of the same size keeps its parts in place.
 - An Inochi2D model (`.inp` or `.inx`, with PNG or TGA textures), which comes in rigged.
 
-From a `.psd` or a folder, each piece gets a mesh of cells over what it shows, and the pieces are packed in one atlas. The puppet has no parameters and no deformers yet: it is the drawing, cut in pieces, and it draws as the drawing does.
+From a `.psd` or a folder, each piece gets a mesh of cells over what it shows, and the pieces are packed in one atlas, with a small block of white for the shapes the puppet may be given (`setShape` of `puppet_edit`; `plain` in the file). The puppet has no parameters and no deformers yet: it is the drawing, cut in pieces, and it draws as the drawing does.
 
 An Inochi2D model brings:
 
@@ -2708,6 +2723,8 @@ Importing over a puppet of the same name, with `keepRig`:
 - It keeps the puppet's parameters, deformers, expressions, life, origin and `pixelsPerUnit` (unless given), and for each piece of the same name what it hangs from, what it is cut to, its order, opacity, keys and forms.
 - A layer that did not move keeps its mesh as it was, a mesh made by hand included (`kept`).
 - A layer that moved or changed size gets a new mesh, and its forms are carried over, each vertex doing what the old one at the same place of the layer did (`remeshed`).
+- A piece that is a shape is of no layer and stays as it was (`kept`). When a layer it was cut to is gone, it is no longer cut to it.
+- A drawing with a layer named as one of the puppet's shapes is refused, and nothing is written: rename the layer or the shape (`renamePiece`), or import with `keepRig` `false`.
 - The answer lists `kept`, `remeshed`, `added` (layers with no piece before) and `dropped` (pieces with no layer now, also taken out of what others are cut to), and `rigKept`.
 - `keepRig` `false` starts with no rig.
 
@@ -2756,10 +2773,11 @@ Changes a puppet's file, or with no `ops` reads what it has.
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
-| `file` | string | The file, from the project's folder (`Content/Hero.mhpuppet`). |
+| `file` | string | The file, from the project's folder (`Content/Hero.mhpuppet`). A call that writes (`ops`, `create`) is refused with `bad_file` when the file is not inside the project: an absolute path elsewhere, or one that leaves it with `..`. |
 | `ops` | list of objects | The changes, done in order. |
 | `piece` | string | Names one piece to return whole: vertices, uvs, indices, keys, forms. |
 | `open` | bool | `true` shows the file in the editor's puppet editor, where the same is done by hand, and where Play shows the puppet as it is in the game. |
+| `create` | object | Makes `file`, a puppet with no picture, for shapes alone: `{"width", "height", "pixelsPerUnit"?, "origin"?}`. `file` has to end in `.mhpuppet` (`bad_file`). The canvas is `width` by `height` pixels, `pixelsPerUnit` (1000) of them a metre, and `origin` (`[x, y]`, the middle of the bottom edge) the point that is the node's position. |
 
 The ops are done all or none. One that is refused leaves the file as it was and says which and why (`op 2: ...`). Then the file is written and every puppet of the scene that draws it reads it again. Positions are pixels of the drawing's canvas, x right and y down.
 
@@ -2784,6 +2802,32 @@ The ops are done all or none. One that is refused leaves the file as it was and 
 | `renameDeformer` | `deformer`, `to` | The same for a deformer. |
 | `renameParameter` | `name`, `to` | The same for a parameter. |
 | `removePiece` | `piece` | Takes a piece away, and out of what others are cut to. |
+| `setShape` | `piece`, `points`? `[x, y, ...]`, `shape`?, `order`?, `opacity`?, `blend`?, `glow`?, `parent`?, `clip`? | Makes a piece that is a shape, over the others, or changes the one of that name. `points` are the points of its outline at rest; `shape` is how it is drawn (below). `order`, `opacity`, `parent` and `clip` are as a piece's. On a shape with keys, `order` and `opacity` are each form's own: the op is refused there, and `setForm` sets them a form at a time. `blend` is `normal`, `multiply` (it multiplies what is behind: a blush, a shadow) or `add` (it adds its colour to what is behind: light). `glow` is how many times a piece that adds does it, a number from 0 up, 1 if left out. |
+
+A shape is a piece drawn from its outline and not from the picture: an eye, an iris, a glint, a mouth, a brow. Its outline goes through its points, a smooth curve but at the points that are sharp, where it turns a corner. Four points round a centre draw an ellipse.
+
+| Key of `shape` | Default | Meaning |
+| --- | --- | --- |
+| `closed` | `true` | Closed, it is filled. Open, it is its line alone. |
+| `fill` | `true` | Whether what a closed one encloses is drawn. |
+| `color` | `[1, 1, 1]` | The fill: `[r, g, b]` or `[r, g, b, a]`, a colour as a material's. |
+| `line` | 0 | The width in pixels of the outline drawn over the fill. 0 is none. |
+| `lineColor` | `[0, 0, 0]` | The line's colour. |
+| `taper` | 0 | Open: how much of the line's length thins to a point, from its first end and from its last. A number for both, or `[first, last]`, each 0 to 1. |
+| `sharp` | `[]` | The points (by index) where the outline turns a corner. |
+| `steps` | 8 | How many straight parts the curve between two points is drawn with, 1 to 32. |
+| `feather` | 1 | How many pixels its edge fades over, where edges are soft. |
+
+- A new shape needs `points`: three or more closed, two or more open. A key of `shape` left out stays as it is, and `null` takes it away.
+- Its points are its vertices: `setKeys` and `setForm` give it forms, with as many vertices as it has points. With another number of `points` its forms go back to rest.
+- A closed shape whose forms bring its points together encloses nothing and draws nothing: an eye shuts by its upper points coming down onto its lower ones.
+- It hangs from a deformer and is cut to other pieces as any piece, and a piece cut to a closed shape is drawn only inside its outline.
+- `remesh` and `setVertices` are refused for a shape.
+- The fill and the line of a shape may be drawn with its points either way round.
+- A lit puppet has hard edges and ignores a colour's alpha. A shape with `blend` `multiply` or `add` keeps its soft edge and its alpha there.
+- A shape that adds with a `glow` above 1 is brighter than white in the scene, and a camera with bloom (**Add bloom** in its inspector) spreads it around the shape: a glint that shines. With a form whose `opacity` is 0 (`setForm`) a parameter turns the light on and off. `glow` is not read for the other blends.
+- The UI and the puppet editor do not draw the pieces that multiply or add. The state lists a piece's `blend` and `glow` when the file has them.
+- A puppet with no picture (`create`) is drawn with shapes alone. A puppet made of a drawing takes them when its atlas has a white point (`plain` in the state), which `import_puppet` makes; one imported before that, or from Inochi2D, has none and `setShape` is refused: import the drawing again, which keeps the rig.
 
 To make a head turn:
 
@@ -2799,9 +2843,17 @@ To make a mouth open:
 3. Read the piece (`piece="mouth"`) for its vertices.
 4. `setForm` form 1 with them moved.
 
-Returns the canvas, the parameters and each piece with its vertices, triangles, keys and forms counted. The state also lists the deformers (`type`, `parent`, keys, forms), the expressions and the life.
+To make an eye of shapes that blinks:
 
-Errors: `file_required`, `puppet_not_read`, `bad_ops`, `piece_not_found`, `puppet_not_written`, and `op N: <why>` for a refused op.
+1. `setShape` `white` with eight points round the eye and `sharp` at its two corners.
+2. `setShape` `iris` with four points and `clip` `["white"]`; `pupil` and `glint` the same way.
+3. `setShape` `lid` with `shape` `{"closed": false, "line": 8, "taper": 0.3}` along the top of the eye.
+4. `setParameter` `eyeOpen` with `rest` 1, `setKeys` on `white` and `lid` with `points` `[[0, 1]]`.
+5. `setForm` form 0 of each with the upper points moved down onto the lower ones.
+
+Returns the canvas, the parameters and each piece with its vertices, triangles, keys and forms counted, and `shape` for a piece that is one. The state also lists `plain` (the atlas's white point, when it has one), the deformers (`type`, `parent`, keys, forms), the expressions and the life.
+
+Errors: `file_required`, `puppet_not_read`, `puppet_exists`, `bad_create`, `bad_file`, `bad_ops`, `piece_not_found`, `puppet_not_written`, and `op N: <why>` for a refused op.
 
 ## Prefabs
 

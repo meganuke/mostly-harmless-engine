@@ -988,6 +988,13 @@ void Editor::openPuppetEditor(const std::string& file)
         }
         state.texture = uploadEditorTexture(shown.data(), state.atlas.width, state.atlas.height);
     }
+    else if (state.puppet.value("texture", "").empty())
+    {
+        // A puppet of shapes alone has no atlas: white is all they are drawn with.
+        state.atlas.width = state.atlas.height = 1;
+        state.atlas.rgba.assign(4, 255);
+        state.texture = uploadEditorTexture(state.atlas.rgba.data(), 1, 1);
+    }
     else
     {
         state.error = atlasError;
@@ -1533,11 +1540,12 @@ void Editor::drawPuppetEditor()
     if (state.texture != 0)
     {
         draw->PushTextureID(static_cast<ImTextureID>(state.texture));
-        // ImGui cannot multiply: the pieces that shade by multiplying are left out here.
+        // ImGui cannot multiply or add: the pieces that shade by multiplying and the ones
+        // that add light are left out here.
         std::vector<bool> drawn(pose.indices.size(), true);
         for (const mh::PuppetRun& run : pose.runs)
         {
-            for (std::uint32_t k = 0; run.blend == mh::PuppetBlend::Multiply && k < run.indexCount; ++k)
+            for (std::uint32_t k = 0; run.blend != mh::PuppetBlend::Normal && k < run.indexCount; ++k)
             {
                 drawn[run.indexOffset + k] = false;
             }
@@ -1553,8 +1561,11 @@ void Editor::drawPuppetEditor()
             {
                 const mh::Vertex& vertex = pose.vertices[pose.indices[i + static_cast<std::size_t>(corner)]];
                 draw->PrimWriteIdx(static_cast<ImDrawIdx>(draw->_VtxCurrentIdx));
+                // A shape's colour is in its vertices, over the atlas's white point.
+                const auto channel = [](float value) { return static_cast<int>(std::clamp(value, 0.f, 1.f) * 255.f + 0.5f); };
                 draw->PrimWriteVtx(toScreen(vertex.position.x, vertex.position.y), ImVec2(vertex.texCoord.x, vertex.texCoord.y),
-                    IM_COL32(255, 255, 255, static_cast<int>(std::clamp(vertex.alpha, 0.f, 1.f) * 255.f)));
+                    IM_COL32(channel(vertex.color.x), channel(vertex.color.y), channel(vertex.color.z),
+                        static_cast<int>(std::clamp(vertex.alpha, 0.f, 1.f) * 255.f)));
             }
         }
         draw->PopTextureID();

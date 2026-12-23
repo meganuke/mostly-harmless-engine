@@ -147,6 +147,7 @@ public:
         const Matrix4* skinPalette = nullptr,
         std::uint32_t skinCount = 0) override;
     void tagTransparentOrder(int order, float tie) override;
+    void tagTransparentSorted() override;
     int framebufferWidth() const override { return m_outputWidth; }
     int framebufferHeight() const override { return m_outputHeight; }
     void tagSpriteFx(const SpriteFxBlock& fx) override;
@@ -426,6 +427,8 @@ private:
         bool manualOrder = false;
         int sortOrder = 0;
         float sortTie = 0.f;
+        // A draw that adds, sorted by distance with those that blend (tagTransparentSorted).
+        bool sorted = false;
         SpriteFxBlock fx{};
         // A particle card's second texture (tagSecondTexture). Null for every other draw.
         Texture* second = nullptr;

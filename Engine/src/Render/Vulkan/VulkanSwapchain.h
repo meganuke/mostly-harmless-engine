@@ -10,7 +10,13 @@ namespace mh
 class VulkanSwapchain
 {
 public:
+    // Makes the pictures the window shows and the pass that draws into them. A window with
+    // no size (one opened minimized) has no pictures: it is true all the same, with the
+    // pass, which does not depend on the size and which the pipelines are made for, and
+    // handle() is null until recreate finds the window with a size.
     bool create(VulkanDevice& device, uint32_t width, uint32_t height);
+    // False while the window has no size: there is nothing to draw into, and the caller
+    // tries again.
     bool recreate(uint32_t width, uint32_t height);
     void setVsync(bool enabled) { m_vsync = enabled; }
     bool vsync() const { return m_vsync; }
@@ -38,6 +44,8 @@ private:
 
     VulkanDevice* m_device = nullptr;
     bool m_vsync = true;
+    // createSwapchain found the window with no size.
+    bool m_noSize = false;
     VkSwapchainKHR m_swapchain = VK_NULL_HANDLE;
     VkRenderPass m_renderPass = VK_NULL_HANDLE;
     VkFormat m_colorFormat = VK_FORMAT_B8G8R8A8_SRGB;

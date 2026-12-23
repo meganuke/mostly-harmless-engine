@@ -45,11 +45,21 @@ bool PuppetWidget::load(const std::string& file, RenderSystem& renderSystem)
         return false;
     }
     Image image;
-    const std::filesystem::path atlasPath = resolveResourcePath(asset->texture());
-    if (asset->texture().empty() || !loadImage(atlasPath, image, ColorSpace::sRGB) || image.empty())
+    if (asset->texture().empty() && asset->hasShapes())
     {
-        logError("UI puppet %s: its atlas '%s' could not be read", file.c_str(), asset->texture().c_str());
-        return false;
+        // Shapes alone: no atlas, and white is all they need of one.
+        image.width = 1;
+        image.height = 1;
+        image.pixels.assign(4, 255);
+    }
+    else
+    {
+        const std::filesystem::path atlasPath = resolveResourcePath(asset->texture());
+        if (asset->texture().empty() || !loadImage(atlasPath, image, ColorSpace::sRGB) || image.empty())
+        {
+            logError("UI puppet %s: its atlas '%s' could not be read", file.c_str(), asset->texture().c_str());
+            return false;
+        }
     }
     m_atlas = renderSystem.createTexture(image, GpuSamplerMode::ClampLinear);
     if (!m_atlas)
@@ -135,11 +145,12 @@ void PuppetWidget::onFill(Geometry& g)
     const float left = (w - m_asset->width() * fit) * 0.5f;
     const float bottom = (h - m_asset->height() * fit) * 0.5f;
     // The panel draws quads: each triangle is one with its last corner twice. It cannot
-    // multiply, so the pieces that shade by multiplying are left out.
+    // multiply or add, so the pieces that shade by multiplying and the ones that add light
+    // are left out.
     std::vector<bool> shown(pose.indices.size(), true);
     for (const PuppetRun& run : pose.runs)
     {
-        for (std::uint32_t k = 0; run.blend == PuppetBlend::Multiply && k < run.indexCount; ++k)
+        for (std::uint32_t k = 0; run.blend != PuppetBlend::Normal && k < run.indexCount; ++k)
         {
             shown[run.indexOffset + k] = false;
         }

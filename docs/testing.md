@@ -23,7 +23,7 @@ This file covers the two automatic test programs of the engine: `EngineTests`, w
 | Materials and styles | Opacity, dissolve, fresnel shaders, vertex colours, Soft toon and Watercolor settings, pixel presentation. |
 | Meshes and skin | The mesh draw plan, GPU vertex packing, mesh instances, skin deform, skin compaction, bounds of skinned draws, texture codec. |
 | Animation | Animator clips, graphs and level of detail, motion poses, spring bones, cloth and rope. |
-| Characters with expressions | Expression rigs, clips and voice, puppet assets, layers and wrap. |
+| Characters with expressions | Expression rigs, their deformers, clips and voice, puppet assets, layers, shapes and wrap. |
 | Particles | Colliders, prefabs and sub-emitters, curves, forces, ribbons, rings, the emitter tree, render modes, materials, noise and trails, the Effekseer importer. |
 | Physics | Collision layers, interpolation, the fixed step, joints, rag dolls, planar bodies, one-way platforms, overlap of moving bodies. |
 | Swarm and liquids | The swarm map, swarm rag doll rigs and meshes, navigation areas of the swarm, liquid ground, the shore of a liquid surface. |

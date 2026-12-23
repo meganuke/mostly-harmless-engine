@@ -156,7 +156,7 @@ void Mesh::rebuildCoarse()
 
     m_coarseIndices.clear();
     m_coarseSpans.assign(m_subMeshes.size(), {});
-    if (m_vertices.empty() || m_indices.size() < kMinSourceIndices)
+    if (!m_coarseLod || m_vertices.empty() || m_indices.size() < kMinSourceIndices)
     {
         return;
     }
@@ -335,6 +335,18 @@ int Mesh::lodDraws(
     return 2;
 }
 
+void Mesh::setCoarseLod(bool on)
+{
+    if (on == m_coarseLod)
+    {
+        return;
+    }
+    m_coarseLod = on;
+    // The GPU's index buffer holds the coarse indices after the authored ones.
+    rebuildCoarse();
+    bumpContent();
+}
+
 void Mesh::setVertices(std::vector<Vertex> vertices)
 {
     m_vertices = std::move(vertices);
@@ -503,27 +515,48 @@ const MeshMorph* Mesh::morph(std::uint32_t index) const
 
 void blendMeshMorphs(const Mesh& mesh, const float* weights, std::size_t count, std::vector<Vertex>& out)
 {
+    blendMeshMorphs(mesh, weights, count, nullptr, nullptr, 0, out);
+}
+
+void blendMeshMorphs(
+    const Mesh& mesh, const float* weights, std::size_t count, const MeshMorph* extra, const float* extraWeights,
+    std::size_t extraCount, std::vector<Vertex>& out)
+{
     out.assign(mesh.vertices(), mesh.vertices() + mesh.vertexCount());
     std::vector<std::uint8_t> turned;
-    const std::uint32_t shapes = mesh.morphCount();
-    for (std::uint32_t s = 0; s < shapes && s < count; ++s)
-    {
-        const float weight = weights ? weights[s] : 0.f;
-        if (weight == 0.f)
-        {
-            continue;
-        }
-        const MeshMorph& morph = *mesh.morph(s);
+    const auto mix = [&](const MeshMorph& morph, float weight) {
         if (turned.empty())
         {
             turned.assign(out.size(), 0);
         }
-        for (std::size_t i = 0; i < morph.vertices.size(); ++i)
+        const std::size_t moved = std::min({morph.vertices.size(), morph.positions.size(), morph.normals.size()});
+        for (std::size_t i = 0; i < moved; ++i)
         {
+            if (morph.vertices[i] >= out.size())
+            {
+                continue;
+            }
             Vertex& vertex = out[morph.vertices[i]];
             vertex.position = vertex.position + morph.positions[i] * weight;
             vertex.normal = vertex.normal + morph.normals[i] * weight;
             turned[morph.vertices[i]] = 1;
+        }
+    };
+    const std::uint32_t shapes = mesh.morphCount();
+    for (std::uint32_t s = 0; s < shapes && s < count; ++s)
+    {
+        const float weight = weights ? weights[s] : 0.f;
+        if (weight != 0.f)
+        {
+            mix(*mesh.morph(s), weight);
+        }
+    }
+    for (std::size_t s = 0; extra && extraWeights && s < extraCount; ++s)
+    {
+        // Not a number is no weight.
+        if (extraWeights[s] != 0.f && extraWeights[s] == extraWeights[s])
+        {
+            mix(extra[s], extraWeights[s]);
         }
     }
     for (std::size_t i = 0; i < turned.size(); ++i)

@@ -21,6 +21,8 @@ void GameObject::setMesh(Mesh* mesh)
     {
         m_mesh = mesh;
         m_morphWeights.clear();
+        m_extraMorphs.reset();
+        m_extraWeights.clear();
         m_morphed.reset();
         m_deformed.reset();
     }
@@ -48,6 +50,16 @@ void GameObject::setDeformedVertices(std::vector<Vertex> vertices)
 
 void GameObject::setMorphWeights(const float* weights, std::size_t count)
 {
+    // The shapes of its own stay as they are.
+    const std::shared_ptr<const std::vector<MeshMorph>> extra = m_extraMorphs;
+    const std::vector<float> extraWeights = m_extraWeights;
+    setMorphs(weights, count, extra, extraWeights.data(), extraWeights.size());
+}
+
+void GameObject::setMorphs(
+    const float* weights, std::size_t count, std::shared_ptr<const std::vector<MeshMorph>> extra, const float* extraWeights,
+    std::size_t extraCount)
+{
     const std::uint32_t shapes = m_mesh ? m_mesh->morphCount() : 0u;
     std::vector<float> wanted(shapes, 0.f);
     bool any = false;
@@ -58,21 +70,51 @@ void GameObject::setMorphWeights(const float* weights, std::size_t count)
     }
     if (!any)
     {
+        wanted.clear();
+    }
+    std::vector<float> wantedExtra(m_mesh && extra ? extra->size() : 0u, 0.f);
+    bool anyExtra = false;
+    for (std::size_t s = 0; s < wantedExtra.size() && s < extraCount && extraWeights; ++s)
+    {
+        wantedExtra[s] = extraWeights[s] == extraWeights[s] ? extraWeights[s] : 0.f;
+        anyExtra = anyExtra || wantedExtra[s] != 0.f;
+    }
+    if (!anyExtra)
+    {
+        wantedExtra.clear();
+        extra.reset();
+    }
+    if (!any && !anyExtra)
+    {
         m_morphWeights.clear();
+        m_extraMorphs.reset();
+        m_extraWeights.clear();
         m_morphed.reset();
         return;
     }
-    if (m_morphed && wanted == m_morphWeights)
+    if (m_morphed && m_morphedContent != m_mesh->contentVersion())
+    {
+        // The mesh changed under its shapes: the copy has its old triangles and skin.
+        m_morphed.reset();
+    }
+    if (m_morphed && wanted == m_morphWeights && extra == m_extraMorphs && wantedExtra == m_extraWeights)
     {
         return;
     }
+    // Other shapes of the same mesh (a deformer being moved) are blended into the same
+    // copy: a new one each time would be a new mesh for the renderer to keep, each frame.
     m_morphWeights = wanted;
+    m_extraMorphs = std::move(extra);
+    m_extraWeights = wantedExtra;
     std::vector<Vertex> blended;
-    blendMeshMorphs(*m_mesh, m_morphWeights.data(), m_morphWeights.size(), blended);
+    blendMeshMorphs(
+        *m_mesh, m_morphWeights.data(), m_morphWeights.size(), m_extraMorphs ? m_extraMorphs->data() : nullptr, m_extraWeights.data(),
+        m_extraWeights.size(), blended);
     if (!m_morphed)
     {
         // The copy has the mesh's triangles, materials and skin; only its vertices change.
         m_morphed = std::make_unique<Mesh>();
+        m_morphedContent = m_mesh->contentVersion();
         m_morphed->setVertices(std::move(blended));
         m_morphed->setIndices(std::vector<std::uint32_t>(m_mesh->indices(), m_mesh->indices() + m_mesh->indexCount()));
         for (const SubMesh& subMesh : m_mesh->subMeshes())

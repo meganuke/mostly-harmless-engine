@@ -9,11 +9,146 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <unordered_map>
 
 namespace mh
 {
 
 ExpressionRig::ExpressionRig() : NodeObject(NodeObjectKind::ExpressionRig) {}
+
+ExpressionRig::~ExpressionRig() = default;
+
+bool buildDeformerMorph(const Mesh& mesh, const ExpressionDeformer& deformer, MeshMorph& out)
+{
+    out = {};
+    out.name = deformer.parameter;
+    const std::uint32_t count = mesh.vertexCount();
+    const float radius = deformer.radius;
+    if (!(radius > 0.f) || count == 0)
+    {
+        return false;
+    }
+    const Vertex* vertices = mesh.vertices();
+    // The vertices inside, and how much of the movement each takes: all of it at the
+    // centre, none at the rim, with no edge at either.
+    constexpr std::uint32_t kOutside = 0xFFFFFFFFu;
+    std::vector<std::uint32_t> slot(count, kOutside);
+    std::vector<float> share;
+    for (std::uint32_t v = 0; v < count; ++v)
+    {
+        const float part = 1.f - (vertices[v].position - deformer.center).lengthSquared() / (radius * radius);
+        if (part > 0.01f)
+        {
+            slot[v] = static_cast<std::uint32_t>(out.vertices.size());
+            out.vertices.push_back(v);
+            share.push_back(part * part);
+        }
+    }
+    if (out.vertices.empty())
+    {
+        return false;
+    }
+    // Vertices at one place are one point of the surface.
+    struct Place
+    {
+        std::uint32_t x;
+        std::uint32_t y;
+        std::uint32_t z;
+        bool operator==(const Place& other) const { return x == other.x && y == other.y && z == other.z; }
+    };
+    struct PlaceHash
+    {
+        std::size_t operator()(const Place& place) const
+        {
+            return static_cast<std::size_t>(place.x) * 73856093u ^ static_cast<std::size_t>(place.y) * 19349663u ^
+                   static_cast<std::size_t>(place.z) * 83492791u;
+        }
+    };
+    const auto bits = [](float value) {
+        // The two zeros are one place.
+        const float held = value == 0.f ? 0.f : value;
+        std::uint32_t word = 0;
+        std::memcpy(&word, &held, sizeof(word));
+        return word;
+    };
+    std::unordered_map<Place, std::uint32_t, PlaceHash> places;
+    std::vector<std::uint32_t> placeOf(out.vertices.size());
+    std::vector<vector3> outward;
+    for (std::size_t i = 0; i < out.vertices.size(); ++i)
+    {
+        const Vertex& vertex = vertices[out.vertices[i]];
+        const Place key{bits(vertex.position.x), bits(vertex.position.y), bits(vertex.position.z)};
+        const auto found = places.emplace(key, static_cast<std::uint32_t>(outward.size()));
+        if (found.second)
+        {
+            outward.push_back({0.f, 0.f, 0.f});
+        }
+        placeOf[i] = found.first->second;
+        outward[placeOf[i]] = outward[placeOf[i]] + vertex.normal;
+    }
+    for (vector3& normal : outward)
+    {
+        const float length = normal.length();
+        normal = length > 1.0e-6f ? normal * (1.f / length) : vector3{0.f, 0.f, 0.f};
+    }
+    out.positions.resize(out.vertices.size());
+    for (std::size_t i = 0; i < out.vertices.size(); ++i)
+    {
+        out.positions[i] = (outward[placeOf[i]] * deformer.push + deformer.shift) * share[i];
+    }
+    // The normals: what the triangles at each place say before and after, and the turn
+    // from one to the other given to every vertex there.
+    std::vector<vector3> before(outward.size(), vector3{0.f, 0.f, 0.f});
+    std::vector<vector3> after(outward.size(), vector3{0.f, 0.f, 0.f});
+    const std::uint32_t* indices = mesh.indices();
+    const std::uint32_t indexCount = mesh.indexCount();
+    for (std::uint32_t t = 0; t + 2 < indexCount; t += 3)
+    {
+        const std::uint32_t corner[3] = {indices[t], indices[t + 1], indices[t + 2]};
+        if (corner[0] >= count || corner[1] >= count || corner[2] >= count ||
+            (slot[corner[0]] == kOutside && slot[corner[1]] == kOutside && slot[corner[2]] == kOutside))
+        {
+            continue;
+        }
+        vector3 rest[3];
+        vector3 moved[3];
+        for (int c = 0; c < 3; ++c)
+        {
+            rest[c] = vertices[corner[c]].position;
+            moved[c] = slot[corner[c]] == kOutside ? rest[c] : rest[c] + out.positions[slot[corner[c]]];
+        }
+        // By the triangle's size, as a smooth normal is.
+        const vector3 restNormal = cross(rest[1] - rest[0], rest[2] - rest[0]);
+        const vector3 movedNormal = cross(moved[1] - moved[0], moved[2] - moved[0]);
+        for (int c = 0; c < 3; ++c)
+        {
+            if (slot[corner[c]] != kOutside)
+            {
+                const std::uint32_t place = placeOf[slot[corner[c]]];
+                before[place] = before[place] + restNormal;
+                after[place] = after[place] + movedNormal;
+            }
+        }
+    }
+    out.normals.assign(out.vertices.size(), vector3{0.f, 0.f, 0.f});
+    for (std::size_t i = 0; i < out.vertices.size(); ++i)
+    {
+        const std::uint32_t place = placeOf[i];
+        const float beforeLength = before[place].length();
+        const float afterLength = after[place].length();
+        if (beforeLength > 1.0e-12f && afterLength > 1.0e-12f)
+        {
+            const vector3 was = before[place] * (1.f / beforeLength);
+            const vector3 is = after[place] * (1.f / afterLength);
+            // A mesh that winds the other way has its triangles facing in: the turn is
+            // the same seen from the side its normals are on.
+            const float side = dot(was, outward[place]) < 0.f ? -1.f : 1.f;
+            out.normals[i] = (is - was) * side;
+        }
+    }
+    return true;
+}
 
 int ExpressionRig::findParameter(const std::string& name) const
 {
@@ -208,11 +343,11 @@ void ExpressionRig::apply(Node& node)
     {
         GameObject* drawn = object ? object->asGameObject() : nullptr;
         const Mesh* mesh = drawn ? drawn->mesh() : nullptr;
-        const std::uint32_t shapes = mesh ? mesh->morphCount() : 0u;
-        if (shapes == 0)
+        if (!mesh)
         {
             continue;
         }
+        const std::uint32_t shapes = mesh->morphCount();
         std::vector<float> weights(shapes, 0.f);
         for (std::uint32_t s = 0; s < shapes; ++s)
         {
@@ -224,8 +359,80 @@ void ExpressionRig::apply(Node& node)
             }
             weights[s] = valueAt(index);
         }
-        drawn->setMorphWeights(weights.data(), weights.size());
-        ++m_meshes;
+        // The deformers as shapes of this mesh: made the first time it is met, and again
+        // when it or they change.
+        Soft* soft = nullptr;
+        if (!m_deformers.empty())
+        {
+            if (m_softNext < m_soft.size() && m_soft[m_softNext].object == drawn)
+            {
+                soft = &m_soft[m_softNext];
+            }
+            for (std::size_t s = 0; s < m_soft.size() && !soft; ++s)
+            {
+                if (m_soft[s].object == drawn)
+                {
+                    soft = &m_soft[s];
+                    m_softNext = s;
+                }
+            }
+            if (!soft)
+            {
+                m_softNext = m_soft.size();
+                m_soft.push_back({});
+                soft = &m_soft.back();
+                soft->object = drawn;
+            }
+            ++m_softNext;
+            soft->met = true;
+            if (soft->mesh != mesh || soft->content != mesh->contentVersion() || soft->version != m_deformerVersion || !soft->morphs ||
+                soft->node != node.name())
+            {
+                soft->mesh = mesh;
+                soft->content = mesh->contentVersion();
+                soft->version = m_deformerVersion;
+                soft->node = node.name();
+                soft->morphs = std::make_shared<std::vector<MeshMorph>>();
+                soft->deformer.clear();
+                for (std::size_t d = 0; d < m_deformers.size(); ++d)
+                {
+                    MeshMorph morph;
+                    if ((m_deformers[d].mesh.empty() || m_deformers[d].mesh == node.name()) &&
+                        buildDeformerMorph(*mesh, m_deformers[d], morph))
+                    {
+                        soft->morphs->push_back(std::move(morph));
+                        soft->deformer.push_back(static_cast<int>(d));
+                    }
+                }
+            }
+        }
+        std::vector<float> softWeights(soft ? soft->deformer.size() : 0u, 0.f);
+        for (std::size_t s = 0; s < softWeights.size(); ++s)
+        {
+            const std::size_t d = static_cast<std::size_t>(soft->deformer[s]);
+            int index = findParameter(m_deformers[d].parameter);
+            if (index < 0)
+            {
+                index = addParameter(m_deformers[d].parameter, 0.f, 1.f, 0.f);
+            }
+            softWeights[s] = valueAt(index);
+            if (d < m_deformerVertices.size())
+            {
+                m_deformerVertices[d] += static_cast<int>((*soft->morphs)[s].vertices.size());
+            }
+        }
+        // A mesh with no shape of either kind is left alone, but for the one update
+        // after the deformers go, when what they had made of it is taken back.
+        if (shapes == 0 && !soft && !m_softGone)
+        {
+            continue;
+        }
+        drawn->setMorphs(
+            weights.data(), weights.size(), softWeights.empty() ? nullptr : soft->morphs, softWeights.data(), softWeights.size());
+        if (shapes > 0 || !softWeights.empty())
+        {
+            ++m_meshes;
+        }
     }
     for (const auto& child : node.children())
     {
@@ -758,8 +965,131 @@ void ExpressionRig::update(float dt, Node& node)
     // The meshes follow. A shape with no parameter gets one here, at its rest: it is
     // drawn from the next update on.
     m_meshes = 0;
+    m_deformerVertices.assign(m_deformers.size(), 0);
+    for (Soft& soft : m_soft)
+    {
+        soft.met = false;
+    }
+    m_softNext = 0;
     apply(node);
+    m_soft.erase(std::remove_if(m_soft.begin(), m_soft.end(), [](const Soft& soft) { return !soft.met; }), m_soft.end());
+    m_softGone = false;
     m_values.resize(m_parameters.size(), 0.f);
+}
+
+void ExpressionRig::setDeformers(std::vector<ExpressionDeformer> deformers)
+{
+    const bool had = !m_deformers.empty();
+    const auto real = [](float value) { return std::isfinite(value) ? value : 0.f; };
+    m_deformers.clear();
+    for (ExpressionDeformer& deformer : deformers)
+    {
+        if (deformer.parameter.empty() || !(deformer.radius > 0.f) || !std::isfinite(deformer.radius))
+        {
+            continue;
+        }
+        deformer.center = {real(deformer.center.x), real(deformer.center.y), real(deformer.center.z)};
+        deformer.shift = {real(deformer.shift.x), real(deformer.shift.y), real(deformer.shift.z)};
+        deformer.push = real(deformer.push);
+        if (findParameter(deformer.parameter) < 0)
+        {
+            addParameter(deformer.parameter, 0.f, 1.f, 0.f);
+        }
+        m_deformers.push_back(std::move(deformer));
+    }
+    ++m_deformerVersion;
+    m_softGone = m_softGone || (had && m_deformers.empty());
+    m_deformerVertices.assign(m_deformers.size(), 0);
+}
+
+bool ExpressionRig::setDeformersJson(const std::string& text, std::string& error)
+{
+    const nlohmann::json json = nlohmann::json::parse(text, nullptr, false);
+    if (json.is_discarded() || !json.is_array())
+    {
+        error = "deformers must be an array";
+        return false;
+    }
+    const auto triple = [](const nlohmann::json& from, vector3& out) {
+        if (!from.is_array() || from.size() != 3 || !from[0].is_number() || !from[1].is_number() || !from[2].is_number())
+        {
+            return false;
+        }
+        out = {from[0].get<float>(), from[1].get<float>(), from[2].get<float>()};
+        return true;
+    };
+    std::vector<ExpressionDeformer> deformers;
+    for (const nlohmann::json& entry : json)
+    {
+        if (!entry.is_object() || !entry.contains("parameter") || !entry["parameter"].is_string() ||
+            entry["parameter"].get<std::string>().empty())
+        {
+            error = "each deformer needs a parameter";
+            return false;
+        }
+        ExpressionDeformer deformer;
+        deformer.parameter = entry["parameter"].get<std::string>();
+        if (const auto mesh = entry.find("mesh"); mesh != entry.end())
+        {
+            if (!mesh->is_string())
+            {
+                error = "mesh must be the name of a node";
+                return false;
+            }
+            deformer.mesh = mesh->get<std::string>();
+        }
+        if (!entry.contains("center") || !triple(entry["center"], deformer.center))
+        {
+            error = "each deformer needs a center of three numbers";
+            return false;
+        }
+        if (!entry.contains("radius") || !entry["radius"].is_number() || !(entry["radius"].get<float>() > 0.f))
+        {
+            error = "each deformer needs a radius over 0";
+            return false;
+        }
+        deformer.radius = entry["radius"].get<float>();
+        if (const auto push = entry.find("push"); push != entry.end())
+        {
+            if (!push->is_number())
+            {
+                error = "push must be a number";
+                return false;
+            }
+            deformer.push = push->get<float>();
+        }
+        if (const auto shift = entry.find("shift"); shift != entry.end())
+        {
+            if (!triple(*shift, deformer.shift))
+            {
+                error = "shift must be three numbers";
+                return false;
+            }
+        }
+        deformers.push_back(std::move(deformer));
+    }
+    setDeformers(std::move(deformers));
+    return true;
+}
+
+std::string ExpressionRig::deformersJson() const
+{
+    nlohmann::json json = nlohmann::json::array();
+    for (const ExpressionDeformer& deformer : m_deformers)
+    {
+        json.push_back({{"parameter", deformer.parameter},
+                        {"mesh", deformer.mesh},
+                        {"center", {deformer.center.x, deformer.center.y, deformer.center.z}},
+                        {"radius", deformer.radius},
+                        {"push", deformer.push},
+                        {"shift", {deformer.shift.x, deformer.shift.y, deformer.shift.z}}});
+    }
+    return json.dump();
+}
+
+int ExpressionRig::deformerVertices(int index) const
+{
+    return index >= 0 && index < static_cast<int>(m_deformerVertices.size()) ? m_deformerVertices[static_cast<std::size_t>(index)] : 0;
 }
 
 void ExpressionRig::advance(float dt)

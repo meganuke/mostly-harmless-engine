@@ -136,8 +136,8 @@ with WebGPU at 120 fps on an RTX 3070.*
 - A dungeon builder and a city builder: rooms from prefabs, tiles, caves, wave function
   collapse, doors, a mission graph and populating.
 - Animation: clips, an animator with states, transitions and blends, and events on keys.
-- Expressions: face rigs over blend shapes, and 2D puppets imported from layered art, in the
-  scene and in the UI.
+- Expressions: face rigs over blend shapes and over soft parts with no blend shape, and 2D
+  puppets imported from layered art or drawn from vector shapes, in the scene and in the UI.
 - Messages between nodes: a mailbox per node and a bus per scene.
 
 ### Interface, input and sound
