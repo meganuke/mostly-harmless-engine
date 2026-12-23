@@ -9409,4 +9409,269 @@ CaseResult runT52(Session* session)
     return result;
 }
 
+// T53: the copies of a MeshInstances under the styles whose shaders take something more with
+// each draw. Under Toon, a floor and a wall of boxes of a Toon material with no face shade,
+// under a lamp, shot as loose meshes and then as the copies of one MeshInstances: the two
+// pictures are the same. A renderer that leaves a face shade on for the copies bends their
+// normals, and the lamp's pool of light is somewhere else. Then under Watercolor comic, with
+// the surface that passes every texture through its filter, tiles with a texture of fine
+// noise: the filter is asked for draw by draw, so copies drawn without it keep the noise the
+// loose meshes lose.
+CaseResult runT53(Session* session)
+{
+    CaseResult result;
+    result.id = "T53";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    scene.setVisualStyle(mh::VisualStyleId::Toon);
+    mh::Material material;
+    prepareLit(material);
+    material.setShader("gbuffer_toon");
+    material.setAlbedoColor({0.8f, 0.8f, 0.8f});
+    auto box = makeBox(0.f);
+    if (mh::Camera* camera = addCamera(scene, {0.f, 6.5f, 6.f}, 60.f, 100.f))
+    {
+        camera->node()->setEulerDegrees({-50.f, 0.f, 0.f});
+    }
+    {
+        mh::Node* lamp = scene.createLightNode(&scene.root(), "lamp");
+        lamp->setPosition({0.f, 1.6f, 0.5f});
+        for (const auto& object : lamp->objects())
+        {
+            if (mh::Light* light = object ? object->asLight() : nullptr)
+            {
+                light->setType(mh::LightType::Point);
+                light->setCastShadows(false);
+                light->setRange(9.f);
+                light->setIntensity(3.f);
+            }
+        }
+    }
+
+    // Ten columns of five floor tiles and a piece of wall behind each.
+    std::vector<mh::MeshInstance> places;
+    std::vector<mh::MeshInstance> floorPlaces;
+    for (int column = 0; column < 10; ++column)
+    {
+        const float x = static_cast<float>(column) - 4.5f;
+        for (int row = 0; row < 5; ++row)
+        {
+            mh::MeshInstance tile;
+            tile.position = {x, 0.f, static_cast<float>(row) - 2.f};
+            tile.scale = {1.f, 0.2f, 1.f};
+            places.push_back(tile);
+            floorPlaces.push_back(tile);
+        }
+        mh::MeshInstance wall;
+        wall.position = {x, 1.1f, -2.6f};
+        wall.scale = {1.f, 2.f, 0.2f};
+        places.push_back(wall);
+    }
+    // The same places as loose meshes, under one node to show and hide them by.
+    const auto addLoose = [&scene](const char* name, mh::Mesh* mesh, mh::Material* with, const std::vector<mh::MeshInstance>& where) {
+        mh::Node* group = scene.createEmptyNode(&scene.root(), name);
+        for (const mh::MeshInstance& place : where)
+        {
+            mh::Node* node = scene.createEmptyNode(group, "piece");
+            node->setPosition(place.position);
+            node->setScale(place.scale);
+            auto object = std::make_unique<mh::GameObject>();
+            object->setMesh(mesh);
+            object->addMaterial(with);
+            node->attach(std::move(object));
+        }
+        return group;
+    };
+    mh::Node* loose = addLoose("loose", box.get(), &material, places);
+    auto copies = std::make_unique<mh::MeshInstances>();
+    copies->setInstances(places);
+    const mh::MeshInstancesPart part{&material, 0, box->indexCount()};
+
+    // For the painted style: a square that faces up with the whole of a texture on it, and
+    // a texture of fine noise.
+    auto tile = std::make_unique<mh::Mesh>();
+    {
+        std::vector<mh::Vertex> vertices(4);
+        const float corner[4][2] = {{-0.5f, -0.5f}, {0.5f, -0.5f}, {0.5f, 0.5f}, {-0.5f, 0.5f}};
+        for (int i = 0; i < 4; ++i)
+        {
+            mh::Vertex& vertex = vertices[static_cast<std::size_t>(i)];
+            vertex.position = {corner[i][0], 0.5f, corner[i][1]};
+            vertex.texCoord = {corner[i][0] + 0.5f, corner[i][1] + 0.5f};
+            vertex.normal = {0.f, 1.f, 0.f};
+            vertex.tangent = {1.f, 0.f, 0.f};
+            vertex.bitangentSign = 1.f;
+        }
+        tile->setVertices(std::move(vertices));
+        tile->setIndices({0, 1, 2, 0, 2, 3});
+        tile->addSubMesh({"", 0, tile->indexCount()});
+    }
+    mh::Image noise;
+    noise.width = 64;
+    noise.height = 64;
+    noise.pixels.resize(64 * 64 * 4);
+    {
+        std::uint32_t state = 2463534242u;
+        for (std::size_t i = 0; i < noise.pixels.size(); ++i)
+        {
+            state = state * 1664525u + 1013904223u;
+            noise.pixels[i] = i % 4 == 3 ? 255 : static_cast<std::uint8_t>(state >> 24);
+        }
+    }
+    const std::unique_ptr<mh::Texture> noiseTexture = renderer.createTexture(noise, mh::GpuSamplerMode::ClampNearest);
+    mh::Material painted;
+    prepareLit(painted);
+    painted.setAlbedo(noiseTexture.get());
+    painted.setDoubleSided(true);
+    mh::Node* looseTiles = addLoose("loose tiles", tile.get(), &painted, floorPlaces);
+    looseTiles->setActive(false);
+    auto tileCopies = std::make_unique<mh::MeshInstances>();
+    tileCopies->setInstances(floorPlaces);
+    const mh::MeshInstancesPart tilePart{&painted, 0, tile->indexCount()};
+
+    // The copies drawn this frame, if any.
+    mh::MeshInstances* drawnCopies = nullptr;
+    const mh::Mesh* drawnMesh = nullptr;
+    const mh::MeshInstancesPart* drawnPart = nullptr;
+    session->onDraw = [&]() {
+        if (drawnCopies && drawnMesh && drawnPart)
+        {
+            drawnCopies->submit(renderer, *drawnMesh, drawnPart, 1, mh::Matrix4::identity(), 1);
+        }
+    };
+    const auto shoot = [&](mh::Image& shot, const char* name) {
+        for (int i = 0; i < 6; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+        }
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        const bool taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+        const char* dump = std::getenv("MH_BENCH_DUMP");
+        if (dump && taken)
+        {
+            const std::filesystem::path file = std::filesystem::path(dump) /
+                (std::string(session->rendererName()) + "-t53-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+            if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+            {
+                std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                std::fclose(out);
+            }
+        }
+        return taken;
+    };
+
+    // Toon: the boxes loose, then as copies.
+    mh::Image looseShot;
+    mh::Image copiesShot;
+    const bool looseTaken = shoot(looseShot, "loose");
+    loose->setActive(false);
+    drawnCopies = copies.get();
+    drawnMesh = box.get();
+    drawnPart = &part;
+    const bool copiesTaken = shoot(copiesShot, "copies");
+    drawnCopies = nullptr;
+
+    // Watercolor comic: the tiles loose with the texture as it is, loose with the surface's
+    // filter, and as copies with it.
+    scene.setVisualStyle(mh::VisualStyleId::WatercolorComic);
+    scene.lighting().watercolor.surface = mh::WatercolorSurface::None;
+    looseTiles->setActive(true);
+    mh::Image plainShot;
+    mh::Image washedShot;
+    mh::Image washedCopiesShot;
+    const bool plainTaken = shoot(plainShot, "plain");
+    scene.lighting().watercolor.surface = mh::WatercolorSurface::Wash;
+    const bool washedTaken = shoot(washedShot, "washed");
+    looseTiles->setActive(false);
+    drawnCopies = tileCopies.get();
+    drawnMesh = tile.get();
+    drawnPart = &tilePart;
+    const bool washedCopiesTaken = shoot(washedCopiesShot, "washed-copies");
+    drawnCopies = nullptr;
+    session->onDraw = nullptr;
+    const bool instanced = renderer.compute() != nullptr;
+    // Before the renderer: the records of the copies live there.
+    copies.reset();
+    tileCopies.reset();
+
+    result.extra["instanced"] = instanced;
+    if (!looseTaken || !copiesTaken || looseShot.width != copiesShot.width || looseShot.height != copiesShot.height)
+    {
+        result.check(false, "pictures", "the two pictures were not taken");
+        return result;
+    }
+    // The lamp lights the boxes: the picture is not an empty one.
+    std::size_t lit = 0;
+    double difference = 0.0;
+    std::size_t apart = 0;
+    for (std::size_t i = 0; i + 3 < looseShot.pixels.size(); i += 4)
+    {
+        lit += looseShot.pixels[i] > 60 ? 1 : 0;
+        const int sum = std::abs(static_cast<int>(looseShot.pixels[i]) - static_cast<int>(copiesShot.pixels[i])) +
+                        std::abs(static_cast<int>(looseShot.pixels[i + 1]) - static_cast<int>(copiesShot.pixels[i + 1])) +
+                        std::abs(static_cast<int>(looseShot.pixels[i + 2]) - static_cast<int>(copiesShot.pixels[i + 2]));
+        difference += sum;
+        apart += sum > 24 ? 1 : 0;
+    }
+    const std::size_t pixels = static_cast<std::size_t>(looseShot.width) * static_cast<std::size_t>(looseShot.height);
+    const double mean = difference / (3.0 * static_cast<double>(pixels));
+    result.extra["meanDifference"] = static_cast<float>(mean);
+    result.extra["pixelsApart"] = static_cast<int>(apart);
+    result.check(lit > pixels / 20, "lit", std::to_string(lit) + " of " + std::to_string(pixels) + " pixels lit by the lamp");
+    result.check(
+        mean < 0.25 && apart < pixels / 200,
+        "copies",
+        "the copies' picture is " + num(static_cast<float>(mean)) + " of 255 from the loose meshes', " + std::to_string(apart) +
+            " pixels apart" + (instanced ? ". Instanced." : ". No compute: copy by copy."));
+
+    // How fine what a picture shows of the floor is: what a pixel differs from the next one
+    // by, over the middle of the picture, which the floor fills.
+    const auto fineDetail = [](const mh::Image& shot) {
+        double sum = 0.0;
+        std::size_t count = 0;
+        for (int y = shot.height * 37 / 100; y < shot.height * 63 / 100; ++y)
+        {
+            for (int x = shot.width * 27 / 100; x + 1 < shot.width * 73 / 100; ++x)
+            {
+                const std::uint8_t* pixel = &shot.pixels[(static_cast<std::size_t>(y) * shot.width + x) * 4];
+                sum += std::abs(static_cast<int>(pixel[0]) - static_cast<int>(pixel[4])) +
+                       std::abs(static_cast<int>(pixel[1]) - static_cast<int>(pixel[5])) +
+                       std::abs(static_cast<int>(pixel[2]) - static_cast<int>(pixel[6]));
+                ++count;
+            }
+        }
+        return count > 0 ? sum / (3.0 * static_cast<double>(count)) : 0.0;
+    };
+    if (!plainTaken || !washedTaken || !washedCopiesTaken)
+    {
+        result.check(false, "painted pictures", "the pictures under the painted style were not taken");
+        return result;
+    }
+    const double plain = fineDetail(plainShot);
+    const double washed = fineDetail(washedShot);
+    const double washedCopies = fineDetail(washedCopiesShot);
+    result.extra["plainDetail"] = static_cast<float>(plain);
+    result.extra["washedDetail"] = static_cast<float>(washed);
+    result.extra["washedCopiesDetail"] = static_cast<float>(washedCopies);
+    const std::string measured = "a pixel of the floor is " + num(static_cast<float>(washedCopies)) + " of 255 from the next on the copies, " +
+                                 num(static_cast<float>(washed)) + " on the loose meshes, and " + num(static_cast<float>(plain)) +
+                                 " with the texture as it is";
+    if (plain < washed * 2.0)
+    {
+        // Nothing to tell the copies by where the filter leaves the noise as it was.
+        result.check(true, "painted", "the surface's filter does not flatten the noise on this backend, so the copies are not compared: " + measured);
+        return result;
+    }
+    result.check(washedCopies < washed * 1.5 + 0.2, "painted", measured);
+    return result;
+}
+
 } // namespace bench

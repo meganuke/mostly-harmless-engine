@@ -1306,6 +1306,22 @@ void VulkanRenderSystem::drawMeshInstances(const Mesh& mesh, const Material& mat
     draw.push.color[3] = material.alphaCutoff();
     draw.push.styleMetallic = material.metallic();
     draw.push.styleRoughness = material.roughness();
+    if (!plan.terrainShader && !material.terrainLayersActive())
+    {
+        // A Toon shader reads terrain0 and terrain1 as the face shade (FaceShade.h): the
+        // terrain's defaults would turn it on. The copies of a run have no face shade, as in
+        // the other renderers.
+        std::memset(draw.push.terrain0, 0, sizeof(draw.push.terrain0));
+        std::memset(draw.push.terrain1, 0, sizeof(draw.push.terrain1));
+    }
+    if (visualStyleIsPainted(view.style))
+    {
+        // Those styles keep, where the others keep a material scalar, the object's key and
+        // the surface the scene picked (watercolor_surface.glsl): one key for the run, as in
+        // the other renderers. Without it the copies would be drawn with no surface filter.
+        draw.push.styleMetallic =
+            paintedSurfaceCode(view.style, watercolorObjectKey(&mesh, Matrix4::identity()), watercolor(), pencil());
+    }
     draw.run = run;
     draw.run.indirect = m_compute.buffer(run.indirect) ? run.indirect : 0;
     if (draw.run.indexCount == 0)

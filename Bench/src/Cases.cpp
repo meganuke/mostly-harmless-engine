@@ -65,6 +65,7 @@ CaseResult runT49(Session* session);
 CaseResult runT50(Session* session);
 CaseResult runT51(Session* session);
 CaseResult runT52(Session* session);
+CaseResult runT53(Session* session);
 
 namespace
 {
@@ -130,6 +131,7 @@ const CaseDesc kCases[] = {
     {"T50", "Virtualized geometry by its tree of pages: a field of a thousand balls of 327 680 triangles, the clusters the walk of their trees hands the cull against those they have, and the picture against the same balls as meshes.", true, true, runT50},
     {"T51", "Virtualized geometry casting shadows by the hundred: a grid of balls of one mesh lit in turn by a sun, a spot light and a point light that cast, the draws their shadow maps take, and each picture against the same balls as meshes.", true, true, runT51},
     {"T52", "Virtualized geometry with vertex colours and a material of two sides: a ball painted in stripes and open bowls seen from inside, one with a highlight and an outline, against the same as meshes; and the bowls with a material of one side.", true, true, runT52},
+    {"T53", "The copies of a MeshInstances under Toon and under Watercolor comic: boxes under a lamp shot as loose meshes and as copies, one picture against the other, and tiles of fine noise that the painted surface's filter flattens on the copies as on the loose meshes.", true, true, runT53},
 };
 
 } // namespace

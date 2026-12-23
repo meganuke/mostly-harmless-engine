@@ -629,7 +629,7 @@ The draw plan (`planMeshDraw`) builds the two vectors (`FaceShadeBlock`) for a T
 | Backend | Vectors | Mask |
 | --- | --- | --- |
 | OpenGL | `uFaceShade[2]` | Texture unit 4. |
-| Vulkan | The bytes of `terrain0` and `terrain1` in the geometry push constants, which a Toon shader does not use (a non-terrain draw writes zeros there). | A fifth binding of the material descriptor set (null is filled with the albedo for the sets whose shaders do not read it). |
+| Vulkan | The bytes of `terrain0` and `terrain1` in the geometry push constants, which a Toon shader does not use (a non-terrain draw writes zeros there, `drawMesh` and `drawMeshInstances` alike: the block's own defaults are the terrain's, and would read as a face shade). | A fifth binding of the material descriptor set (null is filled with the albedo for the sets whose shaders do not read it). |
 | WebGPU | `surface3` and `surface4`, appended to the draw's block. | A fifth texture and sampler pair in the material group. |
 
 #### Face shadows
@@ -1119,7 +1119,7 @@ Rules:
 
 ### Instanced draws from a buffer
 
-`RenderSystem::drawMeshInstances` draws a mesh once for each record of a run a program wrote, lit and styled like any mesh. `InstancedMeshDraw` holds the buffer of `InstanceMatrices`, the run's first record and how many, the indices, and optionally one skin palette, the pose of every copy of the draw.
+`RenderSystem::drawMeshInstances` draws a mesh once for each record of a run a program wrote, lit and styled like any mesh. The copies of a run have no face shade (`FaceShade.h`), on the three backends. Under the painted styles a run carries one object key for all its copies, with the surface the scene picked (`paintedSurfaceCode`), as a mesh's draw does. `InstancedMeshDraw` holds the buffer of `InstanceMatrices`, the run's first record and how many, the indices, and optionally one skin palette, the pose of every copy of the draw.
 
 - The count comes from the caller or from the GPU (an indirect buffer). The indirect buffer's first instance is what `indirectFirstInstance(firstRecord)` answers for the backend: the record on Vulkan, 0 on the others, which reach the run by where they bind the buffer.
 - Record 0 of the buffer is never a copy.
