@@ -1641,6 +1641,8 @@ Sets a Tilemap on a node that already has one (`create_node(kind="tilemap")`). C
 | `width`, `height` | int | The size of the map in cells. A resize is done first and keeps the overlapping corner. Each edge is clamped to 1 to 1024, and the cell count is clamped to 262144 by shrinking the height, then the width. |
 | `sortingOrder` | int | As a sprite's. |
 | `cells` | list of int | A flat list in row-major order; y = 0 is the bottom row. It must match the resulting `width` × `height`. |
+| `layers` | int, 1 to 8 | How many layers the map has: each a grid of its own, drawn over the one before, all of the same sheet. More adds empty ones over those there are; fewer drops the upper ones. |
+| `layer` | int | The layer that `cells`, `fill`, `setTiles`, `paintTerrain` and `read` of this call are of. 0, the bottom one, when left out. |
 | `crisp` | bool | Samples the nearest pixel. The UI atlas stays linear. |
 | `fill` | list of `[x, y, width, height, tile]` | Sets the cells of each rectangle that are inside the map. |
 | `setTiles` | list of `[x, y, tile]` | Sets single cells. |
@@ -1656,9 +1658,11 @@ Sets a Tilemap on a node that already has one (`create_node(kind="tilemap")`). C
 
 The edits of a part of the map come after the size and `cells`, in the order `fill`, `setTiles`, `paintTerrain`, `retile`.
 
-With `collision` `solid` the scene keeps a Collider on the tilemap's node for the solid tiles and one on a child node `One way` for the platforms, each the tiles joined into boxes. They follow the map, and `set_collider` sets their layer and friction. Another collider or a character on the tilemap's node leaves the map's tiles with no collider.
+A tile may be laid another way in its cell: add 268435456 to its number to turn it over from left to right, 536870912 from top to bottom, and 1073741824 across its diagonal (the diagonal first, as Tiled has them). A quarter turn clockwise is the tile + 1342177280, a half turn + 805306368, and a quarter turn the other way + 1610612736. `solid`, `oneWay`, `terrains` and `animations` name a tile by its number alone. A cell is solid when the tile of any of its layers is.
 
-The reply carries the map's settings and `cellCount`, without the cells, and `painted` when the call edited a part of the map. A tilemap has no sprite effects. `guide(topic="terrain-sprites-lines")` has the tile each neighbourhood of a terrain takes and the calls a behaviour makes on the map.
+With `collision` `solid` the scene keeps a Collider on the tilemap's node for the solid tiles and one on a child node `One way` for the platforms, each the tiles joined into boxes. A map of more than 4096 cells gives them in pieces of 64 by 64 cells, and a tile that changes makes its own piece again alone. They follow the map, and `set_collider` sets their layer and friction. Another collider or a character on the tilemap's node leaves the map's tiles with no collider.
+
+The reply carries the map's settings, `cellCount` and `layers`, without the cells, and `painted` when the call edited a part of the map. A tilemap has no sprite effects. `guide(topic="terrain-sprites-lines")` has the tile each neighbourhood of a terrain takes and the calls a behaviour makes on the map.
 
 Errors, each of which changes nothing:
 
@@ -1666,6 +1670,7 @@ Errors, each of which changes nothing:
 | --- | --- |
 | `bad_cells` | The list does not match the size. |
 | `bad_sorting_order`, `bad_crisp`, `bad_retile` | Not an integer; not a bool. |
+| `bad_layers`, `bad_layer` | Not an integer from 1 to 8; not a layer the map has. |
 | `bad_fill`, `bad_set_tiles` | An entry that is not integers of that count, a rectangle with no size, a tile under -1, or a single cell outside the map. |
 | `bad_read` | Not four integers, no cell inside the map, or more than 4096. |
 | `bad_terrains` | Not a list of up to 32 `{name, firstTile, tiles}` with a name each, no name twice, a first tile of 0 or more, and 16 or 47 tiles. |

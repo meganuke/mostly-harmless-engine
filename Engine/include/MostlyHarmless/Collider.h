@@ -84,6 +84,16 @@ public:
     /// changes. Set it before the mesh.
     void setCollisionMeshLarge(bool large) { m_meshLarge = large; }
     bool collisionMeshLarge() const { return m_meshLarge; }
+    /// A triangle mesh in several pieces, in this node's local space: the shape is all of
+    /// them together, each made for the physics by itself, so when one piece changes only
+    /// that one is made again. A scene gives a large tile map's solid tiles this way
+    /// (Tilemap::collisionPartMesh). The meshes are not owned and have to outlive their being
+    /// set here; a piece with no triangle, or a null one, counts for nothing, and with none
+    /// that has any there is no body. Forces the shape to Mesh and the motion to static, and takes the
+    /// place of the mesh of setCollisionMesh, as that one takes the place of these. An empty
+    /// list leaves a mesh collider with no mesh. Each piece is held to the limits of one mesh.
+    void setCollisionMeshParts(std::vector<const Mesh*> parts);
+    const std::vector<const Mesh*>& collisionMeshParts() const { return m_meshParts; }
     static constexpr std::uint32_t kLargeMeshTriangles = 2000000u;
     static constexpr std::uint32_t kLargeMeshVertices = 1500000u;
 
@@ -162,6 +172,7 @@ private:
     std::uint32_t m_hfVersion = 0;
     std::string m_meshId;
     Mesh* m_mesh = nullptr;
+    std::vector<const Mesh*> m_meshParts;
     bool m_massOverride = false;
     float m_mass = 1.f;
     bool m_ccd = false;

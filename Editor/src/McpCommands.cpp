@@ -11625,6 +11625,28 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             return errResult(request, "bad_crisp");
         }
+        // How many layers the map is to have, and the one the cells, the edits and the read
+        // of this call are of.
+        int nextLayers = map->layerCount();
+        const bool hasLayers = params.contains("layers");
+        if (hasLayers)
+        {
+            if (!params["layers"].is_number_integer() || params["layers"].get<int>() < 1 ||
+                params["layers"].get<int>() > mh::Tilemap::kMaxLayers)
+            {
+                return errResult(request, "bad_layers");
+            }
+            nextLayers = params["layers"].get<int>();
+        }
+        int layer = 0;
+        if (params.contains("layer"))
+        {
+            if (!params["layer"].is_number_integer() || params["layer"].get<int>() < 0 || params["layer"].get<int>() >= nextLayers)
+            {
+                return errResult(request, "bad_layer");
+            }
+            layer = params["layer"].get<int>();
+        }
 
         std::vector<int> cells;
         const bool hasCells = params.contains("cells");
@@ -11987,7 +12009,11 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             map->setMapSize(nextWidth, nextHeight);
         }
-        if (hasCells && !map->setCells(cells))
+        if (hasLayers)
+        {
+            map->setLayerCount(nextLayers);
+        }
+        if (hasCells && !map->setLayerCells(layer, cells))
         {
             return errResult(request, "bad_cells");
         }
@@ -12008,23 +12034,23 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         };
         for (const TileFill& fill : fills)
         {
-            map->fillTiles(fill.values[0], fill.values[1], fill.values[2], fill.values[3], fill.values[4]);
+            map->fillTiles(layer, fill.values[0], fill.values[1], fill.values[2], fill.values[3], fill.values[4]);
             painted += inside(fill.values[0], fill.values[1], fill.values[2], fill.values[3]);
         }
         for (const TileSet& cell : setTiles)
         {
-            painted += map->setTile(cell.values[0], cell.values[1], cell.values[2]) ? 1 : 0;
+            painted += map->setTile(layer, cell.values[0], cell.values[1], cell.values[2]) ? 1 : 0;
         }
         for (const TerrainPaint& paint : paints)
         {
             if (paint.whole)
             {
-                map->fillTerrain(paint.rect[0], paint.rect[1], paint.rect[2], paint.rect[3], paint.terrain);
+                map->fillTerrain(layer, paint.rect[0], paint.rect[1], paint.rect[2], paint.rect[3], paint.terrain);
                 painted += inside(paint.rect[0], paint.rect[1], paint.rect[2], paint.rect[3]);
             }
             for (const auto& cell : paint.cells)
             {
-                painted += map->paintTerrain(cell.first, cell.second, paint.terrain) ? 1 : 0;
+                painted += map->paintTerrain(layer, cell.first, cell.second, paint.terrain) ? 1 : 0;
             }
         }
         if (params.value("retile", false))
@@ -12073,6 +12099,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             {"sortingOrder", map->sortingOrder()},
             {"crisp", map->crisp()},
             {"cellCount", static_cast<int>(map->cells().size())},
+            {"layers", map->layerCount()},
             {"collision", map->collision() == mh::TilemapCollision::Solid ? "solid" : "none"},
             {"solid", map->solidTiles()},
             {"oneWay", map->oneWayTiles()},
@@ -12092,7 +12119,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             {
                 for (int x = read[0]; x < read[0] + read[2]; ++x)
                 {
-                    tiles.push_back(map->tileAt(x, y));
+                    tiles.push_back(map->tileAt(layer, x, y));
                 }
             }
             reply["read"] = {read[0], read[1], read[2], read[3]};

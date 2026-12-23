@@ -135,6 +135,24 @@ void Collider::setCollisionMesh(const std::string& id, Mesh* mesh)
 {
     m_meshId = id;
     m_mesh = mesh;
+    m_meshParts.clear();
+    m_shape = ColliderShape::Mesh;
+    keepMeshStatic(*this, m_motion);
+    m_motion = MotionType::Static;
+    if (!m_hfSamples.empty() || m_hfSampleCount != 0)
+    {
+        m_hfSamples.clear();
+        m_hfSampleCount = 0;
+        ++m_hfVersion;
+    }
+    rebuildBody();
+}
+
+void Collider::setCollisionMeshParts(std::vector<const Mesh*> parts)
+{
+    m_meshId.clear();
+    m_mesh = nullptr;
+    m_meshParts = std::move(parts);
     m_shape = ColliderShape::Mesh;
     keepMeshStatic(*this, m_motion);
     m_motion = MotionType::Static;

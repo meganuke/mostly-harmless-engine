@@ -27,6 +27,7 @@
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
 #include <Jolt/Physics/Constraints/FixedConstraint.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
@@ -96,6 +97,8 @@ struct BuiltBody
     std::string meshId;
     const Mesh* mesh = nullptr;
     std::uint32_t meshVersion = 0;
+    // The pieces of a mesh given in pieces, and the content each had (meshPartsKey).
+    std::uint64_t meshPartsKey = 0;
     bool massOverride = false;
     float mass = 0.f;
     bool ccd = false;
@@ -106,7 +109,30 @@ struct BuiltBody
     // Node world revision and collision mesh version the body was last synced to.
     std::uint64_t syncedRevision = ~0ull;
     std::uint32_t syncedMeshVersion = 0;
+    std::uint64_t syncedMeshPartsKey = 0;
 };
+
+// One number for the pieces of a collider's mesh and the content each has now: it changes
+// when a piece does. 0 for a collider with no pieces.
+std::uint64_t meshPartsKey(const Collider& collider)
+{
+    const std::vector<const Mesh*>& parts = collider.collisionMeshParts();
+    if (parts.empty())
+    {
+        return 0;
+    }
+    std::uint64_t key = 1469598103934665603ull;
+    const auto mix = [&key](std::uint64_t value) {
+        key ^= value;
+        key *= 1099511628211ull;
+    };
+    for (const Mesh* mesh : parts)
+    {
+        mix(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mesh)));
+        mix(mesh ? mesh->contentVersion() : 0u);
+    }
+    return key != 0 ? key : 1;
+}
 
 struct WorldPose
 {
@@ -155,6 +181,7 @@ bool shapeDiffers(const BuiltBody& built, const Collider& collider, const vector
         || differs(built.scale, scale)
         || built.mesh != collider.collisionMesh()
         || built.meshVersion != (collider.collisionMesh() ? collider.collisionMesh()->contentVersion() : 0)
+        || built.meshPartsKey != meshPartsKey(collider)
         || built.meshId != collider.collisionMeshId()
         || built.massOverride != collider.hasMassOverride()
         || (collider.hasMassOverride() && differs(built.mass, collider.massOverride()))
@@ -900,10 +927,10 @@ struct MeshShapeBuild
     std::string error;
 };
 
-MeshShapeBuild makeCollisionMesh(const Collider& collider)
+// One mesh as a shape. large: the limits of a mesh the scene makes (Collider::collisionMeshLarge).
+MeshShapeBuild cookCollisionMesh(const Mesh* mesh, bool large)
 {
     MeshShapeBuild built;
-    const Mesh* mesh = collider.collisionMesh();
     if (!mesh || mesh->vertexCount() == 0 || mesh->indexCount() < 3 || (mesh->indexCount() % 3) != 0)
     {
         built.error = "needs a triangle mesh";
@@ -913,7 +940,6 @@ MeshShapeBuild makeCollisionMesh(const Collider& collider)
     const std::uint32_t indexCount = mesh->indexCount();
     const std::uint32_t triangles = indexCount / 3;
     // A mesh the scene makes of a tile map's solid tiles is as large as the map calls for.
-    const bool large = collider.collisionMeshLarge();
     const std::uint32_t mostVertices = large ? Collider::kLargeMeshVertices : 200000u;
     const std::uint32_t mostTriangles = large ? Collider::kLargeMeshTriangles : 100000u;
     if (vertexCount > mostVertices || triangles > mostTriangles)
@@ -961,6 +987,11 @@ MeshShapeBuild makeCollisionMesh(const Collider& collider)
     return built;
 }
 
+MeshShapeBuild makeCollisionMesh(const Collider& collider)
+{
+    return cookCollisionMesh(collider.collisionMesh(), collider.collisionMeshLarge());
+}
+
 } // namespace
 
 struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::CharacterContactListener
@@ -975,6 +1006,70 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
     ~Impl() override
     {
         m_system.SetContactListener(nullptr);
+    }
+
+    // The shape of a collider whose mesh is in pieces (Collider::setCollisionMeshParts): a
+    // shape for each piece that has triangles, all of them together. A piece that is as it
+    // was the last time keeps the shape made of it then, so one changed tile of a large map
+    // cooks one piece. No shape and no error when no piece has a triangle.
+    MeshShapeBuild makeCollisionParts(const Collider& collider)
+    {
+        MeshShapeBuild built;
+        std::vector<MeshPartShape>& kept = m_meshPartShapes[&collider];
+        std::vector<MeshPartShape> next;
+        next.reserve(collider.collisionMeshParts().size());
+        JPH::StaticCompoundShapeSettings together;
+        JPH::RefConst<JPH::Shape> only;
+        int pieces = 0;
+        for (const Mesh* mesh : collider.collisionMeshParts())
+        {
+            MeshPartShape piece;
+            piece.mesh = mesh;
+            piece.version = mesh ? mesh->contentVersion() : 0u;
+            if (mesh && mesh->indexCount() >= 3)
+            {
+                for (const MeshPartShape& old : kept)
+                {
+                    if (old.mesh == mesh && old.version == piece.version && old.shape)
+                    {
+                        piece.shape = old.shape;
+                        break;
+                    }
+                }
+                if (!piece.shape)
+                {
+                    const MeshShapeBuild cooked = cookCollisionMesh(mesh, collider.collisionMeshLarge());
+                    if (!cooked.shape)
+                    {
+                        built.error = cooked.error;
+                        return built;
+                    }
+                    piece.shape = cooked.shape;
+                }
+                together.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), piece.shape);
+                only = piece.shape;
+                ++pieces;
+            }
+            next.push_back(std::move(piece));
+        }
+        kept = std::move(next);
+        if (pieces == 0)
+        {
+            return built;
+        }
+        if (pieces == 1)
+        {
+            built.shape = only;
+            return built;
+        }
+        const JPH::ShapeSettings::ShapeResult result = together.Create();
+        if (result.HasError())
+        {
+            built.error = std::string("the pieces could not be put together: ") + result.GetError().c_str();
+            return built;
+        }
+        built.shape = result.Get();
+        return built;
     }
 
     void destroyBody(Collider& collider)
@@ -1069,13 +1164,19 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
             JPH::RefConst<JPH::Shape> inner;
             if (collider.shape() == ColliderShape::Mesh)
             {
-                const MeshShapeBuild cooked = makeCollisionMesh(collider);
+                const bool inPieces = !collider.collisionMeshParts().empty();
+                const MeshShapeBuild cooked = inPieces ? makeCollisionParts(collider) : makeCollisionMesh(collider);
+                if (!inPieces)
+                {
+                    m_meshPartShapes.erase(&collider);
+                }
                 if (!cooked.shape)
                 {
                     // A mesh made as the game runs (it has no id: a tile map's solid tiles)
                     // may have nothing in it, and that is no mistake: there is no body.
-                    const bool madeEmpty = collider.collisionMeshId().empty() && collider.collisionMesh() &&
-                                           collider.collisionMesh()->indexCount() == 0;
+                    const bool madeEmpty =
+                        collider.collisionMeshId().empty() &&
+                        (inPieces ? cooked.error.empty() : (collider.collisionMesh() && collider.collisionMesh()->indexCount() == 0));
                     if (!madeEmpty && m_meshErrors.insert(&collider).second)
                     {
                         logError("Collider '%s': %s", colliderName(collider), cooked.error.c_str());
@@ -1189,6 +1290,7 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
         built.meshId = collider.collisionMeshId();
         built.mesh = collider.collisionMesh();
         built.meshVersion = collider.collisionMesh() ? collider.collisionMesh()->contentVersion() : 0;
+        built.meshPartsKey = meshPartsKey(collider);
         built.massOverride = collider.hasMassOverride();
         built.mass = collider.massOverride();
         built.ccd = collider.ccd();
@@ -1284,10 +1386,11 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
         const std::uint64_t revision = collider.node()->worldRevision();
         const std::uint32_t meshVersion =
             collider.collisionMesh() ? collider.collisionMesh()->contentVersion() : 0u;
+        const std::uint64_t partsKey = meshPartsKey(collider);
         {
             const auto synced = m_built.find(&collider);
             if (synced != m_built.end() && synced->second.syncedRevision == revision &&
-                synced->second.syncedMeshVersion == meshVersion)
+                synced->second.syncedMeshVersion == meshVersion && synced->second.syncedMeshPartsKey == partsKey)
             {
                 return;
             }
@@ -1343,6 +1446,7 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
             {
                 built->second.syncedRevision = revision;
                 built->second.syncedMeshVersion = meshVersion;
+                built->second.syncedMeshPartsKey = partsKey;
                 return;
             }
         }
@@ -1356,6 +1460,7 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
             activation);
         built->second.syncedRevision = revision;
         built->second.syncedMeshVersion = meshVersion;
+        built->second.syncedMeshPartsKey = partsKey;
     }
 
     void writeBackDynamic()
@@ -3591,6 +3696,15 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
     std::unordered_set<Collider*> m_scaleErrors;
     std::unordered_set<const Collider*> m_nonUniformLogged;
     std::unordered_set<const Collider*> m_meshErrors;
+    // For each collider whose mesh is in pieces, the shape made of each piece and the
+    // content it was made of (makeCollisionParts).
+    struct MeshPartShape
+    {
+        const Mesh* mesh = nullptr;
+        std::uint32_t version = 0;
+        JPH::RefConst<JPH::Shape> shape;
+    };
+    std::unordered_map<const Collider*, std::vector<MeshPartShape>> m_meshPartShapes;
     std::mutex m_triggerMutex;
     std::unordered_map<std::uint64_t, TriggerContact> m_triggers;
     bool m_broadPhaseDirty = false;
@@ -4636,6 +4750,7 @@ void PhysicsWorld::unbind(Collider& collider)
         m_impl->m_scaleErrors.erase(&collider);
         m_impl->m_nonUniformLogged.erase(&collider);
         m_impl->m_meshErrors.erase(&collider);
+        m_impl->m_meshPartShapes.erase(&collider);
     }
     collider.m_world = nullptr;
 }

@@ -1418,7 +1418,7 @@ void boxDownsample(const mh::Image& src, int maxEdge, std::vector<std::uint8_t>&
 }
 
 LibraryThumbView libraryTextureThumb(
-    const std::string& key, const std::filesystem::path& absolute, mh::ColorSpace colorSpace)
+    const std::string& key, const std::filesystem::path& absolute, mh::ColorSpace colorSpace, int maxEdge = 128)
 {
     const auto it = g_libraryThumbs.find(key);
     if (it != g_libraryThumbs.end())
@@ -1438,7 +1438,7 @@ LibraryThumbView libraryTextureThumb(
         return {};
     }
     std::vector<std::uint8_t> pixels;
-    boxDownsample(image, 128, pixels, stored.width, stored.height);
+    boxDownsample(image, maxEdge, pixels, stored.width, stored.height);
     stored.texture = uploadRgbaTexture(pixels.data(), stored.width, stored.height);
     stored.failed = stored.texture == 0;
     LibraryThumbView view;
@@ -7978,6 +7978,28 @@ void Editor::queueCreateSprite()
     m_pendingOpNode = createParent();
 }
 
+bool Editor::tileSheetPicture(const std::string& file, std::uint64_t& texture, int& width, int& height)
+{
+    texture = 0;
+    width = 0;
+    height = 0;
+    if (file.empty() || scene().sourcePath().empty())
+    {
+        return false;
+    }
+    // Kept with the library's pictures, under a name of its own: larger than a thumbnail.
+    const LibraryThumbView picture =
+        libraryTextureThumb("tilesheet:" + file, scene().sourcePath().parent_path() / file, mh::ColorSpace::sRGB, 1024);
+    if (picture.texture == 0 || picture.width <= 0 || picture.height <= 0)
+    {
+        return false;
+    }
+    texture = picture.texture;
+    width = picture.width;
+    height = picture.height;
+    return true;
+}
+
 void Editor::queueCreateTilemap()
 {
     m_pendingOp = HierarchyOp::CreateTilemap;
@@ -13590,6 +13612,11 @@ bool Editor::historyGestureActive() const
         return true;
     }
     if (ImGuizmo::IsUsingAny())
+    {
+        return true;
+    }
+    // A drag that paints a tile map in the viewport is one step, not one for each frame of it.
+    if (m_tilemapStroke || m_tilemapRect)
     {
         return true;
     }

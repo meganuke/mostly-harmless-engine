@@ -49,6 +49,13 @@ enum class TilemapCollision
 
 // A grid of tileset indices on the local XY plane. Cell (0, 0) is the bottom-left
 // corner of the node. -1 is empty. Tile 0 is the top-left cell of the sheet.
+//
+// A cell's number is its tile and, over it, how the tile is laid (kFlipX, kFlipY,
+// kFlipDiagonal): tileOf gives the tile alone, which is what the sets, the animations and
+// the lists of solid tiles know a tile by.
+//
+// A map has one layer or several, each a grid of its own drawn over the one before, all
+// of the same sheet. The calls that name no layer are the first one's.
 class MH_API Tilemap : public NodeObject
 {
 public:
@@ -63,6 +70,22 @@ public:
     static constexpr int kMaxAnimations = 64;
     static constexpr int kMaxAnimationFrames = 32;
     static constexpr int kMaxListedTiles = 4096;
+    static constexpr int kMaxLayers = 8;
+    // How a cell's tile is laid, added to the tile's number: turned over from left to
+    // right, from top to bottom, and across its diagonal (the corner at the top right and
+    // the one at the bottom left change places), the diagonal first, as Tiled has them. A
+    // quarter turn clockwise is kFlipDiagonal | kFlipX, a half turn kFlipX | kFlipY, and a
+    // quarter turn the other way kFlipDiagonal | kFlipY.
+    static constexpr int kFlipX = 1 << 28;
+    static constexpr int kFlipY = 1 << 29;
+    static constexpr int kFlipDiagonal = 1 << 30;
+    static constexpr int kTileMask = kFlipX - 1;
+    // The tile of a cell's number, -1 for an empty one, and how it is laid.
+    static int tileOf(int cell) { return cell < 0 ? -1 : (cell & kTileMask); }
+    static int flipsOf(int cell) { return cell < 0 ? 0 : (cell & ~kTileMask); }
+    // The same cell turned a quarter clockwise from how it is laid now: four of them
+    // bring it back. An empty cell stays empty.
+    static int turnedClockwise(int cell);
 
     Tilemap();
     ~Tilemap() override;
@@ -96,6 +119,20 @@ public:
     bool setCells(const std::vector<int>& cells);
     const std::vector<int>& cells() const { return m_cells; }
 
+    // ---- Layers.
+    // How many layers the map has, 1 to kMaxLayers: one as it starts. More adds empty ones
+    // over those there are; fewer drops the upper ones.
+    void setLayerCount(int count);
+    int layerCount() const { return 1 + static_cast<int>(m_upper.size()); }
+    // The same as above for one layer, 0 the bottom one. False, -1 and 0 for a layer the
+    // map does not have.
+    bool setTile(int layer, int x, int y, int tile);
+    int tileAt(int layer, int x, int y) const;
+    int fillTiles(int layer, int x, int y, int width, int height, int tile);
+    bool setLayerCells(int layer, const std::vector<int>& cells);
+    // The cells of a layer. Those of the first for a layer the map does not have.
+    const std::vector<int>& layerCells(int layer) const;
+
     void setSortingOrder(int order);
     int sortingOrder() const { return m_sortingOrder; }
 
@@ -114,6 +151,9 @@ public:
     bool paintTerrain(int x, int y, int terrain);
     // The same for a rectangle. How many cells it painted.
     int fillTerrain(int x, int y, int width, int height, int terrain);
+    // Both on one layer: a set joins with the cells of its own layer alone.
+    bool paintTerrain(int layer, int x, int y, int terrain);
+    int fillTerrain(int layer, int x, int y, int width, int height, int terrain);
     // Works out again the tile of every cell that is of a set: after cells were set whole.
     void retile();
     // Which of a 47-tile set's tiles a neighbourhood takes, 0 to 46. The mask has 1 for the
@@ -144,16 +184,27 @@ public:
     // character that is not exactly on the plane still meets. 0 (the default) is a tile's size.
     void setCollisionDepth(float depth);
     float collisionDepth() const { return m_collisionDepth; }
-    // False with no collision, for an empty cell and outside the map.
+    // False with no collision, for an empty cell and outside the map. A cell's number may
+    // be given whole: how the tile is laid does not count.
     bool solidTile(int tile) const;
     bool oneWayTile(int tile) const;
-    bool solidAt(int x, int y) const { return solidTile(tileAt(x, y)); }
+    // A cell is solid when the tile of any of its layers is, and one-way when none is
+    // solid and one is one-way.
+    bool solidAt(int x, int y) const;
+    bool oneWayAt(int x, int y) const;
 
     // The solid tiles as boxes joined into as few as cover them, as one mesh in the map's
     // own space, for a Collider (the scene gives the node one: Scene::update). The second
     // is the one-way tiles'. collisionVersion grows whenever either would change.
     const Mesh& collisionMesh();
     const Mesh& oneWayMesh();
+    // The same boxes cut as the map is drawn, for a Collider that takes its mesh in pieces
+    // (Collider::setCollisionMeshParts): a map of kWholeCells cells or fewer is one piece,
+    // a larger one has a piece for each square of kPartEdge cells, and a tile that changes
+    // makes only its own piece again. A piece with no solid tile is an empty mesh.
+    int collisionPartCount() const { return static_cast<int>(m_parts.size()); }
+    const Mesh& collisionPartMesh(int part);
+    const Mesh& oneWayPartMesh(int part);
     std::uint32_t collisionVersion() const { return m_collisionVersion; }
     // What the scene last gave a Collider, so it gives it again only when it changed.
     std::uint32_t boundCollisionVersion() const { return m_boundVersion; }
@@ -201,6 +252,11 @@ private:
         bool dirty = true;
         // One of its cells shows a tile that changes by itself.
         bool animated = false;
+        // The boxes of its solid tiles and of its one-way ones (collisionPartMesh).
+        Mesh solid;
+        Mesh oneWay;
+        bool solidDirty = true;
+        bool oneWayDirty = true;
     };
 
     void layoutParts();
@@ -210,10 +266,16 @@ private:
     void noteCollisionChanged();
     void noteCollisionChanged(int x, int y);
     void rebuildShown();
-    int terrainTile(int x, int y, int terrain) const;
-    bool sameTerrain(int x, int y, int terrain) const;
-    void fixTerrainAt(int x, int y);
-    void buildBoxes(bool oneWay, Mesh& out) const;
+    int terrainTile(int layer, int x, int y, int terrain) const;
+    bool sameTerrain(int layer, int x, int y, int terrain) const;
+    void fixTerrainAt(int layer, int x, int y);
+    // The boxes of the solid tiles, or of the one-way ones, of a rectangle of cells.
+    void buildBoxes(bool oneWay, int x, int y, int width, int height, Mesh& out) const;
+    std::vector<int>& grid(int layer) { return layer <= 0 ? m_cells : m_upper[static_cast<std::size_t>(layer - 1)]; }
+    const std::vector<int>& grid(int layer) const { return layer <= 0 ? m_cells : m_upper[static_cast<std::size_t>(layer - 1)]; }
+    // The colliders the scene gave this map's boxes let go of them, before the boxes go:
+    // the pieces', and with wholeToo the whole map's as well.
+    void releaseColliders(Node* owner, bool wholeToo);
     vector3 toLocal(const vector3& world) const;
     vector3 toWorld(const vector3& local) const;
 
@@ -226,6 +288,8 @@ private:
     int m_height = 8;
     int m_sortingOrder = 0;
     std::vector<int> m_cells;
+    // The layers over the first, each as m_cells is.
+    std::vector<std::vector<int>> m_upper;
     std::vector<std::unique_ptr<Part>> m_parts;
 
     std::vector<TilemapTerrain> m_terrains;

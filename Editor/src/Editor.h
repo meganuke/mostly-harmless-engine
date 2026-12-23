@@ -276,6 +276,12 @@ private:
     void drawCameraGizmo(const ImVec2& origin, const ImVec2& size);
     void drawColliderFacingGizmo(const ImVec2& origin, const ImVec2& size);
     void updateColliderHandles(const ImVec2& origin, const ImVec2& size);
+    // Paints the selected node's tile map with the pointer while m_tilemapPaint is on, and
+    // draws the cell, or the rectangle, the pointer is at.
+    void updateTilemapPaint(const ImVec2& origin, const ImVec2& size);
+    // The picture of a tile map's sheet as an image the inspector draws, 1024 pixels a side
+    // at most: false when the file cannot be read.
+    bool tileSheetPicture(const std::string& file, std::uint64_t& texture, int& width, int& height);
     void drawColliderHandles(const ImVec2& origin, const ImVec2& size);
     void drawParticleEmitterGizmo(const ImVec2& origin, const ImVec2& size);
     void drawLineRendererGizmo(const ImVec2& origin, const ImVec2& size);
@@ -899,6 +905,19 @@ private:
     // What a click on a cell paints with: 0 the tile brush, 1 empties the cell and joins the
     // terrains round it, 2 and up the terrain of that place in the map's list. Not saved.
     int m_tilemapPaintWith = 0;
+    // The layer the brush paints, and how its tile is laid (Tilemap::kFlipX and the others).
+    int m_tilemapLayer = 0;
+    int m_tilemapFlips = 0;
+    // The pointer paints the selected node's tile map in the viewport (updateTilemapPaint).
+    bool m_tilemapPaint = false;
+    // While it does: the pointer is over the viewport with a map to paint, so a click is no
+    // pick; the last cell a drag painted; and a rectangle being dragged out, from its first cell.
+    bool m_tilemapPaintHot = false;
+    bool m_tilemapStroke = false;
+    int m_tilemapLastCell[2] = {0, 0};
+    bool m_tilemapRect = false;
+    bool m_tilemapRectErase = false;
+    int m_tilemapRectFrom[2] = {0, 0};
     // Draft name for a new terrain of the open tilemap. Not saved.
     char m_tilemapTerrainName[65]{};
     // Draft name for a new sprite clip. Not saved.

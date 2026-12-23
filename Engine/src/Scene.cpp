@@ -2434,6 +2434,49 @@ MH_SCENE_NOINLINE bool loadTilemapObject(
         }
         map->setCells(cells);
     }
+    // The layers over the first, each with its cells as the first has them: whole, or as runs.
+    if (json.contains("layers") && json["layers"].is_array())
+    {
+        const nlohmann::json& layers = json["layers"];
+        const std::size_t wanted = static_cast<std::size_t>(map->width()) * static_cast<std::size_t>(map->height());
+        map->setLayerCount(1 + static_cast<int>(std::min<std::size_t>(layers.size(), static_cast<std::size_t>(Tilemap::kMaxLayers - 1))));
+        for (int layer = 1; layer < map->layerCount(); ++layer)
+        {
+            const nlohmann::json& entry = layers[static_cast<std::size_t>(layer - 1)];
+            if (!entry.is_object())
+            {
+                continue;
+            }
+            std::vector<int> cells;
+            cells.reserve(wanted);
+            if (entry.contains("cellRuns") && entry["cellRuns"].is_array())
+            {
+                const nlohmann::json& runs = entry["cellRuns"];
+                for (std::size_t i = 0; i + 1 < runs.size() && cells.size() < wanted; i += 2)
+                {
+                    const int tile = runs[i].is_number() ? static_cast<int>(runs[i].get<double>()) : -1;
+                    const double count = runs[i + 1].is_number() ? runs[i + 1].get<double>() : 0.0;
+                    for (double c = 0.0; c < count && cells.size() < wanted; c += 1.0)
+                    {
+                        cells.push_back(tile);
+                    }
+                }
+            }
+            else if (entry.contains("cells") && entry["cells"].is_array())
+            {
+                for (const auto& cell : entry["cells"])
+                {
+                    if (cells.size() >= wanted)
+                    {
+                        break;
+                    }
+                    cells.push_back(cell.is_number() ? static_cast<int>(cell.get<double>()) : -1);
+                }
+            }
+            cells.resize(wanted, -1);
+            map->setLayerCells(layer, cells);
+        }
+    }
     node.attach(std::move(map));
     return true;
 }
@@ -5598,21 +5641,20 @@ nlohmann::json writeNodeObject(
         {
             json["sortingOrder"] = map->sortingOrder();
         }
-        if (static_cast<int>(map->cells().size()) <= Tilemap::kWholeCells)
-        {
-            nlohmann::json cells = nlohmann::json::array();
-            for (int cell : map->cells())
+        // The cells of a layer into an object: whole, or for a large map as runs, a tile and
+        // how many cells in a row have it, since most of one is empty or the same ground.
+        const auto writeCells = [](nlohmann::json& into, const std::vector<int>& cells) {
+            if (static_cast<int>(cells.size()) <= Tilemap::kWholeCells)
             {
-                cells.push_back(cell);
+                nlohmann::json whole = nlohmann::json::array();
+                for (int cell : cells)
+                {
+                    whole.push_back(cell);
+                }
+                into["cells"] = std::move(whole);
+                return;
             }
-            json["cells"] = std::move(cells);
-        }
-        else
-        {
-            // A large map as runs, a tile and how many cells in a row have it: most of one
-            // is empty, or the same ground.
             nlohmann::json runs = nlohmann::json::array();
-            const std::vector<int>& cells = map->cells();
             for (std::size_t i = 0; i < cells.size();)
             {
                 std::size_t end = i + 1;
@@ -5624,7 +5666,20 @@ nlohmann::json writeNodeObject(
                 runs.push_back(end - i);
                 i = end;
             }
-            json["cellRuns"] = std::move(runs);
+            into["cellRuns"] = std::move(runs);
+        };
+        writeCells(json, map->cells());
+        // The layers over the first, when the map has any.
+        if (map->layerCount() > 1)
+        {
+            nlohmann::json layers = nlohmann::json::array();
+            for (int layer = 1; layer < map->layerCount(); ++layer)
+            {
+                nlohmann::json entry = nlohmann::json::object();
+                writeCells(entry, map->layerCells(layer));
+                layers.push_back(std::move(entry));
+            }
+            json["layers"] = std::move(layers);
         }
         if (!map->terrains().empty())
         {
@@ -11424,6 +11479,34 @@ void syncTilemapCollision(Scene& scene, Tilemap& map)
     {
         return;
     }
+    // A map drawn in parts gives its boxes in the same pieces, so one changed tile makes one
+    // piece again; a small one gives them whole.
+    const int pieces = map.collisionPartCount();
+    struct Boxes
+    {
+        const Mesh* whole = nullptr;
+        std::vector<const Mesh*> parts;
+        bool any = false;
+    };
+    const auto boxesOf = [&](bool oneWay) {
+        Boxes boxes;
+        if (pieces > 1)
+        {
+            boxes.parts.reserve(static_cast<std::size_t>(pieces));
+            for (int i = 0; i < pieces; ++i)
+            {
+                const Mesh& part = oneWay ? map.oneWayPartMesh(i) : map.collisionPartMesh(i);
+                boxes.parts.push_back(&part);
+                boxes.any = boxes.any || part.indexCount() > 0;
+            }
+        }
+        else
+        {
+            boxes.whole = oneWay ? &map.oneWayMesh() : &map.collisionMesh();
+            boxes.any = boxes.whole->indexCount() > 0;
+        }
+        return boxes;
+    };
     const auto mine = [](Node& from, const Mesh* mesh, bool& other) -> Collider* {
         other = false;
         for (const auto& object : from.objects())
@@ -11434,7 +11517,7 @@ void syncTilemapCollision(Scene& scene, Tilemap& map)
                 other = other || (object && object->asCharacterController());
                 continue;
             }
-            if (collider->collisionMesh() == mesh ||
+            if ((mesh && collider->collisionMesh() == mesh) ||
                 (collider->shape() == ColliderShape::Mesh && collider->collisionMeshId().empty() && !collider->collisionMesh()))
             {
                 return collider;
@@ -11443,13 +11526,13 @@ void syncTilemapCollision(Scene& scene, Tilemap& map)
         }
         return nullptr;
     };
-    const auto give = [&](Node& to, const Mesh& mesh, bool oneWay) {
+    const auto give = [&](Node& to, Boxes boxes, bool oneWay) {
         bool other = false;
-        Collider* collider = mine(to, &mesh, other);
+        Collider* collider = mine(to, boxes.whole, other);
         if (!collider && other)
         {
             // Its own collider, or a character: the map's tiles cannot be one more on it.
-            if (wanted && mesh.indexCount() > 0)
+            if (wanted && boxes.any)
             {
                 logError(
                     "Tilemap '%s': the node has a collider or a character of its own, so the map's solid tiles have none",
@@ -11457,7 +11540,7 @@ void syncTilemapCollision(Scene& scene, Tilemap& map)
             }
             return;
         }
-        if (!collider && wanted && mesh.indexCount() > 0)
+        if (!collider && wanted && boxes.any)
         {
             collider = scene.addCollider(&to);
         }
@@ -11466,27 +11549,34 @@ void syncTilemapCollision(Scene& scene, Tilemap& map)
             // One box for each run of tiles: a large map with many separate pieces gives
             // more triangles than a mesh that was authored may have.
             collider->setCollisionMeshLarge(true);
-            collider->setCollisionMesh(std::string(), const_cast<Mesh*>(&mesh));
+            if (boxes.whole)
+            {
+                collider->setCollisionMesh(std::string(), const_cast<Mesh*>(boxes.whole));
+            }
+            else
+            {
+                collider->setCollisionMeshParts(std::move(boxes.parts));
+            }
             if (oneWay)
             {
                 collider->setOneWay(true);
             }
         }
     };
-    give(*node, map.collisionMesh(), false);
-    const Mesh& oneWay = map.oneWayMesh();
+    give(*node, boxesOf(false), false);
+    Boxes oneWay = boxesOf(true);
     Node* platforms = nullptr;
     for (const auto& child : node->children())
     {
         platforms = child && child->name() == "One way" ? child.get() : platforms;
     }
-    if (!platforms && wanted && oneWay.indexCount() > 0)
+    if (!platforms && wanted && oneWay.any)
     {
         platforms = scene.createEmptyNode(node, "One way");
     }
     if (platforms)
     {
-        give(*platforms, oneWay, true);
+        give(*platforms, std::move(oneWay), true);
     }
     map.setBoundCollisionVersion(map.collisionVersion());
     // What rested on the tiles that changed is asleep and would stay in the air: wake it.

@@ -150,6 +150,8 @@ void Editor::drawViewport()
 
     const ImVec2 contentMin = ImGui::GetCursorScreenPos();
     const ImVec2 contentMax(contentMin.x + avail.x, contentMin.y + avail.y);
+    // Set again by updateTilemapPaint when the pointer has a tile map to paint.
+    m_tilemapPaintHot = false;
     const std::uint64_t texture = renderer().compositeTextureHandle();
     // AddImage is not an ImGui item. Image()/InvisibleButton would block ImGuizmo drags.
     if (texture != 0 && avail.x > 1.f && avail.y > 1.f)
@@ -191,6 +193,7 @@ void Editor::drawViewport()
             updateColliderHandles(contentMin, avail);
             drawGizmo(contentMin, avail);
             drawColliderHandles(contentMin, avail);
+            updateTilemapPaint(contentMin, avail);
         }
         const mh::FrameStats& stats = renderer().lastFrameStats();
         char cullLine[96];
@@ -236,6 +239,7 @@ void Editor::drawViewport()
     if (m_viewportHovered &&
         ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
         !g_colliderHandleHot &&
+        !m_tilemapPaintHot &&
         !ImGuizmo::IsUsingAny() &&
         !ImGuizmo::IsOver())
     {
@@ -1973,6 +1977,184 @@ float screenSegmentDistance(ImVec2 point, ImVec2 a, ImVec2 b)
 
 } // namespace
 
+// Painting the selected node's tile map with the pointer (the inspector's "Paint in the
+// viewport"). The pointer's ray meets the map's plane, its node's XY, in a cell: the left
+// button lays what the inspector's "Paint with" says there, on the paint layer, and goes on
+// laying it along a drag; with Shift it drags out a rectangle that is filled when the button
+// is let go; Ctrl lays nothing in place of the brush; Alt takes the cell's tile as the brush.
+// It works in either view, the 2D one being the one meant for it. Each drag is one step of
+// the editor's history, as any other drag is.
+void Editor::updateTilemapPaint(const ImVec2& origin, const ImVec2& size)
+{
+    m_tilemapPaintHot = false;
+    mh::Tilemap* map = nullptr;
+    if (m_tilemapPaint && m_selected)
+    {
+        for (const auto& object : m_selected->objects())
+        {
+            map = object && object->asTilemap() ? object->asTilemap() : map;
+        }
+    }
+    if (!map || size.x < 8.f || size.y < 8.f)
+    {
+        m_tilemapStroke = false;
+        m_tilemapRect = false;
+        return;
+    }
+    const ImGuiIO& io = ImGui::GetIO();
+    const float aspect = size.x / size.y;
+    const mh::Matrix4 view = mh::Matrix4::lookAt(editorEye(), m_target, {0.f, 1.f, 0.f});
+    const mh::Matrix4 projection = editorProjection(aspect);
+    const mh::Matrix4 viewProj = projection * view;
+    const mh::Matrix4 invViewProj = viewProj.inverse();
+    const float ndcX = ((io.MousePos.x - origin.x) / size.x) * 2.f - 1.f;
+    const float ndcY = 1.f - ((io.MousePos.y - origin.y) / size.y) * 2.f;
+    const mh::vector3 nearPoint = unproject(invViewProj, ndcX, ndcY, -1.f);
+    const mh::vector3 farPoint = unproject(invViewProj, ndcX, ndcY, 1.f);
+
+    // Where the pointer's ray meets the map's plane, in the map's own space.
+    const mh::Matrix4 world = m_selected->worldMatrix();
+    const mh::Matrix4 toMap = world.inverse();
+    const mh::vector3 from = transformPoint(toMap, nearPoint);
+    const mh::vector3 along = transformPoint(toMap, farPoint) - from;
+    const float tileSize = map->tileSize();
+    bool onPlane = std::fabs(along.z) > 1.0e-9f && tileSize > 0.f;
+    int cellX = 0;
+    int cellY = 0;
+    if (onPlane)
+    {
+        const float t = -from.z / along.z;
+        onPlane = t >= 0.f && t <= 1.f;
+        cellX = static_cast<int>(std::floor((from.x + along.x * t) / tileSize));
+        cellY = static_cast<int>(std::floor((from.y + along.y * t) / tileSize));
+    }
+    const bool inside = onPlane && cellX >= 0 && cellY >= 0 && cellX < map->width() && cellY < map->height();
+    const bool hovered =
+        ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(origin, ImVec2(origin.x + size.x, origin.y + size.y));
+    // A click here paints, or does nothing: it picks no other node.
+    m_tilemapPaintHot = hovered;
+
+    const int layer = std::clamp(m_tilemapLayer, 0, map->layerCount() - 1);
+    const int brush = m_tilemapBrush < 0 ? -1 : (m_tilemapBrush | m_tilemapFlips);
+    const auto lay = [&](int x, int y, bool nothing) {
+        if (m_tilemapPaintWith == 0)
+        {
+            map->setTile(layer, x, y, nothing ? -1 : brush);
+        }
+        else
+        {
+            // 1 is "nothing, joining the terrains", 2 and up a terrain.
+            map->paintTerrain(layer, x, y, nothing ? -1 : m_tilemapPaintWith - 2);
+        }
+    };
+    const bool left = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    if (hovered && inside && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+    {
+        if (io.KeyAlt)
+        {
+            const int cell = map->tileAt(layer, cellX, cellY);
+            m_tilemapBrush = mh::Tilemap::tileOf(cell);
+            m_tilemapFlips = mh::Tilemap::flipsOf(cell);
+            m_tilemapPaintWith = 0;
+        }
+        else if (io.KeyShift)
+        {
+            m_tilemapRect = true;
+            m_tilemapRectErase = io.KeyCtrl;
+            m_tilemapRectFrom[0] = cellX;
+            m_tilemapRectFrom[1] = cellY;
+        }
+        else
+        {
+            m_tilemapStroke = true;
+            m_tilemapLastCell[0] = cellX;
+            m_tilemapLastCell[1] = cellY;
+            lay(cellX, cellY, io.KeyCtrl);
+        }
+    }
+    else if (m_tilemapStroke && left && inside && (cellX != m_tilemapLastCell[0] || cellY != m_tilemapLastCell[1]))
+    {
+        // Every cell between the last one and this, so a fast drag leaves no gap.
+        int x = m_tilemapLastCell[0];
+        int y = m_tilemapLastCell[1];
+        const int dx = std::abs(cellX - x);
+        const int dy = std::abs(cellY - y);
+        const int stepX = x < cellX ? 1 : -1;
+        const int stepY = y < cellY ? 1 : -1;
+        int error = dx - dy;
+        while (x != cellX || y != cellY)
+        {
+            const int twice = 2 * error;
+            if (twice > -dy)
+            {
+                error -= dy;
+                x += stepX;
+            }
+            if (twice < dx)
+            {
+                error += dx;
+                y += stepY;
+            }
+            lay(x, y, io.KeyCtrl);
+        }
+        m_tilemapLastCell[0] = cellX;
+        m_tilemapLastCell[1] = cellY;
+    }
+    // The rectangle being dragged out, or the cell under the pointer: what is outlined.
+    int x0 = cellX;
+    int y0 = cellY;
+    int x1 = cellX;
+    int y1 = cellY;
+    if (m_tilemapRect)
+    {
+        const int toX = onPlane ? cellX : m_tilemapRectFrom[0];
+        const int toY = onPlane ? cellY : m_tilemapRectFrom[1];
+        x0 = std::clamp(std::min(m_tilemapRectFrom[0], toX), 0, map->width() - 1);
+        y0 = std::clamp(std::min(m_tilemapRectFrom[1], toY), 0, map->height() - 1);
+        x1 = std::clamp(std::max(m_tilemapRectFrom[0], toX), 0, map->width() - 1);
+        y1 = std::clamp(std::max(m_tilemapRectFrom[1], toY), 0, map->height() - 1);
+    }
+    if (!left)
+    {
+        if (m_tilemapRect)
+        {
+            if (m_tilemapPaintWith == 0)
+            {
+                map->fillTiles(layer, x0, y0, x1 - x0 + 1, y1 - y0 + 1, m_tilemapRectErase ? -1 : brush);
+            }
+            else
+            {
+                map->fillTerrain(layer, x0, y0, x1 - x0 + 1, y1 - y0 + 1, m_tilemapRectErase ? -1 : m_tilemapPaintWith - 2);
+            }
+        }
+        m_tilemapRect = false;
+        m_tilemapStroke = false;
+    }
+    if (!m_tilemapRect && !(hovered && inside))
+    {
+        return;
+    }
+    const mh::vector3 corners[4] = {
+        transformPoint(world, {static_cast<float>(x0) * tileSize, static_cast<float>(y0) * tileSize, 0.f}),
+        transformPoint(world, {static_cast<float>(x1 + 1) * tileSize, static_cast<float>(y0) * tileSize, 0.f}),
+        transformPoint(world, {static_cast<float>(x1 + 1) * tileSize, static_cast<float>(y1 + 1) * tileSize, 0.f}),
+        transformPoint(world, {static_cast<float>(x0) * tileSize, static_cast<float>(y1 + 1) * tileSize, 0.f})};
+    const bool nothing = m_tilemapRect ? m_tilemapRectErase : io.KeyCtrl;
+    const ImU32 color = io.KeyAlt && !m_tilemapRect ? IM_COL32(120, 200, 255, 255) : (nothing ? IM_COL32(255, 110, 90, 255) : IM_COL32(255, 214, 64, 255));
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
+    for (int side = 0; side < 4; ++side)
+    {
+        ImVec2 a;
+        ImVec2 b;
+        if (projectWorldSegmentToViewport(viewProj, corners[side], corners[(side + 1) % 4], origin, size, a, b))
+        {
+            draw->AddLine(a, b, color, 2.f);
+        }
+    }
+    draw->PopClipRect();
+}
+
 void Editor::updateColliderHandles(const ImVec2& origin, const ImVec2& size)
 {
     g_colliderHandleViews.clear();
@@ -2271,6 +2453,18 @@ void Editor::drawGizmo(const ImVec2& origin, const ImVec2& size)
     if (!m_selected || size.x < 8.f || size.y < 8.f)
     {
         return;
+    }
+    // While the pointer paints this node's tile map its arrows are put away: they would be
+    // in the way of the cells under them.
+    if (m_tilemapPaint)
+    {
+        for (const auto& object : m_selected->objects())
+        {
+            if (object && object->asTilemap())
+            {
+                return;
+            }
+        }
     }
 
     const float aspect = size.y > 0.f ? size.x / size.y : 1.f;

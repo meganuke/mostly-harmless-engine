@@ -178,6 +178,8 @@ Limits of the sprite effects:
 | `width`, `height` | 1 to 1024 each | The size of the map in cells, 262144 cells at most. |
 | `sortingOrder` | integer, -100000 to 100000 | A value that is not an integer answers `bad_sorting_order`. |
 | `cells` | list of integers | The whole map. See Cells. |
+| `layers` | 1 to 8 | How many layers the map has. See Layers. |
+| `layer` | 0 to `layers` - 1 | The layer that `cells`, `fill`, `setTiles`, `paintTerrain` and `read` of this call are of. 0, the bottom one, when left out. |
 | `fill`, `setTiles`, `read` | lists | A part of the map. See A part of the map. |
 | `terrains`, `paintTerrain`, `retile` | | Tiles that join by themselves. See Terrains. |
 | `animations` | list | Tiles that change by themselves. See Animated tiles. |
@@ -194,6 +196,36 @@ A field that is left out does not change. A call that is refused changes nothing
 - Each side is held to 1 to 1024. If `width * height` is more than 262144 cells, the height is cut first and then the width.
 - `width` and `height`, when given, change the size first and keep the corner that overlaps. New cells are -1.
 - `cells` is a list of integers, row by row, with y = 0 in the bottom row. It must have the length of the resulting `width * height`. If it is not a list of integers of that length, the answer is `bad_cells` and the map does not change.
+
+### Flipped and turned tiles
+
+A tile can be laid another way in its cell. Add to its number:
+
+| Add | The tile is |
+| --- | --- |
+| 268435456 | turned over from left to right |
+| 536870912 | turned over from top to bottom |
+| 1073741824 | turned over across its diagonal: its top right and bottom left corners change places |
+
+The diagonal is applied first, then left to right, then top to bottom, as Tiled does. So a quarter turn clockwise is the tile + 1342177280, a half turn the tile + 805306368, and a quarter turn the other way the tile + 1610612736.
+
+- `cells`, `fill`, `setTiles` and `read` take and give the whole number.
+- `solid`, `oneWay`, `terrains` and `animations` name a tile by its number alone: a solid tile is solid however it is laid.
+- In C++ the three are `Tilemap::kFlipX`, `kFlipY` and `kFlipDiagonal`; `Tilemap::tileOf(cell)` and `flipsOf(cell)` take a cell's number apart, and `Tilemap::turnedClockwise(cell)` turns it a quarter.
+
+### Layers
+
+A map has one layer or several (`layers`, 1 to 8): each is a grid of its own, drawn over the one before, all with the same sheet. A background, the ground and what stands on it can be one map.
+
+- `layers` more than the map has adds empty layers over those there are. Fewer drops the upper ones with what they hold. Another value answers `bad_layers`.
+- `layer` says which layer a call works on. One the map does not have answers `bad_layer`.
+- A cell is solid when the tile of any of its layers is solid. It is a platform when none is solid and one is a platform.
+- A terrain joins with the cells of its own layer.
+- The result has `layers`. The scene JSON keeps the layers over the first under `layers`, and has none for a map of one.
+
+```json
+{"name": "Level", "layers": 2, "layer": 1, "fill": [[4, 2, 3, 1, 12]]}
+```
 
 ### A part of the map
 
@@ -280,7 +312,8 @@ Other values answer `bad_collision`, `bad_solid`, `bad_one_way` and `bad_collisi
 - The colliders are ordinary ones: `set_collider` on the node sets their layer, friction and restitution. Leave their shape alone.
 - Do not put another collider or a character on the tilemap's node: the map's tiles then get no collider, and the log says so.
 - The tiles are boxes in 3D, centred on the map's plane. Bodies and characters with `planar` on stay on that plane.
-- The collider is as large as the map calls for, whatever its size: twelve triangles a box, past the 100 000 triangles of a mesh collider with a library mesh. Each tile set or emptied builds it again, which takes longer the more separate pieces the map has.
+- The collider is as large as the map calls for, whatever its size: twelve triangles a box, past the 100 000 triangles of a mesh collider with a library mesh.
+- A map of more than 4096 cells gives its boxes to the collider in pieces of 64 by 64 cells, as it is drawn. A tile set or emptied makes again the piece it is in and no other, so digging in a large map costs the same wherever it is. A smaller map is one piece.
 
 A behaviour that moves things without the physics world asks the map itself. Points are in the world, on the map's plane:
 
@@ -303,22 +336,35 @@ if (hitY && velocity.y < 0.f) { onGround = true; }
 | --- | --- |
 | `worldToCell(point, x, y)` | The cell a point is in. False outside the map. |
 | `cellToWorld(x, y)` | The middle of a cell. |
-| `solidAt(x, y)`, `solidTile(tile)`, `oneWayTile(tile)` | Whether a cell or a tile is solid. False with `collision` `none`. |
+| `solidAt(x, y)`, `oneWayAt(x, y)`, `solidTile(tile)`, `oneWayTile(tile)` | Whether a cell or a tile is solid, or a platform. False with `collision` `none`. |
 | `boxOverlapsSolid(center, halfWidth, halfHeight)` | Whether a box touches a solid tile. |
 | `moveBox(center, halfWidth, halfHeight, move, &hitX, &hitY)` | Moves a box and stops it at the solid tiles. A platform stops it only when it comes down onto it. |
-| `setTile`, `fillTiles`, `paintTerrain`, `fillTerrain` | Change the map while the game runs. |
+| `setTile`, `fillTiles`, `paintTerrain`, `fillTerrain` | Change the map while the game runs. Each has a form that takes the layer first: `setTile(layer, x, y, tile)`. |
+| `setLayerCount(count)`, `layerCount()`, `tileAt(layer, x, y)`, `layerCells(layer)`, `setLayerCells(layer, cells)` | The layers. |
+
+### Painting in the editor
+
+The person at the editor paints a map with the pointer: with the map's node selected, the Tilemap section of the Inspector has the sheet to take the brush tile from, how it is laid (Flip X, Flip Y, Diagonal, Turn), the layer to paint, and "Paint in the viewport". With that on:
+
+- The left button paints the cell under the pointer, and goes on along a drag.
+- Shift and a drag fills a rectangle.
+- Ctrl empties in place of painting.
+- Alt takes the tile under the pointer as the brush.
+- "Paint with" chooses between the brush tile, emptying with the terrains joined, and a terrain.
+
+It works best in the 2D view (View, 2D view). A drag is one step of Undo. An agent edits the same cells with `fill`, `setTiles` and `paintTerrain`.
 
 ### Drawing
 
 Order 0 keeps the order by distance to the camera. Another order draws like a sprite with that order.
 
-A map of 4096 cells or fewer is a single draw with alpha blending. A larger one is drawn in parts of 64 by 64 cells: only the parts in view are drawn, and a part is made again only when one of its cells changes.
+A map of 4096 cells or fewer is a single draw with alpha blending. A larger one is drawn in parts of 64 by 64 cells: only the parts in view are drawn, and a part is made again only when one of its cells changes. The layers of a map are in the same draws, the lower ones under the upper ones.
 
 `crisp` true samples the nearest pixel, with clamp and without mipmaps, on a separate GPU copy. `crisp` false keeps the filter with mipmaps. The UI atlas stays linear. A `crisp` that is not a bool answers `bad_crisp` and the map does not change.
 
 The scene JSON omits `crisp` when it is false.
 
-The result carries `width`, `height`, `tileSize`, `sortingOrder`, `crisp`, `cellCount`, `collision`, `solid`, `oneWay`, `collisionDepth`, `terrains` and `animations`, without the list of cells. A call with `fill`, `setTiles` or `paintTerrain` adds `painted`, how many cells of the map they went over.
+The result carries `width`, `height`, `tileSize`, `sortingOrder`, `crisp`, `cellCount`, `layers`, `collision`, `solid`, `oneWay`, `collisionDepth`, `terrains` and `animations`, without the list of cells. A call with `fill`, `setTiles` or `paintTerrain` adds `painted`, how many cells of the map they went over.
 
 ## Lines
 

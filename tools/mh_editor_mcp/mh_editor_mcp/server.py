@@ -4535,6 +4535,8 @@ def set_tilemap(
     solid: list[int] | None = None,
     oneWay: list[int] | None = None,
     collisionDepth: float | None = None,
+    layers: int | None = None,
+    layer: int | None = None,
 ) -> str:
     """Set a tilemap. Cell (0, 0) is the bottom-left corner. -1 is empty. Tile 0 is the top-left of the sheet.
 
@@ -4544,6 +4546,16 @@ def set_tilemap(
     cells is a flat row-major list, y = 0 is the bottom row. It must match the resulting width * height
     or the call is bad_cells. sortingOrder is an integer, or bad_sorting_order.
     crisp samples the nearest pixel (a non-bool is bad_crisp). The UI atlas stays linear.
+
+    layers is how many layers the map has, 1 to 8 (bad_layers): each a grid of its own drawn over the one
+    before, all of the same sheet; more adds empty ones over those there are, fewer drops the upper ones.
+    layer (0 by default, the bottom one; bad_layer for one the map does not have) is the layer that cells,
+    fill, setTiles, paintTerrain and read of this call are of. A cell is solid when the tile of any of its
+    layers is. The reply has "layers".
+    A tile may be laid another way in its cell: add 268435456 to its number to turn it over from left to
+    right, 536870912 from top to bottom, and 1073741824 across its diagonal (the diagonal first, as Tiled
+    has them): a quarter turn clockwise is the tile + 1342177280, a half turn + 805306368, a quarter turn the
+    other way + 1610612736. solid, oneWay, terrains and animations name a tile by its number alone.
 
     Part of the map, applied in this order after the size and cells:
     fill = [[x, y, width, height, tile], ...] sets the cells of each rectangle that are inside the map (bad_fill).
@@ -4591,6 +4603,8 @@ def set_tilemap(
         ("solid", solid),
         ("oneWay", oneWay),
         ("collisionDepth", collisionDepth),
+        ("layers", layers),
+        ("layer", layer),
     ):
         if val is not None:
             params[key] = val

@@ -20750,7 +20750,11 @@ void testTilemapFeatures()
                 {
                     body = object && object->asCollider() ? object->asCollider() : body;
                 }
-                CHECK(body && body->shape() == mh::ColliderShape::Mesh && body->collisionMesh() == &read->collisionMesh());
+                // A map this large gives them in the pieces it is drawn in.
+                CHECK(body && body->shape() == mh::ColliderShape::Mesh && body->collisionMesh() == nullptr &&
+                      read->collisionPartCount() > 1 &&
+                      body->collisionMeshParts().size() == static_cast<std::size_t>(read->collisionPartCount()) &&
+                      body->collisionMeshParts()[0] == &read->collisionPartMesh(0));
                 CHECK(again->find("One way") == nullptr);
             }
             std::filesystem::remove(path, ec);
@@ -21106,11 +21110,353 @@ void testTilemapFeatures()
         {
             ground = object && object->asCollider() ? object->asCollider() : ground;
         }
-        CHECK(ground && ground->collisionMeshLarge() && ground->collisionMesh() == &map->collisionMesh());
+        CHECK(ground && ground->collisionMeshLarge() && ground->collisionMesh() == nullptr &&
+              ground->collisionMeshParts().size() == static_cast<std::size_t>(map->collisionPartCount()));
         CHECK(near(faller->position().y, 100.3f, 0.06f) && near(faller->position().x, 101.5f, 0.05f));
+
+        // The map is drawn in eight parts of 64 cells a side, and its boxes are in the same
+        // eight pieces: together they are the whole map's, and a tile that changes makes one
+        // piece again and leaves the others as they were.
+        CHECK(map->collisionPartCount() == 8);
+        std::uint32_t pieceIndices = 0;
+        std::vector<std::uint32_t> versions;
+        for (int i = 0; i < map->collisionPartCount(); ++i)
+        {
+            pieceIndices += map->collisionPartMesh(i).indexCount();
+            versions.push_back(map->collisionPartMesh(i).contentVersion());
+        }
+        CHECK(pieceIndices == 10000u * 36u);
+        // The tile under the faller is in the part that starts at (64, 64): the sixth.
+        CHECK(map->setTile(101, 99, -1));
+        int remade = 0;
+        int remadeAt = -1;
+        for (int i = 0; i < map->collisionPartCount(); ++i)
+        {
+            if (map->collisionPartMesh(i).contentVersion() != versions[static_cast<std::size_t>(i)])
+            {
+                ++remade;
+                remadeAt = i;
+            }
+        }
+        CHECK(remade == 1 && remadeAt == 5);
+        CHECK(map->collisionPartMesh(5).indexCount() == (32u * 36u - 1u) * 36u);
+        // And the body that rested on it falls to the tile under the gap's neighbours: the
+        // cell below it, (101, 98), is empty in this pattern, so it goes down to (101, 97).
+        for (int frame = 0; frame < 120; ++frame)
+        {
+            scene.update(1.f / 60.f);
+        }
+        CHECK(faller->position().y < 99.f && near(faller->position().y, 98.3f, 0.06f));
+        // Another size lays the pieces out again: the collider lets go of the old ones at
+        // once and takes the new ones at the next update, and still stops what falls.
+        map->setMapSize(128, 100);
+        CHECK(ground->collisionMeshParts().size() == 1 && ground->collisionMeshParts()[0] == nullptr);
+        scene.update(1.f / 60.f);
+        CHECK(map->collisionPartCount() == 4 && ground->collisionMeshParts().size() == 4);
+        // A map small enough to be one part gives its boxes whole again.
+        map->setMapSize(40, 40);
+        scene.update(1.f / 60.f);
+        CHECK(map->collisionPartCount() == 1 && ground->collisionMeshParts().empty() && ground->collisionMesh() == &map->collisionMesh());
+        // A small map that changes size keeps its collider on its boxes all along.
+        map->setMapSize(30, 30);
+        CHECK(ground->collisionMesh() == &map->collisionMesh());
+        scene.update(1.f / 60.f);
+        CHECK(ground->collisionMesh() == &map->collisionMesh() && map->collisionMesh().indexCount() == 450u * 36u);
         // A mesh that is not the scene's own keeps the limit of an authored one.
         mh::Collider plain;
         CHECK(!plain.collisionMeshLarge());
+    }
+}
+
+// A tile laid another way in its cell, and a map of several layers.
+void testTilemapLayersAndFlips()
+{
+    NullRenderSystem renderer;
+    // ---- How a cell's tile is laid.
+    {
+        CHECK(mh::Tilemap::tileOf(-1) == -1 && mh::Tilemap::flipsOf(-1) == 0);
+        CHECK(mh::Tilemap::tileOf(5 | mh::Tilemap::kFlipX | mh::Tilemap::kFlipDiagonal) == 5);
+        CHECK(mh::Tilemap::flipsOf(5 | mh::Tilemap::kFlipY) == mh::Tilemap::kFlipY && mh::Tilemap::flipsOf(7) == 0);
+        mh::Tilemap map;
+        // A sheet of 2 x 2 tiles; tile 1 is its top right quarter: u 0.5 to 1, v 0 to 0.5.
+        map.setColumns(2);
+        map.setRows(2);
+        map.setMapSize(1, 1);
+        // The four corners of the tile as the cell's four show them: bottom left, bottom
+        // right, top right, top left. Named by where they are on the tile itself.
+        const auto corners = [&map](int cell) {
+            map.setTile(0, 0, cell);
+            map.rebuildMesh();
+            std::string out;
+            const mh::Mesh& mesh = map.mesh();
+            if (mesh.vertexCount() != 4)
+            {
+                return std::string("none");
+            }
+            for (std::uint32_t i = 0; i < 4; ++i)
+            {
+                const mh::vector2& uv = mesh.vertices()[i].texCoord;
+                // v grows down the sheet: the tile's top is the smaller v.
+                out += uv.y < 0.25f ? 'T' : 'B';
+                out += uv.x < 0.75f ? 'L' : 'R';
+                out += ' ';
+            }
+            return out;
+        };
+        CHECK(corners(1) == "BL BR TR TL ");
+        CHECK(corners(1 | mh::Tilemap::kFlipX) == "BR BL TL TR ");
+        CHECK(corners(1 | mh::Tilemap::kFlipY) == "TL TR BR BL ");
+        CHECK(corners(1 | mh::Tilemap::kFlipDiagonal) == "TR BR BL TL ");
+        // A quarter turn clockwise: the tile's top left is at the cell's top right, its
+        // top right at the bottom right, and so on round.
+        CHECK(corners(1 | mh::Tilemap::kFlipDiagonal | mh::Tilemap::kFlipX) == "BR TR TL BL ");
+        // A half turn.
+        CHECK(corners(1 | mh::Tilemap::kFlipX | mh::Tilemap::kFlipY) == "TR TL BL BR ");
+        // A quarter turn the other way: the tile's top left at the cell's bottom left.
+        CHECK(corners(1 | mh::Tilemap::kFlipDiagonal | mh::Tilemap::kFlipY) == "TL BL BR TR ");
+        // A tile past the sheet is not drawn, laid any way.
+        CHECK(corners(9 | mh::Tilemap::kFlipX) == "none");
+        // A quarter turn of a cell, from however it is laid: four bring it back.
+        CHECK(mh::Tilemap::turnedClockwise(1) == (1 | mh::Tilemap::kFlipDiagonal | mh::Tilemap::kFlipX));
+        CHECK(mh::Tilemap::turnedClockwise(1 | mh::Tilemap::kFlipDiagonal | mh::Tilemap::kFlipX) == (1 | mh::Tilemap::kFlipX | mh::Tilemap::kFlipY));
+        CHECK(mh::Tilemap::turnedClockwise(-1) == -1);
+        for (int flips = 0; flips < 8; ++flips)
+        {
+            const int cell = 3 | ((flips & 1) ? mh::Tilemap::kFlipX : 0) | ((flips & 2) ? mh::Tilemap::kFlipY : 0) |
+                             ((flips & 4) ? mh::Tilemap::kFlipDiagonal : 0);
+            int round = cell;
+            bool distinct = true;
+            for (int turn = 0; turn < 4; ++turn)
+            {
+                const int next = mh::Tilemap::turnedClockwise(round);
+                distinct = distinct && next != round && mh::Tilemap::tileOf(next) == 3;
+                round = next;
+            }
+            CHECK(round == cell && distinct);
+        }
+        // What a turned cell shows is the cell's picture turned: the corner the cell had at
+        // its top left is at its top right.
+        CHECK(corners(mh::Tilemap::turnedClockwise(1 | mh::Tilemap::kFlipX)) == "BL TL TR BR ");
+
+        // The lists know a tile by its number alone, however it is laid.
+        map.setCollision(mh::TilemapCollision::Solid);
+        map.setSolidTiles({1});
+        map.setOneWayTiles({2});
+        CHECK(map.solidTile(1 | mh::Tilemap::kFlipX) && !map.solidTile(3 | mh::Tilemap::kFlipX) && map.oneWayTile(2 | mh::Tilemap::kFlipDiagonal));
+        map.setTile(0, 0, 1 | mh::Tilemap::kFlipY);
+        CHECK(map.solidAt(0, 0) && map.tileAt(0, 0) == (1 | mh::Tilemap::kFlipY));
+        // Laying a solid tile another way changes nothing the map stops.
+        const std::uint32_t version = map.collisionVersion();
+        map.setTile(0, 0, 1 | mh::Tilemap::kFlipX);
+        CHECK(map.collisionVersion() == version);
+        map.setTerrains({{"grass", 4, 16}});
+        CHECK(map.terrainOf(6 | mh::Tilemap::kFlipX) == 0 && map.terrainOf(3 | mh::Tilemap::kFlipX) == -1);
+        // An animated tile is animated however it is laid.
+        map.setColumns(4);
+        map.setRows(4);
+        map.setCollision(mh::TilemapCollision::None);
+        map.setAnimations({{1, {5, 6}, 2.f}});
+        map.setTile(0, 0, 1 | mh::Tilemap::kFlipX);
+        map.rebuildMesh();
+        // Frame 0 shows tile 5 (column 1, row 1 of four): u from 0.25, laid from right to left.
+        CHECK(map.mesh().vertexCount() == 4 && near(map.mesh().vertices()[0].texCoord.x, 0.5f) && near(map.mesh().vertices()[1].texCoord.x, 0.25f));
+    }
+
+    // ---- Layers.
+    {
+        mh::Tilemap map;
+        map.setColumns(4);
+        map.setRows(4);
+        map.setMapSize(4, 3);
+        CHECK(map.layerCount() == 1);
+        // A layer the map does not have takes nothing.
+        CHECK(!map.setTile(1, 0, 0, 3) && map.tileAt(1, 0, 0) == -1 && map.fillTiles(1, 0, 0, 2, 2, 3) == 0);
+        map.setLayerCount(3);
+        CHECK(map.layerCount() == 3 && map.layerCells(2).size() == 12u && map.layerCells(1)[0] == -1);
+        map.setLayerCount(100);
+        CHECK(map.layerCount() == mh::Tilemap::kMaxLayers);
+        map.setLayerCount(0);
+        CHECK(map.layerCount() == 1);
+        map.setLayerCount(2);
+        // The calls with no layer are the first one's.
+        CHECK(map.setTile(1, 1, 2) && map.tileAt(0, 1, 1) == 2 && map.tileAt(1, 1, 1) == -1);
+        CHECK(map.setTile(1, 1, 1, 7) && map.tileAt(1, 1, 1) == 7 && map.tileAt(1, 1) == 2);
+        CHECK(map.fillTiles(1, 2, 0, 2, 2, 9) == 4 && map.tileAt(1, 3, 1) == 9 && map.tileAt(3, 1) == -1);
+        // One mesh holds both layers, the lower one's triangles first: cell (1, 1) twice.
+        map.rebuildMesh();
+        CHECK(map.mesh().indexCount() == (1u + 5u) * 6u);
+        CHECK(near(map.mesh().vertices()[0].position.x, 1.f) && near(map.mesh().vertices()[0].texCoord.x, 0.5f));
+        // Another size keeps every layer's corner.
+        map.setMapSize(3, 2);
+        CHECK(map.layerCount() == 2 && map.tileAt(1, 1, 1) == 7 && map.tileAt(1, 2, 1) == 9 && map.layerCells(1).size() == 6u);
+        std::vector<int> upper(6, -1);
+        upper[5] = 4 | mh::Tilemap::kFlipX;
+        CHECK(map.setLayerCells(1, upper) && map.tileAt(1, 2, 1) == (4 | mh::Tilemap::kFlipX) && map.tileAt(1, 1, 1) == -1);
+        CHECK(!map.setLayerCells(1, std::vector<int>(5, 0)) && !map.setLayerCells(2, upper));
+        // Fewer layers drops the upper ones.
+        map.setLayerCount(1);
+        CHECK(map.layerCount() == 1 && map.tileAt(1, 2, 1) == -1 && map.tileAt(1, 1) == 2);
+
+        // A cell is solid when the tile of any of its layers is, and one-way when none is
+        // solid and one is one-way.
+        map.setLayerCount(2);
+        map.setCollision(mh::TilemapCollision::Solid);
+        map.setSolidTiles({2});
+        map.setOneWayTiles({5});
+        CHECK(map.solidAt(1, 1) && !map.oneWayAt(1, 1));
+        const std::uint32_t before = map.collisionVersion();
+        map.setTile(1, 0, 0, 5);
+        CHECK(map.oneWayAt(0, 0) && !map.solidAt(0, 0) && map.collisionVersion() != before);
+        map.setTile(0, 0, 0, 2);
+        CHECK(map.solidAt(0, 0) && !map.oneWayAt(0, 0));
+        // The boxes are of the cells, whichever layer makes them solid: (0, 0) and (1, 1).
+        CHECK(map.collisionMesh().indexCount() == 2u * 36u && map.oneWayMesh().indexCount() == 0u);
+        map.setTile(0, 0, 0, -1);
+        CHECK(map.oneWayMesh().indexCount() == 36u);
+        // A box against the upper layer's tile.
+        map.setTile(0, 0, 0, -1);
+        map.setTile(1, 2, 1, 2);
+        CHECK(map.boxOverlapsSolid({2.5f, 1.5f, 0.f}, 0.2f, 0.2f) && !map.boxOverlapsSolid({2.5f, 0.5f, 0.f}, 0.2f, 0.2f));
+
+        // A set joins with the cells of its own layer alone.
+        mh::Tilemap joined;
+        joined.setColumns(8);
+        joined.setRows(8);
+        joined.setMapSize(3, 1);
+        joined.setLayerCount(2);
+        joined.setTerrains({{"wall", 16, 16}});
+        CHECK(joined.paintTerrain(1, 1, 0, 0) && joined.tileAt(0, 1, 0) == -1);
+        // Alone on its layer, whatever the lower layer holds.
+        const int alone = joined.tileAt(1, 1, 0);
+        CHECK(joined.terrainOf(alone) == 0);
+        CHECK(joined.paintTerrain(0, 0, 0, 0));
+        // The lower layer's cell did not change the upper one's tile.
+        CHECK(joined.tileAt(1, 1, 0) == alone);
+        CHECK(joined.fillTerrain(1, 0, 0, 3, 1, 0) == 3 && joined.tileAt(1, 1, 0) == 16 + 15);
+        CHECK(!joined.paintTerrain(2, 0, 0, 0) && joined.fillTerrain(2, 0, 0, 3, 1, 0) == 0);
+    }
+
+    // ---- The scene file: the layers over the first under "layers", each as the first is
+    // kept, and none of it for a map of one layer.
+    {
+        mh::Scene scene;
+        mh::Node* node = scene.createTilemapNode(&scene.root(), "Layered");
+        mh::Node* bigNode = scene.createTilemapNode(&scene.root(), "LayeredBig");
+        mh::Node* plainNode = scene.createTilemapNode(&scene.root(), "OneLayer");
+        const auto mapOf = [](mh::Node* from) {
+            mh::Tilemap* found = nullptr;
+            for (const auto& object : from->objects())
+            {
+                found = object && object->asTilemap() ? object->asTilemap() : found;
+            }
+            return found;
+        };
+        mh::Tilemap* map = mapOf(node);
+        mh::Tilemap* big = mapOf(bigNode);
+        CHECK(map && big);
+        if (!map || !big)
+        {
+            return;
+        }
+        map->setColumns(4);
+        map->setRows(4);
+        map->setMapSize(3, 2);
+        map->setLayerCount(3);
+        map->setTile(0, 0, 1);
+        map->setTile(1, 2, 1, 6 | mh::Tilemap::kFlipX | mh::Tilemap::kFlipDiagonal);
+        map->setTile(2, 0, 1, 3 | mh::Tilemap::kFlipY);
+        big->setMapSize(100, 100);
+        big->setLayerCount(2);
+        big->fillTiles(1, 10, 10, 50, 2, 7);
+        const auto path = std::filesystem::temp_directory_path() / "mh-tilemap-layers.json";
+        CHECK(scene.save(path));
+        {
+            std::ifstream in(path);
+            const nlohmann::json written = nlohmann::json::parse(in, nullptr, false);
+            nlohmann::json layered;
+            nlohmann::json bigJson;
+            nlohmann::json plain;
+            for (const auto& entry : written["nodes"])
+            {
+                for (const auto& object : entry.value("objects", nlohmann::json::array()))
+                {
+                    if (object.value("type", "") != "tilemap")
+                    {
+                        continue;
+                    }
+                    (entry.value("name", "") == "Layered" ? layered : entry.value("name", "") == "LayeredBig" ? bigJson : plain) = object;
+                }
+            }
+            CHECK(layered.contains("layers") && layered["layers"].size() == 2 && layered["layers"][0].contains("cells") &&
+                  layered["layers"][0]["cells"].size() == 6);
+            CHECK(layered["layers"][0]["cells"][5] == (6 | mh::Tilemap::kFlipX | mh::Tilemap::kFlipDiagonal));
+            // A large map's upper layer as runs, as its first.
+            CHECK(bigJson.contains("cellRuns") && bigJson["layers"].size() == 1 && bigJson["layers"][0].contains("cellRuns") &&
+                  !bigJson["layers"][0].contains("cells") && bigJson["layers"][0]["cellRuns"].size() < 20);
+            CHECK(plain.is_object() && !plain.contains("layers"));
+        }
+        mh::Scene loaded;
+        CHECK(loaded.load(path, renderer, 1.f));
+        mh::Tilemap* read = loaded.root().find("Layered") ? mapOf(loaded.root().find("Layered")) : nullptr;
+        mh::Tilemap* readBig = loaded.root().find("LayeredBig") ? mapOf(loaded.root().find("LayeredBig")) : nullptr;
+        mh::Tilemap* readPlain = loaded.root().find("OneLayer") ? mapOf(loaded.root().find("OneLayer")) : nullptr;
+        CHECK(read && readBig && readPlain);
+        if (read && readBig && readPlain)
+        {
+            CHECK(read->layerCount() == 3 && read->cells() == map->cells() && read->layerCells(1) == map->layerCells(1) &&
+                  read->layerCells(2) == map->layerCells(2));
+            CHECK(read->tileAt(1, 2, 1) == (6 | mh::Tilemap::kFlipX | mh::Tilemap::kFlipDiagonal));
+            CHECK(readBig->layerCount() == 2 && readBig->layerCells(1) == big->layerCells(1) && readBig->tileAt(1, 59, 11) == 7);
+            CHECK(readPlain->layerCount() == 1);
+        }
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+
+    // ---- A collider made of a mesh in pieces: a body of all of them, none for pieces
+    // with nothing in them.
+    {
+        mh::Scene scene;
+        scene.setPhysicsEnabled(true);
+        mh::Mesh left;
+        mh::Mesh right;
+        mh::Mesh nothing;
+        const auto slab = [](mh::Mesh& mesh, float x0, float x1) {
+            std::vector<mh::Vertex> vertices(4);
+            vertices[0].position = {x0, 0.f, -2.f};
+            vertices[1].position = {x1, 0.f, -2.f};
+            vertices[2].position = {x1, 0.f, 2.f};
+            vertices[3].position = {x0, 0.f, 2.f};
+            mesh.setVertices(std::move(vertices));
+            mesh.setIndices({0, 2, 1, 0, 3, 2});
+        };
+        slab(left, -4.f, 0.f);
+        slab(right, 0.f, 4.f);
+        mh::Node* ground = scene.createEmptyNode(&scene.root(), "Ground");
+        mh::Collider* floor = scene.addCollider(ground);
+        const int bodies = scene.physics().bodyCount();
+        floor->setCollisionMeshParts({&left, &nothing, nullptr, &right});
+        CHECK(floor->shape() == mh::ColliderShape::Mesh && floor->collisionMesh() == nullptr && floor->collisionMeshParts().size() == 4);
+        CHECK(scene.physics().bodyCount() == bodies);
+        mh::PhysicsHit hit;
+        CHECK(scene.physics().raycast({-2.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 5.f, 0.01f) && hit.node == ground);
+        CHECK(scene.physics().raycast({2.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 5.f, 0.01f));
+        CHECK(!scene.physics().raycast({6.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit));
+        // A piece that changes is seen: the right one moved away.
+        slab(right, 8.f, 12.f);
+        scene.update(1.f / 60.f);
+        CHECK(!scene.physics().raycast({2.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit));
+        CHECK(scene.physics().raycast({10.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 5.f, 0.01f));
+        CHECK(scene.physics().raycast({-2.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit));
+        // Pieces with nothing in them: no body.
+        floor->setCollisionMeshParts({&nothing, nullptr});
+        CHECK(!scene.physics().raycast({-2.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit));
+        // One mesh takes the pieces' place, and the pieces a mesh's.
+        floor->setCollisionMesh(std::string(), &left);
+        CHECK(floor->collisionMeshParts().empty() && scene.physics().raycast({-2.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit));
+        floor->setCollisionMeshParts({&right});
+        CHECK(floor->collisionMesh() == nullptr && !scene.physics().raycast({-2.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) &&
+              scene.physics().raycast({10.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit));
     }
 }
 
@@ -35423,6 +35769,7 @@ int main()
     testSpriteClips();
     testSpriteAnimation();
     testTilemapFeatures();
+    testTilemapLayersAndFlips();
     testSaveData();
     testUiLayout();
     testLinkedPrefabs();

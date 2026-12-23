@@ -121,17 +121,50 @@ void Tilemap::onDetached()
     Node* owner = m_owner;
     m_owner = nullptr;
     m_boundVersion = 0;
+    releaseColliders(owner, true);
+}
+
+void Tilemap::releaseColliders(Node* owner, bool wholeToo)
+{
     if (!owner)
     {
         return;
     }
-    const auto release = [this](Node& node) {
+    const auto mine = [this, wholeToo](const Mesh* mesh) {
+        if (mesh == &m_solidMesh || mesh == &m_oneWayMesh)
+        {
+            return wholeToo;
+        }
+        for (const auto& part : m_parts)
+        {
+            if (mesh == &part->solid || mesh == &part->oneWay)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto release = [&](Node& node) {
         for (const auto& object : node.objects())
         {
             Collider* collider = object ? object->asCollider() : nullptr;
-            if (collider && (collider->collisionMesh() == &m_solidMesh || collider->collisionMesh() == &m_oneWayMesh))
+            if (!collider)
+            {
+                continue;
+            }
+            if (collider->collisionMesh() && mine(collider->collisionMesh()))
             {
                 collider->setCollisionMesh(collider->collisionMeshId(), nullptr);
+            }
+            bool pieces = false;
+            for (const Mesh* piece : collider->collisionMeshParts())
+            {
+                pieces = pieces || mine(piece);
+            }
+            if (pieces)
+            {
+                // A piece that is nothing: no body, until the scene gives the new pieces.
+                collider->setCollisionMeshParts({nullptr});
             }
         }
     };
@@ -204,25 +237,36 @@ void Tilemap::setMapSize(int width, int height)
     {
         return;
     }
-    std::vector<int> next(static_cast<std::size_t>(width * height), -1);
     const int copyW = std::min(width, m_width);
     const int copyH = std::min(height, m_height);
-    for (int y = 0; y < copyH; ++y)
-    {
-        for (int x = 0; x < copyW; ++x)
+    const auto resized = [&](const std::vector<int>& from) {
+        std::vector<int> next(static_cast<std::size_t>(width * height), -1);
+        for (int y = 0; y < copyH; ++y)
         {
-            next[static_cast<std::size_t>(y * width + x)] = m_cells[static_cast<std::size_t>(y * m_width + x)];
+            for (int x = 0; x < copyW; ++x)
+            {
+                next[static_cast<std::size_t>(y * width + x)] = from[static_cast<std::size_t>(y * m_width + x)];
+            }
         }
+        return next;
+    };
+    std::vector<int> first = resized(m_cells);
+    for (std::vector<int>& layer : m_upper)
+    {
+        layer = resized(layer);
     }
     m_width = width;
     m_height = height;
-    m_cells = std::move(next);
+    m_cells = std::move(first);
     layoutParts();
     noteCollisionChanged();
 }
 
 void Tilemap::layoutParts()
 {
+    // The parts' boxes go with them: whoever holds them lets go first. The whole map's
+    // boxes stay where they are, and a collider made of those keeps them.
+    releaseColliders(m_owner, false);
     m_parts.clear();
     const bool whole = m_width * m_height <= kWholeCells;
     const int stepX = whole ? m_width : kPartEdge;
@@ -268,6 +312,11 @@ void Tilemap::noteCollisionChanged()
 {
     m_solidMeshDirty = true;
     m_oneWayMeshDirty = true;
+    for (const auto& part : m_parts)
+    {
+        part->solidDirty = true;
+        part->oneWayDirty = true;
+    }
     ++m_collisionVersion;
     // Anywhere: the map as large as one can be, since it may have been larger a moment ago.
     m_changeX0 = 0;
@@ -280,6 +329,16 @@ void Tilemap::noteCollisionChanged(int x, int y)
 {
     m_solidMeshDirty = true;
     m_oneWayMeshDirty = true;
+    {
+        // Only the piece the cell is in.
+        const int across = (m_width + kPartEdge - 1) / kPartEdge;
+        const std::size_t index = m_parts.size() == 1 ? 0 : static_cast<std::size_t>((y / kPartEdge) * across + x / kPartEdge);
+        if (index < m_parts.size())
+        {
+            m_parts[index]->solidDirty = true;
+            m_parts[index]->oneWayDirty = true;
+        }
+    }
     ++m_collisionVersion;
     if (m_changeX1 < m_changeX0)
     {
@@ -310,9 +369,59 @@ bool Tilemap::takeCollisionChange(int& x0, int& y0, int& x1, int& y1)
     return true;
 }
 
+int Tilemap::turnedClockwise(int cell)
+{
+    if (cell < 0)
+    {
+        return -1;
+    }
+    // Which corner of the tile each corner of the cell shows (bottom left, bottom right,
+    // top right, top left), for a way of laying it: as rebuildPart lays it.
+    const auto laid = [](int flips, int out[4]) {
+        out[0] = 0;
+        out[1] = 1;
+        out[2] = 2;
+        out[3] = 3;
+        if (flips & kFlipDiagonal)
+        {
+            std::swap(out[0], out[2]);
+        }
+        if (flips & kFlipX)
+        {
+            std::swap(out[0], out[1]);
+            std::swap(out[3], out[2]);
+        }
+        if (flips & kFlipY)
+        {
+            std::swap(out[0], out[3]);
+            std::swap(out[1], out[2]);
+        }
+    };
+    int now[4];
+    laid(flipsOf(cell), now);
+    // Turned: what was at the top left is at the top right, and so on round.
+    const int turned[4] = {now[1], now[2], now[3], now[0]};
+    for (int flips = 0; flips < 8; ++flips)
+    {
+        const int candidate = ((flips & 1) ? kFlipX : 0) | ((flips & 2) ? kFlipY : 0) | ((flips & 4) ? kFlipDiagonal : 0);
+        int tried[4];
+        laid(candidate, tried);
+        if (tried[0] == turned[0] && tried[1] == turned[1] && tried[2] == turned[2] && tried[3] == turned[3])
+        {
+            return tileOf(cell) | candidate;
+        }
+    }
+    return cell;
+}
+
 bool Tilemap::setTile(int x, int y, int tile)
 {
-    if (x < 0 || y < 0 || x >= m_width || y >= m_height)
+    return setTile(0, x, y, tile);
+}
+
+bool Tilemap::setTile(int layer, int x, int y, int tile)
+{
+    if (layer < 0 || layer >= layerCount() || x < 0 || y < 0 || x >= m_width || y >= m_height)
     {
         return false;
     }
@@ -320,16 +429,18 @@ bool Tilemap::setTile(int x, int y, int tile)
     {
         tile = -1;
     }
-    int& cell = m_cells[static_cast<std::size_t>(y * m_width + x)];
+    int& cell = grid(layer)[static_cast<std::size_t>(y * m_width + x)];
     if (cell == tile)
     {
         return true;
     }
     // Only a cell that turns solid, or stops being it, changes what the map stops.
-    const bool mattered = m_collision != TilemapCollision::None && (solidTile(cell) != solidTile(tile) || oneWayTile(cell) != oneWayTile(tile));
+    const bool tracked = m_collision != TilemapCollision::None;
+    const bool wasSolid = tracked && solidAt(x, y);
+    const bool wasOneWay = tracked && oneWayAt(x, y);
     cell = tile;
     markCell(x, y);
-    if (mattered)
+    if (tracked && (wasSolid != solidAt(x, y) || wasOneWay != oneWayAt(x, y)))
     {
         noteCollisionChanged(x, y);
     }
@@ -338,21 +449,35 @@ bool Tilemap::setTile(int x, int y, int tile)
 
 int Tilemap::tileAt(int x, int y) const
 {
-    if (x < 0 || y < 0 || x >= m_width || y >= m_height)
+    return tileAt(0, x, y);
+}
+
+int Tilemap::tileAt(int layer, int x, int y) const
+{
+    if (layer < 0 || layer >= layerCount() || x < 0 || y < 0 || x >= m_width || y >= m_height)
     {
         return -1;
     }
-    return m_cells[static_cast<std::size_t>(y * m_width + x)];
+    return grid(layer)[static_cast<std::size_t>(y * m_width + x)];
 }
 
 int Tilemap::fillTiles(int x, int y, int width, int height, int tile)
 {
+    return fillTiles(0, x, y, width, height, tile);
+}
+
+int Tilemap::fillTiles(int layer, int x, int y, int width, int height, int tile)
+{
+    if (layer < 0 || layer >= layerCount())
+    {
+        return 0;
+    }
     int changed = 0;
     for (int cy = std::max(y, 0); cy < std::min(y + height, m_height); ++cy)
     {
         for (int cx = std::max(x, 0); cx < std::min(x + width, m_width); ++cx)
         {
-            if (tileAt(cx, cy) != (tile < -1 ? -1 : tile) && setTile(cx, cy, tile))
+            if (tileAt(layer, cx, cy) != (tile < -1 ? -1 : tile) && setTile(layer, cx, cy, tile))
             {
                 ++changed;
             }
@@ -363,12 +488,18 @@ int Tilemap::fillTiles(int x, int y, int width, int height, int tile)
 
 bool Tilemap::setCells(const std::vector<int>& cells)
 {
-    if (static_cast<int>(cells.size()) != m_width * m_height)
+    return setLayerCells(0, cells);
+}
+
+bool Tilemap::setLayerCells(int layer, const std::vector<int>& cells)
+{
+    if (layer < 0 || layer >= layerCount() || static_cast<int>(cells.size()) != m_width * m_height)
     {
         return false;
     }
-    m_cells = cells;
-    for (int& cell : m_cells)
+    std::vector<int>& mine = grid(layer);
+    mine = cells;
+    for (int& cell : mine)
     {
         if (cell < -1)
         {
@@ -378,6 +509,30 @@ bool Tilemap::setCells(const std::vector<int>& cells)
     markAll();
     noteCollisionChanged();
     return true;
+}
+
+const std::vector<int>& Tilemap::layerCells(int layer) const
+{
+    return layer > 0 && layer < layerCount() ? grid(layer) : m_cells;
+}
+
+void Tilemap::setLayerCount(int count)
+{
+    count = std::clamp(count, 1, kMaxLayers);
+    if (count == layerCount())
+    {
+        return;
+    }
+    m_upper.resize(static_cast<std::size_t>(count - 1));
+    for (std::vector<int>& layer : m_upper)
+    {
+        if (layer.size() != m_cells.size())
+        {
+            layer.assign(m_cells.size(), -1);
+        }
+    }
+    markAll();
+    noteCollisionChanged();
 }
 
 void Tilemap::setSortingOrder(int order)
@@ -411,6 +566,7 @@ void Tilemap::setTerrains(std::vector<TilemapTerrain> terrains)
 
 int Tilemap::terrainOf(int tile) const
 {
+    tile = tileOf(tile);
     for (std::size_t i = 0; tile >= 0 && i < m_terrains.size(); ++i)
     {
         if (tile >= m_terrains[i].firstTile && tile < m_terrains[i].firstTile + m_terrains[i].tiles)
@@ -443,56 +599,62 @@ int Tilemap::blobMask(int index)
     return index >= 0 && index < 47 ? blobTable().maskOf[index] : 0;
 }
 
-bool Tilemap::sameTerrain(int x, int y, int terrain) const
+bool Tilemap::sameTerrain(int layer, int x, int y, int terrain) const
 {
     // Past the edge of the map the terrain goes on.
     if (x < 0 || y < 0 || x >= m_width || y >= m_height)
     {
         return true;
     }
-    return terrainOf(m_cells[static_cast<std::size_t>(y * m_width + x)]) == terrain;
+    return terrainOf(grid(layer)[static_cast<std::size_t>(y * m_width + x)]) == terrain;
 }
 
-int Tilemap::terrainTile(int x, int y, int terrain) const
+int Tilemap::terrainTile(int layer, int x, int y, int terrain) const
 {
     const TilemapTerrain& set = m_terrains[static_cast<std::size_t>(terrain)];
-    const bool up = sameTerrain(x, y + 1, terrain);
-    const bool right = sameTerrain(x + 1, y, terrain);
-    const bool down = sameTerrain(x, y - 1, terrain);
-    const bool left = sameTerrain(x - 1, y, terrain);
+    const bool up = sameTerrain(layer, x, y + 1, terrain);
+    const bool right = sameTerrain(layer, x + 1, y, terrain);
+    const bool down = sameTerrain(layer, x, y - 1, terrain);
+    const bool left = sameTerrain(layer, x - 1, y, terrain);
     if (set.tiles == 16)
     {
         return set.firstTile + (up ? 1 : 0) + (right ? 2 : 0) + (down ? 4 : 0) + (left ? 8 : 0);
     }
     int mask = (up ? 1 : 0) | (right ? 4 : 0) | (down ? 16 : 0) | (left ? 64 : 0);
-    mask |= up && right && sameTerrain(x + 1, y + 1, terrain) ? 2 : 0;
-    mask |= right && down && sameTerrain(x + 1, y - 1, terrain) ? 8 : 0;
-    mask |= down && left && sameTerrain(x - 1, y - 1, terrain) ? 32 : 0;
-    mask |= left && up && sameTerrain(x - 1, y + 1, terrain) ? 128 : 0;
+    mask |= up && right && sameTerrain(layer, x + 1, y + 1, terrain) ? 2 : 0;
+    mask |= right && down && sameTerrain(layer, x + 1, y - 1, terrain) ? 8 : 0;
+    mask |= down && left && sameTerrain(layer, x - 1, y - 1, terrain) ? 32 : 0;
+    mask |= left && up && sameTerrain(layer, x - 1, y + 1, terrain) ? 128 : 0;
     return set.firstTile + blobIndex(mask);
 }
 
-void Tilemap::fixTerrainAt(int x, int y)
+void Tilemap::fixTerrainAt(int layer, int x, int y)
 {
-    const int terrain = terrainOf(tileAt(x, y));
+    const int terrain = terrainOf(tileAt(layer, x, y));
     if (terrain >= 0)
     {
-        setTile(x, y, terrainTile(x, y, terrain));
+        setTile(layer, x, y, terrainTile(layer, x, y, terrain));
     }
 }
 
 bool Tilemap::paintTerrain(int x, int y, int terrain)
 {
-    if (x < 0 || y < 0 || x >= m_width || y >= m_height || terrain < -1 || terrain >= static_cast<int>(m_terrains.size()))
+    return paintTerrain(0, x, y, terrain);
+}
+
+bool Tilemap::paintTerrain(int layer, int x, int y, int terrain)
+{
+    if (layer < 0 || layer >= layerCount() || x < 0 || y < 0 || x >= m_width || y >= m_height || terrain < -1 ||
+        terrain >= static_cast<int>(m_terrains.size()))
     {
         return false;
     }
-    setTile(x, y, terrain < 0 ? -1 : m_terrains[static_cast<std::size_t>(terrain)].firstTile);
+    setTile(layer, x, y, terrain < 0 ? -1 : m_terrains[static_cast<std::size_t>(terrain)].firstTile);
     for (int dy = -1; dy <= 1; ++dy)
     {
         for (int dx = -1; dx <= 1; ++dx)
         {
-            fixTerrainAt(x + dx, y + dy);
+            fixTerrainAt(layer, x + dx, y + dy);
         }
     }
     return true;
@@ -500,7 +662,12 @@ bool Tilemap::paintTerrain(int x, int y, int terrain)
 
 int Tilemap::fillTerrain(int x, int y, int width, int height, int terrain)
 {
-    if (terrain < -1 || terrain >= static_cast<int>(m_terrains.size()))
+    return fillTerrain(0, x, y, width, height, terrain);
+}
+
+int Tilemap::fillTerrain(int layer, int x, int y, int width, int height, int terrain)
+{
+    if (layer < 0 || layer >= layerCount() || terrain < -1 || terrain >= static_cast<int>(m_terrains.size()))
     {
         return 0;
     }
@@ -513,7 +680,7 @@ int Tilemap::fillTerrain(int x, int y, int width, int height, int terrain)
     {
         for (int cx = x0; cx < x1; ++cx)
         {
-            setTile(cx, cy, terrain < 0 ? -1 : m_terrains[static_cast<std::size_t>(terrain)].firstTile);
+            setTile(layer, cx, cy, terrain < 0 ? -1 : m_terrains[static_cast<std::size_t>(terrain)].firstTile);
             ++painted;
         }
     }
@@ -521,7 +688,7 @@ int Tilemap::fillTerrain(int x, int y, int width, int height, int terrain)
     {
         for (int cx = x0 - 1; cx <= x1; ++cx)
         {
-            fixTerrainAt(cx, cy);
+            fixTerrainAt(layer, cx, cy);
         }
     }
     return painted;
@@ -529,11 +696,14 @@ int Tilemap::fillTerrain(int x, int y, int width, int height, int terrain)
 
 void Tilemap::retile()
 {
-    for (int y = 0; y < m_height; ++y)
+    for (int layer = 0; layer < layerCount(); ++layer)
     {
-        for (int x = 0; x < m_width; ++x)
+        for (int y = 0; y < m_height; ++y)
         {
-            fixTerrainAt(x, y);
+            for (int x = 0; x < m_width; ++x)
+            {
+                fixTerrainAt(layer, x, y);
+            }
         }
     }
 }
@@ -649,11 +819,13 @@ void Tilemap::setCollisionDepth(float depth)
 
 bool Tilemap::oneWayTile(int tile) const
 {
+    tile = tileOf(tile);
     return m_collision != TilemapCollision::None && tile >= 0 && listed(m_oneWayTiles, tile);
 }
 
 bool Tilemap::solidTile(int tile) const
 {
+    tile = tileOf(tile);
     if (m_collision == TilemapCollision::None || tile < 0 || listed(m_oneWayTiles, tile))
     {
         return false;
@@ -661,7 +833,34 @@ bool Tilemap::solidTile(int tile) const
     return m_solidTiles.empty() || listed(m_solidTiles, tile);
 }
 
-void Tilemap::buildBoxes(bool oneWay, Mesh& out) const
+bool Tilemap::solidAt(int x, int y) const
+{
+    for (int layer = 0; layer < layerCount(); ++layer)
+    {
+        if (solidTile(tileAt(layer, x, y)))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Tilemap::oneWayAt(int x, int y) const
+{
+    bool oneWay = false;
+    for (int layer = 0; layer < layerCount(); ++layer)
+    {
+        const int tile = tileAt(layer, x, y);
+        if (solidTile(tile))
+        {
+            return false;
+        }
+        oneWay = oneWay || oneWayTile(tile);
+    }
+    return oneWay;
+}
+
+void Tilemap::buildBoxes(bool oneWay, int fromX, int fromY, int width, int height, Mesh& out) const
 {
     // As few boxes as cover the tiles: each row cut into runs, and a run that the row
     // above repeats exactly is the same box, taller.
@@ -677,15 +876,14 @@ void Tilemap::buildBoxes(bool oneWay, Mesh& out) const
     // row can make taller. Both lists are in order of x, so they are walked together.
     std::vector<std::size_t> below;
     std::vector<std::size_t> row;
-    const auto counts = [this, oneWay](int x, int y) {
-        const int tile = tileAt(x, y);
-        return oneWay ? oneWayTile(tile) : solidTile(tile);
-    };
-    for (int y = 0; y < m_height && m_collision != TilemapCollision::None; ++y)
+    const auto counts = [this, oneWay](int x, int y) { return oneWay ? oneWayAt(x, y) : solidAt(x, y); };
+    const int endX = std::min(fromX + width, m_width);
+    const int endY = std::min(fromY + height, m_height);
+    for (int y = std::max(fromY, 0); y < endY && m_collision != TilemapCollision::None; ++y)
     {
         row.clear();
         std::size_t at = 0;
-        for (int x = 0; x < m_width;)
+        for (int x = std::max(fromX, 0); x < endX;)
         {
             if (!counts(x, y))
             {
@@ -693,7 +891,7 @@ void Tilemap::buildBoxes(bool oneWay, Mesh& out) const
                 continue;
             }
             int end = x;
-            while (end < m_width && counts(end, y))
+            while (end < endX && counts(end, y))
             {
                 ++end;
             }
@@ -753,7 +951,7 @@ const Mesh& Tilemap::collisionMesh()
 {
     if (m_solidMeshDirty)
     {
-        buildBoxes(false, m_solidMesh);
+        buildBoxes(false, 0, 0, m_width, m_height, m_solidMesh);
         m_solidMeshDirty = false;
     }
     return m_solidMesh;
@@ -763,10 +961,32 @@ const Mesh& Tilemap::oneWayMesh()
 {
     if (m_oneWayMeshDirty)
     {
-        buildBoxes(true, m_oneWayMesh);
+        buildBoxes(true, 0, 0, m_width, m_height, m_oneWayMesh);
         m_oneWayMeshDirty = false;
     }
     return m_oneWayMesh;
+}
+
+const Mesh& Tilemap::collisionPartMesh(int part)
+{
+    Part& piece = *m_parts[static_cast<std::size_t>(std::clamp(part, 0, static_cast<int>(m_parts.size()) - 1))];
+    if (piece.solidDirty)
+    {
+        buildBoxes(false, piece.x, piece.y, piece.width, piece.height, piece.solid);
+        piece.solidDirty = false;
+    }
+    return piece.solid;
+}
+
+const Mesh& Tilemap::oneWayPartMesh(int part)
+{
+    Part& piece = *m_parts[static_cast<std::size_t>(std::clamp(part, 0, static_cast<int>(m_parts.size()) - 1))];
+    if (piece.oneWayDirty)
+    {
+        buildBoxes(true, piece.x, piece.y, piece.width, piece.height, piece.oneWay);
+        piece.oneWayDirty = false;
+    }
+    return piece.oneWay;
 }
 
 // ---- Where things are on the map.
@@ -863,8 +1083,7 @@ vector3 Tilemap::moveBox(
         const int x1 = floorCell(middleX + halfWidth - skin, size);
         for (int x = std::max(x0, 0); x <= std::min(x1, m_width - 1); ++x)
         {
-            const int tile = tileAt(x, row);
-            if (solidTile(tile) || (comingDown && oneWayTile(tile)))
+            if (solidAt(x, row) || (comingDown && oneWayAt(x, row)))
             {
                 return true;
             }
@@ -959,67 +1178,95 @@ void Tilemap::rebuildPart(Part& part)
 
     std::vector<Vertex> vertices;
     std::vector<std::uint32_t> indices;
-    vertices.reserve(static_cast<std::size_t>(part.width * part.height * 4));
-    indices.reserve(static_cast<std::size_t>(part.width * part.height * 6));
+    vertices.reserve(static_cast<std::size_t>(part.width * part.height * 4 * layerCount()));
+    indices.reserve(static_cast<std::size_t>(part.width * part.height * 6 * layerCount()));
     part.animated = false;
 
-    for (int y = part.y; y < part.y + part.height; ++y)
+    // A layer after another, so the triangles of an upper one are drawn over the lower's.
+    for (int layer = 0; layer < layerCount(); ++layer)
     {
-        for (int x = part.x; x < part.x + part.width; ++x)
+        const std::vector<int>& cells = grid(layer);
+        for (int y = part.y; y < part.y + part.height; ++y)
         {
-            int tile = m_cells[static_cast<std::size_t>(y * m_width + x)];
-            if (tile < 0 || tile >= sheet)
+            for (int x = part.x; x < part.x + part.width; ++x)
             {
-                continue;
-            }
-            // What the tile shows now: itself, or the frame its animation is on.
-            for (std::size_t i = 0; i < m_animations.size() && i < m_shown.size(); ++i)
-            {
-                if (m_animations[i].tile == tile)
+                const int cell = cells[static_cast<std::size_t>(y * m_width + x)];
+                int tile = tileOf(cell);
+                if (tile < 0 || tile >= sheet)
                 {
-                    part.animated = true;
-                    tile = m_shown[i];
-                    break;
+                    continue;
                 }
-            }
-            if (tile < 0 || tile >= sheet)
-            {
-                continue;
-            }
-            const int col = tile % cols;
-            const int row = tile / cols;
-            const float u0 = static_cast<float>(col) * tw;
-            const float u1 = u0 + tw;
-            // v=0 is the top row of the PNG. The cell's top edge carries the smaller v.
-            const float v1 = static_cast<float>(row) * th;
-            const float v0 = v1 + th;
-            const float x0 = static_cast<float>(x) * size;
-            const float x1 = x0 + size;
-            const float y0 = static_cast<float>(y) * size;
-            const float y1 = y0 + size;
-            const auto base = static_cast<std::uint32_t>(vertices.size());
+                // What the tile shows now: itself, or the frame its animation is on.
+                for (std::size_t i = 0; i < m_animations.size() && i < m_shown.size(); ++i)
+                {
+                    if (m_animations[i].tile == tile)
+                    {
+                        part.animated = true;
+                        tile = m_shown[i];
+                        break;
+                    }
+                }
+                if (tile < 0 || tile >= sheet)
+                {
+                    continue;
+                }
+                const int col = tile % cols;
+                const int row = tile / cols;
+                const float u0 = static_cast<float>(col) * tw;
+                const float u1 = u0 + tw;
+                // v=0 is the top row of the PNG. The cell's top edge carries the smaller v.
+                const float v1 = static_cast<float>(row) * th;
+                const float v0 = v1 + th;
+                const float x0 = static_cast<float>(x) * size;
+                const float x1 = x0 + size;
+                const float y0 = static_cast<float>(y) * size;
+                const float y1 = y0 + size;
+                const auto base = static_cast<std::uint32_t>(vertices.size());
+                // The tile's four corners as the cell's show them: bottom left, bottom right,
+                // top right, top left. Laid over its diagonal first (the top right and the
+                // bottom left change places), then from left to right, then from top to bottom.
+                float uv[4][2] = {{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}};
+                const auto change = [&uv](int a, int b) {
+                    std::swap(uv[a][0], uv[b][0]);
+                    std::swap(uv[a][1], uv[b][1]);
+                };
+                if (cell & kFlipDiagonal)
+                {
+                    change(0, 2);
+                }
+                if (cell & kFlipX)
+                {
+                    change(0, 1);
+                    change(3, 2);
+                }
+                if (cell & kFlipY)
+                {
+                    change(0, 3);
+                    change(1, 2);
+                }
 
-            Vertex vertex;
-            vertex.normal = {0.f, 0.f, 1.f};
-            vertex.position = {x0, y0, 0.f};
-            vertex.texCoord = {u0, v0};
-            vertices.push_back(vertex);
-            vertex.position = {x1, y0, 0.f};
-            vertex.texCoord = {u1, v0};
-            vertices.push_back(vertex);
-            vertex.position = {x1, y1, 0.f};
-            vertex.texCoord = {u1, v1};
-            vertices.push_back(vertex);
-            vertex.position = {x0, y1, 0.f};
-            vertex.texCoord = {u0, v1};
-            vertices.push_back(vertex);
-            indices.push_back(base);
-            indices.push_back(base + 1);
-            indices.push_back(base + 2);
-            indices.push_back(base);
-            indices.push_back(base + 2);
-            indices.push_back(base + 3);
-        }
+                Vertex vertex;
+                vertex.normal = {0.f, 0.f, 1.f};
+                vertex.position = {x0, y0, 0.f};
+                vertex.texCoord = {uv[0][0], uv[0][1]};
+                vertices.push_back(vertex);
+                vertex.position = {x1, y0, 0.f};
+                vertex.texCoord = {uv[1][0], uv[1][1]};
+                vertices.push_back(vertex);
+                vertex.position = {x1, y1, 0.f};
+                vertex.texCoord = {uv[2][0], uv[2][1]};
+                vertices.push_back(vertex);
+                vertex.position = {x0, y1, 0.f};
+                vertex.texCoord = {uv[3][0], uv[3][1]};
+                vertices.push_back(vertex);
+                indices.push_back(base);
+                indices.push_back(base + 1);
+                indices.push_back(base + 2);
+                indices.push_back(base);
+                indices.push_back(base + 2);
+                indices.push_back(base + 3);
+            }
+    }
     }
 
     part.mesh.setVertices(std::move(vertices));

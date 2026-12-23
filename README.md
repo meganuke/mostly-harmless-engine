@@ -213,8 +213,7 @@ What is not built yet. Nothing here is scheduled.
   - locked doors in the `caves` and `learned` models;
   - things that must not be placed near a door.
 - Terrain: paint, sculpt, level of detail by chunks, holes, streaming, erosion, normals per layer.
-- Tile maps: slopes, tiles flipped or turned in a cell, several layers in one map, and a
-  collider in parts (one changed tile makes the whole map's collider again).
+- Tile maps: slopes, and a name and a way to hide each layer of a map.
 - Networking: multiplayer between players, with reliable and unreliable messages, on the native
   players and in the browser.
 - Messages: ids authored in the editor, and payloads that return a value.
@@ -226,7 +225,7 @@ What is not built yet. Nothing here is scheduled.
 - Plugins.
 - The content browser: thumbnails, moving and renaming files, and a watch on the folder (it
   reads the disk when it is opened, when a folder is chosen and on Refresh).
-- The 2D view: a grid, snapping, and painting tiles on the map in the viewport.
+- The 2D view: a grid and snapping.
 - The Remote debugger staying connected to a game that is busy by itself for longer than the
   750 ms the panel waits, such as one that loads its next scene from its own code (the panel
   drops the connection then, and connects again by itself only in the 20 s after Play).

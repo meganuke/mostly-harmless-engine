@@ -10163,6 +10163,26 @@ void Editor::drawTilemapInspector(mh::Tilemap& map)
     {
         map.setSortingOrder(order);
     }
+    int layers = map.layerCount();
+    if (ImGui::InputInt("Layers", &layers, 1, 1, ImGuiInputTextFlags_EnterReturnsTrue))
+    {
+        map.setLayerCount(layers);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip(
+            "How many layers the map has, 1 to 8: each a grid of its own, drawn over the one\n"
+            "before, all of the same sheet. Fewer drops the upper ones with what they hold.");
+    }
+    m_tilemapLayer = std::clamp(m_tilemapLayer, 0, map.layerCount() - 1);
+    if (map.layerCount() > 1)
+    {
+        ImGui::SliderInt("Paint layer", &m_tilemapLayer, 0, map.layerCount() - 1);
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("The layer the brush paints, 0 the bottom one.");
+        }
+    }
 
     const long long sheet64 =
         static_cast<long long>(std::max(1, map.columns())) * static_cast<long long>(std::max(1, map.rows()));
@@ -10187,6 +10207,85 @@ void Editor::drawTilemapInspector(mh::Tilemap& map)
         }
     }
     ImGui::TextDisabled("Cell (0, 0) is the bottom-left corner. -1 is empty. Tile 0 is the top-left of the sheet.");
+
+    // The sheet, to take the brush from: a click on a tile.
+    {
+        std::uint64_t sheetTexture = 0;
+        int sheetWidth = 0;
+        int sheetHeight = 0;
+        const int columns = std::max(1, map.columns());
+        const int rows = std::max(1, map.rows());
+        if (columns <= 64 && rows <= 64 && tileSheetPicture(map.textureFile(), sheetTexture, sheetWidth, sheetHeight))
+        {
+            const float across = std::min(ImGui::GetContentRegionAvail().x, 384.f);
+            const float cell = std::max(4.f, across / static_cast<float>(columns));
+            const ImVec2 extent(cell * static_cast<float>(columns), cell * static_cast<float>(rows));
+            ImGui::InvisibleButton("##tilePalette", extent);
+            const ImVec2 from = ImGui::GetItemRectMin();
+            const ImVec2 to = ImGui::GetItemRectMax();
+            ImDrawList* draw = ImGui::GetWindowDrawList();
+            draw->AddRectFilled(from, to, IM_COL32(32, 32, 36, 255));
+            draw->AddImage(static_cast<ImTextureID>(sheetTexture), from, to, ImVec2(0.f, 1.f), ImVec2(1.f, 0.f));
+            for (int column = 1; column < columns; ++column)
+            {
+                const float x = from.x + cell * static_cast<float>(column);
+                draw->AddLine(ImVec2(x, from.y), ImVec2(x, to.y), IM_COL32(255, 255, 255, 40));
+            }
+            for (int row = 1; row < rows; ++row)
+            {
+                const float y = from.y + cell * static_cast<float>(row);
+                draw->AddLine(ImVec2(from.x, y), ImVec2(to.x, y), IM_COL32(255, 255, 255, 40));
+            }
+            if (m_tilemapBrush >= 0 && m_tilemapBrush < columns * rows)
+            {
+                const ImVec2 corner(
+                    from.x + cell * static_cast<float>(m_tilemapBrush % columns), from.y + cell * static_cast<float>(m_tilemapBrush / columns));
+                draw->AddRect(corner, ImVec2(corner.x + cell, corner.y + cell), IM_COL32(255, 214, 64, 255), 0.f, 0, 2.f);
+            }
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+            {
+                const ImVec2 mouse = ImGui::GetIO().MousePos;
+                const int column = std::clamp(static_cast<int>((mouse.x - from.x) / cell), 0, columns - 1);
+                const int row = std::clamp(static_cast<int>((mouse.y - from.y) / cell), 0, rows - 1);
+                m_tilemapBrush = row * columns + column;
+                m_tilemapPaintWith = 0;
+            }
+        }
+    }
+    // How the brush tile is laid in its cell.
+    {
+        bool flipX = (m_tilemapFlips & mh::Tilemap::kFlipX) != 0;
+        bool flipY = (m_tilemapFlips & mh::Tilemap::kFlipY) != 0;
+        bool diagonal = (m_tilemapFlips & mh::Tilemap::kFlipDiagonal) != 0;
+        ImGui::Checkbox("Flip X##tileBrush", &flipX);
+        ImGui::SameLine();
+        ImGui::Checkbox("Flip Y##tileBrush", &flipY);
+        ImGui::SameLine();
+        ImGui::Checkbox("Diagonal##tileBrush", &diagonal);
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Turned over across its diagonal: the top right and the bottom left change places.");
+        }
+        m_tilemapFlips = (flipX ? mh::Tilemap::kFlipX : 0) | (flipY ? mh::Tilemap::kFlipY : 0) | (diagonal ? mh::Tilemap::kFlipDiagonal : 0);
+        ImGui::SameLine();
+        if (ImGui::Button("Turn##tileBrush"))
+        {
+            m_tilemapFlips = mh::Tilemap::flipsOf(mh::Tilemap::turnedClockwise(m_tilemapFlips));
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("A quarter turn clockwise.");
+        }
+    }
+    ImGui::Checkbox("Paint in the viewport", &m_tilemapPaint);
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip(
+            "While this node is selected, the left button paints the cells under the pointer with what\n"
+            "Paint with says, on the paint layer. Shift and drag fills a rectangle. Ctrl empties.\n"
+            "Alt takes the tile under the pointer as the brush. The node's arrows are put away\n"
+            "meanwhile. Best in the 2D view (View, 2D view).");
+    }
 
     // What the map stops.
     int collision = map.collision() == mh::TilemapCollision::Solid ? 1 : 0;
@@ -10393,7 +10492,7 @@ void Editor::drawTilemapInspector(mh::Tilemap& map)
     const int cellCount = map.width() * map.height();
     if (cellCount > 256)
     {
-        ImGui::TextDisabled("This map has more than 256 cells. Edit cells with set_tilemap.");
+        ImGui::TextDisabled("This map has more than 256 cells. Paint it in the viewport, or edit cells with set_tilemap.");
     }
     else
     {
@@ -10406,25 +10505,26 @@ void Editor::drawTilemapInspector(mh::Tilemap& map)
                     ImGui::SameLine();
                 }
                 ImGui::PushID(y * map.width() + x);
-                const int tile = map.tileAt(x, y);
+                const int cell = map.tileAt(m_tilemapLayer, x, y);
                 char label[16];
-                if (tile < 0)
+                if (cell < 0)
                 {
                     std::snprintf(label, sizeof(label), "-");
                 }
                 else
                 {
-                    std::snprintf(label, sizeof(label), "%d", tile);
+                    // The tile, and a mark when it is laid another way.
+                    std::snprintf(label, sizeof(label), mh::Tilemap::flipsOf(cell) != 0 ? "%d'" : "%d", mh::Tilemap::tileOf(cell));
                 }
                 if (ImGui::Button(label, ImVec2(28.f, 28.f)))
                 {
                     if (m_tilemapPaintWith == 0)
                     {
-                        map.setTile(x, y, m_tilemapBrush);
+                        map.setTile(m_tilemapLayer, x, y, m_tilemapBrush < 0 ? -1 : (m_tilemapBrush | m_tilemapFlips));
                     }
                     else
                     {
-                        map.paintTerrain(x, y, m_tilemapPaintWith - 2);
+                        map.paintTerrain(m_tilemapLayer, x, y, m_tilemapPaintWith - 2);
                     }
                 }
                 ImGui::PopID();
