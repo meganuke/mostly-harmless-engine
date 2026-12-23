@@ -339,6 +339,13 @@ private:
     // Some material of the frame's virtual geometry has two sides (Material::doubleSided).
     bool m_virtualTwoSided = false;
     bool m_virtualPending = false;
+    // A framebuffer with nothing attached, of the G-buffer's size: what the pass that copies
+    // the meshes' depths to the virtual geometry's buffer is drawn into (copySceneDepth).
+    GLuint m_sceneDepthFbo = 0;
+    int m_sceneDepthFboWidth = 0;
+    int m_sceneDepthFboHeight = 0;
+    bool m_sceneDepthLogged = false;
+    bool copySceneDepth(GLuint buffer, std::uint32_t pitch);
     void drawVirtualMotion();
     // The frame's virtual geometry has highlights or dissolve edges to add to the lit
     // picture, and outlines for the mask (virtual_overlay_body.glsl).

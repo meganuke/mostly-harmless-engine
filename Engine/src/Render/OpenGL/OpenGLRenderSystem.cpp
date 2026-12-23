@@ -6117,6 +6117,8 @@ bool OpenGLRenderSystem::virtualGeometryTarget(VirtualGeometryTarget& out) const
     }();
     out.hardwareSide = split;
     out.subpixelSteps = m_subpixelSteps;
+    // The frame can stop after its meshes and hand their depths over (endFrame).
+    out.sceneDepth = true;
     std::memcpy(out.clip, m_rasterViewProj.m, sizeof(out.clip));
     // One history, the frame before, which the motion blur streaks from too
     // (drawMotionVectors).
@@ -6387,6 +6389,71 @@ void OpenGLRenderSystem::drawVirtualGeometry(const VirtualGeometryDraw& draw)
         m_virtualTwoSided = m_virtualTwoSided || entry.doubleSided;
     }
     m_virtualPending = true;
+}
+
+// The G-buffer's depths into a compute buffer, a float a pixel and pitch of them a row. A
+// read of the framebuffer into the buffer stalls the frame, so a fragment shader does it: a
+// triangle over the picture, drawn into a framebuffer with nothing attached, each fragment
+// writing its pixel's depth (virtual_scene_depth.frag).
+bool OpenGLRenderSystem::copySceneDepth(GLuint buffer, std::uint32_t pitch)
+{
+    const OpenGLLinkedProgram* program = m_programs ? m_programs->get("virtual_scene_depth") : nullptr;
+    if (!program || m_targets.depthId() == 0 || m_width <= 0 || m_height <= 0)
+    {
+        if (!m_sceneDepthLogged)
+        {
+            m_sceneDepthLogged = true;
+            logError("The meshes' depths cannot be handed to the virtual geometry; its clusters are hidden by each other alone");
+        }
+        return false;
+    }
+    if (m_sceneDepthFbo == 0)
+    {
+        glGenFramebuffers(1, &m_sceneDepthFbo);
+        m_sceneDepthFboWidth = m_sceneDepthFboHeight = 0;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, m_sceneDepthFbo);
+    if (m_sceneDepthFboWidth != m_width || m_sceneDepthFboHeight != m_height)
+    {
+        glFramebufferParameteri(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_WIDTH, m_width);
+        glFramebufferParameteri(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_HEIGHT, m_height);
+        glFramebufferParameteri(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_SAMPLES, 0);
+        m_sceneDepthFboWidth = m_width;
+        m_sceneDepthFboHeight = m_height;
+    }
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, m_targets.geometryFbo());
+        if (!m_sceneDepthLogged)
+        {
+            m_sceneDepthLogged = true;
+            logError("The meshes' depths cannot be handed to the virtual geometry; its clusters are hidden by each other alone");
+        }
+        return false;
+    }
+    glViewport(0, 0, m_width, m_height);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    glDepthMask(GL_FALSE);
+    program->bind();
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, m_targets.depthId());
+    glBindSampler(0, 0);
+    program->setUniform("uDepth", 0);
+    program->setUniform("uPitch", static_cast<int>(pitch));
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, buffer);
+    glBindVertexArray(m_fullscreenVao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, 0);
+    // What the fragments wrote is there for the compute programs.
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    glDepthMask(GL_TRUE);
+    glBindFramebuffer(GL_FRAMEBUFFER, m_targets.geometryFbo());
+    recordPassDraw();
+    return true;
 }
 
 void OpenGLRenderSystem::drawVirtual()
@@ -6898,10 +6965,35 @@ void OpenGLRenderSystem::endFrame()
             setDebugOverdraw(false);
         }
     }
-    // The simulation of the frame, before anything reads what it wrote.
+    // The simulation of the frame, before anything reads what it wrote. What the virtual
+    // geometry kept for after the frame's meshes runs there when it asked for their depths,
+    // and here, after the rest, when it did not.
+    const GLuint sceneDepth =
+        m_virtualPending && m_virtualDraw.sceneDepth != 0 && m_virtualDraw.sceneDepthPitch >= static_cast<std::uint32_t>(m_width) &&
+                m_compute.hasAfterScene()
+            ? m_compute.buffer(m_virtualDraw.sceneDepth)
+            : 0;
     m_compute.execute();
+    if (sceneDepth == 0)
+    {
+        m_compute.executeAfterScene();
+    }
     flushOpaque();
     drawInstanced();
+    if (sceneDepth != 0)
+    {
+        // The meshes are in the G-buffer: their depths go to the buffer and the virtual
+        // geometry's programs run. Where the copy cannot be made the buffer keeps nothing,
+        // which hides nothing.
+        if (!copySceneDepth(sceneDepth, m_virtualDraw.sceneDepthPitch))
+        {
+            const std::vector<std::uint8_t> nothing(m_compute.bufferBytes(m_virtualDraw.sceneDepth), 0);
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, sceneDepth);
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>(nothing.size()), nothing.data());
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        }
+        m_compute.executeAfterScene();
+    }
     drawVirtual();
     if (!debugGBuffer() && !debugOverdraw())
     {
@@ -7096,6 +7188,11 @@ void OpenGLRenderSystem::destroyGpuTextures()
     m_indirect.reset();
     m_indirectHistory.reset();
     m_indirectValid = false;
+    if (m_sceneDepthFbo != 0)
+    {
+        glDeleteFramebuffers(1, &m_sceneDepthFbo);
+        m_sceneDepthFbo = 0;
+    }
     if (m_shaftsFbo != 0)
     {
         glDeleteFramebuffers(1, &m_shaftsFbo);

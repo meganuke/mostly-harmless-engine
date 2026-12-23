@@ -32,6 +32,10 @@ public:
     void destroy(VkDevice device);
 
     VkRenderPass geometryPass() const { return m_geometryPass; }
+    // The G-buffer again, over what geometryPass left in it: the second part of a frame
+    // that stops after its meshes to hand their depths to the virtual geometry. The same
+    // framebuffer serves both.
+    VkRenderPass geometryLoadPass() const { return m_geometryLoadPass; }
     VkRenderPass lightingPass() const { return m_lightingPass; }
     VkRenderPass skinPass() const { return m_skinPass; }
     VkRenderPass depthResolvePass() const { return m_depthResolvePass; }
@@ -225,6 +229,7 @@ private:
     void destroyOverdrawImages(VkDevice device);
 
     VkRenderPass m_geometryPass = VK_NULL_HANDLE;
+    VkRenderPass m_geometryLoadPass = VK_NULL_HANDLE;
     VkRenderPass m_lightingPass = VK_NULL_HANDLE;
     VkRenderPass m_skinPass = VK_NULL_HANDLE;
     VkRenderPass m_depthResolvePass = VK_NULL_HANDLE;

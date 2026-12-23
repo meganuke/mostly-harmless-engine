@@ -10532,4 +10532,313 @@ CaseResult runT55(Session* session)
     return result;
 }
 
+// T56: virtualized geometry behind a mesh. Sixteen balls behind a wall that is a mesh drawn
+// the usual way. With the scene's other meshes left out of the occlusion, as it starts, their
+// clusters are drawn behind the wall; with them in it (Scene::setVirtualGeometryMeshOcclusion)
+// they are left out, the picture is the same, and the balls are whole in the first frame the
+// camera steps aside and in the first frame the wall is gone.
+CaseResult runT56(Session* session)
+{
+    CaseResult result;
+    result.id = "T56";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+    int passes = 7;
+    if (const char* asked = std::getenv("MH_BENCH_VIRTUAL_PASSES"))
+    {
+        passes = std::clamp(std::atoi(asked), 4, 9);
+    }
+
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    mh::Material upperMaterial;
+    prepareLit(upperMaterial);
+    upperMaterial.setAlbedoColor({0.8f, 0.35f, 0.2f});
+    mh::Material lowerMaterial;
+    prepareLit(lowerMaterial);
+    lowerMaterial.setAlbedoColor({0.2f, 0.45f, 0.8f});
+    mh::Material groundMaterial;
+    prepareLit(groundMaterial);
+    groundMaterial.setAlbedoColor({0.35f, 0.35f, 0.35f});
+    auto box = makeBox(0.f);
+    addSun(scene, false);
+    const mh::vector3 behind{0.f, 2.f, 14.f};
+    const mh::vector3 aside{12.f, 2.f, 14.f};
+    mh::Camera* camera = addCamera(scene, behind, 60.f, 300.f);
+    if (!camera)
+    {
+        result.check(false, "camera", "no camera");
+        return result;
+    }
+    const std::unique_ptr<mh::Mesh> ball = makeBumpyBall(passes);
+    auto data = std::make_shared<mh::VirtualMeshData>();
+    if (!mh::buildVirtualMesh(*ball, {}, *data))
+    {
+        result.check(false, "cook", "the ball could not be cooked");
+        return result;
+    }
+    // Two rows of eight balls, and a wall between them and where the camera starts.
+    std::vector<mh::Matrix4> places;
+    for (int row = 0; row < 2; ++row)
+    {
+        for (int column = 0; column < 4; ++column)
+        {
+            for (int floor = 0; floor < 2; ++floor)
+            {
+                places.push_back(mh::Matrix4::translation(
+                    {-2.4f + 1.6f * static_cast<float>(column), 1.2f + 1.6f * static_cast<float>(floor), -10.f - 4.f * static_cast<float>(row)}) *
+                                 mh::Matrix4::scale({0.7f, 0.7f, 0.7f}));
+            }
+        }
+    }
+    std::vector<mh::Node*> nodes;
+    for (const mh::Matrix4& place : places)
+    {
+        mh::Node* node = scene.createVirtualGeometryNode(&scene.root(), "ball");
+        const mh::MeshInstance placed = mh::meshInstanceFrom(place);
+        node->setPosition(placed.position);
+        node->setScale(placed.scale);
+        for (const auto& object : node->objects())
+        {
+            if (mh::VirtualGeometry* virtualGeometry = object ? object->asVirtualGeometry() : nullptr)
+            {
+                virtualGeometry->setData(data);
+                virtualGeometry->setMaterials({&upperMaterial, &lowerMaterial});
+            }
+        }
+        nodes.push_back(node);
+    }
+    const mh::Matrix4 groundWorld = mh::Matrix4::translation({0.f, -2.f, -10.f}) * mh::Matrix4::scale({80.f, 1.f, 80.f});
+    const mh::Matrix4 wallWorld = mh::Matrix4::translation({0.f, 3.f, 0.f}) * mh::Matrix4::scale({9.f, 9.f, 0.5f});
+    bool whole = false;
+    bool wall = true;
+    session->onDraw = [&]() {
+        renderer.drawMesh(*box, groundMaterial, groundWorld, 0, box->indexCount());
+        if (wall)
+        {
+            renderer.drawMesh(*box, groundMaterial, wallWorld, 0, box->indexCount());
+        }
+        if (whole)
+        {
+            for (const mh::Matrix4& place : places)
+            {
+                renderer.drawMesh(*ball, upperMaterial, place, ball->subMeshes()[0].indexOffset, ball->subMeshes()[0].indexCount);
+                renderer.drawMesh(*ball, lowerMaterial, place, ball->subMeshes()[1].indexOffset, ball->subMeshes()[1].indexCount);
+            }
+        }
+    };
+    const auto setWhole = [&](bool on) {
+        whole = on;
+        for (mh::Node* node : nodes)
+        {
+            node->setActive(!on);
+        }
+    };
+    const auto settle = [&](int frames) {
+        for (int i = 0; i < frames; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+        }
+    };
+    const auto shoot = [&](mh::Image& shot, const char* name) {
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        const bool taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+        const char* dump = std::getenv("MH_BENCH_DUMP");
+        if (dump && taken)
+        {
+            const std::filesystem::path file = std::filesystem::path(dump) /
+                (std::string(session->rendererName()) + "-t56-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+            if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+            {
+                std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                std::fclose(out);
+            }
+        }
+        return taken;
+    };
+    struct Compared
+    {
+        bool ok = false;
+        double mean = 255.0;
+        int apart = 0;
+        // Pixels of the second picture in the balls' two colours.
+        int balls = 0;
+        int pixels = 0;
+    };
+    const auto compare = [](const mh::Image& a, const mh::Image& b) {
+        Compared out;
+        if (a.empty() || b.empty() || a.width != b.width || a.height != b.height)
+        {
+            return out;
+        }
+        double difference = 0.0;
+        for (std::size_t i = 0; i + 3 < a.pixels.size(); i += 4)
+        {
+            const int sum = std::abs(static_cast<int>(a.pixels[i]) - static_cast<int>(b.pixels[i])) +
+                            std::abs(static_cast<int>(a.pixels[i + 1]) - static_cast<int>(b.pixels[i + 1])) +
+                            std::abs(static_cast<int>(a.pixels[i + 2]) - static_cast<int>(b.pixels[i + 2]));
+            difference += sum;
+            out.apart += sum > 90 ? 1 : 0;
+            const int red = b.pixels[i];
+            const int blue = b.pixels[i + 2];
+            out.balls += std::abs(red - blue) > 40 && b.pixels[i + 1] < std::max(red, blue) ? 1 : 0;
+        }
+        out.pixels = a.width * a.height;
+        out.mean = difference / (3.0 * out.pixels);
+        out.ok = true;
+        return out;
+    };
+    // The counts come back from the GPU some frames late: a second of frames, then the last.
+    const auto counts = [&]() {
+        mh::VirtualGeometryStats stats;
+        for (int i = 0; i < 60; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+            stats = scene.virtualGeometryStats();
+        }
+        return stats;
+    };
+
+    mh::VirtualGeometryTarget target;
+    settle(2);
+    if (!renderer.virtualGeometryTarget(target))
+    {
+        result.check(true, "virtual", "this backend does not draw virtualized geometry: the meshes are drawn whole");
+        return result;
+    }
+    if (!target.sceneDepth)
+    {
+        result.check(true, "scene depth", "this backend does not hand the virtual geometry the depths of its other meshes");
+        return result;
+    }
+
+    // The whole meshes: what each picture should be. From aside with the wall, and from
+    // behind with the wall gone.
+    setWhole(true);
+    mh::Image wholeAside;
+    mh::Image wholeOpen;
+    camera->node()->setPosition(aside);
+    settle(10);
+    const bool wholeAsideTaken = shoot(wholeAside, "whole-aside");
+    camera->node()->setPosition(behind);
+    wall = false;
+    settle(10);
+    const bool wholeOpenTaken = shoot(wholeOpen, "whole-open");
+    wall = true;
+    setWhole(false);
+
+    // The frame the wall goes, the picture is not yet the one of half a second later even
+    // with every ball drawn behind it: the anti-aliasing still has the wall in what it keeps
+    // of the frame before. How far apart the two are then, with the scene's other meshes
+    // left out of the occlusion, is what they are held to with them in.
+    settle(30);
+    wall = false;
+    mh::Image plainOpenFirst;
+    mh::Image plainOpen;
+    bool plainOpenTaken = shoot(plainOpenFirst, "plain-open-first");
+    settle(30);
+    plainOpenTaken = shoot(plainOpen, "plain-open") && plainOpenTaken;
+    const Compared plainLater = compare(plainOpenFirst, plainOpen);
+    wall = true;
+
+    // Behind the wall, the scene's other meshes left out: every ball is drawn.
+    settle(30);
+    const mh::VirtualGeometryStats plain = counts();
+    MeasureOptions timed;
+    timed.warmup = 20;
+    timed.frames = 120;
+    timed.dt = kDt;
+    timed.onDraw = session->onDraw;
+    const TimedRun plainRun = session->measure(scene, timed);
+    session->onDraw = timed.onDraw;
+    mh::Image shotPlain;
+    const bool plainTaken = shoot(shotPlain, "behind-plain");
+    // And with them in: the balls' clusters are left out.
+    scene.setVirtualGeometryMeshOcclusion(true);
+    settle(10);
+    const mh::VirtualGeometryStats hidden = counts();
+    const TimedRun hiddenRun = session->measure(scene, timed);
+    session->onDraw = timed.onDraw;
+    result.extra["plainMedianGpuMs"] = plainRun.medianGpu;
+    result.extra["meshOcclusionMedianGpuMs"] = hiddenRun.medianGpu;
+    result.check(
+        true, "cost",
+        "behind the wall " + num(plainRun.medianWall) + " ms a frame (GPU " + num(plainRun.medianGpu) +
+            "); with the scene's meshes in the occlusion " + num(hiddenRun.medianWall) + " ms (GPU " + num(hiddenRun.medianGpu) + ")");
+    mh::Image shotHidden;
+    const bool hiddenTaken = shoot(shotHidden, "behind-hidden");
+    const std::uint32_t drawnPlain = plain.visibleClusters + plain.hardwareClusters;
+    const std::uint32_t drawnHidden = hidden.visibleClusters + hidden.hardwareClusters;
+    result.extra["drawnClusters"] = drawnPlain;
+    result.extra["drawnClustersWithMeshes"] = drawnHidden;
+    result.extra["hiddenClusters"] = plain.hiddenClusters;
+    result.extra["hiddenClustersWithMeshes"] = hidden.hiddenClusters;
+    result.check(
+        drawnPlain > 200 && drawnHidden < drawnPlain / 10 && hidden.hiddenClusters > plain.hiddenClusters + drawnPlain / 2,
+        "hidden",
+        "behind a wall that is a mesh " + std::to_string(drawnPlain) + " clusters are drawn and " + std::to_string(plain.hiddenClusters) +
+            " left out; with the scene's meshes in the occlusion, " + std::to_string(drawnHidden) + " drawn and " +
+            std::to_string(hidden.hiddenClusters) + " left out");
+    const Compared same = compare(shotHidden, shotPlain);
+    result.check(
+        plainTaken && hiddenTaken && same.ok && same.mean < 0.5 && same.apart < 50,
+        "picture",
+        "the two pictures from behind the wall: mean difference " + num(static_cast<float>(same.mean)) + " of 255, " +
+            std::to_string(same.apart) + " pixels far apart");
+
+    // The camera steps aside between one frame and the next: the balls that were hidden are
+    // in the first picture from there, as they are half a second later, and as the meshes
+    // drawn whole are but for the detail the virtual mesh leaves out at that distance.
+    camera->node()->setPosition(aside);
+    mh::Image shotAside;
+    mh::Image settledAside;
+    const bool asideTaken = shoot(shotAside, "aside");
+    settle(30);
+    const bool settledAsideTaken = shoot(settledAside, "aside-settled");
+    const Compared fromAside = compare(shotAside, wholeAside);
+    const Compared asideLater = compare(shotAside, settledAside);
+    result.extra["asideMeanDifference"] = static_cast<float>(fromAside.mean);
+    result.extra["asidePixelsApart"] = fromAside.apart;
+    result.extra["asidePixelsFromSettled"] = asideLater.apart;
+    result.check(
+        asideTaken && wholeAsideTaken && settledAsideTaken && fromAside.ok && asideLater.ok && fromAside.balls > fromAside.pixels / 200 &&
+            fromAside.mean < 1.5 && asideLater.apart < asideLater.balls / 200 + 50,
+        "into sight",
+        "the frame the camera steps aside: " + std::to_string(asideLater.apart) + " pixels far from the picture half a second later, of " +
+            std::to_string(asideLater.balls) + " of balls; mean difference " + num(static_cast<float>(fromAside.mean)) +
+            " of 255 from the meshes drawn whole, " + std::to_string(fromAside.apart) + " pixels far apart");
+
+    // Back behind the wall, and the wall goes between one frame and the next: the balls are
+    // in the first picture without it.
+    camera->node()->setPosition(behind);
+    settle(30);
+    wall = false;
+    mh::Image shotOpen;
+    mh::Image settledOpen;
+    const bool openTaken = shoot(shotOpen, "open");
+    settle(30);
+    const bool settledOpenTaken = shoot(settledOpen, "open-settled");
+    const Compared fromOpen = compare(shotOpen, wholeOpen);
+    const Compared openLater = compare(shotOpen, settledOpen);
+    result.extra["openMeanDifference"] = static_cast<float>(fromOpen.mean);
+    result.extra["openPixelsApart"] = fromOpen.apart;
+    result.extra["openPixelsFromSettled"] = openLater.apart;
+    result.extra["plainOpenPixelsFromSettled"] = plainLater.apart;
+    result.check(
+        openTaken && wholeOpenTaken && settledOpenTaken && plainOpenTaken && fromOpen.ok && openLater.ok && plainLater.ok &&
+            fromOpen.balls > fromOpen.pixels / 200 && fromOpen.mean < 1.5 && openLater.apart < plainLater.apart * 3 / 2 + 50,
+        "uncovered",
+        "the frame the wall goes: " + std::to_string(openLater.apart) + " pixels far from the picture half a second later, of " +
+            std::to_string(openLater.balls) + " of balls (" + std::to_string(plainLater.apart) +
+            " with every ball drawn behind the wall); mean difference " + num(static_cast<float>(fromOpen.mean)) +
+            " of 255 from the meshes drawn whole, " + std::to_string(fromOpen.apart) + " pixels far apart");
+    session->onDraw = nullptr;
+    return result;
+}
+
 } // namespace bench

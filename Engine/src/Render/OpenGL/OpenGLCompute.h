@@ -30,6 +30,9 @@ public:
     void poll();
     // Runs everything queued. Leaves no program bound.
     void execute();
+    // Runs what was queued for after the frame's meshes (beginAfterScene).
+    void executeAfterScene();
+    bool hasAfterScene() const { return !m_lateQueue.empty(); }
     // For a draw that reads a buffer. 0 for an unknown id.
     GLuint buffer(std::uint32_t id) const;
 
@@ -41,6 +44,8 @@ public:
     void dispatch(const ComputeDispatch& dispatch) override;
     std::uint32_t requestReadback(std::uint32_t buffer, std::size_t offset, std::size_t bytes) override;
     bool takeReadback(std::uint32_t ticket, void* out, std::size_t bytes) override;
+    void beginAfterScene() override { m_late = true; }
+    void endAfterScene() override { m_late = false; }
 
 private:
     struct Buffer
@@ -78,6 +83,8 @@ private:
     };
 
     const Buffer* find(std::uint32_t id) const;
+    void run(std::vector<Operation>& queue);
+    std::vector<Operation>& queue() { return m_late ? m_lateQueue : m_queue; }
 
     bool m_ready = false;
     GLuint m_params = 0;
@@ -85,6 +92,9 @@ private:
     std::uint32_t m_nextBuffer = 1;
     std::vector<Program> m_programs;
     std::vector<Operation> m_queue;
+    // What was queued between beginAfterScene and endAfterScene.
+    std::vector<Operation> m_lateQueue;
+    bool m_late = false;
     std::vector<Pending> m_pending;
     std::unordered_map<std::uint32_t, std::vector<std::uint8_t>> m_arrived;
     std::uint32_t m_nextTicket = 1;

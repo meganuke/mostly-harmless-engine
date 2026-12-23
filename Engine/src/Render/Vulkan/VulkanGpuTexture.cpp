@@ -61,7 +61,9 @@ VkImageUsageFlags usageFlags(GpuTextureUsage usage)
         // TRANSFER_SRC: distortion copies the HDR target before the transparent pass.
         return VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     case GpuTextureUsage::DepthTarget:
-        return VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        // TRANSFER_SRC: the G-buffer's depth is copied to a buffer for the virtual geometry's
+        // compute programs, when the scene's other meshes are to hide its clusters.
+        return VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     case GpuTextureUsage::Sampled:
     default:
         // TRANSFER_DST stays on even with no initial pixels so the scene copy can be filled.

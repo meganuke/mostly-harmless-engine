@@ -71,6 +71,14 @@ public:
     // most) and the ticket is spent. False while they have not, and for a ticket that is
     // spent or unknown. Plain memory, not a container: a renderer may be another module.
     virtual bool takeReadback(std::uint32_t ticket, void* out, std::size_t bytes) = 0;
+
+    // Appended. What is queued between these two (writes, dispatches, readbacks) is kept
+    // apart, in its order, for a renderer that runs it after the frame's meshes are in the
+    // G-buffer and before anything else is drawn there (VirtualGeometryTarget::sceneDepth
+    // says a renderer does). Only then may it be asked for: a renderer that does not split
+    // its frame runs it with the rest, after it.
+    virtual void beginAfterScene() {}
+    virtual void endAfterScene() {}
 };
 
 // What RenderSystem::drawMeshInstances reads for each copy of the mesh: where it is, and

@@ -283,6 +283,14 @@ public:
     // and kMostMemory. Another size lets go of every page: they come back as they are asked for.
     void setMemory(std::size_t bytes);
     std::size_t memory() const { return m_memory; }
+    // The frame's other meshes hide clusters too, where the renderer can hand their depths
+    // over (VirtualGeometryTarget::sceneDepth): the compute programs then run after those
+    // meshes are drawn, and the pyramid of depths has them in it.
+    void setMeshOcclusion(bool on) { m_meshOcclusion = on; }
+    bool meshOcclusion() const { return m_meshOcclusion; }
+    // How many floats a row of the buffer of scene depths has for a picture that wide: a
+    // row is a multiple of 256 bytes, as a copy from a texture wants it on WebGPU.
+    static std::uint32_t sceneDepthPitch(int width) { return (static_cast<std::uint32_t>(width > 0 ? width : 0) * 4u + 255u) / 256u * 64u; }
     // How many vertices and how many links of pages a memory of that many bytes holds:
     // three quarters of it for the vertices.
     MH_API static std::uint32_t pageVertexRoom(std::size_t memory);
@@ -484,6 +492,11 @@ private:
     std::uint32_t m_pyramid = 0;
     std::uint32_t m_pyramidLevels = 0;
     Matrix4 m_lastClip;
+    // setMeshOcclusion's. The depths of the frame's other meshes, which the renderer fills,
+    // and a buffer of one word that stands in the pyramid's program for it when there is none.
+    bool m_meshOcclusion = false;
+    std::uint32_t m_sceneDepth = 0;
+    std::uint32_t m_noSceneDepth = 0;
     int m_width = 0;
     int m_height = 0;
     std::uint32_t m_countTicket = 0;

@@ -621,6 +621,7 @@ private:
     // Opens the G-buffer pass. In endFrame, after the compute work of the frame, which
     // cannot be recorded inside a render pass: nothing is drawn before endFrame anyway.
     void beginGeometryPass();
+    void splitGeometryPass(VkCommandBuffer commandBuffer);
     std::array<Frame, kMaxFrames> m_frames{};
     uint32_t m_frameIndex = 0;
     static constexpr std::uint32_t kGpuStampCount = 7;

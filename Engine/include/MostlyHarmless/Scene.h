@@ -331,6 +331,13 @@ public:
     void setVirtualGeometryMemory(std::size_t megabytes);
     std::size_t virtualGeometryMemory() const { return m_virtualMemoryMb; }
     static constexpr std::size_t kDefaultVirtualGeometryMemory = 128;
+    // The scene's other meshes hide the clusters of its virtual meshes: one behind a wall
+    // that is a mesh is not drawn, as one behind other virtual geometry is not. The frame
+    // then draws its meshes first, copies their depths and runs the virtual geometry's
+    // compute programs after them. Off by default: only virtual geometry hides clusters.
+    // Saved with the scene (`virtualGeometryMeshOcclusion`) when on.
+    void setVirtualGeometryMeshOcclusion(bool on);
+    bool virtualGeometryMeshOcclusion() const { return m_virtualMeshOcclusion; }
     // Lets go of what the scene read of a mesh's virtualized form, and closes its file, so
     // the file can be written again or removed: for a tool that cooks it while the scene is
     // open. Every VirtualGeometry of the mesh looks for the file again when it is next
@@ -778,6 +785,8 @@ private:
     void sweepVirtualProxies();
     // Appended. setVirtualGeometryMemory's.
     std::size_t m_virtualMemoryMb = 128;
+    // Appended. setVirtualGeometryMeshOcclusion's.
+    bool m_virtualMeshOcclusion = false;
     // Appended. The meshes and materials of the project's library (project.json "assets"),
     // by id, read with the prefab list: a mesh as its file, a material as its whole entry.
     std::unordered_map<std::string, nlohmann::json> m_libraryAssets;

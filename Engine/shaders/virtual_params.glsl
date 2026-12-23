@@ -37,5 +37,7 @@ layout(set = 0, binding = 0) uniform VirtualParams
     // x: how many pages the buffer of wanted pages has. y: how many candidates the walk's
     // list holds; 0 when there was no walk, and every cluster of every instance is one.
     // z: which word of the list counts the candidates of the part being walked or culled.
+    // w: how many floats a row of the buffer of the other meshes' depths has, which the
+    // pyramid of depths takes in; 0 when there is none.
     ivec4 stream;
 } uVirtual;

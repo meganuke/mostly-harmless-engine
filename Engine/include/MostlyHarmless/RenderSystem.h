@@ -192,6 +192,11 @@ struct VirtualGeometryTarget
     float historyClip[16] = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
     bool shutter = false;
     float shutterClip[16] = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+    // Appended. The renderer can hand the compute programs the depths of the frame's other
+    // meshes: asked to (VirtualGeometryDraw::sceneDepth), it draws those meshes into the
+    // G-buffer, copies their depths into the buffer, runs what the compute layer kept for
+    // then (GpuCompute::beginAfterScene) and goes on with the same G-buffer.
+    bool sceneDepth = false;
 };
 
 // A material of the frame's virtualized geometry and the number the instances know it by.
@@ -236,6 +241,12 @@ struct VirtualGeometryDraw
     // has an outline: it draws them into its outline mask.
     bool overlays = false;
     bool outlines = false;
+    // Appended. A buffer for the depths of the frame's other meshes, a float a pixel as the
+    // G-buffer has it and sceneDepthPitch of them a row, in the picture's own rows; 0 when
+    // they are not asked for. The renderer fills it after those meshes are drawn and before
+    // it runs what the compute layer kept for then.
+    std::uint32_t sceneDepth = 0;
+    std::uint32_t sceneDepthPitch = 0;
 };
 
 class MH_API RenderSystem

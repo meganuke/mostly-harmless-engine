@@ -554,6 +554,25 @@ bool VulkanDeferredTargets::createPasses(VkDevice device)
     {
         return false;
     }
+    {
+        // The same three, kept as the first pass left them (its final layout).
+        VkAttachmentDescription kept[] = {albedo, normal, depth};
+        for (VkAttachmentDescription& attachment : kept)
+        {
+            attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            attachment.initialLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+        kept[2].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        // Nothing else differs, the dependency least of all: a pass is only compatible with
+        // the framebuffer and the pipelines made for the first when the two are the same but
+        // for what is loaded and the layouts. Whoever begins this one puts the barrier before it.
+        VkRenderPassCreateInfo loadInfo = passInfo;
+        loadInfo.pAttachments = kept;
+        if (!vkCheck(vkCreateRenderPass(device, &loadInfo, nullptr, &m_geometryLoadPass), "vkCreateRenderPass(gbuffer load)"))
+        {
+            return false;
+        }
+    }
 
     // Albedo only. Depth and the scene normal stay sampled images, so this pass
     // does not attach them and does not copy them.
@@ -2610,6 +2629,11 @@ void VulkanDeferredTargets::destroy(VkDevice device)
     {
         vkDestroyRenderPass(device, m_geometryPass, nullptr);
         m_geometryPass = VK_NULL_HANDLE;
+    }
+    if (m_geometryLoadPass)
+    {
+        vkDestroyRenderPass(device, m_geometryLoadPass, nullptr);
+        m_geometryLoadPass = VK_NULL_HANDLE;
     }
     if (m_bloomClearPass)
     {

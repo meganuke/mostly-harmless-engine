@@ -102,6 +102,8 @@ void OpenGLCompute::destroy()
         m_params = 0;
     }
     m_queue.clear();
+    m_lateQueue.clear();
+    m_late = false;
     m_arrived.clear();
     m_ready = false;
 }
@@ -172,7 +174,7 @@ void OpenGLCompute::writeBuffer(std::uint32_t buffer, std::size_t offset, const 
     write.offset = offset;
     write.bytes = bytes;
     write.data.assign(static_cast<const std::uint8_t*>(data), static_cast<const std::uint8_t*>(data) + bytes);
-    m_queue.push_back(std::move(write));
+    queue().push_back(std::move(write));
 }
 
 std::uint32_t OpenGLCompute::program(const char* name)
@@ -259,7 +261,7 @@ void OpenGLCompute::dispatch(const ComputeDispatch& dispatch)
             static_cast<const std::uint8_t*>(dispatch.params), static_cast<const std::uint8_t*>(dispatch.params) + bytes);
     }
     run.dispatch.params = nullptr;
-    m_queue.push_back(std::move(run));
+    queue().push_back(std::move(run));
 }
 
 std::uint32_t OpenGLCompute::requestReadback(std::uint32_t buffer, std::size_t offset, std::size_t bytes)
@@ -276,7 +278,7 @@ std::uint32_t OpenGLCompute::requestReadback(std::uint32_t buffer, std::size_t o
     read.bytes = bytes;
     read.ticket = m_nextTicket++;
     const std::uint32_t ticket = read.ticket;
-    m_queue.push_back(std::move(read));
+    queue().push_back(std::move(read));
     return ticket;
 }
 
@@ -319,11 +321,22 @@ void OpenGLCompute::poll()
 
 void OpenGLCompute::execute()
 {
-    if (!m_ready || m_queue.empty())
+    run(m_queue);
+}
+
+void OpenGLCompute::executeAfterScene()
+{
+    run(m_lateQueue);
+}
+
+void OpenGLCompute::run(std::vector<Operation>& queue)
+{
+    if (!m_ready || queue.empty())
     {
+        queue.clear();
         return;
     }
-    for (Operation& operation : m_queue)
+    for (Operation& operation : queue)
     {
         const Buffer* target = operation.kind == Operation::Kind::Dispatch ? nullptr : find(operation.buffer);
         switch (operation.kind)
@@ -393,7 +406,7 @@ void OpenGLCompute::execute()
     glUseProgram(0);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     glBindBuffer(GL_UNIFORM_BUFFER, 0);
-    m_queue.clear();
+    queue.clear();
 }
 
 } // namespace mh

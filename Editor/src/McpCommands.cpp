@@ -13521,10 +13521,16 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         const bool hasDisney = params.contains("disney");
         const bool hasShafts = params.contains("lightShafts");
         const bool hasVirtualMemory = params.contains("virtualGeometryMemory");
+        const bool hasVirtualMeshOcclusion = params.contains("virtualGeometryMeshOcclusion");
         if (!hasAmbient && !hasPhysics && !backgroundJson && !hasFog && !hasSky && !hasSoftToon && !hasWatercolor &&
-            !hasPencil && !hasComic && !hasToon && !hasGrade && !hasDisney && !hasShafts && !hasVirtualMemory)
+            !hasPencil && !hasComic && !hasToon && !hasGrade && !hasDisney && !hasShafts && !hasVirtualMemory &&
+            !hasVirtualMeshOcclusion)
         {
             return errResult(request, "settings_required");
+        }
+        if (hasVirtualMeshOcclusion && !params["virtualGeometryMeshOcclusion"].is_boolean())
+        {
+            return errResult(request, "bad_virtual_geometry_mesh_occlusion");
         }
         if (hasVirtualMemory && !params["virtualGeometryMemory"].is_number())
         {
@@ -14132,6 +14138,10 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             const double megabytes = params["virtualGeometryMemory"].get<double>();
             scene().setVirtualGeometryMemory(megabytes > 0.0 ? static_cast<std::size_t>(std::min(megabytes, 4096.0) + 0.5) : 0);
         }
+        if (hasVirtualMeshOcclusion)
+        {
+            scene().setVirtualGeometryMeshOcclusion(params["virtualGeometryMeshOcclusion"].get<bool>());
+        }
         if (hasGrade)
         {
             scene().lighting().grade = grade;
@@ -14195,6 +14205,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         }
         result["physicsEnabled"] = scene().physicsEnabled();
         result["virtualGeometryMemory"] = scene().virtualGeometryMemory();
+        result["virtualGeometryMeshOcclusion"] = scene().virtualGeometryMeshOcclusion();
         result["ambient"] = vec3Json(scene().lighting().ambient);
         {
             const mh::SkySettings& live = scene().lighting().sky;
@@ -14548,6 +14559,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"pools", scene().scenePoolsJson()},
              {"virtualGeometry",
               {{"memory", scene().virtualGeometryMemory()},
+               {"meshOcclusion", scene().virtualGeometryMeshOcclusion()},
                {"instances", virtualStats.instances},
                {"clusters", virtualStats.visibleClusters},
                {"rasterizerClusters", virtualStats.hardwareClusters},

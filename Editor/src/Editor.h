@@ -515,6 +515,8 @@ private:
         int indirectBounces = -1;
         // Scene::virtualGeometryMemory, in megabytes.
         std::size_t virtualMemoryMb = 128;
+        // Scene::virtualGeometryMeshOcclusion.
+        bool virtualMeshOcclusion = false;
         std::string levelScript;
         nlohmann::json levelScriptFields = nlohmann::json::object();
         nlohmann::json scenePools = nlohmann::json::array();
@@ -1028,6 +1030,7 @@ private:
     mh::VisualStyleId m_sceneBaselineVisualStyle = mh::VisualStyleId::Default;
     int m_sceneBaselineIndirectBounces = -1;
     std::size_t m_sceneBaselineVirtualMemoryMb = 128;
+    bool m_sceneBaselineVirtualMeshOcclusion = false;
     std::string m_sceneBaselineLevelScript;
     nlohmann::json m_sceneBaselineLevelScriptFields = nlohmann::json::object();
     nlohmann::json m_sceneBaselinePools = nlohmann::json::array();

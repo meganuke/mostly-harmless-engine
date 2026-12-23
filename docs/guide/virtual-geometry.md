@@ -94,6 +94,16 @@ The clusters' triangles are on the GPU by the page, a group of clusters that a v
 
 `set_scene_settings(virtualGeometryMemory=<megabytes>)` sets how much memory the pages of the scene may take: 128 by default, from 8 to 160. A view that needs more than fits stays coarser where it does not fit. It is saved in the scene. The default is enough for most scenes; lower it for a game that has to run on little GPU memory.
 
+## Occlusion by meshes
+
+Virtual geometry behind other virtual geometry is not drawn. Virtual geometry behind a mesh node (a wall, a floor, a terrain) is drawn all the same, and then covered, unless the scene asks for its meshes to hide it:
+
+`set_scene_settings(virtualGeometryMeshOcclusion=true)` makes the scene's other meshes hide the clusters of its virtual meshes. It is off by default and saved in the scene. In the editor it is the "Meshes hide clusters" box of Scene Settings.
+
+- The picture is the same either way. What a mesh uncovers, by moving or by the camera's moving, is drawn that same frame.
+- It costs a little every frame (about 1.3 ms on Vulkan at 1920 x 1080 on a mid-range card, less on WebGPU), whatever is hidden. Turn it on where meshes hide a lot of virtual geometry, such as a town of virtual buildings behind a terrain, and leave it off where nearly everything is virtual geometry.
+- `hiddenClusters` of `get_scene_state` says how many clusters are left out; compare it with the option off and on.
+
 ## Checking that it works
 
 `get_scene_state` returns `virtualGeometry`, what the last frames of the editor's view came to:
@@ -101,6 +111,7 @@ The clusters' triangles are on the GPU by the page, a group of clusters that a v
 | Key | Meaning |
 | --- | --- |
 | `memory` | The megabytes the pages may take. |
+| `meshOcclusion` | Whether the scene's other meshes hide clusters. |
 | `instances` | Nodes in view. |
 | `clusters` | Clusters drawn in compute. |
 | `rasterizerClusters` | Clusters the rasterizer drew: seen from near, with a cutout material or with an effect. |
@@ -120,7 +131,7 @@ In the game a behaviour reads the same numbers with `Scene::virtualGeometryStats
 - Its materials are not transparent.
 - No levels of detail setting: the `lod` setting of the project does not move it. `pixelError` is its own.
 - The other effects of a mesh (fresnel, decal, ghost, water) and a material override of the node.
-- A mesh node in front of it hides its pixels, but its clusters are still looked at. Only virtual geometry hides clusters of virtual geometry.
+- A mesh node in front of it hides its pixels, but its clusters are still drawn unless the scene asks otherwise (Occlusion by meshes, above).
 - A node costs the coarsest clusters of its mesh however small it is seen. Thousands of nodes a few pixels wide add up to the limit below.
 - A frame draws 131 072 clusters in compute and 32 768 with the rasterizer at most, and leaves out the rest: those of the nodes that come last in the scene.
 

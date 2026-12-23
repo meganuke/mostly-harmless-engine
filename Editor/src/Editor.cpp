@@ -6723,6 +6723,21 @@ void Editor::drawSceneSettingsModal()
             "lets go of every page; they come back as they are asked for. Saved in this scene.");
     }
     {
+        bool meshOcclusion = scene().virtualGeometryMeshOcclusion();
+        if (ImGui::Checkbox("Meshes hide clusters##Virtual", &meshOcclusion))
+        {
+            scene().setVirtualGeometryMeshOcclusion(meshOcclusion);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip(
+                "The scene's other meshes hide the clusters of its virtual meshes: one behind a wall\n"
+                "that is a mesh is not drawn. The frame then draws its meshes first and copies their\n"
+                "depths, which costs a little every frame and saves what is hidden. Off: only virtual\n"
+                "geometry hides clusters. Saved in this scene.");
+        }
+    }
+    {
         const mh::VirtualGeometryStats virtualStats = scene().virtualGeometryStats();
         if (virtualStats.pages > 0)
         {
@@ -13375,7 +13390,8 @@ bool Editor::openSceneIsDirty()
     }
     if (scene().visualStyle() != m_sceneBaselineVisualStyle ||
         scene().indirectBounces() != m_sceneBaselineIndirectBounces ||
-        scene().virtualGeometryMemory() != m_sceneBaselineVirtualMemoryMb)
+        scene().virtualGeometryMemory() != m_sceneBaselineVirtualMemoryMb ||
+        scene().virtualGeometryMeshOcclusion() != m_sceneBaselineVirtualMeshOcclusion)
     {
         return true;
     }
@@ -13439,6 +13455,7 @@ void Editor::captureSceneBaseline()
     m_sceneBaselineVisualStyle = scene().visualStyle();
     m_sceneBaselineIndirectBounces = scene().indirectBounces();
     m_sceneBaselineVirtualMemoryMb = scene().virtualGeometryMemory();
+    m_sceneBaselineVirtualMeshOcclusion = scene().virtualGeometryMeshOcclusion();
     m_sceneBaselineLevelScript = scene().levelScript();
     m_sceneBaselineLevelScriptFields = scene().levelScriptFields();
     m_sceneBaselinePools = scene().scenePoolsJson();
@@ -13471,6 +13488,7 @@ Editor::EditorHistoryState Editor::captureEditorState()
     state.visualStyle = scene().visualStyle();
     state.indirectBounces = scene().indirectBounces();
     state.virtualMemoryMb = scene().virtualGeometryMemory();
+    state.virtualMeshOcclusion = scene().virtualGeometryMeshOcclusion();
     state.levelScript = scene().levelScript();
     state.levelScriptFields = scene().levelScriptFields();
     state.scenePools = scene().scenePoolsJson();
@@ -13860,6 +13878,7 @@ void Editor::applyEditorState(const EditorHistoryState& state)
         scene().setVisualStyle(state.visualStyle);
         scene().setIndirectBounces(state.indirectBounces);
         scene().setVirtualGeometryMemory(state.virtualMemoryMb);
+        scene().setVirtualGeometryMeshOcclusion(state.virtualMeshOcclusion);
         scene().setLevelScript(state.levelScript);
         scene().setLevelScriptFields(state.levelScriptFields);
         std::vector<mh::ScenePoolDesc> restored;

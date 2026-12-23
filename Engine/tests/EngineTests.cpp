@@ -24185,6 +24185,26 @@ void testVirtualMesh()
         loaded.setVirtualGeometryMemory(1);
         CHECK(loaded.virtualGeometryMemory() == 8);
         loaded.setVirtualGeometryMemory(64);
+        // The scene's other meshes hide clusters only when asked: off, and not in the file,
+        // until it is set; then kept.
+        CHECK(!scene.virtualGeometryMeshOcclusion() && !loaded.virtualGeometryMeshOcclusion());
+        {
+            std::ifstream plainFile(sceneFile);
+            const nlohmann::json written = nlohmann::json::parse(plainFile, nullptr, false);
+            CHECK(written.is_object() && !written.contains("virtualGeometryMeshOcclusion"));
+        }
+        scene.setVirtualGeometryMeshOcclusion(true);
+        CHECK(scene.save(sceneFile));
+        {
+            mh::Scene occluded;
+            CHECK(occluded.load(sceneFile, nullRenderer, 1.6f));
+            CHECK(occluded.virtualGeometryMeshOcclusion());
+        }
+        scene.setVirtualGeometryMeshOcclusion(false);
+        CHECK(scene.save(sceneFile));
+        // A row of the buffer of scene depths is a multiple of 256 bytes, and holds the picture's.
+        CHECK(mh::VirtualGeometryPass::sceneDepthPitch(1920) == 1920 && mh::VirtualGeometryPass::sceneDepthPitch(1921) == 1984);
+        CHECK(mh::VirtualGeometryPass::sceneDepthPitch(1) == 64 && mh::VirtualGeometryPass::sceneDepthPitch(0) == 0);
         mh::VirtualGeometry* read = nullptr;
         if (mh::Node* found = loaded.root().find("Statue"))
         {

@@ -1785,6 +1785,9 @@ private:
     VirtualGeometryDraw m_virtualDraw;
     std::vector<VirtualGeometryMaterial> m_virtualMaterials;
     bool m_virtualPending = false;
+    // This frame's geometryPass stops after its meshes to hand their depths to the virtual
+    // geometry (VirtualGeometryDraw::sceneDepth).
+    bool m_sceneDepthSplit = false;
     // Its motion vectors (virtual_motion_body.glsl), in the motion pass: the rasterizer's
     // clusters again, and the pixels of the others. m_virtualDrawn: this frame's G-buffer
     // has virtual geometry in it.
@@ -3420,8 +3423,18 @@ void WebGpuRenderSystem::endFrame()
     if (m_offscreenView)
     {
         wgpu::CommandEncoder readback = m_device.CreateCommandEncoder();
-        // The simulation of the frame, before any pass reads what it wrote.
+        // The simulation of the frame, before any pass reads what it wrote. What the virtual
+        // geometry kept for after the frame's meshes runs in geometryPass when it asked for
+        // their depths, and here, after the rest, when it did not.
         m_compute.execute(readback);
+        m_sceneDepthSplit =
+            m_virtualPending && m_virtualDraw.sceneDepth != 0 &&
+            m_virtualDraw.sceneDepthPitch >= static_cast<std::uint32_t>(m_renderWidth) && m_compute.hasAfterScene() && m_depth &&
+            m_compute.buffer(m_virtualDraw.sceneDepth);
+        if (!m_sceneDepthSplit)
+        {
+            m_compute.executeAfterScene(readback);
+        }
         if (m_debugGBuffer && m_debugPipeline && m_albedoView)
         {
             geometryPass(readback);
@@ -3525,6 +3538,10 @@ void WebGpuRenderSystem::endFrame()
             m_captureArmed = false;
             copyCaptureAsync(readback);
         }
+        // A frame whose G-buffer pass did not stop for it still runs what the virtual
+        // geometry kept for after its meshes.
+        m_sceneDepthSplit = false;
+        m_compute.executeAfterScene(readback);
         wgpu::CommandBuffer commands = readback.Finish();
         if (commands)
         {
@@ -3553,6 +3570,10 @@ void WebGpuRenderSystem::endFrame()
         }
         else
         {
+            // A frame whose G-buffer pass did not stop for it still runs what the virtual
+            // geometry kept for after its meshes.
+            m_sceneDepthSplit = false;
+            m_compute.executeAfterScene(readback);
             wgpu::CommandBuffer commands = readback.Finish();
             if (commands)
             {
@@ -3567,6 +3588,7 @@ void WebGpuRenderSystem::endFrame()
         // No target to draw into: the simulation still runs.
         wgpu::CommandEncoder encoder = m_device.CreateCommandEncoder();
         m_compute.execute(encoder);
+        m_compute.executeAfterScene(encoder);
         wgpu::CommandBuffer commands = encoder.Finish();
         if (commands)
         {
@@ -4502,7 +4524,10 @@ void WebGpuRenderSystem::recreateGBuffer(int width, int height)
     }
 
     wgpu::TextureDescriptor depthDesc;
-    depthDesc.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding;
+    // CopySrc: its depths are copied to a buffer for the virtual geometry's compute programs,
+    // when the scene's other meshes are to hide its clusters.
+    depthDesc.usage =
+        wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopySrc;
     depthDesc.dimension = wgpu::TextureDimension::e2D;
     depthDesc.size = {static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height), 1};
     depthDesc.format = wgpu::TextureFormat::Depth32Float;
@@ -5860,6 +5885,30 @@ void WebGpuRenderSystem::geometryPass(wgpu::CommandEncoder& encoder)
     }
     drawBatches(renderPass);
     drawInstanced(renderPass);
+    if (m_sceneDepthSplit)
+    {
+        // The meshes are in the G-buffer: the pass ends, their depths go to the buffer the
+        // virtual geometry asked for (a float a pixel, in rows as long as the buffer has
+        // them), its compute programs run, and the pass begins again over what it holds.
+        m_sceneDepthSplit = false;
+        renderPass.End();
+        wgpu::TexelCopyTextureInfo source;
+        source.texture = m_depth;
+        source.aspect = wgpu::TextureAspect::DepthOnly;
+        wgpu::TexelCopyBufferInfo destination;
+        destination.buffer = m_compute.buffer(m_virtualDraw.sceneDepth);
+        destination.layout.bytesPerRow = m_virtualDraw.sceneDepthPitch * 4u;
+        destination.layout.rowsPerImage = static_cast<std::uint32_t>(m_renderHeight);
+        const wgpu::Extent3D extent = {static_cast<std::uint32_t>(m_renderWidth), static_cast<std::uint32_t>(m_renderHeight), 1};
+        encoder.CopyTextureToBuffer(&source, &destination, &extent);
+        m_compute.executeAfterScene(encoder);
+        for (wgpu::RenderPassColorAttachment& color : colors)
+        {
+            color.loadOp = wgpu::LoadOp::Load;
+        }
+        depth.depthLoadOp = wgpu::LoadOp::Load;
+        renderPass = beginPass(encoder, pass, GpuBucket::Geometry);
+    }
     drawVirtual(renderPass);
     if (m_occlusionSlot)
     {
@@ -6312,6 +6361,8 @@ bool WebGpuRenderSystem::virtualGeometryTarget(VirtualGeometryTarget& out) const
     }();
     out.hardwareSide = split;
     out.subpixelSteps = 256;
+    // The frame can stop after its meshes and hand their depths over (geometryPass).
+    out.sceneDepth = static_cast<bool>(m_depth);
     // One history, the frame shown last (collectMotion), through the clip that pass gives a
     // previous position.
     if (m_virtualMotionPipeline && m_virtualMotionHardwarePipeline && m_motionView && m_presentedValid)

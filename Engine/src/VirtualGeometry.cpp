@@ -1170,7 +1170,7 @@ bool VirtualGeometryPass::ensureGpu(GpuCompute& compute, const VirtualGeometryTa
     if (m_compute && m_compute != &compute)
     {
         // Another renderer: what it gave is gone with it.
-        m_vertices = m_clusters = m_links = m_instances = m_visible = m_depth = m_ids = m_pyramid = m_wanted = m_tree = m_candidates = 0;
+        m_vertices = m_clusters = m_links = m_instances = m_visible = m_depth = m_ids = m_pyramid = m_wanted = m_tree = m_candidates = m_sceneDepth = m_noSceneDepth = 0;
         m_programs[0] = m_programs[1] = m_programs[2] = m_programs[3] = m_programs[4] = 0;
         m_instanceWords = 0;
         m_clusterRoom = m_wantedRoom = m_treeRoom = 0;
@@ -1249,10 +1249,31 @@ bool VirtualGeometryPass::ensureGpu(GpuCompute& compute, const VirtualGeometryTa
             }
             *buffer = compute.createBuffer(static_cast<std::size_t>(target.width) * static_cast<std::size_t>(target.height) * sizeof(std::uint32_t));
         }
+        if (m_sceneDepth)
+        {
+            compute.destroyBuffer(m_sceneDepth);
+            m_sceneDepth = 0;
+        }
         m_width = target.width;
         m_height = target.height;
     }
-    return m_clusters && m_wanted && m_visible && m_candidates && m_depth && m_ids && m_pyramid;
+    if (!m_noSceneDepth)
+    {
+        m_noSceneDepth = compute.createBuffer(4 * sizeof(std::uint32_t));
+    }
+    // The depths of the other meshes: made when they are first asked for, let go when not.
+    const bool sceneWanted = m_meshOcclusion && target.sceneDepth;
+    if (sceneWanted && !m_sceneDepth)
+    {
+        m_sceneDepth = compute.createBuffer(
+            static_cast<std::size_t>(sceneDepthPitch(target.width)) * static_cast<std::size_t>(target.height) * sizeof(float));
+    }
+    else if (!sceneWanted && m_sceneDepth)
+    {
+        compute.destroyBuffer(m_sceneDepth);
+        m_sceneDepth = 0;
+    }
+    return m_clusters && m_wanted && m_visible && m_candidates && m_depth && m_ids && m_pyramid && m_noSceneDepth;
 }
 
 void VirtualGeometryPass::submit(RenderSystem& renderSystem, const VirtualGeometryTarget& target, const vector3& eye)
@@ -1453,6 +1474,16 @@ void VirtualGeometryPass::submit(RenderSystem& renderSystem, const VirtualGeomet
     params.stream[0] = static_cast<std::int32_t>(m_pageCount);
     params.split[3] = occlusion ? static_cast<std::int32_t>(kSecondCapacity) : 0;
     m_lastClip = viewProj;
+    // The frame's other meshes hide clusters too: the pyramid then has their depths in it,
+    // which the renderer copies after it drew them. So everything from here on, the clear to
+    // the readbacks, is kept for after those meshes, where the rest of the frame's compute
+    // work runs before them.
+    const bool sceneDepth = occlusion && m_meshOcclusion && target.sceneDepth && m_sceneDepth != 0;
+    params.stream[3] = sceneDepth ? static_cast<std::int32_t>(sceneDepthPitch(target.width)) : 0;
+    if (sceneDepth)
+    {
+        compute->beginAfterScene();
+    }
 
     // A dispatch only holds so many groups along an axis. One with a thread a pixel passes
     // that at 16.7 million pixels: it is made in parts, each told where it starts (counts.y).
@@ -1578,6 +1609,7 @@ void VirtualGeometryPass::submit(RenderSystem& renderSystem, const VirtualGeomet
             build.buffers[0] = m_depth;
             build.buffers[1] = m_pyramid;
             build.buffers[2] = m_ids;
+            build.buffers[3] = sceneDepth ? m_sceneDepth : m_noSceneDepth;
             build.params = &params;
             build.paramBytes = sizeof(params);
             inParts(
@@ -1663,6 +1695,10 @@ void VirtualGeometryPass::submit(RenderSystem& renderSystem, const VirtualGeomet
     m_stats.candidates = static_cast<std::uint32_t>(candidates);
     m_stats.visibleCapacity = kVisibleCapacity;
     m_stats.materials = static_cast<std::uint32_t>(m_materials.size());
+    if (sceneDepth)
+    {
+        compute->endAfterScene();
+    }
 
     VirtualGeometryDraw draw;
     draw.vertices = m_vertices;
@@ -1682,6 +1718,8 @@ void VirtualGeometryPass::submit(RenderSystem& renderSystem, const VirtualGeomet
     // The rasterizer is what draws them: with none, the instances are drawn plain.
     draw.overlays = anyOverlay && target.hardwareSide > 0;
     draw.outlines = anyOutline && target.hardwareSide > 0;
+    draw.sceneDepth = sceneDepth ? m_sceneDepth : 0;
+    draw.sceneDepthPitch = sceneDepth ? sceneDepthPitch(target.width) : 0;
     renderSystem.drawVirtualGeometry(draw);
 }
 
@@ -1690,7 +1728,8 @@ void VirtualGeometryPass::releaseGpu()
     if (m_compute)
     {
         for (std::uint32_t* buffer :
-             {&m_vertices, &m_clusters, &m_links, &m_instances, &m_visible, &m_depth, &m_ids, &m_pyramid, &m_wanted, &m_tree, &m_candidates})
+             {&m_vertices, &m_clusters, &m_links, &m_instances, &m_visible, &m_depth, &m_ids, &m_pyramid, &m_wanted, &m_tree, &m_candidates,
+              &m_sceneDepth, &m_noSceneDepth})
         {
             if (*buffer)
             {
@@ -1698,7 +1737,7 @@ void VirtualGeometryPass::releaseGpu()
             }
         }
     }
-    m_vertices = m_clusters = m_links = m_instances = m_visible = m_depth = m_ids = m_pyramid = m_wanted = m_tree = m_candidates = 0;
+    m_vertices = m_clusters = m_links = m_instances = m_visible = m_depth = m_ids = m_pyramid = m_wanted = m_tree = m_candidates = m_sceneDepth = m_noSceneDepth = 0;
     m_programs[0] = m_programs[1] = m_programs[2] = m_programs[3] = m_programs[4] = 0;
     m_instanceWords = 0;
     m_clusterRoom = m_wantedRoom = m_treeRoom = 0;

@@ -1264,6 +1264,105 @@ void VulkanRenderSystem::beginGeometryPass()
     vkCmdSetScissor(frame.commandBuffer, 0, 1, &scissor);
 }
 
+// The frame's meshes are in the G-buffer: their depths go to the buffer the virtual geometry
+// asked for (VirtualGeometryDraw::sceneDepth), its compute programs run, and the G-buffer's
+// pass begins again over what it holds, for the virtual geometry's own draws.
+void VulkanRenderSystem::splitGeometryPass(VkCommandBuffer commandBuffer)
+{
+    vkCmdEndRenderPass(commandBuffer);
+    const VkImage depthImage = m_targets.depthImage(m_frameIndex);
+    VkImageMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = depthImage;
+    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+    barrier.subresourceRange.levelCount = 1;
+    barrier.subresourceRange.layerCount = 1;
+    // The pass left it to be sampled.
+    barrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(
+        commandBuffer,
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0,
+        0,
+        nullptr,
+        0,
+        nullptr,
+        1,
+        &barrier);
+    // The depth alone, a float a pixel, in rows as long as the buffer has them.
+    VkBufferImageCopy region{};
+    region.bufferRowLength = m_virtualDraw.sceneDepthPitch;
+    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+    region.imageSubresource.layerCount = 1;
+    region.imageExtent = {m_renderExtent.width, m_renderExtent.height, 1};
+    vkCmdCopyImageToBuffer(
+        commandBuffer,
+        depthImage,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        m_compute.buffer(m_virtualDraw.sceneDepth),
+        1,
+        &region);
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    barrier.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    vkCmdPipelineBarrier(
+        commandBuffer,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        0,
+        0,
+        nullptr,
+        0,
+        nullptr,
+        1,
+        &barrier);
+    // Its first barrier lets them read what the copy wrote.
+    m_compute.recordAfterScene(commandBuffer, m_frameIndex);
+    // What the first pass drew into the three attachments is done before the second takes
+    // them: its dependency is the first pass's own, which waits for fragment shading alone.
+    VkMemoryBarrier drawn{};
+    drawn.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    drawn.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    drawn.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(
+        commandBuffer,
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        0,
+        1,
+        &drawn,
+        0,
+        nullptr,
+        0,
+        nullptr);
+
+    VkRenderPassBeginInfo pass{};
+    pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    pass.renderPass = m_targets.geometryLoadPass();
+    pass.framebuffer = m_targets.geometryFramebuffer(m_frameIndex);
+    pass.renderArea.extent = m_renderExtent;
+    vkCmdBeginRenderPass(commandBuffer, &pass, VK_SUBPASS_CONTENTS_INLINE);
+    VkViewport viewport{};
+    viewport.x = 0.f;
+    viewport.y = static_cast<float>(m_renderExtent.height);
+    viewport.width = static_cast<float>(m_renderExtent.width);
+    viewport.height = -static_cast<float>(m_renderExtent.height);
+    viewport.minDepth = 0.f;
+    viewport.maxDepth = 1.f;
+    vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
+    VkRect2D scissor{};
+    scissor.extent = m_renderExtent;
+    vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+}
+
 void VulkanRenderSystem::drawMeshInstances(const Mesh& mesh, const Material& material, const InstancedMeshDraw& run)
 {
     // Instance 0 is a single draw on the push constants: a run starts at 1 or later.
@@ -1366,6 +1465,8 @@ bool VulkanRenderSystem::virtualGeometryTarget(VirtualGeometryTarget& out) const
     }();
     out.hardwareSide = split;
     out.subpixelSteps = m_virtual.subpixelSteps();
+    // The frame can stop after its meshes and hand their depths over (splitGeometryPass).
+    out.sceneDepth = m_targets.geometryLoadPass() != VK_NULL_HANDLE;
     const Matrix4 clip = m_projection * m_view;
     std::memcpy(out.clip, clip.m, sizeof(out.clip));
     // The histories the motion pass writes against (collectMotion): under temporal
@@ -7137,8 +7238,18 @@ void VulkanRenderSystem::endFrame()
     Frame& frame = m_frames[m_frameIndex];
     // A batch nobody closed.
     endMeshBatch();
-    // The simulation of the frame, then the pass everything is drawn into.
+    // The simulation of the frame, then the pass everything is drawn into. What the virtual
+    // geometry kept for after the frame's meshes runs there when this frame stops for it
+    // (splitGeometryPass), and here, after the rest, when it does not.
+    const bool sceneDepthSplit =
+        m_virtualPending && m_virtualDraw.sceneDepth != 0 && m_virtualDraw.sceneDepthPitch >= m_renderExtent.width &&
+        m_compute.hasAfterScene() && m_compute.buffer(m_virtualDraw.sceneDepth) != VK_NULL_HANDLE &&
+        m_targets.geometryLoadPass() != VK_NULL_HANDLE && m_targets.depthImage(m_frameIndex) != VK_NULL_HANDLE;
     m_compute.record(frame.commandBuffer, m_frameIndex);
+    if (!sceneDepthSplit)
+    {
+        m_compute.recordAfterScene(frame.commandBuffer, m_frameIndex);
+    }
     beginGeometryPass();
     runSkinJobs();
     prepareScreenOcclusion();
@@ -7171,6 +7282,10 @@ void VulkanRenderSystem::endFrame()
     }
     flushOpaque();
     drawInstanced(frame.commandBuffer);
+    if (sceneDepthSplit)
+    {
+        splitGeometryPass(frame.commandBuffer);
+    }
     drawVirtual(frame.commandBuffer);
     issueOcclusionQueries();
     vkCmdEndRenderPass(frame.commandBuffer);

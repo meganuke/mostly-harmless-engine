@@ -3437,6 +3437,7 @@ def set_scene_settings(
     lightShafts: dict[str, Any] | None = None,
     uiFile: str | None = None,
     virtualGeometryMemory: float | None = None,
+    virtualGeometryMeshOcclusion: bool | None = None,
 ) -> str:
     """Set scene ambient, the saved physics flag, and the active camera background.
 
@@ -3445,6 +3446,13 @@ def set_scene_settings(
     outside is brought in). A view that needs more than fits is drawn coarser where it does
     not fit. Another size lets go of every page; they come back as they are asked for. Saved
     in the scene. Not a number is bad_virtual_geometry_memory.
+    virtualGeometryMeshOcclusion (false by default) makes the scene's other meshes hide the
+    clusters of its virtual meshes: one behind a wall that is a mesh node is not drawn, as
+    one behind other virtual geometry is not. The frame then draws its meshes first, copies
+    their depths and runs the virtual geometry's compute work after them, which costs a
+    little every frame and saves the drawing of what is hidden; what comes into sight is
+    drawn that same frame. Saved in the scene when true. Not a bool is
+    bad_virtual_geometry_mesh_occlusion.
 
     uiFile ("ui/faces_hud.json", from the project's folder) gives the scene a UI document of its own; a
     new scene starts on the shared ui/scene_hud.json. A file that is not there starts empty and is written
@@ -3662,6 +3670,8 @@ def set_scene_settings(
         params["uiFile"] = uiFile
     if virtualGeometryMemory is not None:
         params["virtualGeometryMemory"] = virtualGeometryMemory
+    if virtualGeometryMeshOcclusion is not None:
+        params["virtualGeometryMeshOcclusion"] = virtualGeometryMeshOcclusion
     return _call("set_scene_settings", params)
 
 

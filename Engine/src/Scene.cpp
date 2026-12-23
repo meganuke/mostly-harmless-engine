@@ -123,6 +123,8 @@ struct PendingScene
     int indirectBounces = -1;
     // virtualGeometryMemory, in megabytes.
     std::size_t virtualMemoryMb = Scene::kDefaultVirtualGeometryMemory;
+    // virtualGeometryMeshOcclusion.
+    bool virtualMeshOcclusion = false;
     // globalLighting.grade.blendLut and .blend.
     ColorGradeBlend gradeBlend;
     // Declared before root: C++ destroys members in reverse order, so root dies first and
@@ -7422,6 +7424,10 @@ bool buildScene(PendingScene& pending, const nlohmann::json& json, const std::fi
         const double megabytes = json["virtualGeometryMemory"].get<double>();
         pending.virtualMemoryMb = megabytes > 0.0 ? static_cast<std::size_t>(std::min(megabytes, 4096.0) + 0.5) : 0;
     }
+    if (json.contains("virtualGeometryMeshOcclusion") && json["virtualGeometryMeshOcclusion"].is_boolean())
+    {
+        pending.virtualMeshOcclusion = json["virtualGeometryMeshOcclusion"].get<bool>();
+    }
     if (json.contains("levelScript") && json["levelScript"].is_string())
     {
         pending.levelScript = json["levelScript"].get<std::string>();
@@ -10354,6 +10360,15 @@ void Scene::setVirtualGeometryMemory(std::size_t megabytes)
     }
 }
 
+void Scene::setVirtualGeometryMeshOcclusion(bool on)
+{
+    m_virtualMeshOcclusion = on;
+    if (m_virtualPass)
+    {
+        m_virtualPass->setMeshOcclusion(on);
+    }
+}
+
 std::shared_ptr<const VirtualMeshData> Scene::virtualMeshData(const std::string& meshId)
 {
     if (meshId.empty() || !m_catalog)
@@ -11923,6 +11938,7 @@ void Scene::submitVirtualGeometry(RenderSystem& renderSystem, VirtualGeometry& o
         {
             m_virtualPass = std::make_unique<VirtualGeometryPass>();
             m_virtualPass->setMemory(m_virtualMemoryMb * 1024u * 1024u);
+            m_virtualPass->setMeshOcclusion(m_virtualMeshOcclusion);
             m_virtualPass->begin();
         }
         if (object.dissolve() >= 1.f)
@@ -13535,6 +13551,7 @@ bool Scene::load(const nlohmann::json& json, const std::filesystem::path& source
     m_visualStyle = pending.visualStyle;
     m_indirectBounces = pending.indirectBounces;
     setVirtualGeometryMemory(pending.virtualMemoryMb);
+    setVirtualGeometryMeshOcclusion(pending.virtualMeshOcclusion);
     m_gradeBlend = std::move(pending.gradeBlend);
     if (m_sharedPhysics)
     {
@@ -14001,6 +14018,10 @@ bool Scene::save(const std::filesystem::path& path) const
     if (m_virtualMemoryMb != kDefaultVirtualGeometryMemory)
     {
         json["virtualGeometryMemory"] = m_virtualMemoryMb;
+    }
+    if (m_virtualMeshOcclusion)
+    {
+        json["virtualGeometryMeshOcclusion"] = true;
     }
     if (!m_levelScript.empty())
     {

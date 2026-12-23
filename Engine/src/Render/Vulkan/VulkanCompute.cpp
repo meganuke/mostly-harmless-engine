@@ -153,6 +153,8 @@ void VulkanCompute::destroy()
         m_setLayout = VK_NULL_HANDLE;
     }
     m_queue.clear();
+    m_lateQueue.clear();
+    m_late = false;
     m_ready.clear();
 }
 
@@ -226,7 +228,7 @@ std::uint32_t VulkanCompute::createBuffer(std::size_t bytes)
     Operation clear;
     clear.kind = Operation::Kind::Clear;
     clear.buffer = id;
-    m_queue.push_back(std::move(clear));
+    queue().push_back(std::move(clear));
     return id;
 }
 
@@ -261,7 +263,7 @@ void VulkanCompute::writeBuffer(std::uint32_t buffer, std::size_t offset, const 
     write.offset = offset;
     write.bytes = bytes;
     write.data.assign(static_cast<const std::uint8_t*>(data), static_cast<const std::uint8_t*>(data) + bytes);
-    m_queue.push_back(std::move(write));
+    queue().push_back(std::move(write));
 }
 
 std::uint32_t VulkanCompute::program(const char* name)
@@ -342,7 +344,7 @@ void VulkanCompute::dispatch(const ComputeDispatch& dispatch)
             static_cast<const std::uint8_t*>(dispatch.params), static_cast<const std::uint8_t*>(dispatch.params) + bytes);
     }
     run.dispatch.params = nullptr;
-    m_queue.push_back(std::move(run));
+    queue().push_back(std::move(run));
 }
 
 std::uint32_t VulkanCompute::requestReadback(std::uint32_t buffer, std::size_t offset, std::size_t bytes)
@@ -359,7 +361,7 @@ std::uint32_t VulkanCompute::requestReadback(std::uint32_t buffer, std::size_t o
     read.bytes = bytes;
     read.ticket = m_nextTicket++;
     const std::uint32_t ticket = read.ticket;
-    m_queue.push_back(std::move(read));
+    queue().push_back(std::move(read));
     return ticket;
 }
 
@@ -417,14 +419,25 @@ void VulkanCompute::beginFrame(std::uint32_t slotIndex)
 
 void VulkanCompute::record(VkCommandBuffer commands, std::uint32_t slotIndex)
 {
-    if (!m_device || slotIndex >= m_slots.size() || m_queue.empty())
+    recordQueue(m_queue, commands, slotIndex);
+}
+
+void VulkanCompute::recordAfterScene(VkCommandBuffer commands, std::uint32_t slotIndex)
+{
+    recordQueue(m_lateQueue, commands, slotIndex);
+}
+
+void VulkanCompute::recordQueue(std::vector<Operation>& queue, VkCommandBuffer commands, std::uint32_t slotIndex)
+{
+    if (!m_device || slotIndex >= m_slots.size() || queue.empty())
     {
+        queue.clear();
         return;
     }
     Slot& slot = m_slots[slotIndex];
     // What the frame before drew from these buffers is done before they change.
     barrierBetween(commands);
-    for (Operation& operation : m_queue)
+    for (Operation& operation : queue)
     {
         const Buffer* target = operation.kind == Operation::Kind::Dispatch ? nullptr : find(operation.buffer);
         switch (operation.kind)
@@ -542,7 +555,7 @@ void VulkanCompute::record(VkCommandBuffer commands, std::uint32_t slotIndex)
         }
         barrierBetween(commands);
     }
-    m_queue.clear();
+    queue.clear();
 }
 
 } // namespace mh

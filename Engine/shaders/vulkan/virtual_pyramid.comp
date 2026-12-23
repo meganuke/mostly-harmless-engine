@@ -2,8 +2,8 @@
 #extension GL_GOOGLE_include_directive : require
 
 // Virtualized geometry: one level of the pyramid of depths (virtual_pyramid.glsl), made of
-// the depths drawn so far, in compute and of the rasterizer's clusters (level 0), or of the
-// level before it. Run once a level, after the clusters of the first phase are drawn, so the
+// the depths drawn so far, in compute and of the rasterizer's clusters, and of the frame's
+// other meshes when the renderer handed theirs over (level 0), or of the level before it. Run once a level, after the clusters of the first phase are drawn, so the
 // second phase and the next frame's first can tell what is behind them.
 
 layout(local_size_x = 64) in;
@@ -28,6 +28,15 @@ layout(std430, set = 0, binding = 3) buffer Ids
     uint data[];
 } uIds;
 
+// The depths of the frame's other meshes, as the renderer's G-buffer has them when these
+// programs run after it drew them (VirtualGeometryDraw::sceneDepth): the bits of a float a
+// pixel, stream.w of them a row. With stream.w at 0 there are none, and what is bound here
+// is not read.
+layout(std430, set = 0, binding = 4) readonly buffer Scene
+{
+    uint data[];
+} uScene;
+
 void main()
 {
     int level = uVirtual.occlusion.w;
@@ -41,13 +50,23 @@ void main()
     }
     ivec2 at = ivec2(int(index) % size.x, int(index) / size.x);
     uint farthest = 0xFFFFFFFFu;
+    int pitch = uVirtual.stream.w;
     if (level == 0)
     {
         for (int corner = 0; corner < 4; ++corner)
         {
             ivec2 from = min(at * 2 + ivec2(corner & 1, corner >> 1), picture - 1);
             int pixel = from.y * picture.x + from.x;
-            farthest = min(farthest, max(uDepth.data[pixel], uIds.data[pixel]));
+            uint nearest = max(uDepth.data[pixel], uIds.data[pixel]);
+            if (pitch > 0)
+            {
+                // As the buffer of depths keeps one: a larger number is nearer, and 0 is a
+                // pixel with nothing, which is what the G-buffer was cleared to.
+                uint raw = uScene.data[from.y * pitch + from.x];
+                uint scene = uVirtual.more.z != 0 ? raw : floatBitsToUint(clamp(1.0 - uintBitsToFloat(raw), 0.0, 1.0));
+                nearest = max(nearest, scene);
+            }
+            farthest = min(farthest, nearest);
         }
     }
     else

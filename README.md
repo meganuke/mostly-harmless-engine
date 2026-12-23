@@ -191,8 +191,7 @@ What is not built yet. Nothing here is scheduled.
 - A G-buffer per world for additive scenes.
 - Virtualized geometry (`VirtualGeometry`): transparent materials, the ink line's width
   painted on the vertices, pages read off the frame's thread, compressed pages, occlusion
-  by anything but virtual geometry (a mesh drawn the usual way, and a virtual triangle of
-  more than 256 pixels, hide no cluster), something cheaper than its coarsest clusters for
+  by its own larger triangles (a virtual triangle of more than 256 pixels hides no cluster), something cheaper than its coarsest clusters for
   a mesh a few pixels wide, and a view coarsened to fit when its clusters are more than a
   frame's lists hold (those of the last nodes are left out).
 - Pictures from a camera (`Scene::requestCapture`): a size other than the window's, a

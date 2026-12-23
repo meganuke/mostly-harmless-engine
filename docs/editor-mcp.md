@@ -198,6 +198,7 @@ Returns `dirty` (the scene has unsaved changes), `path`, `prefabEdit`, `visualSt
 | Key | Meaning |
 | --- | --- |
 | `memory` | The megabytes its pages may take (`set_scene_settings`). |
+| `meshOcclusion` | Whether the scene's other meshes hide clusters (`set_scene_settings`). |
 | `instances` | Nodes in view. |
 | `clusters` | Clusters drawn in compute. |
 | `rasterizerClusters` | Clusters drawn by the rasterizer: seen from near, with a cutout material or with an effect. |
@@ -1049,6 +1050,7 @@ Writes the settings of the open scene. Every argument is optional, and every obj
 | `disney` | object | Options of the `disney` style. |
 | `uiFile` | string | The scene's own UI document. |
 | `virtualGeometryMemory` | number, megabytes | How much GPU memory the pages of the scene's Virtual geometry may take: 128 by default, from 8 to 160; a number outside is brought in. A view that needs more than fits is drawn coarser where it does not fit. Saved in the scene. Not a number is `bad_virtual_geometry_memory`. |
+| `virtualGeometryMeshOcclusion` | bool, default `false` | The scene's other meshes hide the clusters of its Virtual geometry: one behind a wall that is a mesh node is not drawn. The frame then draws its meshes first, copies their depths and runs the virtual geometry's compute work after them, which costs a little every frame. The picture is the same. Saved in the scene when `true`. Not a bool is `bad_virtual_geometry_mesh_occlusion`. |
 
 Each object is checked before anything is written. A wrong type returns the error of that object and writes nothing. Number values are held to their ranges. The reply carries each object in full. A style's object is ignored by the other styles.
 

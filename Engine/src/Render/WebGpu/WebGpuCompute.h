@@ -48,6 +48,8 @@ public:
     void destroy()
     {
         m_queueOps.clear();
+        m_lateOps.clear();
+        m_late = false;
         m_buffers.clear();
         m_programs.clear();
         m_staged.clear();
@@ -64,11 +66,42 @@ public:
     // Records everything queued on the frame's encoder, before its passes.
     void execute(wgpu::CommandEncoder& encoder)
     {
+        m_nextParams = 0;
         if (!m_device || m_queueOps.empty())
         {
+            m_queueOps.clear();
             return;
         }
-        ++m_frame;
+        run(encoder, false);
+    }
+
+    // Records what was queued for after the frame's meshes (beginAfterScene), between two
+    // passes of the frame's encoder. Its dispatches take the parameter blocks after the ones
+    // execute gave out.
+    void executeAfterScene(wgpu::CommandEncoder& encoder)
+    {
+        if (!m_device || m_lateOps.empty())
+        {
+            m_lateOps.clear();
+            return;
+        }
+        // A write here keeps its place among the encoder's commands: the queue's own would
+        // land before every pass of the frame.
+        run(encoder, true);
+    }
+
+    bool hasAfterScene() const { return !m_lateOps.empty(); }
+    void beginAfterScene() override { m_late = true; }
+    void endAfterScene() override { m_late = false; }
+
+private:
+    void run(wgpu::CommandEncoder& encoder, bool late)
+    {
+        auto& ops = late ? m_lateOps : m_queueOps;
+        if (!late)
+        {
+            ++m_frame;
+        }
         // Bind groups no dispatch asked for in a few frames: each holds its buffers alive.
         if ((m_frame & 7u) == 0u)
         {
@@ -79,10 +112,10 @@ public:
                     [&](const Group& group) { return group.usedFrame + 8u < m_frame; }),
                 m_groups.end());
         }
-        std::size_t nextParams = 0;
+        std::size_t& nextParams = m_nextParams;
         // Until the first dispatch or readback, a write can be the queue's own.
-        bool ordered = false;
-        for (Operation& operation : m_queueOps)
+        bool ordered = late;
+        for (Operation& operation : ops)
         {
             switch (operation.kind)
             {
@@ -268,9 +301,10 @@ public:
             }
             }
         }
-        m_queueOps.clear();
+        ops.clear();
     }
 
+public:
     // After the frame's commands were submitted: the copies it made can be mapped.
     void afterSubmit()
     {
@@ -384,7 +418,7 @@ public:
         {
             write.data.resize(found->bytes - offset);
         }
-        m_queueOps.push_back(std::move(write));
+        (m_late ? m_lateOps : m_queueOps).push_back(std::move(write));
     }
 
     std::uint32_t program(const char* name) override
@@ -474,7 +508,7 @@ public:
                 static_cast<const std::uint8_t*>(dispatch.params) + bytes);
         }
         run.dispatch.params = nullptr;
-        m_queueOps.push_back(std::move(run));
+        (m_late ? m_lateOps : m_queueOps).push_back(std::move(run));
     }
 
     std::uint32_t requestReadback(std::uint32_t buffer, std::size_t offset, std::size_t bytes) override
@@ -491,7 +525,7 @@ public:
         read.bytes = std::min((bytes + 3) & ~static_cast<std::size_t>(3), found->bytes - offset);
         read.ticket = m_nextTicket++;
         const std::uint32_t ticket = read.ticket;
-        m_queueOps.push_back(std::move(read));
+        (m_late ? m_lateOps : m_queueOps).push_back(std::move(read));
         return ticket;
     }
 
@@ -576,6 +610,11 @@ private:
     std::uint32_t m_nextBuffer = 1;
     std::vector<Program> m_programs;
     std::vector<Operation> m_queueOps;
+    // What was queued between beginAfterScene and endAfterScene.
+    std::vector<Operation> m_lateOps;
+    bool m_late = false;
+    // The next dispatch's parameter block, from execute through executeAfterScene.
+    std::size_t m_nextParams = 0;
     std::vector<Staged> m_staged;
     // Shared with the map callbacks, which may run after this object is gone.
     std::shared_ptr<Arrived> m_arrived = std::make_shared<Arrived>();
