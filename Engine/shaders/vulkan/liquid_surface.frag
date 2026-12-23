@@ -25,8 +25,8 @@ layout(std430, set = 0, binding = 3) readonly buffer LiquidGrid
 } uGrid;
 
 layout(set = 0, binding = 4) uniform sampler2DShadow uShadowAtlas;
-#define MH_SHADOW_MATRIX(i) uSurface.sunShadow[i]
-#define MH_SHADOW_TILE(i) uSurface.sunTile[i]
+#define MH_SHADOW_MATRIX(i) uSurface.shadowMap[i]
+#define MH_SHADOW_TILE(i) uSurface.shadowTile[i]
 #define MH_SHADOW_PHASE uSurface.shadowInfo.y
 #define MH_LIQUID_VULKAN_DEPTH true
 
@@ -34,6 +34,8 @@ layout(set = 0, binding = 4) uniform sampler2DShadow uShadowAtlas;
 #include "world_from_depth.glsl"
 #include "fog.glsl"
 #include "directional_cascade.glsl"
+#include "cube_shadow.glsl"
+#include "light_vector.glsl"
 
 float liqCell(int index)
 {

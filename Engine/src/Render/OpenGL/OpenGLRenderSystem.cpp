@@ -2435,23 +2435,29 @@ void OpenGLRenderSystem::drawLiquidPass()
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, m_targets.depthSampleId());
     program->setUniform("uDepth", 1);
-    // The sun's shadow maps, for what is drawn as a solid (sand).
+    // The shadow maps: the sun's, and every light's for a liquid that takes its point and
+    // spot lights one by one.
     LiquidSunShadow sunShadow;
+    if (m_targets.shadowAtlasId() != 0)
     {
+        static_assert(sizeof(Matrix4) == 64, "the matrices one after the other");
         const int sun = m_shadowMaskIndex;
         const int slot = sun >= 0 && sun < kMaxLights ? m_shadowSlot[sun] : -1;
-        if (slot >= 0 && m_targets.shadowAtlasId() != 0)
+        sunShadow.phase = shadowFilterPhase(taaActive(), m_taaFrame);
+        if (slot >= 0)
         {
-            static_assert(sizeof(Matrix4) == 64, "three matrices one after the other");
             sunShadow.matrices = m_shadowMatrix[slot * 6].m;
             sunShadow.tiles = m_shadowTile[slot * 6];
-            sunShadow.phase = shadowFilterPhase(taaActive(), m_taaFrame);
             sunShadow.light = sun;
-            glActiveTexture(GL_TEXTURE3);
-            glBindTexture(GL_TEXTURE_2D, m_targets.shadowAtlasId());
-            // The texture's own compare: no sampler object on this unit.
-            glBindSampler(3, 0);
         }
+        sunShadow.allMatrices = m_shadowMatrix[0].m;
+        sunShadow.allTiles = m_shadowTile[0];
+        sunShadow.slots = m_shadowSlot;
+        sunShadow.slotCount = m_lightCount;
+        glActiveTexture(GL_TEXTURE3);
+        glBindTexture(GL_TEXTURE_2D, m_targets.shadowAtlasId());
+        // The texture's own compare: no sampler object on this unit.
+        glBindSampler(3, 0);
     }
     program->setUniform("uShadowAtlas", 3);
     glBindVertexArray(m_fullscreenVao);

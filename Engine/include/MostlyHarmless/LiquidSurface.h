@@ -81,6 +81,12 @@ public:
     // light and mirrors nothing.
     void setReflection(float reflection) { m_reflection = reflection < 0.f ? 0.f : (reflection > 1.f ? 1.f : reflection); }
     float reflection() const { return m_reflection; }
+    // The point and spot lights light it one by one: each where it reaches the liquid, as
+    // bright as it is there, with its cone, and kept off by what casts its shadow. The six
+    // nearest that reach the liquid's box do. Off, as it starts, they are taken together at
+    // the middle of the box, as light from all round and the same over the whole liquid.
+    void setLocalLights(bool on) { m_localLights = on; }
+    bool localLights() const { return m_localLights; }
 
     // Buoyancy, as a LiquidVolume's: see LiquidVolume::setBuoyancy.
     void setBuoyancy(bool buoyancy) { m_buoyancy = buoyancy; }
@@ -160,6 +166,7 @@ private:
     float m_refraction = 1.f;
     bool m_waveRefraction = true;
     float m_reflection = 0.f;
+    bool m_localLights = false;
     bool m_buoyancy = true;
     float m_density = 1000.f;
     float m_drag = 4.f;

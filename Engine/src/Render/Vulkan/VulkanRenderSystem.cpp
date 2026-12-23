@@ -3131,18 +3131,23 @@ void VulkanRenderSystem::drawTransparentPass()
         const Matrix4 viewProj = invViewProj.inverse();
         FogBlock fogBlock;
         std::memcpy(fogBlock.v, m_frameUbo.fog, sizeof(fogBlock.v));
-        // The sun's shadow maps, for what is drawn as a solid (sand).
+        // The shadow maps: the sun's, and every light's for a liquid that takes its point
+        // and spot lights one by one.
         LiquidSunShadow sunShadow;
         {
             const int sun = static_cast<int>(m_frameUbo.lightCount[2]);
             const int slot = sun >= 0 && sun < kMaxLights ? m_shadowSlot[sun] : -1;
+            sunShadow.phase = m_frameUbo.shadowParams[0];
             if (slot >= 0)
             {
                 sunShadow.matrices = m_frameUbo.shadowMatrix[slot * 6];
                 sunShadow.tiles = m_frameUbo.shadowTile[slot * 6];
-                sunShadow.phase = m_frameUbo.shadowParams[0];
                 sunShadow.light = sun;
             }
+            sunShadow.allMatrices = m_frameUbo.shadowMatrix[0];
+            sunShadow.allTiles = m_frameUbo.shadowTile[0];
+            sunShadow.slots = m_shadowSlot;
+            sunShadow.slotCount = static_cast<int>(m_frameUbo.lightCount[0]);
         }
         for (const LiquidSurfaceDraw& draw : m_liquidDraws)
         {

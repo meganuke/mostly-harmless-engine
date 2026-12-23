@@ -5136,6 +5136,20 @@ void Editor::drawLiquidVolumeInspector(mh::LiquidVolume& liquid)
             "is shifted as well.");
         }
     }
+    {
+        bool lamps = liquid.localLights();
+        if (ImGui::Checkbox("Light by each lamp", &lamps))
+        {
+            liquid.setLocalLights(lamps);
+        }
+        if (ImGui::IsItemHovered())
+        {
+        ImGui::SetTooltip(
+            "The point and spot lights light it one by one: each where it reaches the liquid, as bright as it is\n"
+            "there, and kept off by what casts its shadow. The six nearest that reach the liquid do.\n"
+            "Off: they are taken together at the middle of its box, the same over the whole liquid.");
+        }
+    }
     value = liquid.reflection();
     if (ImGui::SliderFloat("Reflection", &value, 0.f, 1.f, "%.2f"))
     {
@@ -5372,6 +5386,20 @@ void Editor::drawLiquidSurfaceInspector(mh::LiquidSurface& water)
             "Only the waves bend what is seen through it. Still liquid shows what is under it where it is,\n"
             "and what floats on it leaves no outline of itself on the surface. Off: the whole view through it\n"
             "is shifted as well.");
+        }
+    }
+    {
+        bool lamps = water.localLights();
+        if (ImGui::Checkbox("Light by each lamp", &lamps))
+        {
+            water.setLocalLights(lamps);
+        }
+        if (ImGui::IsItemHovered())
+        {
+        ImGui::SetTooltip(
+            "The point and spot lights light it one by one: each where it reaches the liquid, as bright as it is\n"
+            "there, and kept off by what casts its shadow. The six nearest that reach the liquid do.\n"
+            "Off: they are taken together at the middle of its box, the same over the whole liquid.");
         }
     }
     value = water.reflection();

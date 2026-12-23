@@ -10017,6 +10017,154 @@ CaseResult runT54(Session* session)
                 num(static_cast<float>(plain)) + " without");
     }
 
+    // The lamps: a lake at night, a point light over its middle and a slab that stands in the
+    // water on one side of it. With the lake's lamps taken together the water is as bright
+    // on both sides of the slab; taken one by one, the water behind the slab is in its
+    // shadow while the water on the open side is lit. Then the same under a spot.
+    {
+        mh::Scene scene;
+        SceneExit guard{&scene, &renderer};
+        scene.setPhysicsEnabled(true);
+        scene.lighting().ambient = {0.02f, 0.02f, 0.02f};
+        mh::Material slabMaterial;
+        prepareLit(slabMaterial);
+        slabMaterial.setAlbedoColor({0.25f, 0.25f, 0.25f});
+        slabMaterial.setDoubleSided(true);
+        mh::Camera* camera = addCamera(scene, {0.f, 6.f, 9.f}, 60.f, 200.f);
+        if (camera)
+        {
+            camera->node()->setEulerDegrees({-35.f, 0.f, 0.f});
+            camera->setBackground({0.f, 0.f, 0.f});
+        }
+        addStatic(scene, "bed", {0.f, -2.f, 0.f}, {30.f, 0.5f, 30.f});
+        mh::Node* waterNode = scene.createLiquidSurfaceNode(&scene.root(), "lake");
+        mh::LiquidSurface* water = nullptr;
+        for (const auto& object : waterNode->objects())
+        {
+            water = object && object->asLiquidSurface() ? object->asLiquidSurface() : water;
+        }
+        mh::Node* lampNode = scene.createLightNode(&scene.root(), "lamp");
+        mh::Light* lamp = nullptr;
+        for (const auto& object : lampNode->objects())
+        {
+            lamp = object && object->asLight() ? object->asLight() : lamp;
+        }
+        if (!water || !lamp || !camera)
+        {
+            result.check(false, "lamp shadow", "could not create the lake, the lamp or the camera");
+            return result;
+        }
+        water->setExtents(8.f, 8.f);
+        water->setCellSize(0.25f);
+        water->setColor({0.2f, 0.5f, 0.6f});
+        water->setOpacity(20.f);
+        lampNode->setPosition({0.f, 1.5f, 0.f});
+        lamp->setType(mh::LightType::Point);
+        lamp->setColor({1.f, 1.f, 1.f});
+        lamp->setIntensity(6.f);
+        lamp->setRange(7.f);
+        lamp->setCastShadows(true);
+        const mh::Matrix4 bedWorld = mh::Matrix4::translation({0.f, -2.f, 0.f}) * mh::Matrix4::scale({60.f, 1.f, 60.f});
+        const mh::Matrix4 slabWorld = mh::Matrix4::translation({1.5f, 1.5f, 0.f}) * mh::Matrix4::scale({0.2f, 4.f, 4.f});
+        session->onDraw = [&]() {
+            renderer.drawMesh(*box, slabMaterial, bedWorld, 0, box->indexCount());
+            renderer.drawMesh(*box, slabMaterial, slabWorld, 0, box->indexCount());
+        };
+        const auto shoot = [&](mh::Image& shot, const char* name) {
+            for (int i = 0; i < 30; ++i)
+            {
+                session->frame(scene, kDt, true, nullptr);
+            }
+            const bool wanted = renderer.requestPresentedCapture();
+            session->frame(scene, kDt, true, nullptr);
+            const bool taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+            const char* dump = std::getenv("MH_BENCH_DUMP");
+            if (dump && taken)
+            {
+                const std::filesystem::path file = std::filesystem::path(dump) /
+                    (std::string(session->rendererName()) + "-t54-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+                if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+                {
+                    std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                    std::fclose(out);
+                }
+            }
+            return taken;
+        };
+        // The mean brightness, 0 to 255, of a rectangle given in hundredths of the picture.
+        const auto bright = [](const mh::Image& shot, int x0, int x1, int y0, int y1) {
+            double sum = 0.0;
+            std::size_t count = 0;
+            for (int y = shot.height * y0 / 100; y < shot.height * y1 / 100; ++y)
+            {
+                for (int x = shot.width * x0 / 100; x < shot.width * x1 / 100; ++x)
+                {
+                    const std::uint8_t* pixel = &shot.pixels[(static_cast<std::size_t>(y) * shot.width + x) * 4];
+                    sum += (static_cast<int>(pixel[0]) + static_cast<int>(pixel[1]) + static_cast<int>(pixel[2])) / 3.0;
+                    ++count;
+                }
+            }
+            return count > 0 ? sum / static_cast<double>(count) : 0.0;
+        };
+        mh::Image together;
+        mh::Image each;
+        mh::Image eachNoShadow;
+        mh::Image spot;
+        bool taken = shoot(together, "lamps-together");
+        water->setLocalLights(true);
+        taken = shoot(each, "lamps-each") && taken;
+        lamp->setCastShadows(false);
+        taken = shoot(eachNoShadow, "lamps-each-no-shadow") && taken;
+        // A spot 4 m over the middle that points straight down, wide enough to light both sides.
+        lamp->setCastShadows(true);
+        lampNode->setPosition({0.f, 4.f, 0.f});
+        lampNode->setEulerDegrees({-90.f, 0.f, 0.f});
+        lamp->setType(mh::LightType::Spot);
+        lamp->setRange(10.f);
+        lamp->setInnerCone(45.f);
+        lamp->setOuterCone(55.f);
+        taken = shoot(spot, "lamps-spot") && taken;
+        session->onDraw = nullptr;
+        if (taken)
+        {
+            // The water 3 m from the lamp on the open side, and 3 m from it behind the slab.
+            const double openTogether = bright(together, 33, 39, 45, 51);
+            const double behindTogether = bright(together, 61, 67, 45, 51);
+            const double openEach = bright(each, 33, 39, 45, 51);
+            const double behindEach = bright(each, 61, 67, 45, 51);
+            const double openBare = bright(eachNoShadow, 33, 39, 45, 51);
+            const double behindBare = bright(eachNoShadow, 61, 67, 45, 51);
+            const double openSpot = bright(spot, 33, 39, 45, 51);
+            const double behindSpot = bright(spot, 61, 67, 45, 51);
+            result.extra["lampOpenTogether"] = static_cast<float>(openTogether);
+            result.extra["lampBehindTogether"] = static_cast<float>(behindTogether);
+            result.extra["lampOpenEach"] = static_cast<float>(openEach);
+            result.extra["lampBehindEach"] = static_cast<float>(behindEach);
+            result.extra["lampOpenSpot"] = static_cast<float>(openSpot);
+            result.extra["lampBehindSpot"] = static_cast<float>(behindSpot);
+            result.check(
+                openTogether > 10.0 && std::fabs(openTogether - behindTogether) < 6.0,
+                "lamps together",
+                "with its lamps taken together the lake is " + num(static_cast<float>(openTogether)) + " of 255 bright on the open side of a slab and " +
+                    num(static_cast<float>(behindTogether)) + " behind it");
+            result.check(
+                openEach > behindEach + 15.0 && std::fabs(openBare - behindBare) < 6.0,
+                "lamp shadow",
+                "with its lamps taken one by one it is " + num(static_cast<float>(openEach)) + " on the open side and " +
+                    num(static_cast<float>(behindEach)) + " behind the slab; " + num(static_cast<float>(openBare)) + " and " +
+                    num(static_cast<float>(behindBare)) + " when the lamp casts no shadow");
+            result.check(
+                openSpot > behindSpot + 15.0,
+                "spot shadow",
+                "under a spot it is " + num(static_cast<float>(openSpot)) + " on the open side and " + num(static_cast<float>(behindSpot)) +
+                    " behind the slab");
+        }
+        else
+        {
+            result.check(false, "lamp shadow", "the pictures of the lake under a lamp were not taken");
+        }
+    }
+
     // Thin layers.
     {
         mh::Scene scene;

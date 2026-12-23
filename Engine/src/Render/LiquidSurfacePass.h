@@ -13,6 +13,13 @@
 namespace mh
 {
 
+// The point and spot lights a liquid takes one by one (LiquidSurfaceDraw::localLights), and
+// the shadow maps they bring between them: one for a spot, six for a point light.
+constexpr int kLiquidLamps = 6;
+constexpr int kLiquidLampMaps = 12;
+// The sun's three maps, then the lamps'.
+constexpr int kLiquidShadowMaps = 3 + kLiquidLampMaps;
+
 // The uniform block of liquid_surface.glsl (LIQUID_SURFACE_FIELDS), std140. The three
 // renderers fill it the same way; only the matrices are each one's own.
 struct LiquidSurfaceBlock
@@ -27,12 +34,18 @@ struct LiquidSurfaceBlock
     float sunDir[4];
     float sunColor[4];
     float sky[4];
-    float sunShadow[3][16];
-    float sunTile[3][4];
+    float shadowMap[kLiquidShadowMaps][16];
+    float shadowTile[kLiquidShadowMaps][4];
     float shadowInfo[4];
     float fog[kFogBlockVectors][4];
+    float lampPos[kLiquidLamps][4];
+    float lampColor[kLiquidLamps][4];
+    float lampDir[kLiquidLamps][4];
+    float lampCone[kLiquidLamps][4];
 };
-static_assert(sizeof(LiquidSurfaceBlock) == 512 + kFogBlockVectors * 16, "liquid_surface.glsl's block");
+static_assert(
+    sizeof(LiquidSurfaceBlock) == 272 + kLiquidShadowMaps * 80 + kFogBlockVectors * 16 + kLiquidLamps * 64,
+    "liquid_surface.glsl's block");
 
 // The sun's three shadow maps for a liquid surface: where a renderer keeps their matrices
 // (three mat4, one after the other) and their tiles (three vec4). Null matrices: the sun
@@ -44,6 +57,14 @@ struct LiquidSunShadow
     float phase = 0.f;
     // The light the maps are of: its place among the lights given to fillLiquidSurfaceBlock.
     int light = -1;
+    // Every map of the frame's atlas, for the point and spot lights of a liquid that takes
+    // them one by one: the matrices one after the other and as many tiles, a light's at its
+    // slot * 6 + face, and the slot of each light given to fillLiquidSurfaceBlock (-1: it
+    // has none). Null: those lights cast no shadow on the liquid.
+    const float* allMatrices = nullptr;
+    const float* allTiles = nullptr;
+    const int* slots = nullptr;
+    int slotCount = 0;
 };
 
 // The styles that draw in flat tones: the liquid is then two tones and a hard highlight,
@@ -115,8 +136,8 @@ inline LiquidSurfaceBlock fillLiquidSurfaceBlock(
         block.sunColor[2] = light.color.z * light.intensity;
         if (mapped)
         {
-            std::memcpy(block.sunShadow, shadow.matrices, sizeof(block.sunShadow));
-            std::memcpy(block.sunTile, shadow.tiles, sizeof(block.sunTile));
+            std::memcpy(block.shadowMap, shadow.matrices, sizeof(float) * 16 * 3);
+            std::memcpy(block.shadowTile, shadow.tiles, sizeof(float) * 4 * 3);
             block.shadowInfo[0] = 1.f;
             block.shadowInfo[1] = shadow.phase;
             block.shadowInfo[2] = light.shadowStrength < 0.f ? 0.f : (light.shadowStrength > 1.f ? 1.f : light.shadowStrength);
@@ -127,6 +148,71 @@ inline LiquidSurfaceBlock fillLiquidSurfaceBlock(
     block.sky[1] = ambient.y;
     block.sky[2] = ambient.z;
     block.sky[3] = draw.waveRefraction ? 1.f : 0.f;
+    if (draw.localLights)
+    {
+        // The lights that are not the sun, one by one: the first that reach the liquid's box,
+        // which are the nearest to the camera, each with what the shader needs to light a
+        // place as a surface there is lit, and its shadow maps while there is room for them.
+        const bool field = draw.kind == 1;
+        const vector3 low{draw.boxMin[0], field ? draw.boxMin[1] - draw.waveReach : draw.boxMin[1], draw.boxMin[2]};
+        const vector3 high{
+            draw.boxMin[0] + static_cast<float>(draw.grid[0]) * draw.cell,
+            field ? draw.boxMin[1] + draw.waveReach : draw.boxMin[1] + static_cast<float>(draw.grid[1]) * draw.cell,
+            draw.boxMin[2] + static_cast<float>(draw.grid[2]) * draw.cell};
+        constexpr float kDegToRad = 3.14159265358979323846f / 180.f;
+        int lamps = 0;
+        int maps = 0;
+        for (int i = 0; lights && i < lightCount && lamps < kLiquidLamps; ++i)
+        {
+            const LightData& light = lights[i];
+            if (light.type == LightType::Directional || light.skyOccluder || !(light.range > 0.f) || !(light.intensity > 0.f))
+            {
+                continue;
+            }
+            const auto held = [](float value, float least, float most) { return value < least ? least : (value > most ? most : value); };
+            const vector3 nearest{
+                held(light.position.x, low.x, high.x), held(light.position.y, low.y, high.y), held(light.position.z, low.z, high.z)};
+            if ((light.position - nearest).length() >= light.range)
+            {
+                continue;
+            }
+            const bool spot = light.type == LightType::Spot;
+            block.lampPos[lamps][0] = light.position.x;
+            block.lampPos[lamps][1] = light.position.y;
+            block.lampPos[lamps][2] = light.position.z;
+            block.lampPos[lamps][3] = light.range;
+            block.lampColor[lamps][0] = light.color.x * light.intensity;
+            block.lampColor[lamps][1] = light.color.y * light.intensity;
+            block.lampColor[lamps][2] = light.color.z * light.intensity;
+            block.lampColor[lamps][3] = spot ? 2.f : 0.f;
+            block.lampDir[lamps][0] = light.direction.x;
+            block.lampDir[lamps][1] = light.direction.y;
+            block.lampDir[lamps][2] = light.direction.z;
+            block.lampCone[lamps][0] = std::cos(light.innerConeDegrees * kDegToRad);
+            block.lampCone[lamps][1] = std::cos(light.outerConeDegrees * kDegToRad);
+            block.lampCone[lamps][2] = -1.f;
+            const int slot = shadow.slots && i < shadow.slotCount ? shadow.slots[i] : -1;
+            const int needed = spot ? 1 : 6;
+            const float strength = held(light.shadowStrength, 0.f, 1.f);
+            if (light.castShadows && strength > 0.f && slot >= 0 && shadow.allMatrices && shadow.allTiles &&
+                maps + needed <= kLiquidLampMaps)
+            {
+                std::memcpy(block.shadowMap[3 + maps], shadow.allMatrices + slot * 6 * 16, sizeof(float) * 16 * needed);
+                std::memcpy(block.shadowTile[3 + maps], shadow.allTiles + slot * 6 * 4, sizeof(float) * 4 * needed);
+                block.lampDir[lamps][3] = strength;
+                block.lampCone[lamps][2] = static_cast<float>(3 + maps);
+                // 0 a hard shadow, 1 to 3 a soft one at the light's quality.
+                block.lampCone[lamps][3] =
+                    light.shadowType == ShadowType::Soft ? 1.f + static_cast<float>(static_cast<int>(light.shadowQuality)) : 0.f;
+                block.shadowInfo[1] = shadow.phase;
+                maps += needed;
+            }
+            ++lamps;
+        }
+        block.shadowInfo[3] = static_cast<float>(lamps);
+        std::memcpy(block.fog, fog.v, sizeof(block.fog));
+        return block;
+    }
     // The lights that are not the sun (a torch, a lamp) light the liquid too, taken at the
     // middle of its box: all of them together as light from all round, and, where there is
     // no sun, the strongest of them as the one whose side the liquid shows lit.

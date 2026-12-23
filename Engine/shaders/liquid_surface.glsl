@@ -26,10 +26,14 @@
     vec4 sunDir; \
     vec4 sunColor; \
     vec4 sky; \
-    mat4 sunShadow[3]; \
-    vec4 sunTile[3]; \
+    mat4 shadowMap[15]; \
+    vec4 shadowTile[15]; \
     vec4 shadowInfo; \
-    vec4 fog[19];
+    vec4 fog[19]; \
+    vec4 lampPos[6]; \
+    vec4 lampColor[6]; \
+    vec4 lampDir[6]; \
+    vec4 lampCone[6];
 // boxMin: xyz the lowest corner of the box, w the side of a cell (metres).
 // grid: cells along each axis; w 0 for a LiquidVolume, 1 for a LiquidSurface, whose grid
 //   is one cell deep, holds heights over its level (metres) and has its level in boxMin.y.
@@ -42,12 +46,21 @@
 //   surface mirrors what the picture shows round it, 0 to 1.
 // sky: rgb, what the surface mirrors and what lights it from all round; w, 1 when only the
 // waves bend what is seen through it.
-// sunShadow, sunTile: the sun's three shadow maps, a matrix and a tile of the atlas each
-//   (directional_cascade.glsl). shadowInfo: x 1 when the sun has them, y the number of the
-//   frame that turns the filter under TAA, z how dark the sun's shadow is, 0 to 1.
+// shadowMap, shadowTile: shadow maps, a matrix and a tile of the atlas each
+//   (directional_cascade.glsl): the sun's three, then those of the lamps. shadowInfo: x 1
+//   when the sun has its three, y the number of the frame that turns the filter under TAA,
+//   z how dark the sun's shadow is, 0 to 1, w how many lamps there are.
+// The lamps are the point and spot lights of a liquid that takes them one by one
+//   (LiquidSurfaceDraw::localLights), up to six.
+//   lampPos: xyz, w the range. lampColor: rgb the colour times the intensity, a 0 for a
+//   point light and 2 for a spot. lampDir: xyz where a spot points, w how dark its shadow
+//   is (0: it casts none). lampCone: x and y the cosines of a spot's inner and outer cone,
+//   z its first shadow map (one for a spot, six for a point light) or -1, w its filter: 0
+//   hard, 1 to 3 soft at low, medium and high.
 //
 // For the shadows the parent also declares uShadowAtlas (a sampler2DShadow, or what stands
-// for one), defines MH_SHADOW_MATRIX(i) and MH_SHADOW_TILE(i) as uSurface.sunShadow[i] and
-// uSurface.sunTile[i], MH_SHADOW_PHASE as uSurface.shadowInfo.y and MH_LIQUID_VULKAN_DEPTH
-// (true where the maps store depth 0..1), and includes directional_cascade.glsl.
+// for one), defines MH_SHADOW_MATRIX(i) and MH_SHADOW_TILE(i) as uSurface.shadowMap[i] and
+// uSurface.shadowTile[i], MH_SHADOW_PHASE as uSurface.shadowInfo.y and MH_LIQUID_VULKAN_DEPTH
+// (true where the maps store depth 0..1), and includes directional_cascade.glsl,
+// cube_shadow.glsl and light_vector.glsl.
 

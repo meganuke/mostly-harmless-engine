@@ -241,6 +241,63 @@ float liqNoise(vec3 p)
     return mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z);
 }
 
+// What the liquid's lamps give a place of it: the point and spot lights it takes one by one
+// (liquid_surface.glsl). body is the light that falls there, for the liquid's colour to
+// take; spark the highlight toward the eye. Each lamp is as bright as a surface there would
+// find it (its fall with the distance, its cone) and is kept off by what casts its shadow,
+// asked at `at` with the normal `shaped` (the surface before any grain). normal is the one
+// that is lit, dir the ray from the eye. wrapped: a liquid, which a lamp behind its slope
+// still lights a little, as the sun does; not wrapped, a solid. plain: the flat styles, in
+// which a place is in the lamp's light or out of it, with a hard edge to its shadow.
+void liquidLamps(vec3 at, vec3 shaped, vec3 normal, vec3 dir, bool wrapped, bool plain, out vec3 body, out vec3 spark)
+{
+    body = vec3(0.0);
+    spark = vec3(0.0);
+    int lamps = int(uSurface.shadowInfo.w + 0.5);
+    for (int i = 0; i < 6; ++i)
+    {
+        if (i >= lamps)
+        {
+            break;
+        }
+        vec4 place = uSurface.lampPos[i];
+        vec4 aim = uSurface.lampDir[i];
+        vec4 cone = uSurface.lampCone[i];
+        vec3 L;
+        float atten;
+        mhLightVector(int(uSurface.lampColor[i].a + 0.5), place.xyz, aim.xyz, place.w, cone.xy, at, L, atten);
+        if (atten <= 0.0)
+        {
+            continue;
+        }
+        float reached = 1.0;
+        int base = int(floor(cone.z + 0.5));
+        if (aim.w > 0.0 && base >= 0)
+        {
+            float soft = cone.w > 0.5 ? 1.0 : 0.0;
+            float quality = max(cone.w - 1.0, 0.0);
+            float lit = uSurface.lampColor[i].a < 1.0
+                ? mhCubeShadow(at, shaped, L, place.xyz, place.w, soft, quality, base)
+                : spotProjectiveShadow(MH_SHADOW_MATRIX(base), MH_SHADOW_TILE(base), soft, quality, at, shaped, L, MH_LIQUID_VULKAN_DEPTH);
+            reached = mix(1.0, lit, clamp(aim.w, 0.0, 1.0));
+        }
+        vec3 light = uSurface.lampColor[i].rgb * atten;
+        float facing = dot(normal, L);
+        vec3 halfway = normalize(L - dir);
+        if (plain)
+        {
+            float on = facing > 0.1 && reached > 0.5 ? 1.0 : 0.0;
+            body += light * (0.5 * on);
+            spark += light * (step(0.985, dot(normal, halfway)) * 0.5 * on);
+        }
+        else
+        {
+            body += light * ((wrapped ? clamp(facing * 0.5 + 0.5, 0.0, 1.0) * 0.6 : max(facing, 0.0)) * reached);
+            spark += light * (pow(clamp(dot(normal, halfway), 0.0, 1.0), 180.0) * reached);
+        }
+    }
+}
+
 // A granular material (sand): nothing is seen through it. It is lit by the sun and the
 // sky as a rough solid, its own heap shades it, and a grain breaks its colour up.
 vec3 liquidSolid(vec3 world, vec3 normal, vec3 dir)
@@ -297,6 +354,13 @@ vec3 liquidSolid(vec3 world, vec3 normal, vec3 dir)
             }
         }
     }
+    // Its lamps, each with its shadow maps; the heap does not shade itself from them.
+    vec3 lampBody = vec3(0.0);
+    vec3 lampSpark = vec3(0.0);
+    if (uSurface.shadowInfo.w > 0.5)
+    {
+        liquidLamps(world, smooth_, normal, dir, false, plain, lampBody, lampSpark);
+    }
     vec3 lit;
     if (plain)
     {
@@ -304,12 +368,13 @@ vec3 liquidSolid(vec3 world, vec3 normal, vec3 dir)
         // turns away from the eye: the line the style draws round everything else.
         float lightness = facing * open;
         float tone = uSurface.sunDir.w > 0.5 ? (lightness > 0.62 ? 1.0 : (lightness > 0.12 ? 0.78 : 0.55)) : 1.0;
-        tone *= dot(normal, -dir) < 0.2 ? 0.45 : 1.0;
-        lit = tint * tone * (uSurface.sky.rgb + uSurface.sunColor.rgb * 0.5);
+        float rim = dot(normal, -dir) < 0.2 ? 0.45 : 1.0;
+        tone *= rim;
+        lit = tint * tone * (uSurface.sky.rgb + uSurface.sunColor.rgb * 0.5) + tint * rim * lampBody;
     }
     else
     {
-        lit = tint * (uSurface.sky.rgb + uSurface.sunColor.rgb * max(facing, 0.0) * open * uSurface.sunDir.w);
+        lit = tint * (uSurface.sky.rgb + uSurface.sunColor.rgb * max(facing, 0.0) * open * uSurface.sunDir.w) + tint * lampBody;
     }
     return lit;
 }
@@ -563,19 +628,29 @@ bool liquidSurface(vec2 uv, out vec3 color)
             0, 1.0, 1.0, inside ? eye : world, inside ? vec3(0.0, 1.0, 0.0) : normal, toSun, MH_LIQUID_VULKAN_DEPTH);
         sunlit = mix(1.0, reached, clamp(uSurface.shadowInfo.z, 0.0, 1.0));
     }
+    // Its lamps, each with its own shadow, asked where the sun's is.
+    vec3 lampBody = vec3(0.0);
+    vec3 lampSpark = vec3(0.0);
+    if (uSurface.shadowInfo.w > 0.5)
+    {
+        vec3 over = inside ? vec3(0.0, 1.0, 0.0) : normal;
+        liquidLamps(inside ? eye : world, over, normal, dir, true, plain, lampBody, lampSpark);
+        lampSpark *= inside ? 0.0 : 1.0;
+    }
     vec3 lit;
     if (plain)
     {
         // Two flat tones and a hard highlight: what the sun does not reach is in the darker one.
         float tone = uSurface.sunDir.w > 0.5 ? (facing > 0.1 && sunlit > 0.5 ? 1.0 : 0.6) : 1.0;
-        vec3 body = tint * tone * (uSurface.sky.rgb + uSurface.sunColor.rgb * 0.5);
+        vec3 body = tint * tone * (uSurface.sky.rgb + uSurface.sunColor.rgb * 0.5) + tint * lampBody;
         lit = mix(behind, body, max(hidden, 0.55));
         vec3 halfway = normalize(toSun - dir);
         lit += uSurface.sunColor.rgb * step(0.985, dot(normal, halfway)) * uSurface.sunDir.w * 0.5 * step(0.5, sunlit);
+        lit += lampSpark;
     }
     else
     {
-        vec3 body = tint * (uSurface.sky.rgb + uSurface.sunColor.rgb * clamp(facing * 0.5 + 0.5, 0.0, 1.0) * 0.6 * sunlit);
+        vec3 body = tint * (uSurface.sky.rgb + uSurface.sunColor.rgb * clamp(facing * 0.5 + 0.5, 0.0, 1.0) * 0.6 * sunlit) + tint * lampBody;
         // A thin layer already takes some of the liquid's colour.
         vec3 through = behind * mix(vec3(1.0), tint, clamp(thickness * uSurface.color.w * 2.0, 0.0, 0.6));
         lit = mix(through, body, hidden);
@@ -604,6 +679,7 @@ bool liquidSurface(vec2 uv, out vec3 color)
         vec3 halfway = normalize(toSun - dir);
         float spark = pow(clamp(dot(normal, halfway), 0.0, 1.0), 180.0);
         lit += uSurface.sunColor.rgb * spark * uSurface.sunDir.w * sunlit * (inside ? 0.0 : 1.0);
+        lit += lampSpark;
     }
     vec4 haze = mhFog(world, false);
     color = mix(lit, haze.rgb, haze.a);

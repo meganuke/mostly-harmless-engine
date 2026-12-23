@@ -66,6 +66,7 @@
 #include <chrono>
 #include <thread>
 #include "Render/DepthOfField.h"
+#include "Render/LiquidSurfacePass.h"
 #include "Render/MotionPose.h"
 #include "Render/SceneGrade.h"
 #include "Render/ParallelSort.h"
@@ -19425,6 +19426,23 @@ void testLiquidGround()
     liquid->setReflection(0.f);
     liquid->setSpread(-1.f);
     CHECK(liquid->spread() == 0.f);
+    // Its lamps one by one: off unless asked for, not in a file that does not ask, kept by one that does.
+    CHECK(!liquid->localLights());
+    {
+        CHECK(scene.save(file));
+        std::ifstream in(file);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(text.find("\"localLights\"") == std::string::npos);
+    }
+    liquid->setLocalLights(true);
+    {
+        mh::Scene lamped;
+        mh::LiquidVolume* read = nullptr;
+        bool hasKey = true;
+        readBack(read, lamped, hasKey);
+        CHECK(read != nullptr && read->localLights());
+    }
+    liquid->setLocalLights(false);
     liquid->setGranular(true);
     liquid->setFrictionAngle(41.f);
     liquid->setCohesion(0.5f);
@@ -24659,8 +24677,9 @@ void testLiquidSurfaceShore()
     CHECK(near(water->gridCell(), 400.f / 512.f, 0.001f));
 
     // A mirror is an option, off unless asked for, and the file keeps it.
-    CHECK(water->reflection() == 0.f);
+    CHECK(water->reflection() == 0.f && !water->localLights());
     water->setReflection(0.6f);
+    water->setLocalLights(true);
     const auto file = std::filesystem::temp_directory_path() / "mh-liquid-surface-mirror.json";
     CHECK(scene.save(file));
     {
@@ -24676,9 +24695,109 @@ void testLiquidSurfaceShore()
             }
         }
         CHECK(read != nullptr && near(read->reflection(), 0.6f, 0.0001f));
+        CHECK(read != nullptr && read->localLights());
     }
     std::error_code removed;
     std::filesystem::remove(file, removed);
+
+    // The block the liquid pass reads (Render/LiquidSurfacePass.h): the point and spot lights
+    // taken at the middle of the box, or one by one with their shadow maps.
+    {
+        mh::LiquidSurfaceDraw draw;
+        draw.kind = 1;
+        draw.waveReach = 0.5f;
+        draw.boxMin[0] = -8.f;
+        draw.boxMin[1] = 0.f;
+        draw.boxMin[2] = -8.f;
+        draw.cell = 0.25f;
+        draw.grid[0] = 64;
+        draw.grid[1] = 1;
+        draw.grid[2] = 64;
+        mh::LightData lights[9];
+        // A sun, a point light over the lake, a spot beside it, a point light out of reach,
+        // and five more point lights over it.
+        lights[0].type = mh::LightType::Directional;
+        lights[0].direction = {0.f, -1.f, 0.f};
+        lights[1].type = mh::LightType::Point;
+        lights[1].position = {0.f, 2.f, 0.f};
+        lights[1].range = 6.f;
+        lights[1].intensity = 3.f;
+        lights[1].color = {1.f, 0.5f, 0.25f};
+        lights[1].shadowStrength = 0.8f;
+        lights[2].type = mh::LightType::Spot;
+        lights[2].position = {9.f, 1.f, 0.f};
+        lights[2].direction = {-1.f, 0.f, 0.f};
+        lights[2].range = 5.f;
+        lights[2].innerConeDegrees = 0.f;
+        lights[2].outerConeDegrees = 60.f;
+        lights[2].shadowType = mh::ShadowType::Hard;
+        lights[3].type = mh::LightType::Point;
+        lights[3].position = {30.f, 2.f, 0.f};
+        lights[3].range = 6.f;
+        for (int i = 4; i < 9; ++i)
+        {
+            lights[i].type = mh::LightType::Point;
+            lights[i].position = {static_cast<float>(i) - 6.f, 1.f, 3.f};
+            lights[i].range = 4.f;
+        }
+        const mh::vector3 ambient{0.1f, 0.1f, 0.1f};
+        const mh::FogBlock noFog;
+        // Every map of a frame: map m holds m in its matrix and in its tile.
+        std::vector<float> matrices(96 * 16);
+        std::vector<float> tiles(96 * 4);
+        for (int m = 0; m < 96; ++m)
+        {
+            matrices[static_cast<std::size_t>(m) * 16] = static_cast<float>(m);
+            tiles[static_cast<std::size_t>(m) * 4] = static_cast<float>(m);
+        }
+        // The sun in slot 0, the first point light in 2, the spot in 5, one of the rest in 7
+        // and another in 8: two cubes and a spot are 13 maps, one more than there is room for.
+        const int slots[9] = {0, 2, 5, -1, 7, 8, -1, -1, -1};
+        mh::LiquidSunShadow maps;
+        maps.matrices = matrices.data();
+        maps.tiles = tiles.data();
+        maps.light = 0;
+        maps.phase = 3.f;
+        maps.allMatrices = matrices.data();
+        maps.allTiles = tiles.data();
+        maps.slots = slots;
+        maps.slotCount = 9;
+        const mh::Matrix4 identity = mh::Matrix4::identity();
+
+        // Off: the lights that reach the middle are in the light from all round, and no lamp is listed.
+        const mh::LiquidSurfaceBlock together = mh::fillLiquidSurfaceBlock(
+            draw, identity, identity, {0.f, 5.f, 10.f}, lights, 9, ambient, mh::VisualStyleId::Default, noFog, maps);
+        CHECK(near(together.shadowInfo[3], 0.f) && together.sky[0] > ambient.x + 0.1f);
+        CHECK(near(together.shadowInfo[0], 1.f) && near(together.shadowInfo[1], 3.f));
+
+        // On: the light from all round is the ambient alone, and the first six lights that
+        // reach the box are listed in the frame's order: 1, 2, 4, 5, 6 and 7. The one out of
+        // reach is not, and the last has no room.
+        draw.localLights = true;
+        const mh::LiquidSurfaceBlock block = mh::fillLiquidSurfaceBlock(
+            draw, identity, identity, {0.f, 5.f, 10.f}, lights, 9, ambient, mh::VisualStyleId::Default, noFog, maps);
+        CHECK(near(block.sky[0], ambient.x) && near(block.sky[1], ambient.y));
+        CHECK(near(block.shadowInfo[3], 6.f));
+        CHECK(near(block.lampPos[0][1], 2.f) && near(block.lampPos[0][3], 6.f));
+        CHECK(near(block.lampColor[0][0], 3.f) && near(block.lampColor[0][1], 1.5f) && near(block.lampColor[0][3], 0.f));
+        CHECK(near(block.lampPos[1][0], 9.f) && near(block.lampColor[1][3], 2.f) && near(block.lampDir[1][0], -1.f));
+        CHECK(near(block.lampCone[1][0], 1.f) && near(block.lampCone[1][1], 0.5f));
+        CHECK(near(block.lampPos[2][0], -2.f) && near(block.lampPos[5][0], 1.f));
+        // The sun's three maps stay first; the point light's six follow, then the spot's one.
+        CHECK(near(block.shadowMap[0][0], 0.f) && near(block.shadowMap[2][0], 2.f));
+        CHECK(near(block.lampCone[0][2], 3.f) && near(block.lampDir[0][3], 0.8f) && near(block.lampCone[0][3], 3.f));
+        CHECK(near(block.shadowMap[3][0], 12.f) && near(block.shadowMap[8][0], 17.f) && near(block.shadowTile[8][0], 17.f));
+        CHECK(near(block.lampCone[1][2], 9.f) && near(block.shadowMap[9][0], 30.f) && near(block.lampCone[1][3], 0.f));
+        // A second cube would be maps 10 to 15, past the 12 there are: that light casts none
+        // on the liquid, and neither does one with no slot.
+        CHECK(near(block.lampCone[2][2], -1.f) && near(block.lampDir[2][3], 0.f));
+        CHECK(near(block.lampCone[4][2], -1.f));
+        // With no maps handed over the lamps are listed and cast nothing.
+        mh::LiquidSunShadow none;
+        const mh::LiquidSurfaceBlock bare = mh::fillLiquidSurfaceBlock(
+            draw, identity, identity, {0.f, 5.f, 10.f}, lights, 9, ambient, mh::VisualStyleId::Default, noFog, none);
+        CHECK(near(bare.shadowInfo[3], 6.f) && near(bare.lampCone[0][2], -1.f) && near(bare.shadowInfo[0], 0.f));
+    }
 }
 
 void testSwarmPartialRebake()

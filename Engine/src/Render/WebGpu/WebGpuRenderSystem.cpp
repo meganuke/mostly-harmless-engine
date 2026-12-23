@@ -9342,18 +9342,23 @@ void WebGpuRenderSystem::liquidPass(wgpu::CommandEncoder& encoder)
     }
     const Matrix4 viewProj = vulkanClip(m_projection) * m_view;
     const Matrix4 invViewProj = viewProj.inverse();
-    // The sun's shadow maps, for what is drawn as a solid (sand).
+    // The shadow maps: the sun's, and every light's for a liquid that takes its point and
+    // spot lights one by one.
     LiquidSunShadow sunShadow;
     {
         const int sun = static_cast<int>(m_sceneLights.lightCount[2]);
         const int slot = sun >= 0 && sun < kMaxLights ? m_shadowSlot[sun] : -1;
+        sunShadow.phase = m_sceneLights.shadowParams[0];
         if (slot >= 0)
         {
             sunShadow.matrices = m_sceneLights.shadowMatrix[slot * 6];
             sunShadow.tiles = m_sceneLights.shadowTile[slot * 6];
-            sunShadow.phase = m_sceneLights.shadowParams[0];
             sunShadow.light = sun;
         }
+        sunShadow.allMatrices = m_sceneLights.shadowMatrix[0];
+        sunShadow.allTiles = m_sceneLights.shadowTile[0];
+        sunShadow.slots = m_shadowSlot;
+        sunShadow.slotCount = static_cast<int>(m_tileLights.size());
     }
     for (std::size_t i = 0; i < draws.size(); ++i)
     {
@@ -9363,7 +9368,9 @@ void WebGpuRenderSystem::liquidPass(wgpu::CommandEncoder& encoder)
         {
             continue;
         }
-        if (m_liquidUniforms.size() <= i)
+        // One for each draw of the frame, by its place in the list: a draw that was passed
+        // over (no cells yet) still takes its place, or the next one would read past the end.
+        while (m_liquidUniforms.size() <= i)
         {
             wgpu::BufferDescriptor desc;
             desc.usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst;

@@ -183,7 +183,7 @@ What is not built yet. Nothing here is scheduled.
   RGBA8), and HDR pictures (`.hdr`, `.exr`).
 - Depth of field: depth for transparent draws, which are blurred as what is behind them.
 - Liquids: a liquid mirrored in another (the lit picture a mirror reads is copied once, before
-  any liquid is drawn), and the shadows of the lights that are not the sun on a liquid.
+  any liquid is drawn).
 - A `.blend` reader for Blender 5.x meshes, objects and actions.
 - Eyes and hair: a forward pass on the pixels the base pass marked.
 - Shaders: `UI/unlit/transparent`, `UI/lit/text`, `UI/lit/transparent`, `UI/lit/bumped`,

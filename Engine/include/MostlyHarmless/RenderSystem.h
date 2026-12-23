@@ -114,6 +114,9 @@ struct LiquidSurfaceDraw
     // How much it mirrors what the picture shows round it, 0 to 1: 0, the light from all
     // round and nothing else.
     float reflection = 0.f;
+    // The point and spot lights light it one by one, each with its shadow; false, they are
+    // taken together at the middle of its box.
+    bool localLights = false;
     // A granular material: drawn as a solid, lit and with a grain, and not seen through.
     bool solid = false;
     // A solid one also casts shadows: it is drawn into the shadow maps of the sun and of the

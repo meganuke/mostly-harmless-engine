@@ -1475,6 +1475,7 @@ def set_liquid_volume(
     refraction: float | None = None,
     waveRefraction: bool | None = None,
     reflection: float | None = None,
+    localLights: bool | None = None,
     surfaceLevel: float | None = None,
     drawParticles: bool | None = None,
     buoyancy: bool | None = None,
@@ -1514,7 +1515,10 @@ def set_liquid_volume(
     shows what is under it where it is and what floats leaves no outline of itself; false shifts the whole
     view through it as well), reflection (0 to 1, 0 by default: how much it mirrors what stands round it; 1 is
     water, a mirror at a low angle and clear from above; it mirrors what the picture shows and, for the rest,
-    the light from all round), surfaceLevel (0.05 to 0.9: lower is fatter and keeps thin
+    the light from all round), localLights (false by default: true, the point and spot lights light it one by
+    one, each where it reaches the liquid, as bright as it is there, with its cone and kept off by what casts
+    its shadow, the six nearest that reach the liquid's box; false, they are taken together at the middle of
+    the box, the same over the whole liquid and through walls), surfaceLevel (0.05 to 0.9: lower is fatter and keeps thin
     sheets). drawParticles shows the particles instead, with the library material `material`.
     spread (0 to 2, 0 by default) makes thin layers run: liquid less than a cell deep cannot push itself apart,
     so at 0 what lands on a flat stone stays there in a heap, as honey would; at 1 it runs as a sheet of water
@@ -1545,6 +1549,7 @@ def set_liquid_volume(
         ("refraction", refraction),
         ("waveRefraction", waveRefraction),
         ("reflection", reflection),
+        ("localLights", localLights),
         ("surfaceLevel", surfaceLevel),
         ("drawParticles", drawParticles),
         ("buoyancy", buoyancy),
@@ -1603,6 +1608,7 @@ def set_liquid_surface(
     refraction: float | None = None,
     waveRefraction: bool | None = None,
     reflection: float | None = None,
+    localLights: bool | None = None,
     buoyancy: bool | None = None,
     density: float | None = None,
     drag: float | None = None,
@@ -1619,7 +1625,7 @@ def set_liquid_surface(
     damping how fast the waves die, per second; maxWave how far from the level a wave may reach, metres;
     push how hard what moves through the water pushes it, the size of a wake.
     Look: color [r, g, b], opacity (1 / metres: the shallows stay clear and the deep takes the colour),
-    refraction, waveRefraction, reflection, buoyancy, density and drag as set_liquid_volume. A splash and reading the water's height
+    refraction, waveRefraction, reflection, localLights, buoyancy, density and drag as set_liquid_volume. A splash and reading the water's height
     are for behaviours (LiquidSurface.h). Returns the state.
     """
     params: dict[str, Any] = {"name": name}
@@ -1636,6 +1642,7 @@ def set_liquid_surface(
         ("refraction", refraction),
         ("waveRefraction", waveRefraction),
         ("reflection", reflection),
+        ("localLights", localLights),
         ("buoyancy", buoyancy),
         ("density", density),
         ("drag", drag),

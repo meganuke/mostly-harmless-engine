@@ -32,8 +32,8 @@ layout(set = 0, binding = 7) uniform samplerShadow uShadowCompare;
 #define uShadowAtlas sampler2DShadow(uShadowAtlasTexture, uShadowCompare)
 #define MH_SHADOW_COMPARE(uv, depth) textureLod(uShadowAtlas, vec3((uv), (depth)), 0.0)
 #define MH_SHADOW_DEPTH(uv) texelFetch(uShadowAtlasTexture, ivec2((uv) * vec2(textureSize(uShadowAtlasTexture, 0))), 0).r
-#define MH_SHADOW_MATRIX(i) uSurface.sunShadow[i]
-#define MH_SHADOW_TILE(i) uSurface.sunTile[i]
+#define MH_SHADOW_MATRIX(i) uSurface.shadowMap[i]
+#define MH_SHADOW_TILE(i) uSurface.shadowTile[i]
 #define MH_SHADOW_PHASE uSurface.shadowInfo.y
 #define MH_LIQUID_VULKAN_DEPTH true
 
@@ -41,6 +41,8 @@ layout(set = 0, binding = 7) uniform samplerShadow uShadowCompare;
 #include "world_from_depth.glsl"
 #include "fog.glsl"
 #include "directional_cascade.glsl"
+#include "cube_shadow.glsl"
+#include "light_vector.glsl"
 
 float liqCell(int index)
 {
