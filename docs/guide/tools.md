@@ -8,7 +8,7 @@ This file lists every MCP tool of the editor, grouped by subject. The arguments 
 
 ## Scene
 
-`ping`, `get_project_info`, `set_build_settings`, `get_scene_state`, `list_nodes`, `get_node`, `get_selection`, `select_node`, `frame_node`, `create_node`, `create_nodes`, `delete_node`, `rename_node`, `reparent_node`, `duplicate_node`, `set_active`, `set_transform`, `save_scene`, `load_scene`, `new_scene`, `capture_viewport`, `set_scene_pool`, `undo`, `redo`.
+`ping`, `get_project_info`, `set_build_settings`, `get_scene_state`, `list_nodes`, `get_node`, `get_selection`, `select_node`, `frame_node`, `set_editor_view`, `create_node`, `create_nodes`, `delete_node`, `rename_node`, `reparent_node`, `duplicate_node`, `set_active`, `set_transform`, `save_scene`, `load_scene`, `new_scene`, `capture_viewport`, `set_scene_pool`, `undo`, `redo`.
 
 ## Look
 
@@ -24,7 +24,7 @@ This file lists every MCP tool of the editor, grouped by subject. The arguments 
 
 ## Prefabs
 
-`instantiate_prefab`, `save_as_prefab`, `edit_prefab`, `save_prefab_edit`, `close_prefab_edit`. `list_prefabs` is under Assets and `save_ui_prefab` under UI.
+`instantiate_prefab`, `set_prefab_link`, `save_as_prefab`, `edit_prefab`, `save_prefab_edit`, `close_prefab_edit`. `list_prefabs` is under Assets and `save_ui_prefab` under UI.
 
 ## UI
 

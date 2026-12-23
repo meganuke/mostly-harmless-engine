@@ -50,6 +50,7 @@
 #include "MostlyHarmless/Paths.h"
 #include "MostlyHarmless/ImageImporter.h"
 #include "MostlyHarmless/RenderSystem.h"
+#include "MostlyHarmless/SaveData.h"
 #include "MostlyHarmless/Scene.h"
 #include "MostlyHarmless/Window.h"
 
@@ -904,9 +905,15 @@ void testTilemapGrid()
     CHECK(map.setTile(0, 0, 7));
     CHECK(map.setTile(7, 7, 2));
     map.setMapSize(300, 300);
-    CHECK(map.width() == 256);
-    CHECK(map.height() == 16);
+    CHECK(map.width() == 300);
+    CHECK(map.height() == 300);
     CHECK(map.width() * map.height() <= mh::Tilemap::kMaxCells);
+    // Past the limits: an edge of 1024 at most, and the rows that fit 262144 cells.
+    {
+        mh::Tilemap huge;
+        huge.setMapSize(2000, 2000);
+        CHECK(huge.width() == 1024 && huge.height() == 256);
+    }
     CHECK(map.tileAt(0, 0) == 7);
     CHECK(map.tileAt(7, 7) == 2);
     CHECK(map.tileAt(10, 0) == -1);
@@ -5023,6 +5030,9 @@ void testPackLeavesOutUnnamed()
           R"({"scenes": ["a.json"], "startupScene": "a.json", "splash": {"image": "Content/splash.png"},
               "assets": [{"id": "Rock", "type": "mesh", "file": "Content/rock.mhmesh"},
                          {"id": "Spare", "type": "mesh", "file": "Content/spare.mhmesh"},
+                         {"id": "Hero", "type": "mesh", "file": "Content/hero.mhmesh", "parts": [
+                             {"name": "Body", "parent": -1, "meshId": "HeroBody", "meshFile": "Content/heroBody.mhmesh"},
+                             {"name": "Head", "parent": 0, "meshId": "HeroHead", "meshFile": "Content/heroHead.mhmesh"}]},
                          {"id": "Spawned", "type": "prefab", "file": "Content/spawned.json"}]})");
     write("a.json", R"({"nodes": [{"objects": [{"type": "mesh", "id": "Rock"}],
                                    "behaviours": [{"clips": "Content/one.mhclip, Content/two.mhclip!"}]}],
@@ -5038,7 +5048,12 @@ void testPackLeavesOutUnnamed()
     // The virtualized form of a mesh, beside it: it goes where its mesh goes.
     write("Content/rock.mhvmesh", "rock clusters");
     write("Content/spare.mhvmesh", "spare clusters");
-    write("Content/spawned.json", R"({"mesh": "Content/spawnedMesh.mhmesh"})");
+    write("Content/spawned.json", R"({"mesh": "Content/spawnedMesh.mhmesh", "body": "HeroBody"})");
+    // A model the library holds in pieces: a piece is named by its own id.
+    write("Content/hero.mhmesh", "hero");
+    write("Content/heroBody.mhmesh", "body");
+    write("Content/heroBody.mhvmesh", "body clusters");
+    write("Content/heroHead.mhmesh", "head");
     write("Content/spawnedMesh.mhmesh", "spawned");
     write("Content/spawnedMesh.mhvmesh", "spawned clusters");
     write("Content/one.mhclip", "{}");
@@ -5101,6 +5116,10 @@ void testPackLeavesOutUnnamed()
     CHECK(has("Content/byCode.png"));         // a string of the code, either slash
     CHECK(has("Content/spawned.json"));       // a library id in the code
     CHECK(has("Content/spawnedMesh.mhmesh")); // and what that prefab names
+    CHECK(has("Content/heroBody.mhmesh"));    // one piece of a model, by the piece's id
+    CHECK(has("Content/heroBody.mhvmesh"));
+    CHECK(!has("Content/heroHead.mhmesh"));   // the piece nothing names, and the model's own file
+    CHECK(!has("Content/hero.mhmesh"));
     CHECK(has("Content/extra/held.bin"));     // the keep list
     CHECK(has("Content/skin.png.bc7s.dds"));  // the compressed copy of an image that is gone
     CHECK(has("audio/sfx/shot.wav"));         // the code names the folder and builds the rest
@@ -5113,7 +5132,7 @@ void testPackLeavesOutUnnamed()
     CHECK(!has("Content/onlyOther.mhmesh"));
     CHECK(!has("Content/extra/dropped.bin"));
     mh::files::unmountAll();
-    CHECK(packed.leftOut.size() == 7);
+    CHECK(packed.leftOut.size() == 9);
     // Left out of the pack, and not left behind as a loose file either.
     CHECK(!fs::exists(root / "Content", ec));
     CHECK(!fs::exists(root / "other.json", ec));
@@ -20438,6 +20457,1636 @@ void testPuppetShapes()
     }
 }
 
+// A tile map past one mesh, tiles that join and change by themselves, and what it stops.
+void testTilemapFeatures()
+{
+    struct Recorder : NullRenderSystem
+    {
+        struct Drawn
+        {
+            const mh::Mesh* mesh = nullptr;
+            std::uint32_t version = 0;
+        };
+        std::vector<Drawn> drawn;
+        // Only what is left of this is in view.
+        float edge = 1.0e9f;
+        bool boxInView(const mh::Aabb& box) const override { return box.min.x < edge; }
+        void drawTransparent(
+            const mh::Mesh& mesh, mh::Texture*, const mh::Matrix4&, std::uint32_t, std::uint32_t, mh::TransparentBlend, const float*,
+            const char*, const mh::Matrix4*, std::uint32_t, bool, float, float) override
+        {
+            drawn.push_back({&mesh, mesh.contentVersion()});
+        }
+    };
+
+    // A map of 4096 cells or fewer is one mesh; a larger one is in parts of 64 cells a side.
+    {
+        mh::Tilemap small;
+        small.setMapSize(64, 64);
+        CHECK(small.partCount() == 1);
+        mh::Tilemap map;
+        map.setMapSize(200, 100);
+        CHECK(map.width() == 200 && map.height() == 100 && map.partCount() == 4 * 2);
+        CHECK(map.setTile(3, 3, 0) && map.setTile(70, 3, 0) && map.setTile(199, 99, 0));
+        Recorder recorder;
+        map.submit(recorder, nullptr);
+        // The parts with a tile in them are drawn, each a mesh of its own.
+        CHECK(recorder.drawn.size() == 3);
+        const std::vector<Recorder::Drawn> before = recorder.drawn;
+        // One cell changes: only its part is made again.
+        CHECK(map.setTile(71, 4, 0));
+        recorder.drawn.clear();
+        map.submit(recorder, nullptr);
+        int remade = 0;
+        for (std::size_t i = 0; i < recorder.drawn.size() && i < before.size(); ++i)
+        {
+            remade += recorder.drawn[i].mesh == before[i].mesh && recorder.drawn[i].version != before[i].version;
+        }
+        CHECK(recorder.drawn.size() == 3 && remade == 1);
+        // Out of view, a part is not drawn.
+        recorder.drawn.clear();
+        recorder.edge = 60.f;
+        map.submit(recorder, nullptr);
+        CHECK(recorder.drawn.size() == 1);
+        // fillTiles: the part of the rectangle inside the map.
+        CHECK(map.fillTiles(190, 90, 50, 50, 2) == 100 && map.tileAt(199, 99) == 2 && map.tileAt(189, 90) == -1);
+    }
+
+    // In a scene file a large map is kept as runs, and a small one as it always was.
+    {
+        NullRenderSystem renderer;
+        mh::Scene scene;
+        mh::Node* big = scene.createTilemapNode(&scene.root(), "Big");
+        mh::Node* little = scene.createTilemapNode(&scene.root(), "Little");
+        mh::Tilemap* bigMap = nullptr;
+        mh::Tilemap* littleMap = nullptr;
+        for (const auto& object : big->objects())
+        {
+            bigMap = object && object->asTilemap() ? object->asTilemap() : bigMap;
+        }
+        for (const auto& object : little->objects())
+        {
+            littleMap = object && object->asTilemap() ? object->asTilemap() : littleMap;
+        }
+        CHECK(bigMap && littleMap);
+        if (bigMap && littleMap)
+        {
+            bigMap->setMapSize(300, 200);
+            bigMap->fillTiles(0, 0, 300, 4, 5);
+            bigMap->setTile(150, 100, 9);
+            bigMap->setTerrains({{"grass", 16, 16}, {"", 0, 16}, {"bad", 0, 20}, {"stone", 40, 47}});
+            bigMap->setAnimations({{7, {7, 8, 9}, 4.f}, {7, {1}, 4.f}, {3, {}, 4.f}});
+            bigMap->setSolidTiles({5, 5, 9, -3});
+            bigMap->setOneWayTiles({12});
+            bigMap->setCollisionDepth(2.f);
+            bigMap->setCollision(mh::TilemapCollision::Solid);
+            CHECK(bigMap->terrains().size() == 2 && bigMap->animations().size() == 1 && bigMap->solidTiles().size() == 2);
+            littleMap->setTile(1, 1, 3);
+            const auto path = std::filesystem::temp_directory_path() / "mh-engine-tests" / "tilemap-big.json";
+            std::error_code ec;
+            std::filesystem::create_directories(path.parent_path(), ec);
+            CHECK(scene.save(path));
+            nlohmann::json saved;
+            {
+                std::ifstream file(path);
+                saved = nlohmann::json::parse(file, nullptr, false);
+            }
+            const auto tilemapOf = [&saved](const char* name) {
+                for (const auto& node : saved["nodes"])
+                {
+                    if (node.value("name", "") == name)
+                    {
+                        for (const auto& object : node["objects"])
+                        {
+                            if (object.value("type", "") == "tilemap")
+                            {
+                                return object;
+                            }
+                        }
+                    }
+                }
+                return nlohmann::json();
+            };
+            const nlohmann::json bigJson = tilemapOf("Big");
+            const nlohmann::json littleJson = tilemapOf("Little");
+            CHECK(bigJson.contains("cellRuns") && !bigJson.contains("cells") && bigJson["cellRuns"].size() < 40);
+            CHECK(bigJson.value("collision", "") == "solid" && bigJson["solid"].size() == 2 && bigJson["oneWay"].size() == 1);
+            CHECK(bigJson["terrains"].size() == 2 && bigJson["animations"].size() == 1 && near(bigJson.value("collisionDepth", 0.f), 2.f));
+            // A map with none of it writes none of it.
+            CHECK(littleJson.contains("cells") && !littleJson.contains("cellRuns") && !littleJson.contains("collision") &&
+                  !littleJson.contains("terrains") && !littleJson.contains("animations") && !littleJson.contains("solid"));
+            mh::Scene loaded;
+            CHECK(loaded.load(path, renderer, 1.f));
+            mh::Node* again = loaded.root().find("Big");
+            mh::Tilemap* read = nullptr;
+            for (const auto& object : again ? again->objects() : loaded.root().objects())
+            {
+                read = object && object->asTilemap() ? object->asTilemap() : read;
+            }
+            CHECK(read != nullptr);
+            if (read)
+            {
+                CHECK(read->width() == 300 && read->height() == 200 && read->cells() == bigMap->cells());
+                CHECK(read->collision() == mh::TilemapCollision::Solid && read->solidTile(5) && !read->solidTile(7) && read->oneWayTile(12));
+                CHECK(read->terrains().size() == 2 && read->terrains()[1].tiles == 47 && read->animations().size() == 1 &&
+                      read->animations()[0].frames.size() == 3);
+                // Loading gave the map's solid tiles to a collider on its node, and its
+                // one-way tiles (it has none on the map) to nothing.
+                mh::Collider* body = nullptr;
+                for (const auto& object : again->objects())
+                {
+                    body = object && object->asCollider() ? object->asCollider() : body;
+                }
+                CHECK(body && body->shape() == mh::ColliderShape::Mesh && body->collisionMesh() == &read->collisionMesh());
+                CHECK(again->find("One way") == nullptr);
+            }
+            std::filesystem::remove(path, ec);
+        }
+    }
+
+    // Tiles that join by themselves.
+    {
+        CHECK(mh::Tilemap::blobIndex(0) == 0 && mh::Tilemap::blobIndex(255) == 46 && mh::Tilemap::blobIndex(2) == 0);
+        CHECK(mh::Tilemap::blobIndex(1 | 4) == 3 && mh::Tilemap::blobIndex(1 | 2 | 4) == 4);
+        std::set<int> seen;
+        bool back = true;
+        for (int mask = 0; mask < 256; ++mask)
+        {
+            const int index = mh::Tilemap::blobIndex(mask);
+            seen.insert(index);
+            back = back && index >= 0 && index < 47 && mh::Tilemap::blobIndex(mh::Tilemap::blobMask(index)) == index;
+        }
+        CHECK(seen.size() == 47 && back);
+
+        mh::Tilemap map;
+        map.setMapSize(7, 7);
+        map.setTerrains({{"grass", 16, 16}, {"stone", 40, 47}});
+        CHECK(map.findTerrain("stone") == 1 && map.findTerrain("sand") == -1 && map.terrainOf(20) == 0 && map.terrainOf(86) == 1 &&
+              map.terrainOf(87) == -1);
+        CHECK(!map.paintTerrain(9, 0, 0) && !map.paintTerrain(0, 0, 5));
+        // A block of three by three in the middle: each cell takes the tile its neighbours call for.
+        CHECK(map.fillTerrain(2, 2, 3, 3, 0) == 9);
+        CHECK(map.tileAt(3, 3) == 16 + 15);
+        CHECK(map.tileAt(2, 2) == 16 + 1 + 2 && map.tileAt(4, 4) == 16 + 4 + 8);
+        CHECK(map.tileAt(3, 2) == 16 + 1 + 2 + 8 && map.tileAt(2, 3) == 16 + 1 + 2 + 4);
+        // One cell more beside it joins, and the one it touches changes.
+        CHECK(map.paintTerrain(5, 3, 0));
+        CHECK(map.tileAt(5, 3) == 16 + 8 && map.tileAt(4, 3) == 16 + 1 + 2 + 4 + 8);
+        // Emptied, its neighbours close up again.
+        CHECK(map.paintTerrain(5, 3, -1) && map.tileAt(5, 3) == -1 && map.tileAt(4, 3) == 16 + 1 + 4 + 8);
+        // Past the edge of the map the terrain goes on.
+        CHECK(map.paintTerrain(0, 0, 0) && map.tileAt(0, 0) == 16 + 4 + 8);
+        // With corners: the middle of a block sees all eight, a side cell not the corners it lacks.
+        mh::Tilemap blob;
+        blob.setMapSize(7, 7);
+        blob.setTerrains({{"stone", 40, 47}});
+        CHECK(blob.fillTerrain(2, 2, 3, 3, 0) == 9);
+        CHECK(blob.tileAt(3, 3) == 40 + 46);
+        CHECK(blob.tileAt(2, 2) == 40 + mh::Tilemap::blobIndex(1 | 2 | 4));
+        CHECK(blob.tileAt(3, 2) == 40 + mh::Tilemap::blobIndex(1 | 2 | 4 | 64 | 128));
+        // retile after cells set whole.
+        std::vector<int> cells(49, -1);
+        cells[3 * 7 + 3] = 40;
+        cells[3 * 7 + 4] = 40;
+        CHECK(blob.setCells(cells));
+        blob.retile();
+        CHECK(blob.tileAt(3, 3) == 40 + mh::Tilemap::blobIndex(4) && blob.tileAt(4, 3) == 40 + mh::Tilemap::blobIndex(64));
+    }
+
+    // A tile that changes by itself.
+    {
+        mh::Tilemap map;
+        map.setColumns(8);
+        map.setMapSize(2, 1);
+        map.setTile(0, 0, 2);
+        map.setTile(1, 0, 5);
+        map.setAnimations({{2, {2, 3, 4}, 10.f}});
+        map.rebuildMesh();
+        const auto firstU = [&map]() {
+            map.rebuildMesh();
+            return map.mesh().vertices()[0].texCoord.x;
+        };
+        CHECK(near(firstU(), 2.f / 8.f));
+        const std::uint32_t version = map.mesh().contentVersion();
+        map.update(0.05f);
+        CHECK(near(firstU(), 2.f / 8.f) && map.mesh().contentVersion() == version);
+        map.update(0.1f);
+        CHECK(near(firstU(), 3.f / 8.f) && map.mesh().contentVersion() != version);
+        map.update(0.1f);
+        CHECK(near(firstU(), 4.f / 8.f));
+        map.update(0.1f);
+        CHECK(near(firstU(), 2.f / 8.f));
+        // The cell keeps its tile: what changes is what is drawn. The other cell is as it was.
+        CHECK(map.tileAt(0, 0) == 2 && near(map.mesh().vertices()[4].texCoord.x, 5.f / 8.f));
+    }
+
+    // A sheet said to have more tiles than any number holds: nothing is kept for each of
+    // them, and the map is drawn as it is.
+    {
+        mh::Tilemap wide;
+        wide.setColumns(2000000000);
+        wide.setRows(2000000000);
+        wide.setMapSize(2, 1);
+        wide.setTile(0, 0, 5);
+        wide.setTile(1, 0, 9);
+        wide.setAnimations({{5, {6, 7}, 10.f}});
+        wide.rebuildMesh();
+        CHECK(wide.columns() == 2000000000 && wide.mesh().vertexCount() == 8);
+        CHECK(near(wide.mesh().vertices()[0].texCoord.x, 6.f / 2.0e9f, 1.0e-12f));
+        wide.update(0.1f);
+        wide.rebuildMesh();
+        CHECK(near(wide.mesh().vertices()[0].texCoord.x, 7.f / 2.0e9f, 1.0e-12f));
+        CHECK(near(wide.mesh().vertices()[4].texCoord.x, 9.f / 2.0e9f, 1.0e-12f));
+    }
+
+    // A map whose node is destroyed in the frame its colliders were due, by something
+    // updated after it (the handler of a sprite's event): nothing of the map is used then.
+    {
+        mh::Scene scene;
+        mh::Node* level = scene.createTilemapNode(&scene.root(), "Level");
+        mh::Tilemap* map = nullptr;
+        for (const auto& object : level->objects())
+        {
+            map = object && object->asTilemap() ? object->asTilemap() : map;
+        }
+        mh::Node* actor = scene.createSpriteNode(&scene.root(), "Actor");
+        mh::Sprite* sprite = nullptr;
+        for (const auto& object : actor->objects())
+        {
+            sprite = object && object->asSprite() ? object->asSprite() : sprite;
+        }
+        CHECK(map && sprite);
+        if (map && sprite)
+        {
+            map->setMapSize(4, 2);
+            map->fillTiles(0, 0, 4, 1, 1);
+            map->setSolidTiles({1});
+            map->setCollision(mh::TilemapCollision::Solid);
+            mh::SpriteClip pop;
+            pop.name = "pop";
+            pop.startFrame = 0;
+            pop.frameCount = 2;
+            pop.fps = 10.f;
+            pop.events = {{0, "pop"}};
+            CHECK(sprite->setClip(pop) && sprite->playClip("pop"));
+            int told = 0;
+            actor->local().subscribe("pop", [&told, &scene, level](const mh::EventArgs&) {
+                ++told;
+                scene.destroyNode(level);
+            });
+            scene.update(0.016f);
+            CHECK(told == 1 && scene.root().find("Level") == nullptr && scene.root().find("Actor") == actor);
+            scene.update(0.016f);
+        }
+    }
+
+    // What it stops.
+    {
+        mh::Scene scene;
+        mh::Node* node = scene.createTilemapNode(&scene.root(), "Level");
+        mh::Tilemap* map = nullptr;
+        for (const auto& object : node->objects())
+        {
+            map = object && object->asTilemap() ? object->asTilemap() : map;
+        }
+        CHECK(map != nullptr);
+        if (!map)
+        {
+            return;
+        }
+        map->setMapSize(6, 4);
+        map->fillTiles(0, 0, 6, 1, 1);
+        map->setTile(5, 1, 1);
+        map->setTile(5, 2, 1);
+        map->setTile(2, 2, 7);
+        // With no collision nothing is solid.
+        CHECK(!map->solidAt(0, 0) && map->collisionMesh().indexCount() == 0);
+        bool hitX = true;
+        const mh::vector3 through = map->moveBox({1.f, 1.4f, 0.f}, 0.4f, 0.4f, {10.f, 0.f, 0.f}, &hitX);
+        CHECK(near(through.x, 11.f) && !hitX);
+        map->setOneWayTiles({7});
+        map->setCollision(mh::TilemapCollision::Solid);
+        CHECK(map->solidAt(0, 0) && map->solidAt(5, 2) && !map->solidAt(2, 2) && map->oneWayTile(7) && !map->solidAt(1, 1) && !map->solidAt(9, 9));
+        // The ground is one box and the wall another; the platform is apart.
+        CHECK(map->collisionMesh().vertexCount() == 16 && map->collisionMesh().indexCount() == 72);
+        CHECK(map->oneWayMesh().vertexCount() == 8 && map->oneWayMesh().indexCount() == 36);
+        CHECK(near3(map->collisionMesh().bounds().min, {0.f, 0.f, -0.5f}) && near3(map->collisionMesh().bounds().max, {6.f, 3.f, 0.5f}));
+        // The version moves when what is solid changes, and only then.
+        std::uint32_t version = map->collisionVersion();
+        map->setSolidTiles({1});
+        CHECK(map->collisionVersion() != version);
+        version = map->collisionVersion();
+        CHECK(map->setTile(1, 3, 4) && map->collisionVersion() == version && !map->solidAt(1, 3));
+        CHECK(map->setTile(1, 3, -1));
+        map->setSolidTiles({});
+
+        int x = 0;
+        int y = 0;
+        CHECK(map->worldToCell({2.5f, 1.5f, 0.f}, x, y) && x == 2 && y == 1);
+        CHECK(!map->worldToCell({-0.5f, 1.5f, 0.f}, x, y) && x == -1);
+        CHECK(near3(map->cellToWorld(2, 1), {2.5f, 1.5f, 0.f}));
+        CHECK(!map->boxOverlapsSolid({1.f, 1.4f, 0.f}, 0.4f, 0.4f) && map->boxOverlapsSolid({1.f, 0.9f, 0.f}, 0.4f, 0.4f));
+        // A box standing on the ground runs into the wall, and falls onto the ground.
+        bool hitY = true;
+        mh::vector3 moved = map->moveBox({1.f, 1.4f, 0.f}, 0.4f, 0.4f, {10.f, 0.f, 0.f}, &hitX, &hitY);
+        CHECK(near(moved.x, 4.6f) && near(moved.y, 1.4f) && hitX && !hitY);
+        moved = map->moveBox({1.f, 3.f, 0.f}, 0.4f, 0.4f, {0.f, -3.f, 0.f}, &hitX, &hitY);
+        CHECK(near(moved.y, 1.4f) && hitY && !hitX);
+        moved = map->moveBox({3.f, 1.4f, 0.f}, 0.4f, 0.4f, {-10.f, 0.f, 0.f}, &hitX, &hitY);
+        CHECK(near(moved.x, -7.f) && !hitX);
+        // It slides: stopped along x, it still goes down.
+        moved = map->moveBox({4.f, 3.f, 0.f}, 0.4f, 0.4f, {3.f, -1.f, 0.f}, &hitX, &hitY);
+        CHECK(near(moved.x, 4.6f) && near(moved.y, 2.f) && hitX && !hitY);
+        // The platform: landed on from above, gone through from below and from the side.
+        moved = map->moveBox({2.5f, 3.6f, 0.f}, 0.4f, 0.4f, {0.f, -2.f, 0.f}, &hitX, &hitY);
+        CHECK(near(moved.y, 3.4f) && hitY);
+        moved = map->moveBox({2.5f, 1.4f, 0.f}, 0.4f, 0.4f, {0.f, 2.f, 0.f}, &hitX, &hitY);
+        CHECK(near(moved.y, 3.4f) && !hitY);
+        moved = map->moveBox({1.f, 2.5f, 0.f}, 0.4f, 0.4f, {3.f, 0.f, 0.f}, &hitX, &hitY);
+        CHECK(near(moved.x, 4.f) && !hitX);
+        // The node moved: the map's tiles are where it is.
+        node->setPosition({10.f, 0.f, 0.f});
+        CHECK(map->worldToCell({12.5f, 1.5f, 0.f}, x, y) && x == 2 && y == 1);
+        moved = map->moveBox({11.f, 1.4f, 0.f}, 0.4f, 0.4f, {10.f, 0.f, 0.f}, &hitX, &hitY);
+        CHECK(near(moved.x, 14.6f) && hitX);
+        node->setPosition({0.f, 0.f, 0.f});
+
+        // The scene gives the solid tiles to a collider on the node, and the platform's to
+        // one on a node under it; they follow the map.
+        scene.update(0.016f);
+        mh::Collider* body = nullptr;
+        for (const auto& object : node->objects())
+        {
+            body = object && object->asCollider() ? object->asCollider() : body;
+        }
+        mh::Node* platforms = node->find("One way");
+        mh::Collider* platform = nullptr;
+        for (const auto& object : platforms ? platforms->objects() : node->objects())
+        {
+            platform = object && object->asCollider() && platforms ? object->asCollider() : platform;
+        }
+        CHECK(body && body->shape() == mh::ColliderShape::Mesh && body->collisionMesh() == &map->collisionMesh() && !body->oneWay());
+        CHECK(platform && platform->oneWay() && platform->collisionMesh() == &map->oneWayMesh());
+        CHECK(map->boundCollisionVersion() == map->collisionVersion());
+        // A hole dug in the ground: the same collider, with the ground in two boxes.
+        CHECK(map->setTile(2, 0, -1));
+        scene.update(0.016f);
+        CHECK(body && body->collisionMesh() == &map->collisionMesh() && map->collisionMesh().vertexCount() == 24);
+        // Turned off, the colliders have nothing in them.
+        map->setCollision(mh::TilemapCollision::None);
+        scene.update(0.016f);
+        CHECK(body && body->collisionMesh() && body->collisionMesh()->indexCount() == 0);
+        // The map taken off its node: the colliders let go of its boxes.
+        map->setCollision(mh::TilemapCollision::Solid);
+        scene.update(0.016f);
+        CHECK(body && body->collisionMesh() == &map->collisionMesh());
+        std::unique_ptr<mh::NodeObject> taken = node->detach(map);
+        CHECK(taken && body->collisionMesh() == nullptr && platform && platform->collisionMesh() == nullptr);
+    }
+
+    // In the physics world: a body lands on the ground and is stopped by the wall, one
+    // goes up through the platform and comes down onto it, and a body falls when the
+    // ground under it is dug away.
+    {
+        mh::Scene scene;
+        mh::Node* node = scene.createTilemapNode(&scene.root(), "Level");
+        mh::Tilemap* map = nullptr;
+        for (const auto& object : node->objects())
+        {
+            map = object && object->asTilemap() ? object->asTilemap() : map;
+        }
+        CHECK(map != nullptr);
+        if (!map)
+        {
+            return;
+        }
+        map->setMapSize(8, 6);
+        map->fillTiles(0, 0, 8, 1, 1);
+        map->setTile(7, 1, 1);
+        map->setTile(7, 2, 1);
+        map->setTile(1, 3, 7);
+        map->setTile(2, 3, 7);
+        map->setOneWayTiles({7});
+        map->setCollision(mh::TilemapCollision::Solid);
+        const auto box = [&scene](const char* name, const mh::vector3& at) {
+            mh::Node* made = scene.createEmptyNode(&scene.root(), name);
+            made->setPosition(at);
+            mh::Collider* body = scene.addCollider(made);
+            body->setHalfExtents({0.3f, 0.3f, 0.3f});
+            body->setMotionType(mh::MotionType::Dynamic);
+            body->setPlanar(true);
+            body->setRestitution(0.f);
+            return made;
+        };
+        mh::Node* faller = box("Faller", {3.5f, 3.f, 0.f});
+        mh::Node* lander = box("Lander", {1.5f, 5.5f, 0.f});
+        mh::Node* riser = box("Riser", {2.5f, 1.31f, 0.f});
+        mh::Node* runner = box("Runner", {5.5f, 1.31f, 0.f});
+        const auto bodyOf = [](mh::Node* of) {
+            mh::Collider* found = nullptr;
+            for (const auto& object : of->objects())
+            {
+                found = object && object->asCollider() ? object->asCollider() : found;
+            }
+            return found;
+        };
+        scene.update(1.f / 60.f);
+        scene.physics().setBodyVelocity(*bodyOf(riser), {0.f, 12.f, 0.f}, {});
+        scene.physics().setBodyVelocity(*bodyOf(runner), {6.f, 0.f, 0.f}, {});
+        for (int frame = 0; frame < 240; ++frame)
+        {
+            scene.update(1.f / 60.f);
+        }
+        CHECK(near(faller->position().y, 1.3f, 0.06f) && near(faller->position().x, 3.5f, 0.05f));
+        CHECK(near(lander->position().y, 4.3f, 0.06f));
+        CHECK(near(riser->position().y, 4.3f, 0.06f));
+        CHECK(runner->position().x > 6.3f && runner->position().x < 6.75f && near(runner->position().y, 1.3f, 0.06f));
+        CHECK(map->fillTiles(2, 0, 3, 1, -1) == 3);
+        for (int frame = 0; frame < 60; ++frame)
+        {
+            scene.update(1.f / 60.f);
+        }
+        CHECK(faller->position().y < 0.f);
+        CHECK(near(lander->position().y, 4.3f, 0.06f));
+    }
+
+    // A map with more separate pieces than a mesh that was authored may have triangles for:
+    // its tiles are a body all the same, and stop what falls on them.
+    {
+        mh::Scene scene;
+        mh::Node* node = scene.createTilemapNode(&scene.root(), "Checkered");
+        mh::Tilemap* map = nullptr;
+        for (const auto& object : node->objects())
+        {
+            map = object && object->asTilemap() ? object->asTilemap() : map;
+        }
+        CHECK(map != nullptr);
+        if (!map)
+        {
+            return;
+        }
+        map->setMapSize(200, 100);
+        for (int y = 0; y < 100; ++y)
+        {
+            for (int x = (y % 2); x < 200; x += 2)
+            {
+                map->setTile(x, y, 1);
+            }
+        }
+        map->setCollision(mh::TilemapCollision::Solid);
+        // One box for each tile: none joins the next.
+        CHECK(map->collisionMesh().indexCount() == 10000u * 36u && map->collisionMesh().indexCount() / 3u > 100000u);
+        mh::Node* faller = scene.createEmptyNode(&scene.root(), "Faller");
+        // Over the tile (101, 99), whose top is at y 100.
+        faller->setPosition({101.5f, 100.8f, 0.f});
+        mh::Collider* body = scene.addCollider(faller);
+        body->setHalfExtents({0.3f, 0.3f, 0.3f});
+        body->setMotionType(mh::MotionType::Dynamic);
+        body->setPlanar(true);
+        body->setRestitution(0.f);
+        for (int frame = 0; frame < 120; ++frame)
+        {
+            scene.update(1.f / 60.f);
+        }
+        mh::Collider* ground = nullptr;
+        for (const auto& object : node->objects())
+        {
+            ground = object && object->asCollider() ? object->asCollider() : ground;
+        }
+        CHECK(ground && ground->collisionMeshLarge() && ground->collisionMesh() == &map->collisionMesh());
+        CHECK(near(faller->position().y, 100.3f, 0.06f) && near(faller->position().x, 101.5f, 0.05f));
+        // A mesh that is not the scene's own keeps the limit of an authored one.
+        mh::Collider plain;
+        CHECK(!plain.collisionMeshLarge());
+    }
+}
+
+// Anchors against a parent, the stretch anchors and their margins, and the layouts.
+void testUiLayout()
+{
+    NullRenderSystem renderer;
+    mh::ui::Document doc;
+    doc.name = "layout";
+    const auto add = [&doc](const char* id, const char* parent, float x, float y, float w, float h) -> mh::ui::DocumentWidget& {
+        mh::ui::DocumentWidget widget;
+        widget.id = id;
+        widget.type = "group";
+        widget.parentId = parent;
+        widget.x = x;
+        widget.y = y;
+        widget.w = w;
+        widget.h = h;
+        doc.widgets.push_back(widget);
+        return doc.widgets.back();
+    };
+    const auto sides = [](float out[4], float left, float bottom, float right, float top) {
+        out[0] = left;
+        out[1] = bottom;
+        out[2] = right;
+        out[3] = top;
+    };
+    {
+        mh::ui::DocumentWidget& panel = add("panel", "", 0.f, 0.f, 400.f, 300.f);
+        panel.anchor = "center";
+        mh::ui::DocumentWidget& title = add("title", "panel", 0.f, 0.f, 200.f, 40.f);
+        title.anchor = "top";
+        title.anchorOffsetY = -10.f;
+        mh::ui::DocumentWidget& close = add("close", "panel", 0.f, 0.f, 24.f, 24.f);
+        close.anchor = "tr";
+        close.anchorOffsetX = -8.f;
+        close.anchorOffsetY = -8.f;
+        mh::ui::DocumentWidget& body = add("body", "panel", 0.f, 0.f, 1.f, 1.f);
+        body.anchor = "fill";
+        sides(body.anchorMargin, 10.f, 20.f, 30.f, 60.f);
+        mh::ui::DocumentWidget& bar = add("bar", "panel", 0.f, 0.f, 1.f, 16.f);
+        bar.anchor = "stretch-bottom";
+        sides(bar.anchorMargin, 5.f, 3.f, 5.f, 0.f);
+        mh::ui::DocumentWidget& side = add("side", "panel", 0.f, 0.f, 20.f, 1.f);
+        side.anchor = "stretchRight";
+        sides(side.anchorMargin, 0.f, 10.f, 4.f, 10.f);
+        mh::ui::DocumentWidget& column = add("column", "body", 0.f, 0.f, 1.f, 1.f);
+        column.anchor = "fill";
+        column.layout = "column";
+        column.layoutSpacing = 4.f;
+        column.layoutAlign = "stretch";
+        sides(column.layoutPadding, 6.f, 6.f, 6.f, 6.f);
+        add("a", "column", 500.f, 500.f, 50.f, 30.f);
+        add("b", "column", 0.f, 0.f, 80.f, 40.f);
+        add("hidden", "column", 0.f, 0.f, 10.f, 99.f).visible = false;
+        add("c", "column", 0.f, 0.f, 10.f, 20.f);
+        // A child with an anchor of its own is not one of the column's.
+        add("badge", "column", 0.f, 0.f, 12.f, 12.f).anchor = "br";
+
+        mh::ui::DocumentWidget& row = add("row", "", 0.f, 0.f, 1.f, 1.f);
+        row.anchor = "bottom";
+        row.anchorOffsetY = 20.f;
+        row.layout = "row";
+        row.layoutFit = true;
+        row.layoutSpacing = 10.f;
+        row.layoutAlign = "center";
+        sides(row.layoutPadding, 5.f, 5.f, 5.f, 5.f);
+        add("r1", "row", 0.f, 0.f, 50.f, 20.f);
+        add("r2", "row", 0.f, 0.f, 30.f, 40.f);
+        add("r3", "row", 0.f, 0.f, 20.f, 10.f);
+
+        mh::ui::DocumentWidget& grid = add("grid", "", 10.f, 10.f, 300.f, 300.f);
+        grid.layout = "grid";
+        grid.layoutColumns = 2;
+        grid.layoutSpacing = 2.f;
+        add("g1", "grid", 0.f, 0.f, 40.f, 40.f);
+        add("g2", "grid", 0.f, 0.f, 20.f, 10.f);
+        add("g3", "grid", 0.f, 0.f, 30.f, 30.f);
+        // A widget that arranges nothing, with a place of its own.
+        add("free", "panel", 33.f, 44.f, 10.f, 10.f);
+    }
+
+    // The file keeps what was set and nothing for a widget that sets none of it.
+    const auto path = std::filesystem::temp_directory_path() / "mh-engine-tests" / "ui-layout.json";
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    std::string error;
+    CHECK(mh::ui::saveDocument(path.string(), doc, error));
+    {
+        std::ifstream file(path);
+        const nlohmann::json saved = nlohmann::json::parse(file, nullptr, false);
+        CHECK(saved.is_object() && saved.contains("widgets"));
+        for (const auto& widget : saved.is_object() ? saved["widgets"] : nlohmann::json::array())
+        {
+            const std::string id = widget.value("id", "");
+            if (id == "free")
+            {
+                CHECK(!widget.contains("layout") && !widget.contains("layoutSpacing") && !widget.contains("anchorMargin") &&
+                      !widget.contains("layoutPadding") && !widget.contains("anchor") && !widget.contains("atlas"));
+            }
+            if (id == "bar")
+            {
+                CHECK(widget.value("anchor", "") == "stretchBottom" && widget["anchorMargin"].size() == 4);
+            }
+            if (id == "grid")
+            {
+                CHECK(widget.value("layout", "") == "grid" && widget.value("layoutColumns", 0) == 2 && !widget.contains("layoutFit"));
+            }
+        }
+    }
+    mh::ui::Document loaded;
+    CHECK(mh::ui::loadDocument(path.string(), loaded, error));
+    doc.widgets[0].layout = "pile";
+    CHECK(!mh::ui::saveDocument(path.string(), doc, error) && error.find("layout") != std::string::npos);
+    doc.widgets[0].layout.clear();
+    doc.widgets[0].layoutAlign = "middle";
+    CHECK(!mh::ui::saveDocument(path.string(), doc, error) && error.find("layoutAlign") != std::string::npos);
+    std::filesystem::remove(path, ec);
+
+    mh::ui::Canvas canvas;
+    canvas.referenceHeight = 720;
+    canvas.setScreen(1280, 720);
+    mh::ui::ActionMap actions;
+    CHECK(mh::ui::instantiate(loaded, canvas, actions, renderer));
+    const auto find = [&loaded](const char* id) -> mh::ui::Widget* {
+        for (std::size_t i = 0; i < loaded.widgets.size() && i < loaded.runtimeWidgets.size(); ++i)
+        {
+            if (loaded.widgets[i].id == id)
+            {
+                return loaded.runtimeWidgets[i].get();
+            }
+        }
+        return nullptr;
+    };
+    const auto is = [](const mh::ui::Widget* widget, float x, float y, float w, float h) {
+        return widget && near(widget->x, x, 0.01f) && near(widget->y, y, 0.01f) && near(widget->w, w, 0.01f) && near(widget->h, h, 0.01f);
+    };
+    const float cw = canvas.canvasWidth();
+    CHECK(near(cw, 1280.f));
+    // A root against the canvas, as before.
+    CHECK(is(find("panel"), 440.f, 210.f, 400.f, 300.f));
+    // Children against their parent, in its own space.
+    CHECK(is(find("title"), 100.f, 250.f, 200.f, 40.f));
+    CHECK(is(find("close"), 368.f, 268.f, 24.f, 24.f));
+    CHECK(is(find("body"), 10.f, 20.f, 360.f, 220.f));
+    CHECK(is(find("bar"), 5.f, 3.f, 390.f, 16.f));
+    CHECK(is(find("side"), 376.f, 10.f, 20.f, 280.f));
+    CHECK(is(find("free"), 33.f, 44.f, 10.f, 10.f));
+    CHECK(near(find("title")->canvasX(), 540.f) || (find("title")->updateGeometry(), near(find("title")->canvasX(), 540.f)));
+    // The column: from the top, each as wide as the inside; the hidden one takes no room.
+    CHECK(is(find("column"), 0.f, 0.f, 360.f, 220.f));
+    CHECK(is(find("a"), 6.f, 184.f, 348.f, 30.f));
+    CHECK(is(find("b"), 6.f, 140.f, 348.f, 40.f));
+    CHECK(is(find("c"), 6.f, 116.f, 348.f, 20.f));
+    CHECK(is(find("badge"), 348.f, 0.f, 12.f, 12.f));
+    // The row takes the size of what it holds, and is anchored with that size.
+    CHECK(is(find("row"), 575.f, 20.f, 130.f, 50.f));
+    CHECK(is(find("r1"), 5.f, 15.f, 50.f, 20.f));
+    CHECK(is(find("r2"), 65.f, 5.f, 30.f, 40.f));
+    CHECK(is(find("r3"), 105.f, 20.f, 20.f, 10.f));
+    // The grid: cells of the largest child, from the top left.
+    CHECK(is(find("grid"), 10.f, 10.f, 300.f, 300.f));
+    CHECK(is(find("g1"), 0.f, 260.f, 40.f, 40.f));
+    CHECK(is(find("g2"), 42.f, 290.f, 20.f, 10.f));
+    CHECK(is(find("g3"), 0.f, 228.f, 30.f, 30.f));
+
+    // A group draws nothing and is not picked; the canvas draws with them in it.
+    CHECK(!find("panel")->hitTest(640.f, 360.f) && !find("panel")->hitTest(640.f, 360.f, true));
+    canvas.update(0.f);
+    canvas.submit(renderer);
+
+    // Nothing changed: an update moves nothing, and a child the game moved stays there.
+    find("r1")->setPosition(7.f, 99.f);
+    find("panel")->setPosition(1.f, 2.f);
+    canvas.update(0.f);
+    CHECK(is(find("r1"), 7.f, 99.f, 50.f, 20.f) && is(find("panel"), 1.f, 2.f, 400.f, 300.f));
+
+    // The parent resized by the game: what is anchored to it follows, and the parent stays.
+    find("panel")->setSize(500.f, 300.f);
+    canvas.update(0.f);
+    CHECK(is(find("panel"), 1.f, 2.f, 500.f, 300.f));
+    CHECK(is(find("title"), 150.f, 250.f, 200.f, 40.f) && is(find("body"), 10.f, 20.f, 460.f, 220.f));
+    CHECK(is(find("a"), 6.f, 184.f, 448.f, 30.f) && is(find("free"), 33.f, 44.f, 10.f, 10.f));
+
+    // A child hidden: the ones after it close up. Shown again, they make room.
+    find("b")->visible = false;
+    canvas.update(0.f);
+    CHECK(is(find("c"), 6.f, 160.f, 448.f, 20.f));
+    find("hidden")->visible = true;
+    canvas.update(0.f);
+    CHECK(is(find("hidden"), 6.f, 81.f, 448.f, 99.f) && is(find("c"), 6.f, 57.f, 448.f, 20.f));
+
+    // A child added to the row: it grows, and is anchored again with its new size.
+    mh::ui::Group extra;
+    extra.setSize(40.f, 20.f);
+    canvas.panel().add(&extra);
+    extra.setParent(find("row"));
+    canvas.update(0.f);
+    CHECK(is(find("row"), 550.f, 20.f, 180.f, 50.f));
+    CHECK(is(find("r1"), 5.f, 15.f, 50.f, 20.f) && is(&extra, 135.f, 15.f, 40.f, 20.f));
+    // A layout's own fields changed at run time.
+    find("row")->layoutSpacing = 0.f;
+    find("row")->layoutAlign = mh::ui::LayoutAlign::Start;
+    canvas.update(0.f);
+    CHECK(is(find("row"), 565.f, 20.f, 150.f, 50.f) && is(find("r2"), 55.f, 5.f, 30.f, 40.f) && is(find("r3"), 85.f, 35.f, 20.f, 10.f));
+    extra.setParent(nullptr);
+    canvas.panel().remove(&extra);
+    canvas.update(0.f);
+    CHECK(is(find("row"), 585.f, 20.f, 110.f, 50.f));
+
+    // Another window: every root is anchored again, and the children with it.
+    canvas.setScreen(1600, 720);
+    CHECK(near(canvas.canvasWidth(), 1600.f, 0.01f));
+    CHECK(is(find("panel"), 550.f, 210.f, 500.f, 300.f) && is(find("title"), 150.f, 250.f, 200.f, 40.f));
+    CHECK(is(find("row"), 745.f, 20.f, 110.f, 50.f) && is(find("r1"), 5.f, 25.f, 50.f, 20.f));
+
+    // The offsets an edited rectangle stands for, with margins.
+    float ox = 0.f;
+    float oy = 0.f;
+    const float margin[4] = {10.f, 20.f, 30.f, 60.f};
+    mh::ui::computeAnchorOffsets(mh::ui::Anchor::Fill, 13.f, 24.f, 360.f, 220.f, 400.f, 300.f, margin, ox, oy);
+    CHECK(near(ox, 3.f) && near(oy, 4.f));
+    mh::ui::computeAnchorOffsets(mh::ui::Anchor::StretchTop, 12.f, 195.f, 360.f, 40.f, 400.f, 300.f, margin, ox, oy);
+    CHECK(near(ox, 2.f) && near(oy, -5.f));
+    mh::ui::computeAnchorOffsets(mh::ui::Anchor::TopRight, 368.f, 268.f, 24.f, 24.f, 400.f, 300.f, margin, ox, oy);
+    CHECK(near(ox, -8.f) && near(oy, -8.f));
+    mh::ui::Anchor anchor = mh::ui::Anchor::None;
+    CHECK(mh::ui::parseAnchor("stretchLeft", anchor, error) && anchor == mh::ui::Anchor::StretchLeft &&
+          mh::ui::anchorToString(anchor) == "stretchLeft");
+    CHECK(!mh::ui::parseAnchor("stretch", anchor, error));
+
+    // A tween that moves a child anchored to its parent: where it puts the child is kept
+    // against the parent, so the next pass over the anchors leaves the child there.
+    {
+        mh::ui::Widget* close = find("close");
+        CHECK(is(close, 468.f, 268.f, 24.f, 24.f));
+        mh::ui::Tween slide;
+        slide.duration = 1.f;
+        slide.bindPosition(close, 468.f, 268.f, 400.f, 200.f);
+        slide.play();
+        slide.update(2.f);
+        CHECK(is(close, 400.f, 200.f, 24.f, 24.f));
+        CHECK(near(close->anchorOffsetX, -76.f) && near(close->anchorOffsetY, -76.f));
+        canvas.setScreen(1280, 720);
+        CHECK(is(find("panel"), 390.f, 210.f, 500.f, 300.f) && is(close, 400.f, 200.f, 24.f, 24.f));
+    }
+
+    // A UI prefab whose root fills the canvas less its margins: placed where that puts it,
+    // it stays there, and is not a margin further in.
+    {
+        mh::ui::Document prefab;
+        prefab.kind = "ui";
+        prefab.name = "hud";
+        mh::ui::DocumentWidget hud;
+        hud.id = "hud";
+        hud.type = "group";
+        hud.anchor = "fill";
+        sides(hud.anchorMargin, 10.f, 20.f, 30.f, 40.f);
+        prefab.widgets.push_back(hud);
+        const auto prefabPath = std::filesystem::temp_directory_path() / "mh-engine-tests" / "ui-layout-prefab.json";
+        CHECK(mh::ui::saveDocument(prefabPath.string(), prefab, error));
+        mh::ui::Widget* root = mh::ui::instantiateUiPrefab(loaded, canvas, prefabPath, 10.f, 20.f, actions, renderer, error);
+        CHECK(root != nullptr);
+        CHECK(is(root, 10.f, 20.f, 1240.f, 660.f));
+        if (root)
+        {
+            CHECK(near(root->anchorOffsetX, 0.f) && near(root->anchorOffsetY, 0.f));
+        }
+        canvas.setScreen(1600, 720);
+        CHECK(is(root, 10.f, 20.f, 1560.f, 660.f));
+        std::filesystem::remove(prefabPath, ec);
+    }
+}
+
+int g_linkStarts = 0;
+int g_linkKids = -1;
+bool g_linkAfter = false;
+bool g_linkSelf = false;
+
+// What it finds when it starts: its children, a node that comes after it in the scene's
+// file, and itself under its own name.
+struct LinkProbe : mh::Behaviour
+{
+    float speed = 1.f;
+    float jump = 5.f;
+    void onStart() override
+    {
+        ++g_linkStarts;
+        mh::Node* self = node();
+        mh::Node* parent = self ? self->parent() : nullptr;
+        g_linkKids = self ? static_cast<int>(self->children().size()) : -1;
+        g_linkAfter = parent && parent->find("After") != nullptr;
+        g_linkSelf = parent && parent->find(self->name()) == self;
+    }
+    void onUpdate(float) override {}
+};
+
+mh::Behaviour* createLinkProbe(const mh::BehaviourCreateContext&)
+{
+    return new LinkProbe();
+}
+
+void registerLinkProbe()
+{
+    if (mh::BehaviourRegistry::instance().find("mh.test.linkprobe"))
+    {
+        return;
+    }
+    static mh::FieldDesc fields[2];
+    fields[0].name = "speed";
+    fields[0].kind = mh::FieldKind::Float;
+    fields[0].getFloat = [](const mh::Behaviour& behaviour) { return static_cast<const LinkProbe&>(behaviour).speed; };
+    fields[0].setFloat = [](mh::Behaviour& behaviour, float value) { static_cast<LinkProbe&>(behaviour).speed = value; };
+    fields[1].name = "jump";
+    fields[1].kind = mh::FieldKind::Float;
+    fields[1].getFloat = [](const mh::Behaviour& behaviour) { return static_cast<const LinkProbe&>(behaviour).jump; };
+    fields[1].setFloat = [](mh::Behaviour& behaviour, float value) { static_cast<LinkProbe&>(behaviour).jump = value; };
+    mh::BehaviourDesc desc;
+    desc.typeId = "mh.test.linkprobe";
+    desc.displayName = "Link Probe";
+    desc.create = createLinkProbe;
+    desc.fields = fields;
+    desc.fieldCount = 2;
+    mh::BehaviourRegistry::instance().registerType(desc);
+}
+
+// What a ray cast straight down finds when the behaviour starts: 1 for something, 0 for nothing.
+int g_floorSeen = -1;
+
+struct FloorProbe : mh::Behaviour
+{
+    void onStart() override
+    {
+        mh::Scene* scene = node() ? node()->scene() : nullptr;
+        mh::PhysicsHit hit;
+        g_floorSeen = scene && scene->physics().raycast({0.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) ? 1 : 0;
+    }
+    void onUpdate(float) override {}
+};
+
+mh::Behaviour* createFloorProbe(const mh::BehaviourCreateContext&)
+{
+    return new FloorProbe();
+}
+
+void registerFloorProbe()
+{
+    if (mh::BehaviourRegistry::instance().find("mh.test.floorprobe"))
+    {
+        return;
+    }
+    mh::BehaviourDesc desc;
+    desc.typeId = "mh.test.floorprobe";
+    desc.displayName = "Floor Probe";
+    desc.create = createFloorProbe;
+    mh::BehaviourRegistry::instance().registerType(desc);
+}
+
+// Instances of a prefab that stay linked to it: what a scene file keeps of one, and what it
+// is built from when the file is read.
+void testLinkedPrefabs()
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mh-engine-tests" / "linked-prefabs";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "prefabs", ec);
+    const auto write = [&dir](const char* relative, const std::string& text) {
+        std::ofstream out(dir / relative, std::ios::binary | std::ios::trunc);
+        out << text;
+    };
+    const auto readJson = [](const fs::path& path) {
+        std::ifstream file(path);
+        return nlohmann::json::parse(file, nullptr, false);
+    };
+    write("project.json", R"({"assets": [
+        {"id": "Crate", "type": "prefab", "file": "prefabs/Crate.json"},
+        {"id": "Stack", "type": "prefab", "file": "prefabs/Stack.json"},
+        {"id": "Loop", "type": "prefab", "file": "prefabs/Loop.json"}]})");
+    write("prefabs/Stack.json", R"({"name": "Stack", "children": [{"name": "Inner", "position": [0, 1, 0], "prefab": "Crate"}]})");
+    write("prefabs/Loop.json", R"({"name": "Loop", "children": [{"name": "Again", "prefab": "Loop"}]})");
+    const bool hadContent = mh::contentDirOverridden();
+    const fs::path previousContent = mh::contentDir();
+    mh::setContentDir(dir);
+    const auto colliderOf = [](mh::Node* node) {
+        mh::Collider* found = nullptr;
+        if (!node)
+        {
+            return found;
+        }
+        for (const auto& object : node->objects())
+        {
+            found = object && object->asCollider() ? object->asCollider() : found;
+        }
+        return found;
+    };
+    NullRenderSystem renderer;
+    const fs::path scenePath = dir / "level.json";
+    {
+        // The prefab's own file, as the editor writes one: a node whole.
+        mh::Scene maker;
+        mh::Node* crate = maker.createEmptyNode(&maker.root(), "Crate");
+        maker.addCollider(crate)->setHalfExtents({1.f, 1.f, 1.f});
+        mh::Node* lid = maker.createEmptyNode(crate, "Lid");
+        lid->setPosition({0.f, 1.f, 0.f});
+        maker.createLightNode(crate, "Lamp");
+        const nlohmann::json whole = maker.exportNodeWhole(*crate);
+        CHECK(whole.is_object() && !whole.contains("prefab") && whole["children"].size() == 2);
+        write("prefabs/Crate.json", whole.dump());
+
+        mh::Scene scene;
+        mh::Node* a = scene.instantiate("Crate", nullptr, {5.f, 0.f, 0.f});
+        mh::Node* b = scene.instantiate("Crate", nullptr, {-5.f, 0.f, 0.f});
+        mh::Node* plain = scene.instantiate("Crate", nullptr, {0.f, 0.f, 9.f});
+        CHECK(a && b && plain && a->prefabLink().empty());
+        if (!a || !b || !plain)
+        {
+            return;
+        }
+        a->setName("Crate A");
+        a->setPrefabLink("Crate");
+        b->setName("Crate B");
+        b->setPrefabLink("Crate");
+        b->setScale({2.f, 2.f, 2.f});
+        // What B has of its own: its lid higher, a smaller box, and one child more.
+        b->find("Lid")->setPosition({0.f, 2.f, 0.f});
+        colliderOf(b)->setHalfExtents({0.5f, 1.f, 1.f});
+        scene.createEmptyNode(b, "Extra");
+        plain->setName("Copy");
+
+        CHECK(scene.save(scenePath));
+        const nlohmann::json saved = readJson(scenePath);
+        CHECK(saved.is_object() && saved["nodes"].size() == 3);
+        const nlohmann::json& nodeA = saved["nodes"][0];
+        const nlohmann::json& nodeB = saved["nodes"][1];
+        const nlohmann::json& nodeCopy = saved["nodes"][2];
+        // An instance with nothing of its own is its link and its place.
+        CHECK(nodeA.value("prefab", "") == "Crate" && nodeA.value("name", "") == "Crate A" && !nodeA.contains("overrides") &&
+              !nodeA.contains("objects") && !nodeA.contains("children") && nodeA.contains("position"));
+        CHECK(nodeB.value("prefab", "") == "Crate" && !nodeB.contains("children") && nodeB.contains("scale") && nodeB.contains("overrides"));
+        // A copy is as it always was.
+        CHECK(!nodeCopy.contains("prefab") && nodeCopy.contains("children") && nodeCopy.contains("objects"));
+        bool lidOp = false;
+        bool boxOp = false;
+        bool extraOp = false;
+        for (const auto& op : nodeB.contains("overrides") ? nodeB["overrides"] : nlohmann::json::array())
+        {
+            const std::string at = op.value("path", "");
+            lidOp = lidOp || at == "/children/0/position";
+            boxOp = boxOp || at.rfind("/objects/0/", 0) == 0;
+            extraOp = extraOp || (at == "/children/-" && op["value"].value("name", "") == "Extra");
+        }
+        CHECK(lidOp && boxOp && extraOp && nodeB["overrides"].size() == 3);
+
+        // The prefab changes: a wider lid, and a handle.
+        mh::Node* makerLid = crate->find("Lid");
+        makerLid->setScale({3.f, 1.f, 1.f});
+        maker.createEmptyNode(crate, "Handle")->setPosition({1.f, 0.f, 0.f});
+        write("prefabs/Crate.json", maker.exportNodeWhole(*crate).dump());
+
+        // In a scene that is open, the instances are built again where they were.
+        mh::Node* first = scene.root().children()[0].get();
+        int told = 0;
+        CHECK(scene.refreshPrefabInstances("Crate", [&](mh::Node* old, mh::Node* fresh) {
+            told += old && fresh && old != fresh && old->name() == fresh->name() ? 1 : 0;
+        }) == 2);
+        CHECK(told == 2 && scene.root().children().size() == 3);
+        mh::Node* freshA = scene.root().children()[0].get();
+        mh::Node* freshB = scene.root().children()[1].get();
+        CHECK(freshA != first && freshA->name() == "Crate A" && freshA->prefabLink() == "Crate" && near3(freshA->position(), {5.f, 0.f, 0.f}));
+        CHECK(freshA->find("Handle") != nullptr && near3(freshA->find("Lid")->scale(), {3.f, 1.f, 1.f}));
+        CHECK(freshB->name() == "Crate B" && freshB->find("Handle") && freshB->find("Extra") && near3(freshB->scale(), {2.f, 2.f, 2.f}));
+        CHECK(near3(freshB->find("Lid")->position(), {0.f, 2.f, 0.f}) && near3(freshB->find("Lid")->scale(), {3.f, 1.f, 1.f}));
+        CHECK(colliderOf(freshB) && near3(colliderOf(freshB)->halfExtents(), {0.5f, 1.f, 1.f}));
+        // The copy did not follow.
+        CHECK(scene.root().children()[2]->find("Handle") == nullptr);
+
+        // An instance given back to its prefab: what it had changed goes, its place stays.
+        CHECK(scene.prefabOverrideCount(*freshA) == 0 && scene.prefabOverrideCount(*freshB) == 3);
+        CHECK(scene.prefabOverrideCount(*scene.root().children()[2]) == 0 && scene.revertPrefabInstance(scene.root().children()[2].get()) == nullptr);
+        mh::Node* reverted = scene.revertPrefabInstance(freshB);
+        CHECK(reverted && reverted == scene.root().children()[1].get() && reverted->name() == "Crate B" && reverted->prefabLink() == "Crate");
+        if (reverted)
+        {
+            CHECK(near3(reverted->scale(), {2.f, 2.f, 2.f}) && near3(reverted->position(), {-5.f, 0.f, 0.f}));
+            CHECK(reverted->find("Extra") == nullptr && near3(reverted->find("Lid")->position(), {0.f, 1.f, 0.f}));
+            CHECK(colliderOf(reverted) && near3(colliderOf(reverted)->halfExtents(), {1.f, 1.f, 1.f}) && scene.prefabOverrideCount(*reverted) == 0);
+            // A node that is already there linked to a prefab: what it holds that the prefab does not is its own.
+            mh::Node* copy = scene.root().children()[2].get();
+            copy->setPrefabLink("Crate");
+            CHECK(scene.prefabOverrideCount(*copy) > 0);
+            copy->setPrefabLink("");
+        }
+    }
+    {
+        // The file read: each instance is the prefab as it is now, with what it had of its own.
+        mh::Scene loaded;
+        CHECK(loaded.load(scenePath, renderer, 1.f));
+        CHECK(loaded.root().children().size() == 3);
+        mh::Node* a = loaded.root().find("Crate A");
+        mh::Node* b = loaded.root().find("Crate B");
+        mh::Node* copy = loaded.root().find("Copy");
+        CHECK(a && b && copy && loaded.root().children()[0].get() == a && loaded.root().children()[1].get() == b);
+        if (a && b && copy)
+        {
+            CHECK(a->prefabLink() == "Crate" && !a->prefabPending() && near3(a->position(), {5.f, 0.f, 0.f}));
+            CHECK(a->children().size() == 3 && a->find("Handle") && near3(a->find("Lid")->scale(), {3.f, 1.f, 1.f}));
+            CHECK(near3(a->find("Lid")->position(), {0.f, 1.f, 0.f}) && colliderOf(a) && near3(colliderOf(a)->halfExtents(), {1.f, 1.f, 1.f}));
+            CHECK(b->children().size() == 4 && b->find("Handle") && b->find("Extra") && near3(b->scale(), {2.f, 2.f, 2.f}));
+            CHECK(near3(b->find("Lid")->position(), {0.f, 2.f, 0.f}) && near3(b->find("Lid")->scale(), {3.f, 1.f, 1.f}));
+            CHECK(colliderOf(b) && near3(colliderOf(b)->halfExtents(), {0.5f, 1.f, 1.f}));
+            CHECK(copy->prefabLink().empty() && copy->find("Handle") == nullptr);
+        }
+        // Written again with nothing touched: the same links and the same differences.
+        const fs::path again = dir / "level-again.json";
+        CHECK(loaded.save(again));
+        const nlohmann::json first = readJson(scenePath);
+        const nlohmann::json second = readJson(again);
+        CHECK(second["nodes"].size() == 3 && second["nodes"][0] == first["nodes"][0]);
+        CHECK(second["nodes"][1].value("prefab", "") == "Crate" && second["nodes"][1]["overrides"].size() == 3);
+
+        // A prefab in a prefab, and one that holds itself.
+        mh::Node* stack = loaded.instantiate("Stack", nullptr, {0.f, 0.f, 0.f});
+        CHECK(stack && stack->find("Inner") && stack->find("Inner")->prefabLink() == "Crate" && stack->find("Inner")->find("Handle"));
+        CHECK(stack && near3(stack->find("Inner")->position(), {0.f, 1.f, 0.f}));
+        const nlohmann::json stackJson = stack ? loaded.exportNodeWhole(*stack) : nlohmann::json();
+        CHECK(stackJson.is_object() && stackJson["children"].size() == 1 && stackJson["children"][0].value("prefab", "") == "Crate" &&
+              !stackJson["children"][0].contains("children"));
+        mh::Node* loop = loaded.instantiate("Loop", nullptr, {0.f, 0.f, 0.f});
+        CHECK(loop != nullptr);
+    }
+    {
+        // The prefab gone from the project: the node is left empty, and written as it was read.
+        write("project.json", R"({"assets": []})");
+        mh::Scene loaded;
+        CHECK(loaded.load(scenePath, renderer, 1.f));
+        mh::Node* b = loaded.root().find("Crate B");
+        CHECK(b && b->prefabPending() && b->prefabLink() == "Crate" && b->children().empty() && near3(b->scale(), {2.f, 2.f, 2.f}));
+        const fs::path kept = dir / "level-kept.json";
+        CHECK(loaded.save(kept));
+        const nlohmann::json first = readJson(scenePath);
+        const nlohmann::json second = readJson(kept);
+        CHECK(second["nodes"].size() == 3 && second["nodes"][1].value("prefab", "") == "Crate" &&
+              second["nodes"][1]["overrides"] == first["nodes"][1]["overrides"]);
+    }
+
+    {
+        // A prefab that names a mesh and a material the scene does not list. Both are in the
+        // project's library: building the instance adds them to the scene, and no other.
+        std::vector<mh::Vertex> corners(3);
+        corners[1].position = {1.f, 0.f, 0.f};
+        corners[2].position = {0.f, 1.f, 0.f};
+        mh::Mesh triangle;
+        triangle.setVertices(corners);
+        triangle.setIndices({0, 1, 2});
+        CHECK(mh::writeMeshBinary(triangle, dir / "tri.mhmesh"));
+        write("project.json", R"({"assets": [
+            {"id": "Tri", "type": "mesh", "file": "tri.mhmesh"},
+            {"id": "Paint", "type": "material", "shader": "gbuffer", "roughness": 0.25, "albedoColor": [1, 0, 0]},
+            {"id": "Unused", "type": "material", "shader": "gbuffer"},
+            {"id": "Hero", "type": "mesh", "file": "tri.mhmesh", "parts": [
+                {"name": "Body", "parent": -1, "meshId": "HeroBody", "meshFile": "tri.mhmesh"},
+                {"name": "Head", "parent": 0, "meshId": "HeroHead", "meshFile": "tri.mhmesh"}]},
+            {"id": "Crate", "type": "prefab", "file": "prefabs/Crate.json"},
+            {"id": "Knight", "type": "prefab", "file": "prefabs/Knight.json"},
+            {"id": "Panel", "type": "prefab", "file": "prefabs/Panel.json"},
+            {"id": "Badge", "type": "prefab", "file": "prefabs/Badge.json"},
+            {"id": "Sign", "type": "prefab", "file": "prefabs/Sign.json"},
+            {"id": "Probe", "type": "prefab", "file": "prefabs/Probe.json"},
+            {"id": "Holder", "type": "prefab", "file": "prefabs/Holder.json"}]})");
+        write("prefabs/Sign.json", R"({"name": "Sign", "objects": [{"type": "mesh", "id": "Tri", "materials": ["Paint"]}]})");
+        write("signs.json", R"({"name": "signs", "assets": [], "nodes": [{"name": "Sign A", "position": [1, 2, 3], "prefab": "Sign"}]})");
+        mh::Scene signs;
+        CHECK(signs.load(dir / "signs.json", renderer, 1.f));
+        mh::Node* sign = signs.root().find("Sign A");
+        CHECK(sign && !sign->prefabPending() && sign->objects().size() == 1 && near3(sign->position(), {1.f, 2.f, 3.f}));
+        CHECK(signs.hasAsset("Tri") && signs.mesh("Tri") && signs.hasAsset("Paint") && signs.material("Paint") && !signs.hasAsset("Unused"));
+        CHECK(signs.material("Paint") && near(signs.material("Paint")->roughness(), 0.25f));
+        // Saved, the scene lists the two, and the instance is still its link alone: what
+        // the engine writes of a mesh and the file leaves out is not a change.
+        CHECK(signs.save(dir / "signs-saved.json"));
+        const nlohmann::json saved = readJson(dir / "signs-saved.json");
+        CHECK(saved.is_object() && saved["assets"].size() == 2 && saved["nodes"].size() == 1);
+        CHECK(saved["nodes"][0].value("prefab", "") == "Sign" && !saved["nodes"][0].contains("overrides") && !saved["nodes"][0].contains("objects"));
+
+        // One piece of a model the library holds in pieces (a character with a skeleton):
+        // the piece is a mesh under its own id, and the prefab names that id.
+        write("prefabs/Knight.json", R"({"name": "Knight", "objects": [{"type": "mesh", "id": "HeroBody", "materials": ["Paint"]}]})");
+        write("knights.json", R"({"name": "knights", "assets": [], "nodes": [{"name": "Knight A", "prefab": "Knight"}]})");
+        mh::Scene knights;
+        CHECK(knights.load(dir / "knights.json", renderer, 1.f));
+        mh::Node* knight = knights.root().find("Knight A");
+        CHECK(knight && !knight->prefabPending() && knight->objects().size() == 1);
+        CHECK(knights.hasAsset("HeroBody") && knights.mesh("HeroBody") && !knights.hasAsset("HeroHead") && !knights.hasAsset("Hero"));
+
+        // A UI prefab whose root is anchored, placed under a widget: it is held to that
+        // widget from where it was put, not to the canvas.
+        {
+            std::string uiError;
+            mh::ui::Document panelDoc;
+            panelDoc.kind = "ui";
+            panelDoc.name = "panel";
+            mh::ui::DocumentWidget panelRoot;
+            panelRoot.id = "panel";
+            panelRoot.type = "group";
+            panelRoot.w = 400.f;
+            panelRoot.h = 300.f;
+            panelDoc.widgets.push_back(panelRoot);
+            CHECK(mh::ui::saveDocument((dir / "prefabs" / "Panel.json").string(), panelDoc, uiError));
+            mh::ui::Document badgeDoc;
+            badgeDoc.kind = "ui";
+            badgeDoc.name = "badge";
+            mh::ui::DocumentWidget badgeRoot;
+            badgeRoot.id = "badge";
+            badgeRoot.type = "group";
+            badgeRoot.w = 24.f;
+            badgeRoot.h = 24.f;
+            badgeRoot.anchor = "tr";
+            badgeDoc.widgets.push_back(badgeRoot);
+            CHECK(mh::ui::saveDocument((dir / "prefabs" / "Badge.json").string(), badgeDoc, uiError));
+            signs.uiCanvas().referenceHeight = 720;
+            signs.uiCanvas().setScreen(1280, 720);
+            mh::ui::Widget* const onCanvas = nullptr;
+            mh::ui::Widget* panel = signs.instantiate("Panel", onCanvas, mh::vector2{100.f, 50.f});
+            mh::ui::Widget* badge = panel ? signs.instantiate("Badge", panel, mh::vector2{368.f, 268.f}) : nullptr;
+            CHECK(panel && badge && badge->parent() == panel);
+            if (panel && badge)
+            {
+                CHECK(near(badge->anchorOffsetX, -8.f) && near(badge->anchorOffsetY, -8.f));
+                signs.uiCanvas().update(0.016f);
+                CHECK(near(panel->x, 100.f) && near(panel->y, 50.f) && near(badge->x, 368.f) && near(badge->y, 268.f));
+                // The panel grows: the badge stays at its corner.
+                panel->setSize(500.f, 300.f);
+                signs.uiCanvas().update(0.016f);
+                CHECK(near(badge->x, 468.f) && near(badge->y, 268.f));
+            }
+        }
+    }
+    {
+        // Behaviours in linked instances. The prefab's file is written by hand, and older
+        // than a field its behaviour has now ("jump").
+        registerLinkProbe();
+        write("prefabs/Probe.json", R"({"name": "Probe", "behaviours": [{"type": "mh.test.linkprobe", "speed": 3}], "children": [{"name": "Kid"}]})");
+        write("prefabs/Holder.json", R"({"name": "Holder", "children": [{"name": "Held", "prefab": "Probe"}]})");
+        write("probes.json", R"({"name": "probes", "nodes": [
+            {"name": "P1", "prefab": "Probe"},
+            {"name": "Lost", "prefab": "Ghost", "overrides": [{"path": "/children/0/position", "value": [0, 4, 0]}]},
+            {"name": "After"}]})");
+        mh::Scene scene;
+        mh::BehaviourSystem behaviours;
+        scene.setBehaviourSystem(&behaviours);
+        DetachBehaviours detachBehaviours{scene};
+        mh::BehaviourCreateContext ctx;
+        ctx.scene = &scene;
+        scene.setBehaviourCreateContext(ctx);
+        g_linkStarts = 0;
+        g_linkKids = -1;
+        g_linkAfter = false;
+        g_linkSelf = false;
+        CHECK(scene.load(dir / "probes.json", renderer, 1.f));
+        // Started once, with the whole scene there: its child, the node after it in the
+        // file, and itself under its name, not the empty node it took the place of.
+        CHECK(g_linkStarts == 1 && g_linkKids == 1 && g_linkAfter && g_linkSelf);
+        mh::Node* p1 = scene.root().find("P1");
+        LinkProbe* probe = p1 ? static_cast<LinkProbe*>(behaviours.findByType(p1, "mh.test.linkprobe")) : nullptr;
+        CHECK(probe && probe->speed == 3.f && probe->jump == 5.f);
+        if (!p1 || !probe)
+        {
+            return;
+        }
+        // Nobody touched it: it holds no change, though the file has no "jump" and no
+        // position for the child. One value changed is one change.
+        CHECK(scene.prefabOverrideCount(*p1) == 0);
+        probe->jump = 7.f;
+        CHECK(scene.prefabOverrideCount(*p1) == 1);
+        const nlohmann::json changed = scene.exportNode(*p1);
+        CHECK(changed.contains("overrides") && changed["overrides"][0].value("path", "") == "/behaviours/0/jump");
+        probe->jump = 5.f;
+        CHECK(scene.prefabOverrideCount(*p1) == 0);
+
+        // An instance that was never built, linked to a prefab that is there: built with
+        // what it had changed, in its place, and its behaviour starts then.
+        mh::Node* lost = scene.root().find("Lost");
+        CHECK(lost && lost->prefabPending() && scene.root().children()[1].get() == lost);
+        if (lost)
+        {
+            lost->setPrefabLink("Probe");
+            mh::Node* found = scene.fillPrefabInstance(lost);
+            CHECK(found && !found->prefabPending() && found->name() == "Lost" && scene.root().children()[1].get() == found);
+            CHECK(found && found->find("Kid") && near3(found->find("Kid")->position(), {0.f, 4.f, 0.f}));
+            CHECK(g_linkStarts == 2 && g_linkKids == 1 && g_linkSelf);
+            CHECK(found && scene.prefabOverrideCount(*found) == 1);
+        }
+
+        // The prefab's file gains the field, with another value: the instance follows.
+        write("prefabs/Probe.json", R"({"name": "Probe", "behaviours": [{"type": "mh.test.linkprobe", "speed": 3, "jump": 8}], "children": [{"name": "Kid"}]})");
+        CHECK(scene.refreshPrefabInstances("Probe") == 2);
+        p1 = scene.root().find("P1");
+        probe = p1 ? static_cast<LinkProbe*>(behaviours.findByType(p1, "mh.test.linkprobe")) : nullptr;
+        CHECK(probe && probe->jump == 8.f && scene.prefabOverrideCount(*p1) == 0);
+
+        // Built as the game runs, inside another prefab: started when it is whole and in
+        // its place.
+        g_linkStarts = 0;
+        g_linkKids = -1;
+        g_linkSelf = false;
+        mh::Node* holder = scene.instantiate("Holder", nullptr, {0.f, 0.f, 0.f});
+        CHECK(holder && holder->find("Held") && holder->find("Held")->find("Kid"));
+        CHECK(g_linkStarts == 1 && g_linkKids == 1 && g_linkSelf);
+    }
+
+    {
+        // A collider inside a linked instance has its body when the scene's behaviours
+        // start: a ray cast down from onStart finds the floor that instance is.
+        registerFloorProbe();
+        write("floors.json", R"({"name": "floors", "nodes": [
+            {"name": "Watcher", "behaviours": [{"type": "mh.test.floorprobe"}]},
+            {"name": "Floor", "prefab": "Crate"}]})");
+        write("nofloor.json", R"({"name": "nofloor", "nodes": [{"name": "Watcher", "behaviours": [{"type": "mh.test.floorprobe"}]}]})");
+        for (const char* file : {"nofloor.json", "floors.json"})
+        {
+            mh::Scene scene;
+            mh::BehaviourSystem behaviours;
+            scene.setBehaviourSystem(&behaviours);
+            DetachBehaviours detachBehaviours{scene};
+            mh::BehaviourCreateContext ctx;
+            ctx.scene = &scene;
+            scene.setBehaviourCreateContext(ctx);
+            g_floorSeen = -1;
+            CHECK(scene.load(dir / file, renderer, 1.f));
+            CHECK(g_floorSeen == (std::string(file) == "floors.json" ? 1 : 0));
+        }
+    }
+
+    // The differences alone.
+    {
+        // A list the prefab has none of (its file leaves an empty list out): what the instance
+        // adds to it is kept entry by entry, so what the prefab gives that list later is there too.
+        {
+            const nlohmann::json bare = nlohmann::json::parse(R"({"name": "P", "children": [{"name": "Lid"}]})");
+            nlohmann::json grown = bare;
+            grown["objects"] = nlohmann::json::parse(R"([{"type": "light"}])");
+            grown["children"][0]["children"] = nlohmann::json::parse(R"([{"name": "Sticker"}, {"name": "Label"}])");
+            const nlohmann::json added = mh::prefabOverrides(bare, grown);
+            CHECK(added.size() == 3);
+            int appended = 0;
+            for (const auto& op : added)
+            {
+                const std::string at = op.value("path", "");
+                appended += at == "/objects/-" || at == "/children/0/children/-" ? 1 : 0;
+            }
+            CHECK(appended == 3);
+            nlohmann::json same = bare;
+            mh::applyPrefabOverrides(same, added);
+            CHECK(same == grown);
+            nlohmann::json later = nlohmann::json::parse(
+                R"({"name": "P", "objects": [{"type": "sound"}], "children": [{"name": "Lid", "children": [{"name": "Hinge"}]}]})");
+            mh::applyPrefabOverrides(later, added);
+            CHECK(later["objects"].size() == 2 && later["objects"][0]["type"] == "sound" && later["objects"][1]["type"] == "light");
+            CHECK(later["children"][0]["children"].size() == 3 && later["children"][0]["children"][0]["name"] == "Hinge" &&
+                  later["children"][0]["children"][2]["name"] == "Label");
+            // The prefab lost the node the list was on: what was added to it has no place.
+            nlohmann::json lost = nlohmann::json::parse(R"({"name": "P"})");
+            mh::applyPrefabOverrides(lost, added);
+            CHECK(lost["objects"].size() == 1 && !lost.contains("children"));
+            // The other way: every entry taken out of a list is each entry taken out.
+            const nlohmann::json emptied = nlohmann::json::parse(R"({"name": "P"})");
+            const nlohmann::json taken = mh::prefabOverrides(bare, emptied);
+            CHECK(taken.size() == 1 && taken[0].value("path", "") == "/children/0" && taken[0].value("remove", false));
+            nlohmann::json more = nlohmann::json::parse(R"({"name": "P", "children": [{"name": "Lid"}, {"name": "Handle"}]})");
+            mh::applyPrefabOverrides(more, taken);
+            CHECK(more["children"].size() == 1 && more["children"][0]["name"] == "Handle");
+        }
+        const nlohmann::json base = nlohmann::json::parse(R"({"name": "P", "position": [0, 0, 0],
+            "objects": [{"type": "light", "color": [1, 1, 1], "range": 5}, {"type": "collider", "radius": 1}],
+            "children": [{"name": "A", "position": [0, 1, 0]}, {"name": "B"}, {"name": "C"}]})");
+        nlohmann::json now = base;
+        now["name"] = "Other";
+        now["position"] = {9, 9, 9};
+        CHECK(mh::prefabOverrides(base, now).empty());
+        // A number that differs by rounding is the same number.
+        now["objects"][0]["range"] = 5.0000001;
+        now["children"][0]["position"] = {0, 1.0000001, 0};
+        CHECK(mh::prefabOverrides(base, now).empty());
+        now["objects"][0]["color"] = {1, 0, 0};
+        now["objects"][0]["cone"] = 30;
+        now["objects"][1].erase("radius");
+        now["objects"][1]["type"] = "sound";
+        now["children"].erase(2);
+        now["children"][1]["name"] = "B2";
+        const nlohmann::json ops = mh::prefabOverrides(base, now);
+        nlohmann::json rebuilt = base;
+        mh::applyPrefabOverrides(rebuilt, ops);
+        rebuilt["name"] = now["name"];
+        rebuilt["position"] = now["position"];
+        rebuilt["objects"][0]["range"] = now["objects"][0]["range"];
+        rebuilt["children"][0]["position"] = now["children"][0]["position"];
+        CHECK(rebuilt == now);
+        // What cannot be given is left out: a path the prefab lost, the node itself, its own keys.
+        nlohmann::json small = nlohmann::json::parse(R"({"name": "P", "objects": []})");
+        mh::applyPrefabOverrides(small, nlohmann::json::parse(R"([
+            {"path": "/children/0/position", "value": [1, 2, 3]}, {"path": "", "value": 1}, {"path": "/name", "value": "X"},
+            {"path": "/objects/4", "value": {}}, {"path": "not a pointer", "value": 1}, {"path": "/objects/0", "remove": true},
+            {"path": "/objects/-", "value": {"type": "light"}}])"));
+        CHECK(small["name"] == "P" && !small.contains("children") && small["objects"].size() == 1 && small["objects"][0]["type"] == "light");
+    }
+
+    if (hadContent)
+    {
+        mh::setContentDir(previousContent);
+    }
+    else
+    {
+        mh::clearContentDirOverride();
+    }
+    fs::remove_all(dir, ec);
+}
+
+// A folder for each running process, and the folders of the ones that are gone removed.
+void testProcessFolder()
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mh-engine-tests" / "process-folder";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    // No process has this id: ids are far smaller, and on Windows they are multiples of 4.
+    fs::create_directories(dir / "99999999", ec);
+    fs::create_directories(dir / "notes", ec);
+    {
+        std::ofstream(dir / "99999999" / "old.txt") << "left behind";
+        std::ofstream(dir / "loose.txt") << "not a folder";
+    }
+    const fs::path own = mh::processFolder(dir);
+    const std::string name = mh::pathToUtf8(own.filename());
+    CHECK(!own.empty() && fs::is_directory(own, ec) && own.parent_path() == dir);
+    CHECK(!name.empty() && name.find_first_not_of("0123456789") == std::string::npos && name != "99999999");
+    // What a process that is gone left is removed; what is not a process's folder stays.
+    CHECK(!fs::exists(dir / "99999999", ec) && fs::is_directory(dir / "notes", ec) && fs::exists(dir / "loose.txt", ec));
+    // Asked again: the same folder, with what is in it.
+    {
+        std::ofstream(own / "kept.txt") << "in use";
+    }
+    CHECK(mh::processFolder(dir) == own && fs::exists(own / "kept.txt", ec));
+    // Nowhere to make it.
+    CHECK(mh::processFolder(fs::path()).empty());
+    fs::remove_all(dir, ec);
+}
+
+// A game's saves: slots of text in a folder of the user's.
+void testSaveData()
+{
+    const auto folder = std::filesystem::temp_directory_path() / "mh-engine-tests" / "saves-test";
+    std::error_code ec;
+    std::filesystem::remove_all(folder, ec);
+    mh::save::setFolder(folder);
+    CHECK(mh::save::location() == mh::pathToUtf8(folder));
+    CHECK(mh::save::list().empty() && !mh::save::exists("slot1"));
+    std::string text = "untouched";
+    CHECK(!mh::save::read("slot1", text) && text == "untouched");
+
+    // The folder is made by the first save. What is read is what was written, byte for byte.
+    const std::string first = "{\"level\": 3, \"name\": \"Zo\xc3\xab\"}\r\nsecond line\n";
+    CHECK(mh::save::write("slot1", first));
+    CHECK(mh::save::exists("slot1") && mh::save::read("slot1", text) && text == first);
+    CHECK(std::filesystem::is_regular_file(folder / "slot1.sav", ec));
+    // Written again, the slot holds the new text, and nothing is left beside it.
+    CHECK(mh::save::write("slot1", "short") && mh::save::read("slot1", text) && text == "short");
+    CHECK(mh::save::write("auto-save_2", "") && mh::save::read("auto-save_2", text) && text.empty());
+    int files = 0;
+    for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+    {
+        ++files;
+    }
+    CHECK(files == 2);
+    const std::vector<std::string> slots = mh::save::list();
+    CHECK(slots.size() == 2 && slots[0] == "auto-save_2" && slots[1] == "slot1");
+
+    // A name that is not a slot's names no file, whatever it is.
+    CHECK(mh::save::validSlot("a") && mh::save::validSlot(std::string(64, 'x')));
+    for (const std::string bad : {std::string(), std::string(65, 'x'), std::string("../slot1"), std::string("a/b"), std::string("a\\b"),
+                                  std::string("slot 1"), std::string("slot.sav"), std::string("C:slot")})
+    {
+        CHECK(!mh::save::validSlot(bad));
+        CHECK(!mh::save::write(bad, "x") && !mh::save::read(bad, text) && !mh::save::exists(bad) && !mh::save::remove(bad));
+    }
+    // A save is text.
+    CHECK(!mh::save::write("slot1", std::string("a\0b", 3)) && mh::save::read("slot1", text) && text == "short");
+    // A file that is not a save is not listed.
+    {
+        std::ofstream other(folder / "notes.txt");
+        other << "x";
+    }
+    CHECK(mh::save::list().size() == 2);
+
+    CHECK(mh::save::remove("slot1") && !mh::save::exists("slot1") && !mh::save::remove("slot1"));
+    CHECK(mh::save::list().size() == 1);
+
+    // The name the saves are kept under.
+    mh::save::setGameName("My Game: II?");
+    CHECK(mh::save::gameName() == "My Game_ II_");
+    mh::save::setGameName("  ..  ");
+    CHECK(mh::save::gameName() == "game");
+    mh::save::setGameName("");
+    mh::save::setFolder({});
+    CHECK(mh::save::location() != mh::pathToUtf8(folder) && mh::save::location().find("saves") != std::string::npos);
+    std::filesystem::remove_all(folder, ec);
+}
+
+// A sprite's pivot, a clip's own fps and loop, and what a clip tells the node as it plays.
+void testSpriteAnimation()
+{
+    mh::Scene scene;
+    mh::Node* node = scene.createSpriteNode(&scene.root(), "Hero");
+    mh::Sprite* sprite = nullptr;
+    for (const auto& object : node->objects())
+    {
+        sprite = object && object->asSprite() ? object->asSprite() : sprite;
+    }
+    CHECK(sprite != nullptr);
+    if (!sprite)
+    {
+        return;
+    }
+
+    // The pivot: the quad is laid out about it, and it goes over with a flip.
+    struct Recorder : NullRenderSystem
+    {
+        mh::vector3 low{};
+        mh::vector3 high{};
+        void drawTransparent(
+            const mh::Mesh& mesh, mh::Texture*, const mh::Matrix4&, std::uint32_t, std::uint32_t, mh::TransparentBlend, const float*,
+            const char*, const mh::Matrix4*, std::uint32_t, bool, float, float) override
+        {
+            low = high = mesh.vertices()[0].position;
+            for (std::uint32_t v = 1; v < mesh.vertexCount(); ++v)
+            {
+                const mh::vector3& p = mesh.vertices()[v].position;
+                low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+                high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+            }
+        }
+    };
+    Recorder recorder;
+    CHECK(sprite->pivotX() == 0.5f && sprite->pivotY() == 0.5f);
+    sprite->submit(recorder, nullptr, mh::Matrix4::identity());
+    CHECK(near(recorder.low.x, -0.5f) && near(recorder.high.x, 0.5f) && near(recorder.low.y, -0.5f) && near(recorder.high.y, 0.5f));
+    sprite->setPivot(0.25f, 0.f);
+    sprite->submit(recorder, nullptr, mh::Matrix4::identity());
+    CHECK(near(recorder.low.x, -0.25f) && near(recorder.high.x, 0.75f) && near(recorder.low.y, 0.f) && near(recorder.high.y, 1.f));
+    sprite->setFlipX(true);
+    sprite->submit(recorder, nullptr, mh::Matrix4::identity());
+    CHECK(near(recorder.low.x, -0.75f) && near(recorder.high.x, 0.25f) && near(recorder.low.y, 0.f));
+    sprite->setFlipX(false);
+    sprite->setPivot(100.f, std::nanf(""));
+    CHECK(sprite->pivotX() == 9.f && sprite->pivotY() == 0.5f);
+    sprite->setPivot(0.5f, 0.f);
+
+    // Clips: one with its own fps and loop and two events, one that takes the sprite's.
+    sprite->setFps(10.f);
+    sprite->setLoop(true);
+    mh::SpriteClip attack;
+    attack.name = "attack";
+    attack.startFrame = 4;
+    attack.frameCount = 4;
+    attack.fps = 20.f;
+    attack.loop = 0;
+    attack.events = {{0, "start"}, {2, "hit"}, {9, "past the end"}, {1, ""}};
+    CHECK(sprite->setClip(attack));
+    mh::SpriteClip walk;
+    walk.name = "walk";
+    walk.startFrame = 0;
+    walk.frameCount = 4;
+    walk.events = {{1, "step"}};
+    CHECK(sprite->setClip(walk));
+    CHECK(sprite->clipAt(0)->events.size() == 2 && sprite->clipAt(0)->fps == 20.f && sprite->clipAt(0)->loop == 0);
+    // The range alone leaves the rest of a clip as it was.
+    CHECK(sprite->setClip("attack", 4, 4) && sprite->clipAt(0)->events.size() == 2 && sprite->clipAt(0)->fps == 20.f);
+    CHECK(sprite->playingFps() == 10.f && sprite->playingLoop());
+
+    std::vector<std::string> heard;
+    const auto listen = [&heard, node](const char* message) {
+        node->local().subscribe(message, [&heard, message](const mh::EventArgs& args) {
+            heard.push_back(std::string(message) + ":" + args.getString("clip") + ":" + std::to_string(args.getInt("frame", -1)));
+        });
+    };
+    listen("start");
+    listen("hit");
+    listen("step");
+    listen(mh::Sprite::kFinishedMessage);
+
+    CHECK(sprite->playClip("attack"));
+    CHECK(sprite->playingFps() == 20.f && !sprite->playingLoop());
+    sprite->update(0.01f);
+    CHECK(heard == std::vector<std::string>{"start:attack:0"} && sprite->frame() == 4);
+    sprite->update(0.1f);
+    CHECK(heard.size() == 2 && heard[1] == "hit:attack:2" && sprite->frame() == 6 && sprite->playing());
+    sprite->update(1.f);
+    // It plays once: it stops on its last frame and says so.
+    CHECK(heard.size() == 3 && heard[2] == "spriteFinished:attack:3" && sprite->frame() == 7 && !sprite->playing());
+    sprite->update(1.f);
+    CHECK(heard.size() == 3);
+    // One long update passes over every frame: each is told, in order, then the end.
+    heard.clear();
+    CHECK(sprite->playClip("attack"));
+    sprite->update(5.f);
+    CHECK((heard == std::vector<std::string>{"start:attack:0", "hit:attack:2", "spriteFinished:attack:3"}));
+
+    // A clip that loops, at the sprite's fps: its event each time round, once for a long update.
+    heard.clear();
+    CHECK(sprite->playClip("walk"));
+    sprite->update(0.05f);
+    CHECK(heard.empty() && sprite->frame() == 0);
+    sprite->update(0.1f);
+    CHECK(heard.size() == 1 && heard[0] == "step:walk:1" && sprite->frame() == 1);
+    sprite->update(0.4f);
+    CHECK(heard.size() == 2 && sprite->frame() == 1 && sprite->playing());
+    sprite->update(10.f);
+    CHECK(heard.size() == 3);
+
+    // A clip of one frame that plays once: shown for its frame's time, then it stops and
+    // says so. One that loops goes on, and says nothing after its first frame.
+    {
+        mh::SpriteClip blink;
+        blink.name = "blink";
+        blink.startFrame = 2;
+        blink.frameCount = 1;
+        blink.fps = 10.f;
+        blink.loop = 0;
+        blink.events = {{0, "start"}};
+        CHECK(sprite->setClip(blink));
+        heard.clear();
+        CHECK(sprite->playClip("blink"));
+        sprite->update(0.05f);
+        CHECK(heard == std::vector<std::string>{"start:blink:0"} && sprite->playing() && sprite->frame() == 2);
+        sprite->update(0.1f);
+        CHECK(heard.size() == 2 && heard[1] == "spriteFinished:blink:0" && !sprite->playing() && sprite->frame() == 2);
+        sprite->update(1.f);
+        CHECK(heard.size() == 2);
+        mh::SpriteClip still = blink;
+        still.name = "still";
+        still.loop = 1;
+        CHECK(sprite->setClip(still));
+        heard.clear();
+        CHECK(sprite->playClip("still"));
+        sprite->update(0.05f);
+        sprite->update(5.f);
+        CHECK(heard == std::vector<std::string>{"start:still:0"} && sprite->playing() && sprite->frame() == 2);
+        CHECK(sprite->removeClip("blink") && sprite->removeClip("still"));
+    }
+
+    // A handler may play another clip: the sprite is as the update left it by then.
+    heard.clear();
+    node->local().subscribe(mh::Sprite::kFinishedMessage, [sprite](const mh::EventArgs&) { sprite->playClip("walk"); });
+    CHECK(sprite->playClip("attack"));
+    sprite->update(5.f);
+    CHECK(sprite->clip() == "walk" && sprite->playing() && sprite->frame() == 0);
+
+    // A handler may destroy the node, and the sprite with it: what was left to tell (the
+    // end of the clip, in the same update) is not told, and nothing of either is read.
+    {
+        mh::Scene scratch;
+        mh::Node* doomed = scratch.createSpriteNode(&scratch.root(), "Doomed");
+        mh::Sprite* fleeting = nullptr;
+        for (const auto& object : doomed->objects())
+        {
+            fleeting = object && object->asSprite() ? object->asSprite() : fleeting;
+        }
+        CHECK(fleeting != nullptr);
+        if (fleeting)
+        {
+            mh::SpriteClip burst;
+            burst.name = "burst";
+            burst.startFrame = 0;
+            burst.frameCount = 2;
+            burst.fps = 10.f;
+            burst.loop = 0;
+            burst.events = {{1, "gone"}};
+            CHECK(fleeting->setClip(burst));
+            int told = 0;
+            doomed->local().subscribe("gone", [&told, &scratch, doomed](const mh::EventArgs&) {
+                ++told;
+                scratch.destroyNode(doomed);
+            });
+            doomed->local().subscribe(mh::Sprite::kFinishedMessage, [&told](const mh::EventArgs&) { told += 10; });
+            CHECK(fleeting->playClip("burst"));
+            fleeting->update(5.f);
+            CHECK(told == 1 && scratch.root().children().empty());
+        }
+    }
+
+    // In the scene file: the pivot, and a clip's own fps, loop and events.
+    const auto path = std::filesystem::temp_directory_path() / "mh-engine-tests" / "sprite-animation.json";
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    CHECK(scene.save(path));
+    {
+        NullRenderSystem renderer;
+        mh::Scene loaded;
+        CHECK(loaded.load(path, renderer, 1.f));
+        mh::Node* again = loaded.root().find("Hero");
+        mh::Sprite* read = nullptr;
+        for (const auto& object : again ? again->objects() : loaded.root().objects())
+        {
+            read = object && object->asSprite() ? object->asSprite() : read;
+        }
+        CHECK(read != nullptr);
+        if (read)
+        {
+            CHECK(near(read->pivotX(), 0.5f) && near(read->pivotY(), 0.f) && read->clipCount() == 2);
+            const mh::SpriteClip* first = read->clipAt(0);
+            const mh::SpriteClip* second = read->clipAt(1);
+            CHECK(first && first->name == "attack" && near(first->fps, 20.f) && first->loop == 0 && first->events.size() == 2);
+            CHECK(first && first->events.size() == 2 && first->events[1].frame == 2 && first->events[1].message == "hit");
+            CHECK(second && second->name == "walk" && second->fps == 0.f && second->loop == -1 && second->events.size() == 1);
+        }
+    }
+    // A sprite with no pivot and plain clips writes none of the new keys.
+    sprite->setPivot(0.5f, 0.5f);
+    sprite->setClips({{"idle", 0, 4}});
+    CHECK(scene.save(path));
+    {
+        std::ifstream in(path);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(text.find("\"pivot\"") == std::string::npos && text.find("\"events\"") == std::string::npos);
+        CHECK(text.find("\"name\": \"idle\"") != std::string::npos);
+    }
+    std::filesystem::remove(path, ec);
+}
+
 // A piece that adds: light laid over what is behind, as many times its colour as its glow.
 void testPuppetGlow()
 {
@@ -33476,6 +35125,12 @@ int main()
     testPhysicsBlock();
     testPlanarBodies();
     testSpriteClips();
+    testSpriteAnimation();
+    testTilemapFeatures();
+    testSaveData();
+    testUiLayout();
+    testLinkedPrefabs();
+    testProcessFolder();
     testPixelPresentation();
     testSceneCaptureRequest();
     testSpriteFx();

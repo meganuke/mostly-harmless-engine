@@ -77,6 +77,15 @@ public:
     /// the one Scene::colliderMesh gives for this; a mesh with no such file keeps the authored.
     void setCollisionMeshCoarse(bool coarse) { m_meshCoarse = coarse; }
     bool collisionMeshCoarse() const { return m_meshCoarse; }
+    /// Lets the mesh be as large as kLargeMeshTriangles and kLargeMeshVertices. Off, the
+    /// default, a mesh of more than 100 000 triangles or 200 000 vertices makes no body.
+    /// A scene turns it on for the mesh it makes of a tile map's solid tiles, whose size
+    /// follows the map. A larger mesh takes longer to give to the physics each time it
+    /// changes. Set it before the mesh.
+    void setCollisionMeshLarge(bool large) { m_meshLarge = large; }
+    bool collisionMeshLarge() const { return m_meshLarge; }
+    static constexpr std::uint32_t kLargeMeshTriangles = 2000000u;
+    static constexpr std::uint32_t kLargeMeshVertices = 1500000u;
 
     /// Positive mass replaces density 1000 on dynamic and kinematic bodies. Static bodies ignore it.
     void setMassOverride(float mass);
@@ -170,6 +179,7 @@ private:
     vector3 m_euler{0.f, 0.f, 0.f};
     // Appended.
     bool m_meshCoarse = false;
+    bool m_meshLarge = false;
 };
 
 } // namespace mh

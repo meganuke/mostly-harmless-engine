@@ -22,3 +22,9 @@ void remoteDebugStop();
 // One request to the running game over the panel's connection, which is the only one the
 // game takes. Blocks until the answer or the timeout; a timeout drops the connection.
 bool remoteDebugRequest(const nlohmann::json& body, nlohmann::json& response, std::string& error, int timeoutMs);
+// Live preview: with it on, the editor asks the running game to read a scene again each
+// time that scene is saved. Off by default.
+bool& remoteDebugLivePreview();
+// Asks the connected game to load a scene of the project again from its file ("" for the
+// one it shows). False when no game is connected or it refused.
+bool remoteDebugReloadScene(const std::string& sceneFile);

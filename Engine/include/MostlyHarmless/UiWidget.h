@@ -26,7 +26,8 @@ class Panel;
 // True for none and the color-only effects that do not read a neighbor texel.
 MH_API bool uiColorFxAllowed(SpriteFx id);
 
-// Side-snap to the canvas. Baked on canvas metrics change / after instantiate --- not every frame.
+// Side-snap to the parent widget, or to the canvas for a root. Baked when the canvas
+// metrics change, after instantiate, and when the parent's size changes (Canvas::update).
 enum class Anchor : std::uint8_t
 {
     None = 0,
@@ -39,7 +40,38 @@ enum class Anchor : std::uint8_t
     TopRight,
     BottomLeft,
     BottomRight,
-    Fill
+    // The parent's size, less Widget::anchorMargin.
+    Fill,
+    // As wide as the parent less the left and right margins, held to its top or bottom.
+    StretchTop,
+    StretchBottom,
+    // As tall as the parent less the bottom and top margins, held to its left or right.
+    StretchLeft,
+    StretchRight
+};
+
+// How a widget arranges the children it holds (Widget::layout). A child that is not
+// visible, or that has an anchor of its own, is left out of it.
+enum class Layout : std::uint8_t
+{
+    None = 0,
+    // One after another from the left.
+    Row,
+    // One under another from the top.
+    Column,
+    // Rows of Widget::layoutColumns cells from the top left, every cell as large as the
+    // largest child.
+    Grid
+};
+
+// Where a child goes across a row (Start is the top) or a column (Start is the left), and
+// inside its cell of a grid (Start is the top left). Stretch gives it the whole of it.
+enum class LayoutAlign : std::uint8_t
+{
+    Start = 0,
+    Center,
+    End,
+    Stretch
 };
 
 // Scene2D-shaped parent tree. x,y are local to parent's bottom-left when parented;
@@ -75,6 +107,23 @@ public:
     Anchor anchor = Anchor::None;
     float anchorOffsetX = 0.f;
     float anchorOffsetY = 0.f;
+    // What Fill and the Stretch anchors leave free at each side of the parent: left, bottom,
+    // right, top.
+    float anchorMargin[4] = {0.f, 0.f, 0.f, 0.f};
+
+    // How the children are arranged. The canvas arranges them when the document is made,
+    // and again whenever what it depends on changes: this widget's size, a child added,
+    // taken away, shown, hidden or resized, or one of these fields.
+    Layout layout = Layout::None;
+    // Between one child and the next.
+    float layoutSpacing = 0.f;
+    // Between this widget's edges and its children: left, bottom, right, top.
+    float layoutPadding[4] = {0.f, 0.f, 0.f, 0.f};
+    LayoutAlign layoutAlign = LayoutAlign::Start;
+    // Grid: cells in a row.
+    int layoutColumns = 2;
+    // The widget takes the size its children need, padding included.
+    bool layoutFit = false;
 
     virtual void onFill(Geometry& g) = 0;
     // Scaled rect in canvas space, about the widget center. ignoreRaycastTarget still hits decorative widgets.
@@ -109,11 +158,21 @@ public:
 
     void setPosition(float nx, float ny);
     void setSize(float nw, float nh);
-    // Bake position (and size for Fill) from canvas bounds + anchorOffset. No-op for None.
-    // Parent-relative anchors are not supported: Canvas::applyAnchors skips parented widgets.
-    void applyAnchor(float canvasW, float canvasH);
+    // Bake position (and size for Fill and the Stretch anchors) from the size of what the
+    // widget is anchored to, the parent's or the canvas's, + anchorOffset. No-op for None.
+    void applyAnchor(float parentW, float parentH);
     // Inverse of applyAnchor using current x/y/w/h; no-op for None.
-    void deriveAnchorOffsets(float canvasW, float canvasH);
+    void deriveAnchorOffsets(float parentW, float parentH);
+    // The layout of this widget and of everything under it, in two steps. sizeToChildren
+    // gives every widget that fits its children their size, the deepest first.
+    // arrangeChildren places the children each layout arranges and anchors the others to
+    // their parent, from this widget down; with `all` false only the widgets whose layout
+    // went stale are done again. Canvas::applyAnchors and Canvas::update call both.
+    void sizeToChildren();
+    void arrangeChildren(bool all = true);
+    // Whether what this widget's layout and its children's anchors depend on changed since
+    // they were last arranged.
+    bool layoutStale() const;
     void setDepth(int d);
     void setAtlas(Atlas* a);
     void setTexture(Texture* t);
@@ -196,7 +255,10 @@ protected:
     float m_canvasY = 0.f;
     SpriteFxOp m_uiFx[kMaxUiFx]{};
     vector3 m_uiFxColor{1.f, 1.f, 1.f};
+    // What the children were last arranged for (layoutStale). 0: never.
+    std::uint64_t m_layoutSeen = 0;
 
+    std::uint64_t layoutSignature() const;
     void notifyPanelRebuild();
     void refreshCanvasPose();
     void markContentDirtyCascade();
@@ -214,6 +276,28 @@ MH_API void computeAnchorOffsets(
     float canvasH,
     float& outOx,
     float& outOy);
+// The same against a parent's size, with the margins Fill and the Stretch anchors leave
+// free (left, bottom, right, top).
+MH_API void computeAnchorOffsets(
+    Anchor anchor,
+    float x,
+    float y,
+    float w,
+    float h,
+    float parentW,
+    float parentH,
+    const float margin[4],
+    float& outOx,
+    float& outOy);
+
+// A widget that draws nothing and is never picked: something to hold other widgets, lay
+// them out and move them together.
+class MH_API Group : public Widget
+{
+public:
+    void onFill(Geometry& g) override;
+    bool hitTest(float cx, float cy, bool ignoreRaycastTarget = false) const override;
+};
 
 } // namespace mh::ui
 

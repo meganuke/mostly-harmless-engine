@@ -124,7 +124,7 @@ Returns the guide for agents. It reads files under `docs/guide/` and does not ca
 | --- | --- | --- |
 | `topic` | string, optional | Left out: returns `docs/guide/index.md`, which says how to work and lists the topics. A topic name returns `docs/guide/<topic>.md`. `all` returns every topic. |
 
-Topic names: `index`, `engine`, `rendering`, `build`, `project`, `unity`, `lod`, `visual-style`, `ui`, `scene-editing`, `lights-camera`, `particles`, `terrain-sprites-lines`, `sound`, `physics`, `navigation`, `dungeon`, `swarm`, `characters`, `liquids`, `behaviours`, `input`, `localization`, `video`, `game-window`, `prefabs`, `debugging`, `limits`, `tools`.
+Topic names: `index`, `engine`, `rendering`, `build`, `project`, `unity`, `lod`, `visual-style`, `ui`, `scene-editing`, `lights-camera`, `particles`, `terrain-sprites-lines`, `sound`, `physics`, `navigation`, `dungeon`, `swarm`, `characters`, `liquids`, `behaviours`, `input`, `localization`, `video`, `game-window`, `saves`, `prefabs`, `debugging`, `limits`, `tools`.
 
 The same texts are MCP resources: `mh-guide://index`, `mh-guide://ui` and so on.
 
@@ -286,6 +286,21 @@ Selects a node.
 | --- | --- | --- |
 | `name` | string | Path or unique bare name. |
 
+### `set_editor_view`
+
+Sets the viewport's own camera. It is the editor's, not the game's: the game draws with the scene's Camera node.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `mode` | `2d`, `3d` | `2d` looks straight at the XY plane with no perspective, for 2D scenes; `3d` is the orbit view. View → 2D view is the same switch. |
+| `target` | `[x, y, z]` | The point looked at. |
+| `distance` | number over 0 | How far the orbit camera is from the target. |
+| `height` | number over 0 | In place of `distance`: how much of the world's height the view shows at the target. |
+
+Omitted fields stay, and a call with none reads the view. The reply has `mode`, `target`, `distance` and `height`. In the 2D view the right button drags the picture, the wheel zooms, a click picks what is under the pointer, and a prefab dropped on the viewport lands on the XY plane.
+
+Errors, each of which changes nothing: `bad_mode`, `bad_target`, `bad_distance`, `bad_height`.
+
 ### `frame_node`
 
 Selects a node and moves the editor camera as pressing F does: the camera looks at the node's world position from 5 units. It does not fit the mesh bounds.
@@ -318,7 +333,7 @@ Creates one node, or attaches a component to the parent node for the kinds that 
 | `terrain` | A terrain. | `set_terrain` |
 | `sound` | A sound. | `set_sound` |
 | `sprite` | A sprite. | `set_sprite` |
-| `tilemap` | An empty 8 × 8 tilemap. It does not collide. | `set_tilemap` |
+| `tilemap` | An empty 8 × 8 tilemap. | `set_tilemap` |
 | `reactiveFog` | A reactive fog box. | `set_reactive_fog` |
 | `animator` | A node with an Animator. Give it the character as `parent`. | `set_animator` |
 | `collider` | A collider on the parent node itself. No child is created. | `set_collider` |
@@ -1579,6 +1594,7 @@ Sets a Sprite on a node that already has one (`create_node(kind="sprite")`).
 | `billboard` | bool | The sprite faces the camera. |
 | `shading` | string | The blend mode. |
 | `flipX`, `flipY` | bool | Mirror the sprite. |
+| `pivot` | `[x, y]` | The point of the picture that is at the node, as a share of its width and height from its bottom-left corner. `[0.5, 0.5]` is its middle (the default), `[0.5, 0]` the middle of its bottom edge. Flipped, the sprite turns over about it. Each is held to -8..9. |
 | `columns`, `rows` | int | The grid of a sprite sheet. |
 | `startFrame`, `frameCount` | int | The frames that play. |
 | `fps` | number | Frames a second. |
@@ -1587,7 +1603,7 @@ Sets a Sprite on a node that already has one (`create_node(kind="sprite")`).
 | `frame` | int | The current frame. |
 | `sortingOrder` | int | A higher order draws in front of other ordered sprites. 0 with `ySort` off keeps the order by distance to the camera. |
 | `ySort` | bool | Inside the same order, a higher world Y draws behind. |
-| `clips` | list of objects | Replaces the named frame ranges. Each item is `{name, startFrame, frameCount}`. An empty list clears them. |
+| `clips` | list of objects | Replaces the named frame ranges. Each item is `{name, startFrame, frameCount, fps?, loop?, events?}`. `fps` (above 0) and `loop` are the clip's own; left out, it plays at the sprite's. `events` is a list of `{frame, message}`, at most 16, the frame counted from the clip's first: the node's bus gets the message when the clip comes to it. An empty list clears them. |
 | `clip` | string | Plays that named range. An empty string clears the active name and leaves the live range. |
 | `pixelsPerUnit` | number | Sizes the sprite from the texture. 0 keeps `size`. |
 | `crisp` | bool | Samples the nearest pixel. The UI atlas stays linear. |
@@ -1600,6 +1616,7 @@ Errors, each of which leaves the sprite unchanged:
 | --- | --- |
 | `bad_clips` | A bad `clips` list. |
 | `bad_clip` | An unknown clip name. |
+| `bad_pivot` | `pivot` is not two numbers. |
 | `bad_pixels_per_unit` | `pixelsPerUnit` is not a number. |
 | `bad_crisp` | `crisp` is not a bool. |
 | `bad_sprite_fx` | A bad `spriteFx` list or an unknown effect name. |
@@ -1615,14 +1632,40 @@ Sets a Tilemap on a node that already has one (`create_node(kind="tilemap")`). C
 | `textureFile` | string | The tile sheet. |
 | `columns`, `rows` | int | The grid of the sheet. |
 | `tileSize` | number | The size of a tile in the world. |
-| `width`, `height` | int | The size of the map in cells. A resize is done first and keeps the overlapping corner. Each edge is clamped to 1 to 256, and the cell count is clamped to 4096 by shrinking the height, then the width. |
+| `width`, `height` | int | The size of the map in cells. A resize is done first and keeps the overlapping corner. Each edge is clamped to 1 to 1024, and the cell count is clamped to 262144 by shrinking the height, then the width. |
 | `sortingOrder` | int | As a sprite's. |
 | `cells` | list of int | A flat list in row-major order; y = 0 is the bottom row. It must match the resulting `width` × `height`. |
 | `crisp` | bool | Samples the nearest pixel. The UI atlas stays linear. |
+| `fill` | list of `[x, y, width, height, tile]` | Sets the cells of each rectangle that are inside the map. |
+| `setTiles` | list of `[x, y, tile]` | Sets single cells. |
+| `read` | `[x, y, width, height]` | Gives back the tiles of the rectangle, 4096 cells at most: `tiles`, row by row from the bottom one, and `read`, the rectangle as cut to the map. |
+| `terrains` | list of `{name, firstTile, tiles}` | Replaces the sets of tiles that join by themselves, 32 at most. `tiles` is 16 (the four sides count) or 47 (the corners too). |
+| `paintTerrain` | list of `{terrain, rect}` or `{terrain, cells}` | Paints a rectangle `[x, y, width, height]` or a list of `[x, y]` with a terrain: each cell and those round it take the tile their neighbours call for. `"terrain": ""` empties the cells. |
+| `retile` | bool | Works out again the tile of every cell that is of a terrain. |
+| `animations` | list of `{tile, frames, fps}` | Replaces the tiles that change by themselves, 64 at most: every cell with `tile` shows `frames` (1 to 32 tiles) in turn, `fps` a second (6 when left out). |
+| `collision` | `none`, `solid` | With `solid` the map stops bodies and characters. |
+| `solid` | list of int | The tiles that are solid. Empty: every tile. |
+| `oneWay` | list of int | The tiles that are platforms, solid from above only. |
+| `collisionDepth` | number | How thick the solid tiles are along the map's z. 0 is one tile. |
 
-A tilemap does not collide and has no sprite effects.
+The edits of a part of the map come after the size and `cells`, in the order `fill`, `setTiles`, `paintTerrain`, `retile`.
 
-Errors, each of which changes nothing: `bad_cells` (the list does not match the size), `bad_sorting_order` (not an integer), `bad_crisp` (not a bool).
+With `collision` `solid` the scene keeps a Collider on the tilemap's node for the solid tiles and one on a child node `One way` for the platforms, each the tiles joined into boxes. They follow the map, and `set_collider` sets their layer and friction. Another collider or a character on the tilemap's node leaves the map's tiles with no collider.
+
+The reply carries the map's settings and `cellCount`, without the cells, and `painted` when the call edited a part of the map. A tilemap has no sprite effects. `guide(topic="terrain-sprites-lines")` has the tile each neighbourhood of a terrain takes and the calls a behaviour makes on the map.
+
+Errors, each of which changes nothing:
+
+| Error | Cause |
+| --- | --- |
+| `bad_cells` | The list does not match the size. |
+| `bad_sorting_order`, `bad_crisp`, `bad_retile` | Not an integer; not a bool. |
+| `bad_fill`, `bad_set_tiles` | An entry that is not integers of that count, a rectangle with no size, a tile under -1, or a single cell outside the map. |
+| `bad_read` | Not four integers, no cell inside the map, or more than 4096. |
+| `bad_terrains` | Not a list of up to 32 `{name, firstTile, tiles}` with a name each, no name twice, a first tile of 0 or more, and 16 or 47 tiles. |
+| `bad_paint_terrain`, `unknown_terrain` | A stroke with neither or both of `rect` and `cells`, or a cell outside the map; a terrain that is not in the list. |
+| `bad_animations` | Not a list of up to 64 `{tile, frames, fps}`, a tile twice, no frames or more than 32, or an `fps` of 0 or under. |
+| `bad_collision`, `bad_solid`, `bad_one_way`, `bad_collision_depth` | A value other than `none` and `solid`; a list that is not indices from 0 up; a depth under 0. |
 
 ### `set_reactive_fog`
 
@@ -2868,8 +2911,35 @@ Instantiates a world prefab or a UI prefab from the project library.
 | `prefabId` | string | The library id. |
 | `parent` | string, default `""` | The parent node. |
 | `position` | `[x, y, z]` | Where to place it. |
+| `linked` | bool, default false | The instance stays linked to the prefab. World prefabs only: on a UI prefab the call answers `prefab_is_ui`. Not a bool: `bad_linked`. |
 
 A UI prefab needs an open UI document.
+
+Without `linked` the instance is a copy: it never changes again. A linked instance is kept in the scene file as the prefab's id, its name, its place, whether it is active, and what is changed in it afterwards; loading the scene builds it from the prefab as its file is then. The reply has `linked`.
+
+### `set_prefab_link`
+
+Links a scene node to a prefab, unlinks it, or gives it back to its prefab. A call does one of the three; with none it only reads the link.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | The node, as a name or a path. |
+| `prefabId` | string | Links the node to that world prefab. What the node holds that the prefab does not becomes its own changes. An instance that was never built (its prefab was not in the project, so the node is empty) is built from that prefab with the changes it held, and the node is a new one afterwards. |
+| `unlink` | bool | Keeps the node as it is, as a copy that no longer follows the prefab. An instance that was never built stays empty, and the changes it held are dropped. |
+| `revert` | bool | Drops what was changed in the instance and builds it again as the prefab is. It keeps its name, its place and whether it is active. The node is a new one afterwards. |
+
+The reply has `name`, `path`, `prefab` (the id, `""` for none), `linked` and `overrides`, how many changes the instance holds. `get_node` and `list_nodes` with details show `prefab` on a linked node.
+
+| Error | Cause |
+| --- | --- |
+| `node_not_found`, `ambiguous_name` | The node. |
+| `one_action` | More than one of `prefabId`, `unlink` and `revert`. |
+| `bad_flag` | `unlink` or `revert` is not a bool. |
+| `prefab_not_found` | `prefabId` is not a prefab of the library, or `revert` on a node whose prefab is gone. |
+| `prefab_is_ui` | `prefabId` is a UI prefab. |
+| `prefab_edit_active` | `prefabId` is the prefab open for editing. |
+| `prefab_build_failed` | `prefabId` on an instance that was never built, and it cannot be built from that prefab either. The node keeps the link it had. |
+| `not_linked` | `revert` on a node with no link. |
 
 ### `save_as_prefab`
 
@@ -2880,7 +2950,7 @@ Saves a scene node as a world prefab. With a UI widget selected it saves that wi
 | `name` | string, default `""` | The node, as a name or a path. Empty uses the selected node. |
 | `prefabId` | string, default `""` | Left out: a new library prefab is written, and an id that already exists gets a `_2` suffix. The id of an existing library prefab: that file is replaced and the id is kept. |
 
-When a file is replaced, the editor drops its parsed copy of that file.
+When a file is replaced, the editor drops its parsed copy of that file, and the linked instances of that prefab in the open scene are built again from the new file, each keeping what it had changed. A node linked to the prefab it is saved over holds no change afterwards. The prefab's file holds the node whole, without a link of its own; a linked instance of another prefab under it stays a link.
 
 | Error | Cause |
 | --- | --- |
@@ -3026,13 +3096,16 @@ Creates a UI widget in the open document.
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
-| `kind` | string | `sprite`, `button`, `toggle`, `slider`, `label`, `scrollview`, `input`, `puppet` or `video`. |
+| `kind` | string | `sprite`, `button`, `toggle`, `slider`, `label`, `scrollview`, `input`, `puppet`, `video` or `group`. |
 | `parentId` | string, default `""` | The parent widget. |
 | `id` | string, default `""` | The id of the new widget. |
 | `x`, `y`, `w`, `h` | number | Position and size. |
 | `text` | string | The text of the widget. |
 | `textKey` | string | Labels only: a key into the language files. |
 | `video`, `loop`, `autoplay`, `volume`, `muted`, `fit` | | Video widgets only. See [Video widgets](#video-widgets). |
+| `anchor`, `anchorMargin`, `layout`, `layoutSpacing`, `layoutPadding`, `layoutAlign`, `layoutColumns`, `layoutFit` | | As in `ui_set`. |
+
+A `group` draws nothing and is never picked: it holds other widgets, lays them out and moves them together.
 
 A `textKey` label shows that key's text in the current language, and `text` when no language has the key.
 
@@ -3055,9 +3128,16 @@ Common properties:
 | `alpha` | number | The opacity. |
 | `depth` | int | The draw order. |
 | `raycastTarget` | bool | The widget takes pointer events. |
-| `anchor` | string | The anchor. |
+| `anchor` | string | Snaps the widget to its parent, or to the canvas when it has none: `none`, `center`, `left`, `right`, `top`, `bottom`, `tl`, `tr`, `bl`, `br`, `fill`, `stretchTop`, `stretchBottom`, `stretchLeft`, `stretchRight`. Another value is `bad_anchor`. |
 | `anchorOffsetX`, `anchorOffsetY` | number | The offset from the anchor. |
 | `anchorOffset` | `[x, y]` | Both offsets at once. |
+| `anchorMargin` | `[left, bottom, right, top]` | What `fill` and the stretch anchors leave free at each side. Not four numbers: `bad_anchor_margin`. |
+| `layout` | string | How the widget arranges its children: `none`, `row`, `column` or `grid`. Another value is `bad_layout`. |
+| `layoutSpacing` | number | The gap between children (`bad_layout_spacing`). |
+| `layoutPadding` | `[left, bottom, right, top]` | The room between the widget's edges and its children (`bad_layout_padding`). |
+| `layoutAlign` | string | `start`, `center`, `end` or `stretch`: where a child goes across a row or a column, or in its cell of a grid (`bad_layout_align`). |
+| `layoutColumns` | int, 1 to 64 | Grid: the cells in a row (`bad_layout_columns`). |
+| `layoutFit` | bool | The widget takes the size its children need (`bad_layout_fit`). |
 | `color` | list of numbers | The colour. |
 | `tooltip` | string | The hover tip. |
 | `tooltipKey` | string | A language key for the hover tip, on any widget. |
@@ -3505,8 +3585,10 @@ Starts the game on the open project, as the Play button does, and connects the e
 | Argument | Type | Meaning |
 | --- | --- | --- |
 | `port` | int, default 1314 | The game's debug port. It is not the editor's MCP port. |
+| `livePreview` | bool | Turns live preview on or off; left out, it stays as it is. Not a bool: `bad_livePreview`. |
 
 - It runs the engine's `Game.exe` of the editor's own build, with `--debug-port` and the project's folder, from the files on disk. Call `save_scene` first.
+- With live preview on, every save of the scene makes the running game load that scene again from its file, and the scene starts over. View → Live preview and the Remote debugger panel have the same switch.
 - The call answers at once. Starting takes several seconds; textures are compressed first when the project asks for it. Call `get_game_state` until `connected` is `true`, then `game_command`.
 - If a game already listens on the port, the editor only connects.
 
@@ -3523,6 +3605,8 @@ Returns where Play is. It takes no arguments.
 | Field | Meaning |
 | --- | --- |
 | `connected` | The editor talks to a running game. |
+| `loading` | The game is loading a scene it was told to reload, and answers nothing until it is done. |
+| `livePreview` | Saving the scene reloads it in the running game. |
 | `starting` | The game is starting. |
 | `startedByEditor` | The game's process is the editor's. |
 | `port` | The debug port. |
@@ -3538,7 +3622,7 @@ Sends one command to the running game over the editor's connection and returns t
 | `command` | object | The JSON the game's debug port takes, with its `type`. |
 | `timeoutMs` | int, 100 to 30000, default 3000 | How long to wait for the answer. |
 
-The command types are `ping`, `stats`, `log`, `frame`, `set_frame`, `list_nodes`, `behaviours`, `set_node`, `set_field`, `pause`, `resume`, `step`, `input`, `screenshot`, `language`, `cutscene`, `video`, `ragdoll`, `replay` and `reload_behaviours`. `guide(topic="debugging")` describes each. Three examples:
+The command types are `ping`, `stats`, `log`, `frame`, `set_frame`, `list_nodes`, `behaviours`, `set_node`, `set_field`, `pause`, `resume`, `step`, `input`, `screenshot`, `language`, `cutscene`, `video`, `ragdoll`, `replay`, `reload_behaviours` and `reload_scene`. `guide(topic="debugging")` describes each. Three examples:
 
 - `{"type": "screenshot", "path": "shots/a.png"}` writes a PNG of the frame the game presents, UI included. A relative path is inside the project.
 - `{"type": "log", "after": n}` reads the log.
@@ -3546,9 +3630,11 @@ The command types are `ping`, `stats`, `log`, `frame`, `set_frame`, `list_nodes`
 
 The editor does not draw while it waits for the answer. A timeout drops the connection. The editor waits up to 35 s for `game_command` and the sidecar 40 s.
 
+After `reload_scene` the game answers nothing until the scene is loaded. A command sent then waits for the game up to `timeoutMs` and answers `game_loading` if it is still loading; the connection stays. `get_game_state` has `loading` true until the game is back.
+
 Returns `response`, the game's answer.
 
-Errors: `game_not_connected`, `bad_command_type`, `command_required`, `debug_timeout`, or the game's own error.
+Errors: `game_not_connected`, `bad_command_type`, `command_required`, `debug_timeout`, `game_loading`, or the game's own error.
 
 ## Limits
 

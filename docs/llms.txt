@@ -13,7 +13,7 @@ Paths are relative to the engine's folder. An agent making a game works through 
 - [Build](guide/build.md): packaging a game for Windows and the web
 - [Scene editing](guide/scene-editing.md): importing assets, placing them, materials
 - [Virtual geometry](guide/virtual-geometry.md): dense meshes drawn by clusters at the detail the view needs
-- [Prefabs](guide/prefabs.md): listing, instantiating, saving and editing prefabs
+- [Prefabs](guide/prefabs.md): listing, instantiating, saving and editing prefabs; linked instances
 - [Visual style](guide/visual-style.md): the visual styles and their options, colour grade, sky
 - [Lights and camera](guide/lights-camera.md): lights, projection, depth of field, vignette
 - [Particles](guide/particles.md): the particle emitter and the Effekseer importer
@@ -31,6 +31,7 @@ Paths are relative to the engine's folder. An agent making a game works through 
 - [Behaviours](guide/behaviours.md): attaching and reloading gameplay code, level and session scripts
 - [Input](guide/input.md): input actions and binding names
 - [Game window](guide/game-window.md): resolution and full screen from game code
+- [Saved games](guide/saves.md): keeping a game's progress, on a desktop and in a browser
 - [Debugging](guide/debugging.md): the game's log, running the game, the debug port
 - [Level of detail](guide/lod.md): the level of detail setting
 - [Unity](guide/unity.md): converting coordinates of pieces placed in Unity

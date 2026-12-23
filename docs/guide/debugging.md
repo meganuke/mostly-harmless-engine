@@ -38,6 +38,17 @@ If the graphics card stops answering, or a wait on the GPU goes past 5 s, the pr
 
 `play_game` runs the project as it is on disk, so save first with `save_scene`. Starting takes a few seconds: call `get_game_state` until `connected` is true.
 
+### Live preview
+
+`play_game(livePreview=true)` turns live preview on: from then on each `save_scene` makes the running game load that scene again from its file. Change the scene with the tools, save, and the change is on the game's window a moment later, where the person at the computer can see it and try it.
+
+- The scene starts over each time: behaviours run `onStart` again and what the game had moved goes back to where the file puts it.
+- What is reloaded is the scene that was saved. Saving another scene than the one the game shows makes the game show that one.
+- `{"type": "reload_scene"}` through `game_command` does one reload by hand, of the scene the game shows; `"scene": "level2.json"` names another. A `scene` that is not a string answers `bad_scene`.
+- The game answers the command at once and then loads the scene, and answers nothing else until it is loaded. The editor waits for it without stopping: `get_game_state` has `loading` true meanwhile. A `game_command` sent then waits for the game up to its `timeoutMs` and, if the scene is still loading, answers `game_loading`; the connection stays. A save made meanwhile is reloaded when the game is back.
+- A changed behaviour needs `reload_behaviours` as before. The project's prefabs and library are read again with the scene: a prefab changed since the game started, and one made since, are in the reloaded scene.
+- View → Live preview and the Remote debugger panel have the same switch, and the panel a Reload scene button.
+
 Examples of `game_command`:
 
 - `{"type": "screenshot", "path": "shots/a.png"}`
@@ -45,9 +56,9 @@ Examples of `game_command`:
 - `{"type": "input", ...}`
 - `pause`, `step`, `set_field`
 
-The command types are `ping`, `stats`, `log`, `frame`, `set_frame`, `list_nodes`, `behaviours`, `set_node`, `set_field`, `pause`, `resume`, `step`, `input`, `screenshot`, `language`, `cutscene`, `video`, `ragdoll`, `replay` and `reload_behaviours`.
+The command types are `ping`, `stats`, `log`, `frame`, `set_frame`, `list_nodes`, `behaviours`, `set_node`, `set_field`, `pause`, `resume`, `step`, `input`, `screenshot`, `language`, `cutscene`, `video`, `ragdoll`, `replay`, `reload_behaviours` and `reload_scene`.
 
-`game_command` waits for the answer up to `timeoutMs` (3000 by default; from 100 to 30000). The editor is stopped while it waits. A timeout drops the connection (`debug_timeout`). With no game connected it answers `game_not_connected`.
+`game_command` waits for the answer up to `timeoutMs` (3000 by default; from 100 to 30000). The editor is stopped while it waits. A timeout drops the connection (`debug_timeout`), except while the game loads a scene it was told to reload (`game_loading`). With no game connected it answers `game_not_connected`.
 
 ## The debug port
 
@@ -92,6 +103,16 @@ G-buffer and Overdraw change the game's view, the same as F1 and F2.
 While connected, the hierarchy and the inspector show the scene that is running: the tree, active, position, rotation in degrees, scale, the type of each object of the node, and the `FieldDesc` fields.
 
 The viewport keeps drawing the open scene. Saving writes that scene, not the game's.
+
+### Reload scene and live preview
+
+Reload scene makes the game read the scene it shows again from its file and start it over, with the project's prefabs and library read again too. With Live preview ticked, the editor asks for it each time the scene is saved.
+
+While the game loads the scene the panel shows `Reloading` and asks it nothing; it goes on when the game answers again.
+
+### A game that does not answer
+
+The panel asks the game for its state four times a second and waits 750 ms for each answer. A game that answers nothing for longer for a reason of its own, such as loading its next scene from a behaviour, is disconnected (`debug_timeout`). In the 20 s after Play the panel connects again by itself; later, press Connect in the panel.
 
 ### Reload behaviours
 

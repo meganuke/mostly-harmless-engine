@@ -35,7 +35,7 @@ struct MH_API DocumentAtlas
 struct MH_API DocumentWidget
 {
     std::string id;
-    std::string type; // sprite | button | toggle | slider | label | scrollview | input
+    std::string type; // sprite | button | toggle | slider | label | scrollview | input | puppet | video | group
     // Empty = root under Panel. Runtime wire via Widget::setParent after create.
     std::string parentId;
     int depth = 0;
@@ -48,10 +48,23 @@ struct MH_API DocumentWidget
     bool visible = true;
     bool raycastTarget = true;
     bool enabled = true;
-    // none|center|left|right|top|bottom|tl|tr|bl|br|fill
+    // none|center|left|right|top|bottom|tl|tr|bl|br|fill|stretchTop|stretchBottom|stretchLeft|stretchRight
     std::string anchor;
     float anchorOffsetX = 0.f;
     float anchorOffsetY = 0.f;
+    // left, bottom, right, top: what fill and the stretch anchors leave free. Omitted from
+    // JSON when all are 0.
+    float anchorMargin[4] = {0.f, 0.f, 0.f, 0.f};
+    // How the widget arranges its children: none | row | column | grid. Empty means none,
+    // and then none of the layout fields is in the JSON.
+    std::string layout;
+    float layoutSpacing = 0.f;
+    // left, bottom, right, top.
+    float layoutPadding[4] = {0.f, 0.f, 0.f, 0.f};
+    // start | center | end | stretch. Empty means start.
+    std::string layoutAlign;
+    int layoutColumns = 2;
+    bool layoutFit = false;
     std::string atlas;
     std::string sprite;
     std::string spriteType; // simple | sliced | tiled | filled
@@ -248,5 +261,10 @@ MH_API Widget* instantiateUiPrefab(
 // Canonicalize aliases (topleft/top-left/...) to combo tokens (tl/tr/...). Empty/unknown -> false.
 MH_API bool parseAnchor(const std::string& raw, Anchor& out, std::string& error);
 MH_API std::string anchorToString(Anchor a);
+// none | row | column | grid, and start | center | end | stretch. Empty is the first of each.
+MH_API bool parseLayout(const std::string& raw, Layout& out, std::string& error);
+MH_API std::string layoutToString(Layout layout);
+MH_API bool parseLayoutAlign(const std::string& raw, LayoutAlign& out, std::string& error);
+MH_API std::string layoutAlignToString(LayoutAlign align);
 
 } // namespace mh::ui

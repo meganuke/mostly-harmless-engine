@@ -11,6 +11,7 @@ How to read the open scene, create and load scenes, create and move nodes, and e
 | `get_selection` | The selected node. |
 | `select_node` | Selects a node. |
 | `frame_node` | Selects a node and points the editor camera at the node's world position, from 5 units away. It does not frame the size of the mesh. |
+| `set_editor_view` | Sets the editor's own camera: `mode` `2d` (straight at the XY plane, no perspective) or `3d`, the `target` it looks at, and `distance` or, for a 2D level, `height`, how much of the world the view shows from bottom to top. |
 
 ## Create and load a scene
 

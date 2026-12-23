@@ -148,6 +148,10 @@ public:
                        std::vector<Node*>& out,
                        std::uint32_t layerMask = kLayerAll) const;
 
+    // Wakes the sleeping bodies whose bounds touch a box of the world: for when what they
+    // rest on was changed or taken away, which by itself leaves them asleep where they are.
+    void wakeBodiesInBox(const vector3& min, const vector3& max);
+
     // Nodes whose moving body (dynamic, kinematic, a character) has bounds within `radius` of
     // `center`. Bounds only, no contacts, and static bodies (terrain, level meshes) are skipped:
     // cheap for a large area, where overlapSphere would test every triangle in reach.

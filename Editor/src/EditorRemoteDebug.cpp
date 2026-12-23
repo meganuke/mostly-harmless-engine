@@ -31,6 +31,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -179,6 +180,8 @@ struct Client
     int port = 1314;
     SOCKET socket = INVALID_SOCKET;
     bool connected = false;
+    // The game reads a scene again each time the editor saves it.
+    bool livePreview = false;
     // Play started a texture compression and starts the game when it ends.
     bool waitingForTextures = false;
     std::string status = "Start the game with --debug-port 1314";
@@ -200,6 +203,16 @@ struct Client
     HANDLE gameProcess = nullptr;
     double connectUntil = 0.0;
     double nextConnectTry = 0.0;
+    // The game was told to read a scene again and answers nothing while it loads it. A ping
+    // went after that command, and its answer, which comes when the game is back, is waited
+    // for without stopping the editor. A request made meanwhile answers game_loading.
+    bool awaitingGame = false;
+    std::string awaitBuffer;
+    // The game answered that ping: tickGame takes it from there.
+    bool gameCameBack = false;
+    // A scene to reload that was asked for while the game was still loading the last one.
+    bool reloadQueued = false;
+    std::string reloadQueuedScene;
 
     void closeSocket()
     {
@@ -209,26 +222,21 @@ struct Client
             socket = INVALID_SOCKET;
         }
         connected = false;
+        awaitingGame = false;
+        awaitBuffer.clear();
+        gameCameBack = false;
+        reloadQueued = false;
+        reloadQueuedScene.clear();
     }
 
-    bool request(const nlohmann::json& body, nlohmann::json& response, std::string& error, int timeoutMs = 750)
+    // False when the line could not be sent whole by the deadline.
+    bool sendLine(const std::string& line, std::chrono::steady_clock::time_point deadline)
     {
-        if (socket == INVALID_SOCKET)
-        {
-            error = "not_connected";
-            return false;
-        }
-        nlohmann::json payload = body;
-        payload["id"] = requestId++;
-        const std::string line = payload.dump() + "\n";
         int sent = 0;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
         while (sent < static_cast<int>(line.size()))
         {
             if (std::chrono::steady_clock::now() > deadline)
             {
-                error = "debug_timeout";
-                closeSocket();
                 return false;
             }
             const int n = ::send(socket, line.data() + sent, static_cast<int>(line.size()) - sent, kSendFlags);
@@ -241,6 +249,105 @@ struct Client
             {
                 continue;
             }
+        }
+        return true;
+    }
+
+    // Asks the game whether it is there. It answers once it has loaded its scene.
+    void beginAwaitGame()
+    {
+        if (socket == INVALID_SOCKET)
+        {
+            return;
+        }
+        const nlohmann::json probe = {{"type", "ping"}, {"id", requestId++}};
+        if (!sendLine(probe.dump() + "\n", std::chrono::steady_clock::now() + std::chrono::milliseconds(750)))
+        {
+            status = "debug_timeout";
+            closeSocket();
+            return;
+        }
+        awaitingGame = true;
+        awaitBuffer.clear();
+        gameCameBack = false;
+    }
+
+    // Reads what has come of that answer, waiting until the deadline at most. True when
+    // the game is back, or was not waited for.
+    bool pumpAwaitGame(std::chrono::steady_clock::time_point deadline)
+    {
+        while (awaitingGame && socket != INVALID_SOCKET)
+        {
+            char chunk[2048];
+            const int n = ::recv(socket, chunk, sizeof(chunk), 0);
+            if (n > 0)
+            {
+                awaitBuffer.append(chunk, chunk + n);
+                const std::size_t end = awaitBuffer.find('\n');
+                if (end == std::string::npos)
+                {
+                    continue;
+                }
+                const nlohmann::json answer = nlohmann::json::parse(awaitBuffer.substr(0, end), nullptr, false);
+                awaitingGame = false;
+                awaitBuffer.clear();
+                // The game's port gives up on a command its game has not taken in a few
+                // seconds, and says so: the scene is still loading. Asked again.
+                if (answer.is_object() && answer.contains("message") && answer["message"].is_string() &&
+                    answer["message"].get<std::string>() == "debug_timeout")
+                {
+                    beginAwaitGame();
+                    continue;
+                }
+                gameCameBack = true;
+                return true;
+            }
+            const int code = n < 0 ? WSAGetLastError() : 0;
+#if defined(_WIN32)
+            const bool later = n < 0 && code == WSAEWOULDBLOCK;
+#else
+            const bool later = n < 0 && (code == EWOULDBLOCK || code == EAGAIN || code == EINTR);
+#endif
+            if (!later)
+            {
+                // The game closed its end, or is gone.
+                closeSocket();
+                status = "The game closed the connection";
+                return false;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline)
+            {
+                return false;
+            }
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+            waitSocket(socket, false, static_cast<int>(std::min<long long>(50, std::max<long long>(1, left))));
+        }
+        return !awaitingGame && socket != INVALID_SOCKET;
+    }
+
+    bool request(const nlohmann::json& body, nlohmann::json& response, std::string& error, int timeoutMs = 750)
+    {
+        if (socket == INVALID_SOCKET)
+        {
+            error = "not_connected";
+            return false;
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        if (awaitingGame && !pumpAwaitGame(deadline))
+        {
+            // Still loading: the connection stays, with the answer that is waited for to come.
+            error = socket == INVALID_SOCKET ? "not_connected" : "game_loading";
+            return false;
+        }
+        nlohmann::json payload = body;
+        payload["id"] = requestId++;
+        const std::string line = payload.dump() + "\n";
+        if (!sendLine(line, deadline))
+        {
+            error = "debug_timeout";
+            closeSocket();
+            return false;
         }
 
         std::string buffer;
@@ -284,6 +391,12 @@ struct Client
         {
             error = response.value("message", "error");
             return false;
+        }
+        // The game loads the scene right after this answer, and is silent until it is done.
+        if (body.contains("type") && body["type"].is_string() && body["type"].get<std::string>() == "reload_scene" &&
+            !response.contains("error"))
+        {
+            beginAwaitGame();
         }
         return true;
     }
@@ -466,7 +579,8 @@ struct Client
 
     void poll(bool force)
     {
-        if (!connected)
+        // Nothing is asked of a game that is loading: tickGame reads its answer when it comes.
+        if (!connected || awaitingGame)
         {
             return;
         }
@@ -588,6 +702,40 @@ struct Client
             return;
         }
         poll(true);
+    }
+
+    bool reloadScene(const std::string& sceneFile)
+    {
+        // Still loading the scene it was told before: this one goes when it is back.
+        if (awaitingGame && !pumpAwaitGame(std::chrono::steady_clock::now()))
+        {
+            if (socket == INVALID_SOCKET)
+            {
+                return false;
+            }
+            reloadQueued = true;
+            reloadQueuedScene = sceneFile;
+            return true;
+        }
+        nlohmann::json body = {{"type", "reload_scene"}};
+        if (!sceneFile.empty())
+        {
+            body["scene"] = sceneFile;
+        }
+        nlohmann::json response;
+        std::string error;
+        if (!request(body, response, error, 3000))
+        {
+            status = error;
+            return false;
+        }
+        if (response.contains("error"))
+        {
+            status = "Reload scene: " + response["error"].dump();
+            return false;
+        }
+        status = "Reloading " + response.value("reloading", sceneFile);
+        return true;
     }
 
     void reloadBehaviours()
@@ -1059,6 +1207,27 @@ struct Client
 
     void tickGame()
     {
+        // Every frame, whether the panel is shown or not: has the game answered after loading.
+        if (awaitingGame)
+        {
+            pumpAwaitGame(std::chrono::steady_clock::now());
+        }
+        if (gameCameBack)
+        {
+            gameCameBack = false;
+            nextPoll = 0.0;
+            if (reloadQueued)
+            {
+                reloadQueued = false;
+                const std::string queued = std::move(reloadQueuedScene);
+                reloadQueuedScene.clear();
+                reloadScene(queued);
+            }
+            else if (connected)
+            {
+                status = "Connected to 127.0.0.1:" + std::to_string(port);
+            }
+        }
         if (waitingForTextures)
         {
             TextureCompressReport textures;
@@ -1336,7 +1505,22 @@ void drawRemoteDebugWindow()
     {
         remote.reloadBehaviours();
     }
+    ImGui::SameLine();
+    if (ImGui::Button("Reload scene"))
+    {
+        remote.reloadScene("");
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("The game reads the scene it shows again from its file, and starts it over.");
+    }
     ImGui::EndDisabled();
+    ImGui::Checkbox("Live preview: reload the game's scene when it is saved", &remote.livePreview);
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("Each save of the scene (Ctrl+S, save_scene) makes the running game load that scene again,\n"
+                          "so what was changed in the editor is on the game's window a moment later.");
+    }
     if (remote.connected)
     {
         ImGui::TextUnformatted("Hierarchy and Inspector show the running game.");
@@ -1522,20 +1706,44 @@ void drawRemoteGameInspector()
 #endif
 }
 
+bool& remoteDebugLivePreview()
+{
+#if MH_REMOTE_DEBUG
+    return client().livePreview;
+#else
+    static bool off = false;
+    off = false;
+    return off;
+#endif
+}
+
+bool remoteDebugReloadScene(const std::string& sceneFile)
+{
+#if MH_REMOTE_DEBUG
+    Client& remote = client();
+    return remote.connected && remote.reloadScene(sceneFile);
+#else
+    (void)sceneFile;
+    return false;
+#endif
+}
+
 nlohmann::json remoteDebugState()
 {
 #if MH_REMOTE_DEBUG
     Client& remote = client();
     const bool running = remote.gameRunning();
     return {{"supported", true},
+            {"livePreview", remote.livePreview},
             {"connected", remote.connected},
+            {"loading", remote.connected && remote.awaitingGame},
             {"startedByEditor", running},
             {"starting", !remote.connected && (remote.waitingForTextures || remote.connectUntil > 0.0)},
             {"port", remote.port},
             {"status", remote.status},
             {"runState", remote.runState}};
 #else
-    return {{"supported", false}, {"connected", false}, {"startedByEditor", false}, {"starting", false}};
+    return {{"supported", false}, {"connected", false}, {"loading", false}, {"startedByEditor", false}, {"starting", false}};
 #endif
 }
 

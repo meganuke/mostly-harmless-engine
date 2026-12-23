@@ -2256,8 +2256,36 @@ MH_SCENE_NOINLINE bool loadSpriteObject(
             {
                 continue;
             }
-            sprite->setClip(entry.value("name", ""), entry.value("startFrame", 0), entry.value("frameCount", 1));
+            SpriteClip clip;
+            clip.name = entry.value("name", "");
+            clip.startFrame = entry.value("startFrame", 0);
+            clip.frameCount = entry.value("frameCount", 1);
+            // Its own fps and loop, when it has them: else the sprite's.
+            if (entry.contains("fps") && entry["fps"].is_number())
+            {
+                clip.fps = entry["fps"].get<float>();
+            }
+            if (entry.contains("loop") && entry["loop"].is_boolean())
+            {
+                clip.loop = entry["loop"].get<bool>() ? 1 : 0;
+            }
+            if (entry.contains("events") && entry["events"].is_array())
+            {
+                for (const auto& event : entry["events"])
+                {
+                    if (event.is_object() && event.contains("frame") && event["frame"].is_number())
+                    {
+                        clip.events.push_back({event["frame"].get<int>(), event.value("message", "")});
+                    }
+                }
+            }
+            sprite->setClip(clip);
         }
+    }
+    if (json.contains("pivot") && json["pivot"].is_array() && json["pivot"].size() == 2 && json["pivot"][0].is_number() &&
+        json["pivot"][1].is_number())
+    {
+        sprite->setPivot(json["pivot"][0].get<float>(), json["pivot"][1].get<float>());
     }
     const std::string activeClip = json.value("clip", "");
     if (!activeClip.empty() && sprite->playClip(activeClip))
@@ -2303,6 +2331,81 @@ MH_SCENE_NOINLINE bool loadTilemapObject(
     }
     map->setMapSize(json.value("width", map->width()), json.value("height", map->height()));
     map->setSortingOrder(json.value("sortingOrder", 0));
+    // A large map keeps its cells as runs: a tile and how many cells in a row have it.
+    if (json.contains("cellRuns") && json["cellRuns"].is_array())
+    {
+        std::vector<int> cells;
+        const std::size_t wanted = static_cast<std::size_t>(map->width()) * static_cast<std::size_t>(map->height());
+        cells.reserve(wanted);
+        const nlohmann::json& runs = json["cellRuns"];
+        for (std::size_t i = 0; i + 1 < runs.size() && cells.size() < wanted; i += 2)
+        {
+            const int tile = runs[i].is_number() ? static_cast<int>(runs[i].get<double>()) : -1;
+            const double count = runs[i + 1].is_number() ? runs[i + 1].get<double>() : 0.0;
+            for (double c = 0.0; c < count && cells.size() < wanted; c += 1.0)
+            {
+                cells.push_back(tile);
+            }
+        }
+        cells.resize(wanted, -1);
+        map->setCells(cells);
+    }
+    if (json.contains("terrains") && json["terrains"].is_array())
+    {
+        std::vector<TilemapTerrain> terrains;
+        for (const auto& entry : json["terrains"])
+        {
+            if (entry.is_object())
+            {
+                terrains.push_back({entry.value("name", ""), entry.value("firstTile", 0), entry.value("tiles", 16)});
+            }
+        }
+        map->setTerrains(std::move(terrains));
+    }
+    if (json.contains("animations") && json["animations"].is_array())
+    {
+        std::vector<TilemapAnimation> animations;
+        for (const auto& entry : json["animations"])
+        {
+            if (!entry.is_object())
+            {
+                continue;
+            }
+            TilemapAnimation animation;
+            animation.tile = entry.value("tile", -1);
+            animation.fps = entry.value("fps", animation.fps);
+            if (entry.contains("frames") && entry["frames"].is_array())
+            {
+                for (const auto& frame : entry["frames"])
+                {
+                    if (frame.is_number())
+                    {
+                        animation.frames.push_back(static_cast<int>(frame.get<double>()));
+                    }
+                }
+            }
+            animations.push_back(std::move(animation));
+        }
+        map->setAnimations(std::move(animations));
+    }
+    const auto tileList = [&json](const char* key) {
+        std::vector<int> tiles;
+        if (json.contains(key) && json[key].is_array())
+        {
+            for (const auto& tile : json[key])
+            {
+                if (tile.is_number())
+                {
+                    tiles.push_back(static_cast<int>(tile.get<double>()));
+                }
+            }
+        }
+        return tiles;
+    };
+    map->setSolidTiles(tileList("solid"));
+    map->setOneWayTiles(tileList("oneWay"));
+    map->setCollisionDepth(json.value("collisionDepth", 0.f));
+    map->setCollision(toLower(json.value("collision", "none")) == "solid" ? TilemapCollision::Solid : TilemapCollision::None);
     if (json.contains("cells") && json["cells"].is_array())
     {
         std::vector<int> cells;
@@ -4101,6 +4204,19 @@ Node* loadNode(
         node->setActive(false);
     }
 
+    // A linked instance of a prefab. A scene file keeps only its link and what differs from
+    // the prefab: the node is left empty here, and the scene builds it once the file is read
+    // (Scene::expandPrefabLinks). "_filled" is on the node that scene makes of the prefab.
+    if (json.contains("prefab") && json["prefab"].is_string() && !json["prefab"].get<std::string>().empty())
+    {
+        node->setPrefabLink(json["prefab"].get<std::string>());
+        if (!json.contains("_filled"))
+        {
+            node->setPrefabPending(true, json.contains("overrides") ? json["overrides"] : nlohmann::json::array());
+            return parent.addChild(std::move(node));
+        }
+    }
+
     if (json.contains("objects") && json["objects"].is_array())
     {
         for (const auto& objectJson : json["objects"])
@@ -5392,9 +5508,30 @@ nlohmann::json writeNodeObject(
                 entry["name"] = clip->name;
                 entry["startFrame"] = clip->startFrame;
                 entry["frameCount"] = clip->frameCount;
+                if (clip->fps > 0.f)
+                {
+                    entry["fps"] = jsonNumber(clip->fps);
+                }
+                if (clip->loop >= 0)
+                {
+                    entry["loop"] = clip->loop != 0;
+                }
+                if (!clip->events.empty())
+                {
+                    nlohmann::json events = nlohmann::json::array();
+                    for (const SpriteClipEvent& event : clip->events)
+                    {
+                        events.push_back({{"frame", event.frame}, {"message", event.message}});
+                    }
+                    entry["events"] = std::move(events);
+                }
                 clips.push_back(std::move(entry));
             }
             json["clips"] = std::move(clips);
+        }
+        if (sprite->pivotX() != 0.5f || sprite->pivotY() != 0.5f)
+        {
+            json["pivot"] = {jsonNumber(sprite->pivotX()), jsonNumber(sprite->pivotY())};
         }
         if (!sprite->clip().empty())
         {
@@ -5439,12 +5576,68 @@ nlohmann::json writeNodeObject(
         {
             json["sortingOrder"] = map->sortingOrder();
         }
-        nlohmann::json cells = nlohmann::json::array();
-        for (int cell : map->cells())
+        if (static_cast<int>(map->cells().size()) <= Tilemap::kWholeCells)
         {
-            cells.push_back(cell);
+            nlohmann::json cells = nlohmann::json::array();
+            for (int cell : map->cells())
+            {
+                cells.push_back(cell);
+            }
+            json["cells"] = std::move(cells);
         }
-        json["cells"] = std::move(cells);
+        else
+        {
+            // A large map as runs, a tile and how many cells in a row have it: most of one
+            // is empty, or the same ground.
+            nlohmann::json runs = nlohmann::json::array();
+            const std::vector<int>& cells = map->cells();
+            for (std::size_t i = 0; i < cells.size();)
+            {
+                std::size_t end = i + 1;
+                while (end < cells.size() && cells[end] == cells[i])
+                {
+                    ++end;
+                }
+                runs.push_back(cells[i]);
+                runs.push_back(end - i);
+                i = end;
+            }
+            json["cellRuns"] = std::move(runs);
+        }
+        if (!map->terrains().empty())
+        {
+            nlohmann::json terrains = nlohmann::json::array();
+            for (const TilemapTerrain& terrain : map->terrains())
+            {
+                terrains.push_back({{"name", terrain.name}, {"firstTile", terrain.firstTile}, {"tiles", terrain.tiles}});
+            }
+            json["terrains"] = std::move(terrains);
+        }
+        if (!map->animations().empty())
+        {
+            nlohmann::json animations = nlohmann::json::array();
+            for (const TilemapAnimation& animation : map->animations())
+            {
+                animations.push_back({{"tile", animation.tile}, {"frames", animation.frames}, {"fps", jsonNumber(animation.fps)}});
+            }
+            json["animations"] = std::move(animations);
+        }
+        if (map->collision() != TilemapCollision::None)
+        {
+            json["collision"] = "solid";
+        }
+        if (!map->solidTiles().empty())
+        {
+            json["solid"] = map->solidTiles();
+        }
+        if (!map->oneWayTiles().empty())
+        {
+            json["oneWay"] = map->oneWayTiles();
+        }
+        if (map->collisionDepth() > 0.f)
+        {
+            json["collisionDepth"] = jsonNumber(map->collisionDepth());
+        }
         return json;
     }
 
@@ -6772,6 +6965,21 @@ nlohmann::json writeNode(
     {
         json["active"] = false;
     }
+    // A linked instance: Scene::collapsePrefabLinks turns what follows into its differences
+    // from the prefab. One that was never built is written as it was read.
+    if (!node.prefabLink().empty())
+    {
+        json["prefab"] = node.prefabLink();
+        if (node.prefabPending())
+        {
+            if (node.prefabOverrides().is_array() && !node.prefabOverrides().empty())
+            {
+                json["overrides"] = node.prefabOverrides();
+            }
+            json["_stub"] = true;
+            return json;
+        }
+    }
 
     if (!node.objects().empty())
     {
@@ -7368,6 +7576,9 @@ void Scene::clearPrefabCatalog()
     m_prefabs.clear();
     m_prefabsLoaded = false;
     m_prefabJson.clear();
+    m_libraryAssets.clear();
+    m_prefabNoise.clear();
+    m_prefabMissingSaid.clear();
 }
 
 void Scene::invalidateInstantiateLookup()
@@ -7474,8 +7685,45 @@ void Scene::ensurePrefabsLoaded()
     }
     for (const auto& asset : json["assets"])
     {
-        if (!asset.is_object() || !asset.contains("type") || !asset["type"].is_string() ||
-            asset["type"].get<std::string>() != "prefab")
+        if (!asset.is_object() || !asset.contains("type") || !asset["type"].is_string())
+        {
+            continue;
+        }
+        const std::string type = asset["type"].get<std::string>();
+        if ((type == "mesh" || type == "material") && asset.contains("id") && asset["id"].is_string())
+        {
+            // What a linked instance may need that its scene does not list (addLibraryAssets).
+            const std::string id = asset["id"].get<std::string>();
+            if (type == "material")
+            {
+                m_libraryAssets[id] = asset;
+            }
+            else if (asset.contains("file") && asset["file"].is_string() && !asset["file"].get<std::string>().empty())
+            {
+                m_libraryAssets[id] = nlohmann::json{{"id", id}, {"type", "mesh"}, {"file", asset["file"]}};
+            }
+            // A model imported in pieces (a character with a skeleton): each piece is a mesh
+            // under its own id, and that id is what a scene and a prefab name.
+            if (type == "mesh" && asset.contains("parts") && asset["parts"].is_array())
+            {
+                for (const auto& part : asset["parts"])
+                {
+                    if (!part.is_object() || !part.contains("meshId") || !part["meshId"].is_string() ||
+                        !part.contains("meshFile") || !part["meshFile"].is_string())
+                    {
+                        continue;
+                    }
+                    const std::string partId = part["meshId"].get<std::string>();
+                    if (!partId.empty() && !part["meshFile"].get<std::string>().empty())
+                    {
+                        // An entry of the library's own under that id comes first.
+                        m_libraryAssets.emplace(partId, nlohmann::json{{"id", partId}, {"type", "mesh"}, {"file", part["meshFile"]}});
+                    }
+                }
+            }
+            continue;
+        }
+        if (type != "prefab")
         {
             continue;
         }
@@ -7615,6 +7863,13 @@ ui::Widget* Scene::instantiate(
         if (parent && !widget->parent())
         {
             widget->setParent(parent);
+            // Its offsets were worked out against the canvas, and a child is held to its
+            // parent: worked out again against the parent, from where the widget is, so the
+            // parent's next pass over its children leaves it there.
+            if (widget->anchor != ui::Anchor::None)
+            {
+                widget->deriveAnchorOffsets(parent->w, parent->h);
+            }
         }
         if (!active)
         {
@@ -7961,8 +8216,761 @@ nlohmann::json Scene::exportNode(const Node& node) const
     {
         return nlohmann::json();
     }
-    return writeNode(
-        node, m_catalog->meshIds, m_catalog->materialIds, m_untexturedMaterial.get(), m_behaviourSystem);
+    nlohmann::json json =
+        writeNode(node, m_catalog->meshIds, m_catalog->materialIds, m_untexturedMaterial.get(), m_behaviourSystem);
+    collapsePrefabLinks(json, false);
+    return json;
+}
+
+nlohmann::json Scene::exportNodeWhole(const Node& node) const
+{
+    if (!m_catalog)
+    {
+        return nlohmann::json();
+    }
+    nlohmann::json json =
+        writeNode(node, m_catalog->meshIds, m_catalog->materialIds, m_untexturedMaterial.get(), m_behaviourSystem);
+    collapsePrefabLinks(json, true);
+    return json;
+}
+
+namespace
+{
+
+// The keys of an instance's own node a scene file keeps beside the link.
+bool prefabRootKey(const std::string& key)
+{
+    return key == "name" || key == "position" || key == "rotation" || key == "scale" || key == "active" || key == "prefab" ||
+           key == "overrides" || key == "_stub" || key == "_filled";
+}
+
+bool sameJsonValue(const nlohmann::json& a, const nlohmann::json& b)
+{
+    if (a.is_number() && b.is_number())
+    {
+        const double x = a.get<double>();
+        const double y = b.get<double>();
+        return std::fabs(x - y) <= 1.0e-5 * std::max({1.0, std::fabs(x), std::fabs(y)});
+    }
+    if (a.type() != b.type())
+    {
+        return false;
+    }
+    if (a.is_object())
+    {
+        if (a.size() != b.size())
+        {
+            return false;
+        }
+        for (auto it = a.begin(); it != a.end(); ++it)
+        {
+            if (!b.contains(it.key()) || !sameJsonValue(it.value(), b[it.key()]))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (a.is_array())
+    {
+        if (a.size() != b.size())
+        {
+            return false;
+        }
+        for (std::size_t i = 0; i < a.size(); ++i)
+        {
+            if (!sameJsonValue(a[i], b[i]))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+    return a == b;
+}
+
+// Two differences from a prefab that say the same: the same place, and the same value put
+// there or the same thing taken out.
+bool samePrefabOp(const nlohmann::json& a, const nlohmann::json& b)
+{
+    if (!a.is_object() || !b.is_object() || a.value("path", "") != b.value("path", ""))
+    {
+        return false;
+    }
+    const bool removeA = a.value("remove", false);
+    if (removeA != b.value("remove", false))
+    {
+        return false;
+    }
+    return removeA || (a.contains("value") && b.contains("value") && sameJsonValue(a["value"], b["value"]));
+}
+
+bool plainList(const nlohmann::json& list)
+{
+    for (const auto& entry : list)
+    {
+        if (entry.is_structured())
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Two entries at one place of a list that are different things: an object of another type,
+// a child of another name. One takes the other's place whole.
+bool sameKindOfThing(const nlohmann::json& a, const nlohmann::json& b)
+{
+    if (!a.is_object() || !b.is_object())
+    {
+        return a.is_object() == b.is_object();
+    }
+    for (const char* key : {"type", "name"})
+    {
+        if (a.contains(key) != b.contains(key) || (a.contains(key) && a[key] != b[key]))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+void diffPrefabJson(
+    const nlohmann::json& base, const nlohmann::json& now, const nlohmann::json::json_pointer& at, bool root, nlohmann::json& ops)
+{
+    if (!root && sameJsonValue(base, now))
+    {
+        return;
+    }
+    if (base.is_object() && now.is_object())
+    {
+        // A list with nothing in it is not written (writeNode leaves out the children, the
+        // objects and the behaviours a node has none of). One that is on one side only is
+        // compared with an empty one: what was added to it or taken from it is kept entry by
+        // entry, as between two lists, so what the prefab gives that list later still
+        // reaches the instance.
+        static const nlohmann::json none = nlohmann::json::array();
+        const auto listOfThings = [](const nlohmann::json& value) {
+            return value.is_array() && !value.empty() && !plainList(value);
+        };
+        for (auto it = now.begin(); it != now.end(); ++it)
+        {
+            if (root && prefabRootKey(it.key()))
+            {
+                continue;
+            }
+            if (base.contains(it.key()))
+            {
+                diffPrefabJson(base[it.key()], it.value(), at / it.key(), false, ops);
+            }
+            else if (listOfThings(it.value()))
+            {
+                diffPrefabJson(none, it.value(), at / it.key(), false, ops);
+            }
+            else
+            {
+                ops.push_back({{"path", (at / it.key()).to_string()}, {"value", it.value()}});
+            }
+        }
+        for (auto it = base.begin(); it != base.end(); ++it)
+        {
+            if ((root && prefabRootKey(it.key())) || now.contains(it.key()))
+            {
+                continue;
+            }
+            if (listOfThings(it.value()))
+            {
+                diffPrefabJson(it.value(), none, at / it.key(), false, ops);
+            }
+            else
+            {
+                ops.push_back({{"path", (at / it.key()).to_string()}, {"remove", true}});
+            }
+        }
+        return;
+    }
+    if (base.is_array() && now.is_array() && !(plainList(base) && plainList(now)))
+    {
+        const std::size_t shared = std::min(base.size(), now.size());
+        for (std::size_t i = 0; i < shared; ++i)
+        {
+            if (!sameKindOfThing(base[i], now[i]))
+            {
+                ops.push_back({{"path", (at / i).to_string()}, {"value", now[i]}});
+            }
+            else
+            {
+                diffPrefabJson(base[i], now[i], at / i, false, ops);
+            }
+        }
+        // What the instance has more goes at the end, wherever the end is by then: the
+        // prefab may have grown since.
+        for (std::size_t i = shared; i < now.size(); ++i)
+        {
+            ops.push_back({{"path", (at / std::string("-")).to_string()}, {"value", now[i]}});
+        }
+        for (std::size_t i = base.size(); i > shared; --i)
+        {
+            ops.push_back({{"path", (at / (i - 1)).to_string()}, {"remove", true}});
+        }
+        return;
+    }
+    ops.push_back({{"path", at.to_string()}, {"value", now}});
+}
+
+} // namespace
+
+nlohmann::json prefabOverrides(const nlohmann::json& prefab, const nlohmann::json& instance)
+{
+    nlohmann::json ops = nlohmann::json::array();
+    if (prefab.is_object() && instance.is_object())
+    {
+        diffPrefabJson(prefab, instance, nlohmann::json::json_pointer(), true, ops);
+    }
+    return ops;
+}
+
+void applyPrefabOverrides(nlohmann::json& node, const nlohmann::json& overrides)
+{
+    if (!overrides.is_array() || !node.is_object())
+    {
+        return;
+    }
+    for (const auto& op : overrides)
+    {
+        if (!op.is_object() || !op.contains("path") || !op["path"].is_string())
+        {
+            continue;
+        }
+        const bool remove = op.value("remove", false);
+        if (!remove && !op.contains("value"))
+        {
+            continue;
+        }
+        try
+        {
+            const nlohmann::json::json_pointer at(op["path"].get<std::string>());
+            // Never the node itself, and nothing a scene file keeps beside the link.
+            if (at.empty() || (at.parent_pointer().empty() && prefabRootKey(at.back())))
+            {
+                continue;
+            }
+            if (!node.contains(at.parent_pointer()))
+            {
+                // An entry added to a list the prefab has none of (its file leaves an empty
+                // list out) makes that list. Anything else here is a change to something the
+                // prefab has lost.
+                const nlohmann::json::json_pointer list = at.parent_pointer();
+                if (remove || at.back() != "-" || list.empty() || !node.contains(list.parent_pointer()) ||
+                    !node[list.parent_pointer()].is_object())
+                {
+                    continue;
+                }
+                node[list.parent_pointer()][list.back()] = nlohmann::json::array();
+            }
+            nlohmann::json& holder = node[at.parent_pointer()];
+            const std::string last = at.back();
+            if (holder.is_object())
+            {
+                if (remove)
+                {
+                    holder.erase(last);
+                }
+                else
+                {
+                    holder[last] = op["value"];
+                }
+            }
+            else if (holder.is_array() && last == "-")
+            {
+                if (!remove)
+                {
+                    holder.push_back(op["value"]);
+                }
+            }
+            else if (holder.is_array() && !last.empty() && last.find_first_not_of("0123456789") == std::string::npos && last.size() < 9)
+            {
+                const std::size_t index = static_cast<std::size_t>(std::stoul(last));
+                if (remove)
+                {
+                    if (index < holder.size())
+                    {
+                        holder.erase(index);
+                    }
+                }
+                else if (index < holder.size())
+                {
+                    holder[index] = op["value"];
+                }
+                else if (index == holder.size())
+                {
+                    holder.push_back(op["value"]);
+                }
+            }
+        }
+        catch (const std::exception&)
+        {
+            // A path that is not a pointer: left out.
+        }
+    }
+}
+
+void Scene::collapsePrefabLinks(nlohmann::json& nodeJson, bool whole) const
+{
+    if (!nodeJson.is_object())
+    {
+        return;
+    }
+    // The deepest first: a prefab that holds an instance of another keeps that one as a link
+    // in its own file, and so must what is compared with it.
+    if (nodeJson.contains("children") && nodeJson["children"].is_array())
+    {
+        for (auto& child : nodeJson["children"])
+        {
+            collapsePrefabLinks(child, false);
+        }
+    }
+    if (nodeJson.contains("_stub"))
+    {
+        // Never built: as it was read.
+        nodeJson.erase("_stub");
+        return;
+    }
+    if (!nodeJson.contains("prefab") || !nodeJson["prefab"].is_string())
+    {
+        return;
+    }
+    if (whole)
+    {
+        nodeJson.erase("prefab");
+        return;
+    }
+    const std::string id = nodeJson["prefab"].get<std::string>();
+    // Reading a prefab's file fills a cache: nothing of the scene changes.
+    const nlohmann::json* base = const_cast<Scene*>(this)->prefabJson(id);
+    if (!base)
+    {
+        // Said once for each prefab: an editor writes its nodes every frame.
+        if (const_cast<Scene*>(this)->m_prefabMissingSaid.insert(id).second)
+        {
+            logError(
+                "Node '%s' is linked to the prefab '%s', which is not in the project: it is written as a node of its own",
+                nodeJson.value("name", "").c_str(),
+                id.c_str());
+        }
+        nodeJson.erase("prefab");
+        return;
+    }
+    nlohmann::json stub = nlohmann::json::object();
+    for (const char* key : {"name", "position", "rotation", "scale", "active"})
+    {
+        if (nodeJson.contains(key))
+        {
+            stub[key] = nodeJson[key];
+        }
+    }
+    stub["prefab"] = id;
+    nlohmann::json ops = prefabOverrides(*base, nodeJson);
+    // Less what any instance of the prefab differs from its file in: that was not changed here.
+    const PrefabRecord* record = ops.empty() ? nullptr : findPrefab(id);
+    if (record)
+    {
+        const auto& noise = const_cast<Scene*>(this)->prefabNoise(record->file, *base);
+        nlohmann::json own = nlohmann::json::array();
+        for (auto& op : ops)
+        {
+            bool everyInstance = false;
+            const auto same = noise.equal_range(op.value("path", ""));
+            for (auto it = same.first; it != same.second && !everyInstance; ++it)
+            {
+                everyInstance = samePrefabOp(op, it->second);
+            }
+            if (!everyInstance)
+            {
+                own.push_back(std::move(op));
+            }
+        }
+        ops = std::move(own);
+    }
+    if (!ops.empty())
+    {
+        stub["overrides"] = std::move(ops);
+    }
+    nodeJson = std::move(stub);
+}
+
+const std::unordered_multimap<std::string, nlohmann::json>& Scene::prefabNoise(const std::string& file, const nlohmann::json& base)
+{
+    const auto known = m_prefabNoise.find(file);
+    if (known != m_prefabNoise.end())
+    {
+        return known->second;
+    }
+    // A prefab's file and an instance nobody touched are not written alike: the file may be
+    // older than a field a behaviour has now, or written by hand with less in it. A copy of
+    // the prefab is built aside to see how it is written: under a node that is in no scene,
+    // so nothing of this one hears of it, and with behaviours of its own that never start.
+    // The linked instances inside it stay as their links.
+    std::unordered_multimap<std::string, nlohmann::json>& noise = m_prefabNoise[file];
+    if (!m_catalog || !base.is_object())
+    {
+        return noise;
+    }
+    addLibraryAssets(base);
+    if (m_loadReferencedAssetsOnly)
+    {
+        std::unordered_set<std::string> names;
+        collectJsonStrings(base, names);
+        for (const std::string& id : names)
+        {
+            realizeAsset(id, m_renderSystem);
+        }
+    }
+    ensureInstantiateLookup();
+    AssetCatalog catalog;
+    catalog.meshes = m_prefabMeshes;
+    catalog.materials = m_prefabMaterials;
+    catalog.coarseMesh = [this](const std::string& meshId) { return colliderMesh(meshId, true); };
+
+    nlohmann::json written;
+    {
+        Node holder;
+        BehaviourSystem aside;
+        const bool deferred = BehaviourSystem::exchangeDeferNodeStarts(true);
+        Node* made = nullptr;
+        try
+        {
+            made = loadNode(
+                base,
+                holder,
+                16.f / 9.f,
+                catalog,
+                m_untexturedMaterial.get(),
+                m_behaviourSystem ? &aside : nullptr,
+                m_behaviourCreateContext);
+        }
+        catch (const std::exception&)
+        {
+            made = nullptr;
+        }
+        BehaviourSystem::exchangeDeferNodeStarts(deferred);
+        if (made)
+        {
+            written = writeNode(*made, m_catalog->meshIds, m_catalog->materialIds, m_untexturedMaterial.get(), &aside);
+        }
+    }
+    if (!written.is_object())
+    {
+        // It could not be built here: every difference counts as a change, as before.
+        return noise;
+    }
+    collapsePrefabLinks(written, false);
+    for (auto& op : prefabOverrides(base, written))
+    {
+        const std::string path = op.value("path", "");
+        noise.emplace(path, std::move(op));
+    }
+    return noise;
+}
+
+void Scene::addLibraryAssets(const nlohmann::json& json)
+{
+    ensurePrefabsLoaded();
+    if (m_libraryAssets.empty() || !m_catalog)
+    {
+        return;
+    }
+    std::unordered_set<std::string> named;
+    collectJsonStrings(json, named);
+    // In order, so a scene saved afterwards lists them the same way every time.
+    std::vector<std::string> ids;
+    for (const std::string& id : named)
+    {
+        if (m_libraryAssets.count(id) != 0 && !hasAsset(id))
+        {
+            ids.push_back(id);
+        }
+    }
+    std::sort(ids.begin(), ids.end());
+    for (const std::string& id : ids)
+    {
+        const nlohmann::json& entry = m_libraryAssets[id];
+        bool added = false;
+        if (entry.value("type", "") == "mesh")
+        {
+            added = addMeshAsset(id, std::filesystem::path(entry.value("file", "")));
+        }
+        else
+        {
+            // Listed as on disk, then read as a scene reads the material of its own file.
+            SaveCatalog::Asset record;
+            record.id = id;
+            record.type = "material";
+            record.resident = false;
+            record.source = entry;
+            m_catalog->assets.push_back(std::move(record));
+            added = realizeAsset(id, m_renderSystem);
+            if (!added && !m_catalog->assets.empty() && m_catalog->assets.back().id == id)
+            {
+                m_catalog->assets.pop_back();
+            }
+        }
+        if (added)
+        {
+            logInfo("Scene: '%s' is named by a linked prefab and was added from the project's library", id.c_str());
+        }
+        else
+        {
+            logError("Scene: '%s' is named by a linked prefab and could not be read from the project's library", id.c_str());
+        }
+    }
+}
+
+namespace
+{
+
+void collectPendingPrefabs(Node& node, std::vector<Node*>& out)
+{
+    if (node.prefabPending())
+    {
+        out.push_back(&node);
+        return;
+    }
+    for (const auto& child : node.children())
+    {
+        if (child)
+        {
+            collectPendingPrefabs(*child, out);
+        }
+    }
+}
+
+void collectLinkedTo(Node& node, const std::string& prefabId, std::vector<Node*>& out)
+{
+    if (node.prefabLink() == prefabId && !node.prefabPending())
+    {
+        out.push_back(&node);
+        return;
+    }
+    for (const auto& child : node.children())
+    {
+        if (child)
+        {
+            collectLinkedTo(*child, prefabId, out);
+        }
+    }
+}
+
+std::size_t childIndex(const Node& parent, const Node* child)
+{
+    for (std::size_t i = 0; i < parent.children().size(); ++i)
+    {
+        if (parent.children()[i].get() == child)
+        {
+            return i;
+        }
+    }
+    return parent.children().size();
+}
+
+} // namespace
+
+int Scene::expandPrefabLinks(Node& under)
+{
+    std::vector<Node*> pending;
+    collectPendingPrefabs(under, pending);
+    int built = 0;
+    for (Node* stub : pending)
+    {
+        Node* made = fillPrefabInstance(stub);
+        built += made && !made->prefabPending() ? 1 : 0;
+    }
+    return built;
+}
+
+Node* Scene::fillPrefabInstance(Node* stub)
+{
+    if (!stub || !stub->prefabPending() || !stub->parent() || !m_catalog)
+    {
+        return stub;
+    }
+    const std::string id = stub->prefabLink();
+    if (m_prefabDepth >= 8)
+    {
+        logError("Node '%s': the prefab '%s' holds itself; the node is left empty", stub->name().c_str(), id.c_str());
+        return stub;
+    }
+    const nlohmann::json* base = prefabJson(id);
+    if (!base)
+    {
+        logError("Node '%s': its prefab '%s' is not in the project; the node is left empty", stub->name().c_str(), id.c_str());
+        return stub;
+    }
+    nlohmann::json content = *base;
+    applyPrefabOverrides(content, stub->prefabOverrides());
+    for (const char* key : {"name", "position", "rotation", "scale", "active"})
+    {
+        content.erase(key);
+    }
+    if (!stub->name().empty())
+    {
+        content["name"] = stub->name();
+    }
+    content["position"] = jsonVec3(stub->position());
+    content["rotation"] = jsonVec3(stub->eulerDegrees());
+    content["scale"] = jsonVec3(stub->scale());
+    content["active"] = stub->active();
+    content["prefab"] = id;
+    content["_filled"] = true;
+    // What the prefab names now and the scene was never told of.
+    addLibraryAssets(content);
+
+    Node* parent = stub->parent();
+    const std::size_t index = childIndex(*parent, stub);
+    // Its behaviours start once it is whole and in its place: started as each node is read,
+    // one would find its children missing and the empty node still there under its name.
+    const bool deferred = BehaviourSystem::exchangeDeferNodeStarts(true);
+    ++m_prefabDepth;
+    Node* made = instantiatePrefabNamed(parent, content, 16.f / 9.f, nullptr, nullptr, false);
+    --m_prefabDepth;
+    BehaviourSystem::exchangeDeferNodeStarts(deferred);
+    if (!made)
+    {
+        logError("Node '%s': the prefab '%s' could not be built; the node is left empty", stub->name().c_str(), id.c_str());
+        return stub;
+    }
+    // The empty node goes, and the one made of the prefab takes its place among its siblings.
+    destroyNode(stub);
+    parent->moveChild(made, index);
+    // Unless what called this holds the starts back itself: a scene being loaded starts
+    // every behaviour once all of it is there, and a prefab inside a prefab waits for the outer one.
+    if (!deferred && m_behaviourSystem)
+    {
+        std::vector<std::pair<Node*, std::uint32_t>> built;
+        const std::function<void(Node&)> list = [&](Node& node) {
+            built.emplace_back(&node, node.generation());
+            for (const auto& child : node.children())
+            {
+                if (child)
+                {
+                    list(*child);
+                }
+            }
+        };
+        list(*made);
+        const std::uint32_t generation = made->generation();
+        for (const auto& entry : built)
+        {
+            // A behaviour that starts may destroy a node of the instance, or all of it.
+            if (isLive(entry.first, entry.second))
+            {
+                m_behaviourSystem->startNode(entry.first);
+            }
+        }
+        if (!isLive(made, generation))
+        {
+            return nullptr;
+        }
+    }
+    return made;
+}
+
+Node* Scene::revertPrefabInstance(Node* node)
+{
+    if (!node || node->prefabLink().empty() || !node->parent() || !prefabJson(node->prefabLink()))
+    {
+        return nullptr;
+    }
+    nlohmann::json stub = exportNode(*node);
+    if (!stub.is_object() || !stub.contains("prefab"))
+    {
+        return nullptr;
+    }
+    stub.erase("overrides");
+    Node* parent = node->parent();
+    const std::size_t index = childIndex(*parent, node);
+    Node* fresh = instantiatePrefabNamed(parent, stub, 16.f / 9.f, nullptr, nullptr, false);
+    if (!fresh || fresh->prefabPending())
+    {
+        if (fresh)
+        {
+            destroyNode(fresh);
+        }
+        return nullptr;
+    }
+    destroyNode(node);
+    parent->moveChild(fresh, index);
+    return fresh;
+}
+
+int Scene::prefabOverrideCount(const Node& node) const
+{
+    if (node.prefabLink().empty())
+    {
+        return 0;
+    }
+    if (node.prefabPending())
+    {
+        return node.prefabOverrides().is_array() ? static_cast<int>(node.prefabOverrides().size()) : 0;
+    }
+    const nlohmann::json stub = exportNode(node);
+    return stub.is_object() && stub.contains("overrides") && stub["overrides"].is_array() ? static_cast<int>(stub["overrides"].size()) : 0;
+}
+
+int Scene::refreshPrefabInstances(const std::string& prefabId, const std::function<void(Node* old, Node* fresh)>& replaced)
+{
+    if (!m_root || prefabId.empty())
+    {
+        return 0;
+    }
+    std::vector<Node*> linked;
+    collectLinkedTo(*m_root, prefabId, linked);
+    if (linked.empty())
+    {
+        return 0;
+    }
+    // What each had changed, against the prefab as it was read before its file was written.
+    std::vector<nlohmann::json> kept;
+    kept.reserve(linked.size());
+    for (Node* node : linked)
+    {
+        kept.push_back(exportNode(*node));
+    }
+    ensurePrefabsLoaded();
+    if (const PrefabRecord* record = findPrefab(prefabId))
+    {
+        m_prefabNoise.erase(record->file);
+        m_prefabJson.erase(record->file);
+    }
+    int built = 0;
+    for (std::size_t i = 0; i < linked.size(); ++i)
+    {
+        Node* old = linked[i];
+        Node* parent = old->parent();
+        if (!parent || !kept[i].is_object() || !kept[i].contains("prefab"))
+        {
+            continue;
+        }
+        const std::size_t index = childIndex(*parent, old);
+        // Beside the old one, under a name of its own for a moment, then in its place.
+        Node* fresh = instantiatePrefabNamed(parent, kept[i], 16.f / 9.f, nullptr, nullptr, false);
+        if (!fresh || fresh->prefabPending())
+        {
+            if (fresh)
+            {
+                destroyNode(fresh);
+            }
+            continue;
+        }
+        if (replaced)
+        {
+            replaced(old, fresh);
+        }
+        destroyNode(old);
+        parent->moveChild(fresh, index);
+        ++built;
+    }
+    return built;
 }
 
 namespace
@@ -8096,6 +9104,17 @@ Node* Scene::instantiatePrefab(
     const vector3* worldPosition,
     const vector3* worldEulerDegrees)
 {
+    return instantiatePrefabNamed(parent, nodeJson, aspect, worldPosition, worldEulerDegrees, true);
+}
+
+Node* Scene::instantiatePrefabNamed(
+    Node* parent,
+    const nlohmann::json& nodeJson,
+    float aspect,
+    const vector3* worldPosition,
+    const vector3* worldEulerDegrees,
+    bool uniqueName)
+{
     if (!parent || !m_catalog || !nodeJson.is_object())
     {
         return nullptr;
@@ -8118,7 +9137,7 @@ Node* Scene::instantiatePrefab(
     catalog.coarseMesh = [this](const std::string& meshId) { return colliderMesh(meshId, true); };
 
     nlohmann::json copy = nodeJson;
-    if (copy.contains("name") && copy["name"].is_string())
+    if (uniqueName && copy.contains("name") && copy["name"].is_string())
     {
         const std::string name = copy["name"].get<std::string>();
         if (!name.empty())
@@ -8152,6 +9171,15 @@ Node* Scene::instantiatePrefab(
     }
 
     applyPrefabWorldPose(*created, worldPosition, worldEulerDegrees);
+    // What was made may be a linked instance, or hold some: built from their prefabs now.
+    if (created->prefabPending())
+    {
+        created = fillPrefabInstance(created);
+    }
+    else
+    {
+        expandPrefabLinks(*created);
+    }
     return created;
 }
 
@@ -10325,8 +11353,136 @@ void Scene::updateAnimation(float dt)
         });
 }
 
+namespace
+{
+
+// Gives a tile map's solid tiles to a Collider on its own node and its one-way tiles to
+// one on a node under it ("One way"), as a mesh of boxes each: made when they are not
+// there, and given again when the tiles or the map's collision change. A collider the
+// scene file brought back (a mesh collider with no mesh of its own) is taken up again.
+void syncTilemapCollision(Scene& scene, Tilemap& map)
+{
+    Node* node = map.node();
+    const bool wanted = map.collision() != TilemapCollision::None;
+    // Nothing to give: it is as it was given, or the map stops nothing and never did.
+    if (!node || map.boundCollisionVersion() == map.collisionVersion() || (!wanted && map.boundCollisionVersion() == 0))
+    {
+        return;
+    }
+    const auto mine = [](Node& from, const Mesh* mesh, bool& other) -> Collider* {
+        other = false;
+        for (const auto& object : from.objects())
+        {
+            Collider* collider = object ? object->asCollider() : nullptr;
+            if (!collider)
+            {
+                other = other || (object && object->asCharacterController());
+                continue;
+            }
+            if (collider->collisionMesh() == mesh ||
+                (collider->shape() == ColliderShape::Mesh && collider->collisionMeshId().empty() && !collider->collisionMesh()))
+            {
+                return collider;
+            }
+            other = true;
+        }
+        return nullptr;
+    };
+    const auto give = [&](Node& to, const Mesh& mesh, bool oneWay) {
+        bool other = false;
+        Collider* collider = mine(to, &mesh, other);
+        if (!collider && other)
+        {
+            // Its own collider, or a character: the map's tiles cannot be one more on it.
+            if (wanted && mesh.indexCount() > 0)
+            {
+                logError(
+                    "Tilemap '%s': the node has a collider or a character of its own, so the map's solid tiles have none",
+                    to.name().c_str());
+            }
+            return;
+        }
+        if (!collider && wanted && mesh.indexCount() > 0)
+        {
+            collider = scene.addCollider(&to);
+        }
+        if (collider)
+        {
+            // One box for each run of tiles: a large map with many separate pieces gives
+            // more triangles than a mesh that was authored may have.
+            collider->setCollisionMeshLarge(true);
+            collider->setCollisionMesh(std::string(), const_cast<Mesh*>(&mesh));
+            if (oneWay)
+            {
+                collider->setOneWay(true);
+            }
+        }
+    };
+    give(*node, map.collisionMesh(), false);
+    const Mesh& oneWay = map.oneWayMesh();
+    Node* platforms = nullptr;
+    for (const auto& child : node->children())
+    {
+        platforms = child && child->name() == "One way" ? child.get() : platforms;
+    }
+    if (!platforms && wanted && oneWay.indexCount() > 0)
+    {
+        platforms = scene.createEmptyNode(node, "One way");
+    }
+    if (platforms)
+    {
+        give(*platforms, oneWay, true);
+    }
+    map.setBoundCollisionVersion(map.collisionVersion());
+    // What rested on the tiles that changed is asleep and would stay in the air: wake it.
+    int x0 = 0;
+    int y0 = 0;
+    int x1 = 0;
+    int y1 = 0;
+    if (map.takeCollisionChange(x0, y0, x1, y1))
+    {
+        const float size = map.tileSize();
+        const float depth = (map.collisionDepth() > 0.f ? map.collisionDepth() : size) * 0.5f + size;
+        Aabb cells;
+        cells.min = {static_cast<float>(x0 - 1) * size, static_cast<float>(y0 - 1) * size, -depth};
+        cells.max = {static_cast<float>(x1 + 2) * size, static_cast<float>(y1 + 2) * size, depth};
+        cells.empty = false;
+        const Aabb world = transformAabb(node->worldMatrix(), cells);
+        scene.physics().wakeBodiesInBox(world.min, world.max);
+    }
+}
+
+void syncTilemapCollisionUnder(Scene& scene, Node& node)
+{
+    // By index: giving a map its collider adds to the lists walked.
+    for (std::size_t i = 0; i < node.objects().size(); ++i)
+    {
+        if (Tilemap* map = node.objects()[i] ? node.objects()[i]->asTilemap() : nullptr)
+        {
+            syncTilemapCollision(scene, *map);
+        }
+    }
+    for (std::size_t i = 0; i < node.children().size(); ++i)
+    {
+        if (node.children()[i])
+        {
+            syncTilemapCollisionUnder(scene, *node.children()[i]);
+        }
+    }
+}
+
+} // namespace
+
 void Scene::updateEffects(float dt)
 {
+    // The maps whose colliders are behind, each with the node that held it when it was walked.
+    struct StaleMap
+    {
+        Tilemap* map = nullptr;
+        Node* node = nullptr;
+        std::uint32_t generation = 0;
+    };
+    std::vector<StaleMap> tileMaps;
     ensureFrameLists();
     // Every agent as the others see it, where it stood before any of them moved.
     m_navAgents.clear();
@@ -10358,7 +11514,7 @@ void Scene::updateEffects(float dt)
             ensureFrameLists();
             return m_lists.effects;
         },
-        [this, dt](NodeObject& object) {
+        [this, dt, &tileMaps](NodeObject& object) {
             Node* node = object.node();
             if (!node)
             {
@@ -10505,6 +11661,16 @@ void Scene::updateEffects(float dt)
             {
                 sprite->update(dt);
             }
+            else if (Tilemap* map = object.asTilemap())
+            {
+                map->update(dt);
+                // Its colliders are given after the walk: making one changes the lists walked.
+                if (map->boundCollisionVersion() != map->collisionVersion() &&
+                    (map->collision() != TilemapCollision::None || map->boundCollisionVersion() != 0))
+                {
+                    tileMaps.push_back({map, node, node->generation()});
+                }
+            }
             else if (Sound* sound = object.asSound())
             {
                 sound->update(node->worldMatrix());
@@ -10519,6 +11685,24 @@ void Scene::updateEffects(float dt)
                 }
             }
         });
+    for (const StaleMap& stale : tileMaps)
+    {
+        // What was walked after a map may have destroyed its node, or taken the map off it
+        // (the handler of a sprite's event): then there is no map to give colliders to.
+        if (!isLive(stale.node, stale.generation))
+        {
+            continue;
+        }
+        bool held = false;
+        for (const auto& object : stale.node->objects())
+        {
+            held = held || object.get() == stale.map;
+        }
+        if (held)
+        {
+            syncTilemapCollision(*this, *stale.map);
+        }
+    }
 }
 
 void Scene::submitRenderables(RenderSystem& renderSystem)
@@ -12442,10 +13626,28 @@ bool Scene::load(const nlohmann::json& json, const std::filesystem::path& source
     {
         rebindLoadedTerrainLayers(*this, *m_root);
     }
+    // The linked instances the file brought, built from their prefabs as they are now. Their
+    // behaviours wait, like those of the nodes the file brought whole: all of them start in
+    // startLoadedWorld below, when every node of the scene is there.
+    if (m_root)
+    {
+        const bool deferred = BehaviourSystem::exchangeDeferNodeStarts(true);
+        const int built = expandPrefabLinks(*m_root);
+        BehaviourSystem::exchangeDeferNodeStarts(deferred);
+        // Their colliders and characters have their bodies before any behaviour starts, like
+        // those of the nodes the file brought whole: a ray cast from onStart finds a floor
+        // that is a linked instance.
+        if (PhysicsWorld* world = built > 0 ? boundPhysics() : nullptr)
+        {
+            bindColliders(*world, *m_root);
+        }
+    }
     // Prefab catalog is already readable. Instances stay inactive under Pool.
     // onStart and onWorldReady run after this, so the warm is not on the frame the player sees.
     applyScenePools();
-    // File colliders are already bound. markWorldReady from here is not cleared.
+    // A tile map's solid tiles are in its collider before anything moves.
+    syncTilemapCollisionUnder(*this, root());
+    // Every collider is already bound. markWorldReady from here is not cleared.
     if (liveBehaviours)
     {
         liveBehaviours->startLoadedWorld();
@@ -12894,6 +14096,7 @@ bool Scene::save(const std::filesystem::path& path) const
             logError("Scene save failed while writing nodes");
             return false;
         }
+        collapsePrefabLinks(nodeJson, false);
         nodes.push_back(std::move(nodeJson));
     }
     json["nodes"] = std::move(nodes);

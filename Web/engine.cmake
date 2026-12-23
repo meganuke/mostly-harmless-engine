@@ -82,6 +82,7 @@ set(MH_ENGINE_SOURCES
     ${MH_ENGINE_DIR}/Engine/src/CharacterController.cpp
     ${MH_ENGINE_DIR}/Engine/src/Collider.cpp
     ${MH_ENGINE_DIR}/Engine/src/Files.cpp
+    ${MH_ENGINE_DIR}/Engine/src/SaveData.cpp
     ${MH_ENGINE_DIR}/Engine/src/Joint.cpp
     ${MH_ENGINE_DIR}/Engine/src/Vehicle.cpp
     ${MH_ENGINE_DIR}/Engine/src/Ragdoll.cpp

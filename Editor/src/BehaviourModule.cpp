@@ -435,11 +435,13 @@ bool BehaviourModule::loadCopy(
         error = "Behaviour DLL was not built: " + built.string();
         return false;
     }
-    const std::filesystem::path dir = executableDir() / "behaviour-hot";
-    std::filesystem::create_directories(dir, ec);
-    if (ec)
+    // A folder for this editor alone: every open editor counts its copies from 1, and one
+    // cannot write over the library another has loaded.
+    const std::filesystem::path hot = executableDir() / "behaviour-hot";
+    const std::filesystem::path dir = mh::processFolder(hot);
+    if (dir.empty())
     {
-        error = "Could not create " + dir.string();
+        error = "Could not create a folder under " + hot.string();
         return false;
     }
     ++m_generation;
@@ -890,6 +892,8 @@ void BehaviourModule::shutdown()
     }
 #endif
     std::error_code ec;
+    // This editor's own folder of copies (mh::processFolder), which goes with them.
+    const std::filesystem::path own = !m_loadedCopy.empty() ? m_loadedCopy.parent_path() : m_stagedCopy.parent_path();
     if (!m_loadedCopy.empty())
     {
         std::filesystem::remove(m_loadedCopy, ec);
@@ -899,5 +903,10 @@ void BehaviourModule::shutdown()
     {
         std::filesystem::remove(m_stagedCopy, ec);
         m_stagedCopy.clear();
+    }
+    if (!own.empty())
+    {
+        // Only when nothing is left in it.
+        std::filesystem::remove(own, ec);
     }
 }

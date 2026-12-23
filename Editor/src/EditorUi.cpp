@@ -402,6 +402,52 @@ bool Editor::composeDocumentCanvasPose(const std::string& widgetId, float& outX,
     return true;
 }
 
+void Editor::uiAnchorSpace(const mh::ui::DocumentWidget& w, float& outW, float& outH) const
+{
+    outW = m_uiPreviewCanvas.canvasWidth();
+    outH = m_uiPreviewCanvas.canvasHeight();
+    if (w.parentId.empty())
+    {
+        return;
+    }
+    for (std::size_t i = 0; i < m_uiDocument.widgets.size(); ++i)
+    {
+        if (m_uiDocument.widgets[i].id != w.parentId)
+        {
+            continue;
+        }
+        const mh::ui::Widget* runtime =
+            i < m_uiDocument.runtimeWidgets.size() ? m_uiDocument.runtimeWidgets[i].get() : nullptr;
+        outW = runtime ? runtime->w : m_uiDocument.widgets[i].w;
+        outH = runtime ? runtime->h : m_uiDocument.widgets[i].h;
+        return;
+    }
+}
+
+void Editor::syncUiAnchorOffsets(mh::ui::DocumentWidget& w) const
+{
+    mh::ui::Anchor anchor = mh::ui::Anchor::None;
+    std::string anchorErr;
+    mh::ui::parseAnchor(w.anchor, anchor, anchorErr);
+    if (anchor == mh::ui::Anchor::None)
+    {
+        return;
+    }
+    float spaceW = 0.f;
+    float spaceH = 0.f;
+    uiAnchorSpace(w, spaceW, spaceH);
+    // A stretched side follows what the widget is anchored to: a size typed for it does not stick.
+    if (anchor == mh::ui::Anchor::Fill || anchor == mh::ui::Anchor::StretchTop || anchor == mh::ui::Anchor::StretchBottom)
+    {
+        w.w = std::max(spaceW - w.anchorMargin[0] - w.anchorMargin[2], 0.f);
+    }
+    if (anchor == mh::ui::Anchor::Fill || anchor == mh::ui::Anchor::StretchLeft || anchor == mh::ui::Anchor::StretchRight)
+    {
+        w.h = std::max(spaceH - w.anchorMargin[1] - w.anchorMargin[3], 0.f);
+    }
+    mh::ui::computeAnchorOffsets(anchor, w.x, w.y, w.w, w.h, spaceW, spaceH, w.anchorMargin, w.anchorOffsetX, w.anchorOffsetY);
+}
+
 bool Editor::convertUiWidgetPoseForReparent(mh::ui::DocumentWidget& w, const std::string& newParentId)
 {
     if (w.parentId == newParentId)
@@ -1028,6 +1074,16 @@ mh::ui::DocumentWidget Editor::makeUiTemplate(const std::string& type) const
         w.onSubmit.clear();
         w.color = {1.f, 1.f, 1.f};
     }
+    else if (type == "group")
+    {
+        w.id = uniqueUiWidgetId("Group");
+        w.w = 300.f;
+        w.h = 200.f;
+        w.raycastTarget = false;
+        w.atlas.clear();
+        w.sprite.clear();
+        w.spriteType.clear();
+    }
     else if (type == "scrollview")
     {
         w.id = uniqueUiWidgetId("ScrollView");
@@ -1548,24 +1604,12 @@ void Editor::flushUiEdits()
             setStatus("Reparent pose convert failed", 3.0);
             return;
         }
-        // Parent + anchor unsupported: clear non-None anchor when parenting (same as combo).
-        if (!unparent)
-        {
-            mh::ui::Anchor parsed = mh::ui::Anchor::None;
-            std::string anchorErr;
-            if (mh::ui::parseAnchor(w.anchor, parsed, anchorErr) && parsed != mh::ui::Anchor::None)
-            {
-                mh::logInfo(
-                    "UI: cleared anchor on '%s' (parented widgets use local pose)",
-                    w.id.c_str());
-                w.anchor = mh::ui::anchorToString(mh::ui::Anchor::None);
-                w.anchorOffsetX = 0.f;
-                w.anchorOffsetY = 0.f;
-            }
-        }
         // Pose convert + parentId + sibling order in one flush (stable ids / careful move).
         const std::string oldParentId = w.parentId;
         w.parentId = newParentId;
+        // An anchored widget is now anchored to something else: its offsets are worked out
+        // again so it stays where it was dropped.
+        syncUiAnchorOffsets(w);
         const int newIndex = moveUiWidgetAfterLastSibling(
             m_uiDocument.widgets, reparentSource, newParentId, parentWidgetId);
         selectUiWidget(newIndex);
@@ -2252,31 +2296,20 @@ void Editor::applyUiPreviewRect(float x, float y, float w, float h)
         std::string anchorErr;
         mh::ui::parseAnchor(doc.anchor, anchor, anchorErr);
     }
-    float applyX = x;
-    float applyY = y;
-    float applyW = w;
-    float applyH = h;
+    // A size drag along a side the anchor stretches is futile: syncUiAnchorOffsets puts the
+    // size back, and the offsets carry the position.
+    doc.x = x;
+    doc.y = y;
+    doc.w = w;
+    doc.h = h;
     if (anchor != mh::ui::Anchor::None)
     {
-        const float cw = m_uiPreviewCanvas.canvasWidth();
-        const float ch = m_uiPreviewCanvas.canvasHeight();
-        if (anchor == mh::ui::Anchor::Fill)
-        {
-            // Size drag is futile for Fill - keep canvas size; offsets carry position only.
-            applyW = cw;
-            applyH = ch;
-        }
-        float ox = 0.f;
-        float oy = 0.f;
-        mh::ui::computeAnchorOffsets(anchor, applyX, applyY, applyW, applyH, cw, ch, ox, oy);
-        doc.anchorOffsetX = ox;
-        doc.anchorOffsetY = oy;
+        syncUiAnchorOffsets(doc);
     }
-
-    doc.x = applyX;
-    doc.y = applyY;
-    doc.w = applyW;
-    doc.h = applyH;
+    const float applyX = doc.x;
+    const float applyY = doc.y;
+    const float applyW = doc.w;
+    const float applyH = doc.h;
     if (m_selectedUiWidget < static_cast<int>(m_uiDocument.runtimeWidgets.size()))
     {
         mh::ui::Widget* runtime =
@@ -2537,6 +2570,8 @@ void Editor::updateUiPreviewDrag(const ImVec2& contentMin, const ImVec2& avail)
             {
                 // Select-first: body drag only if press is on the already-selected widget.
                 beginDrag(UiPreviewDragMode::Pending, UiPreviewHandle::None);
+                // A click on it shows it in the UI Hierarchy, as a click that selects does.
+                m_revealSelectedUi = true;
                 return;
             }
         }
@@ -2614,23 +2649,28 @@ void Editor::pickUiPreview(const ImVec2& contentMin, const ImVec2& avail)
             }
         }
         selectUiWidget(hits[static_cast<std::size_t>(start)]);
+        // The UI Hierarchy opens down to it and scrolls to it.
+        m_revealSelectedUi = true;
         return;
     }
 
     selectUiWidget(hits.front());
+    m_revealSelectedUi = true;
 }
 
 void Editor::drawUiHierarchy()
 {
-    ImGui::Begin("UI Hierarchy");
+    const bool shown = ImGui::Begin("UI Hierarchy");
     if (m_prefabEdit && !m_prefabEditIsUi)
     {
+        m_revealSelectedUi = false;
         ImGui::TextDisabled("Editing a world prefab - use Hierarchy.");
         ImGui::End();
         return;
     }
     if (!m_uiDocumentOpen)
     {
+        m_revealSelectedUi = false;
         ImGui::TextUnformatted("No UI document open.");
         ImGui::TextDisabled("File -> New UI Document / Open UI...");
         ImGui::End();
@@ -2657,6 +2697,15 @@ void Editor::drawUiHierarchy()
     if (ImGui::Button("Input"))
     {
         queueUiCreate("input");
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Group"))
+    {
+        queueUiCreate("group");
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("Draws nothing: holds other widgets, lays them out and moves them together.");
     }
     ImGui::SameLine();
     ImGui::BeginDisabled(m_selectedUiWidget < 0);
@@ -2703,6 +2752,34 @@ void Editor::drawUiHierarchy()
             }
         }
 
+        // The widget a click in the preview selected is shown in the tree: the widgets that
+        // hold it are opened, and the tree scrolls to it. While the panel is hidden (another
+        // tab over it) the tree is not drawn: nothing is opened then, since what is asked
+        // of the next item would go to another panel's, and this waits until it is drawn.
+        const bool revealing = shown && m_revealSelectedUi && m_selectedUiWidget >= 0 && m_selectedUiWidget < n;
+        std::vector<char> holdsSelected(static_cast<std::size_t>(n), 0);
+        if (revealing)
+        {
+            // Up through the parents, as the tree above was made. No more steps than there
+            // are widgets: parents that name each other in a ring end there.
+            int at = m_selectedUiWidget;
+            for (int step = 0; step < n; ++step)
+            {
+                const std::string& parentId = m_uiDocument.widgets[static_cast<std::size_t>(at)].parentId;
+                const auto parent = parentId.empty() ? idToIndex.end() : idToIndex.find(parentId);
+                if (parent == idToIndex.end() || parent->second == at)
+                {
+                    break;
+                }
+                at = parent->second;
+                holdsSelected[static_cast<std::size_t>(at)] = 1;
+            }
+        }
+        if (!m_revealSelectedUi || m_selectedUiWidget < 0 || m_selectedUiWidget >= n)
+        {
+            m_revealSelectedUi = false;
+        }
+
         std::function<void(int, bool)> drawNode = [&](int index, bool isRoot) {
             const mh::ui::DocumentWidget& w = m_uiDocument.widgets[static_cast<std::size_t>(index)];
             const bool selected = (index == m_selectedUiWidget);
@@ -2722,8 +2799,18 @@ void Editor::drawUiHierarchy()
                 flags |= ImGuiTreeNodeFlags_DefaultOpen;
             }
             const char* label = w.id.empty() ? "(unnamed)" : w.id.c_str();
+            // One of the widgets that hold the widget to show: opened, whatever it was.
+            if (revealing && holdsSelected[static_cast<std::size_t>(index)])
+            {
+                ImGui::SetNextItemOpen(true);
+            }
             const bool open = ImGui::TreeNodeEx(
                 reinterpret_cast<void*>(static_cast<intptr_t>(index + 1)), flags, "%s", label);
+            // The widget to show itself: brought into view when it is outside what the panel shows.
+            if (revealing && selected && !ImGui::IsItemVisible())
+            {
+                ImGui::SetScrollHereY(0.5f);
+            }
             if (ImGui::IsItemClicked())
             {
                 selectUiWidget(index);
@@ -2815,6 +2902,10 @@ void Editor::drawUiHierarchy()
                     {
                         queueUiCreate("input");
                     }
+                    if (ImGui::MenuItem("Group"))
+                    {
+                        queueUiCreate("group");
+                    }
                     ImGui::EndMenu();
                 }
                 if (ImGui::MenuItem("Save as Prefab"))
@@ -2841,6 +2932,10 @@ void Editor::drawUiHierarchy()
         for (int root : roots)
         {
             drawNode(root, true);
+        }
+        if (shown)
+        {
+            m_revealSelectedUi = false;
         }
 
         // Drop-to-root: Scene Hierarchy has no empty-background unparent; UI Hierarchy
@@ -3540,6 +3635,7 @@ void Editor::drawUiInspector()
                     {
                         const std::string oldParentId = w.parentId;
                         w.parentId.clear();
+                        syncUiAnchorOffsets(w);
                         // Parent combo unparent - refresh old ScrollView content.
                         syncScrollContentFromChildren(oldParentId);
                         markUiPreviewDirty();
@@ -3596,23 +3692,9 @@ void Editor::drawUiInspector()
                         }
                         else
                         {
-                            // Parent + anchor unsupported: clear non-None anchor on parent.
-                            {
-                                mh::ui::Anchor parsed = mh::ui::Anchor::None;
-                                std::string anchorErr;
-                                if (mh::ui::parseAnchor(w.anchor, parsed, anchorErr) &&
-                                    parsed != mh::ui::Anchor::None)
-                                {
-                                    mh::logInfo(
-                                        "UI: cleared anchor on '%s' (parented widgets use local pose)",
-                                        w.id.c_str());
-                                    w.anchor = mh::ui::anchorToString(mh::ui::Anchor::None);
-                                    w.anchorOffsetX = 0.f;
-                                    w.anchorOffsetY = 0.f;
-                                }
-                            }
                             const std::string oldParentId = w.parentId;
                             w.parentId = other.id;
+                            syncUiAnchorOffsets(w);
                             // Parent combo - refresh old and new ScrollView content.
                             syncScrollContentFromChildren(oldParentId);
                             syncScrollContentFromChildren(other.id);
@@ -3639,23 +3721,7 @@ void Editor::drawUiInspector()
         w.w = rect[2];
         w.h = rect[3];
         // Keep anchor offsets coherent with Rect edits (same as preview drag).
-        mh::ui::Anchor rectAnchor = mh::ui::Anchor::None;
-        std::string rectAnchorErr;
-        mh::ui::parseAnchor(w.anchor, rectAnchor, rectAnchorErr);
-        if (rectAnchor != mh::ui::Anchor::None)
-        {
-            const float cw = m_uiPreviewCanvas.canvasWidth();
-            const float ch = m_uiPreviewCanvas.canvasHeight();
-            if (rectAnchor == mh::ui::Anchor::Fill)
-            {
-                w.w = cw;
-                w.h = ch;
-                rect[2] = cw;
-                rect[3] = ch;
-            }
-            mh::ui::computeAnchorOffsets(
-                rectAnchor, w.x, w.y, w.w, w.h, cw, ch, w.anchorOffsetX, w.anchorOffsetY);
-        }
+        syncUiAnchorOffsets(w);
     }
     markPreviewIfEdited();
     ImGui::DragFloat("Alpha", &w.alpha, 0.01f, 0.f, 1.f);
@@ -3877,7 +3943,9 @@ void Editor::drawUiInspector()
     {
         const char* anchors[] = {
             "none", "center", "left", "right", "top", "bottom",
-            "tl", "tr", "bl", "br", "fill"};
+            "tl", "tr", "bl", "br", "fill",
+            "stretchTop", "stretchBottom", "stretchLeft", "stretchRight"};
+        const int anchorCount = static_cast<int>(sizeof(anchors) / sizeof(anchors[0]));
         // Normalize aliases (topleft/top-left) so combo shows the live runtime anchor.
         {
             mh::ui::Anchor parsed = mh::ui::Anchor::None;
@@ -3887,24 +3955,10 @@ void Editor::drawUiInspector()
                 w.anchor = mh::ui::anchorToString(parsed);
             }
         }
-        // Parent + anchor unsupported: clear residual / disable while parented.
         const bool parented = !w.parentId.empty();
-        if (parented)
-        {
-            mh::ui::Anchor parsed = mh::ui::Anchor::None;
-            std::string anchorErr;
-            if (mh::ui::parseAnchor(w.anchor, parsed, anchorErr) &&
-                parsed != mh::ui::Anchor::None)
-            {
-                w.anchor = mh::ui::anchorToString(mh::ui::Anchor::None);
-                w.anchorOffsetX = 0.f;
-                w.anchorOffsetY = 0.f;
-                markUiPreviewDirty();
-            }
-        }
         int anchorIndex = 0;
         const std::string a = w.anchor;
-        for (int i = 0; i < 11; ++i)
+        for (int i = 0; i < anchorCount; ++i)
         {
             if (a == anchors[i])
             {
@@ -3912,20 +3966,9 @@ void Editor::drawUiInspector()
                 break;
             }
         }
-        if (parented)
+        if (ImGui::Combo("Anchor", &anchorIndex, anchors, anchorCount))
         {
-            ImGui::BeginDisabled();
-        }
-        if (ImGui::Combo("Anchor", &anchorIndex, anchors, 11))
-        {
-            if (parented && anchorIndex != 0)
-            {
-                w.anchor = anchors[0];
-            }
-            else
-            {
-                w.anchor = anchors[anchorIndex];
-            }
+            w.anchor = anchors[anchorIndex];
             markUiPreviewDirty();
         }
         float offs[2] = {w.anchorOffsetX, w.anchorOffsetY};
@@ -3935,16 +3978,63 @@ void Editor::drawUiInspector()
             w.anchorOffsetY = offs[1];
         }
         markPreviewIfEdited();
-        if (parented)
+        if (anchorIndex >= 10)
         {
-            ImGui::EndDisabled();
-            ImGui::TextDisabled("Anchor disabled while parented (runtime ignores).");
+            ImGui::DragFloat4("Anchor margin (l,b,r,t)", w.anchorMargin, 1.f);
+            markPreviewIfEdited();
         }
-        else if (a != "none" && !a.empty())
+        if (a != "none" && !a.empty())
         {
             ImGui::TextDisabled(
-                "Anchored: Rect/drag updates offsets so pose sticks after bake. "
-                "Fill size follows canvas (position via offsets).");
+                parented ? "Anchored to its parent: Rect/drag updates offsets so pose sticks after bake. "
+                           "A stretched side follows the parent, less the margins."
+                         : "Anchored to the canvas: Rect/drag updates offsets so pose sticks after bake. "
+                           "A stretched side follows the canvas, less the margins.");
+        }
+    }
+
+    // How the widget arranges its children.
+    {
+        const char* layouts[] = {"none", "row", "column", "grid"};
+        mh::ui::Layout layout = mh::ui::Layout::None;
+        std::string layoutErr;
+        mh::ui::parseLayout(w.layout, layout, layoutErr);
+        int layoutIndex = static_cast<int>(layout);
+        if (ImGui::Combo("Layout", &layoutIndex, layouts, 4))
+        {
+            w.layout = layoutIndex == 0 ? std::string() : std::string(layouts[layoutIndex]);
+            markUiPreviewDirty();
+        }
+        if (layoutIndex != 0)
+        {
+            ImGui::DragFloat("Spacing", &w.layoutSpacing, 1.f);
+            markPreviewIfEdited();
+            ImGui::DragFloat4("Padding (l,b,r,t)", w.layoutPadding, 1.f);
+            markPreviewIfEdited();
+            const char* aligns[] = {"start", "center", "end", "stretch"};
+            mh::ui::LayoutAlign align = mh::ui::LayoutAlign::Start;
+            mh::ui::parseLayoutAlign(w.layoutAlign, align, layoutErr);
+            int alignIndex = static_cast<int>(align);
+            if (ImGui::Combo("Align children", &alignIndex, aligns, 4))
+            {
+                w.layoutAlign = alignIndex == 0 ? std::string() : std::string(aligns[alignIndex]);
+                markUiPreviewDirty();
+            }
+            if (layoutIndex == 3)
+            {
+                if (ImGui::DragInt("Columns", &w.layoutColumns, 0.1f, 1, 64))
+                {
+                    w.layoutColumns = std::max(1, w.layoutColumns);
+                }
+                markPreviewIfEdited();
+            }
+            if (ImGui::Checkbox("Fit to children", &w.layoutFit))
+            {
+                markUiPreviewDirty();
+            }
+            ImGui::TextDisabled(
+                "Places the visible children that have no anchor, in their order in the list: a row from the left, "
+                "a column from the top, a grid from the top left. Their x and y are the layout's to set.");
         }
     }
 
@@ -4098,6 +4188,10 @@ void Editor::drawUiInspector()
         ImGui::TextDisabled("Prefer Anchor::None on content. SoftClip clips the viewport.");
         ImGui::TextDisabled("Drag on Button/Slider steals scroll; backdrop ScrollView drag works.");
         markPreviewIfEdited();
+    }
+    else if (w.type == "group")
+    {
+        ImGui::TextDisabled("A group draws nothing and is never picked. It holds other widgets: Layout arranges them.");
     }
     else
     {

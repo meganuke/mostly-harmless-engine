@@ -317,9 +317,11 @@ bool stageBehaviourCopy(
 {
     const std::filesystem::path exeDir = gameExecutableDirectory();
     std::error_code ec;
-    const std::filesystem::path dir = exeDir / "behaviour-hot";
-    std::filesystem::create_directories(dir, ec);
-    if (exeDir.empty() || ec)
+    // A folder for this game alone: two games started from the same place would write the
+    // same GameBehaviours-<n> file, and the second cannot write over a library the first
+    // has loaded.
+    const std::filesystem::path dir = exeDir.empty() ? std::filesystem::path() : mh::processFolder(exeDir / "behaviour-hot");
+    if (dir.empty())
     {
         error = "copy_failed";
         mh::logError("Could not create the behaviour reload folder");

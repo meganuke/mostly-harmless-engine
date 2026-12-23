@@ -126,6 +126,9 @@ private:
     void drawDockspace();
     void drawHierarchy();
     void drawHierarchyNode(mh::Node& node);
+    // The file of a prefab of the project by its id, as the scene read it; null when the
+    // project has none. For what compares two states of the scene's nodes.
+    const nlohmann::json* prefabFile(const std::string& id) const;
     void drawInspector();
     void drawLibraryAssetInspector();
     mh::Node* createParent();
@@ -239,6 +242,13 @@ private:
     // Before applying parentId change: convert x,y so visual canvas pose stays put.
     // Returns false if compose failed - caller must abort reparent (do not assign parentId alone).
     bool convertUiWidgetPoseForReparent(mh::ui::DocumentWidget& w, const std::string& newParentId);
+    // The size of what a widget is anchored to: its parent's, as the preview has it (a
+    // layout or an anchor may give the parent another size than the document's), or the
+    // canvas's for a root.
+    void uiAnchorSpace(const mh::ui::DocumentWidget& w, float& outW, float& outH) const;
+    // After an anchored widget's rectangle or parent was edited: puts back the size its
+    // anchor fixes and works out the offsets that leave it where it is at the next bake.
+    void syncUiAnchorOffsets(mh::ui::DocumentWidget& w) const;
     void drawUiAtlasAuthoring();
     void drawUiAtlasPanel();
     mh::ui::DocumentWidget makeUiTemplate(const std::string& type) const;
@@ -278,6 +288,12 @@ private:
     // selected liquid surface.
     void drawLiquidGizmo(const ImVec2& origin, const ImVec2& size);
     void drawAssetLibrary();
+    // The content browser (EditorContentBrowser.cpp): the project's folder as a tree and the
+    // files of one folder. Off until View, Content browser turns it on.
+    void drawContentBrowser();
+    void refreshContentBrowser();
+    // Opens a world scene of the project by its file, as File, Open Scene does after the dialog.
+    void openScenePath(const std::filesystem::path& path);
     void drawPrefabsPanel();
     void drawBehaviourLibrary();
     std::filesystem::path engineRepoRoot();
@@ -294,6 +310,17 @@ private:
     void initEditorCamera();
     void updateEditorCamera();
     mh::vector3 editorEye() const;
+    // The viewport's projection: a perspective one, or with the 2D view on an orthographic
+    // one that looks straight down -Z at the XY plane and shows the same height of the world
+    // at the orbit target as the perspective view at that distance. The second is the one the
+    // scene is drawn with (reverse depth).
+    mh::Matrix4 editorProjection(float aspect) const;
+    mh::Matrix4 editorProjectionReversed(float aspect) const;
+    // How much of the world a pixel of the viewport covers at a point: the same everywhere in
+    // the 2D view, growing with the distance to the eye otherwise.
+    float editorWorldPerPixel(const mh::vector3& at, float viewportHeight) const;
+    // Half the height of the world the 2D view shows.
+    float editorHalfHeight2d() const;
     enum class BuildGameConfig
     {
         Development,
@@ -683,6 +710,11 @@ private:
     int m_mcpPortField = 1313;
     BehaviourModule m_behaviourModule;
     mh::Node* m_selected = nullptr;
+    // A click in the viewport selected a node: the Hierarchy opens the nodes that hold it
+    // and scrolls to it the next time it draws its tree.
+    bool m_revealSelected = false;
+    // Those nodes, while the Hierarchy draws its tree to show that node. Empty otherwise.
+    std::vector<const mh::Node*> m_revealAbove;
     mh::Node* m_nameEditNode = nullptr;
     char m_nameEdit[128]{};
     // Changes with each node the Name field shows, so the field of one node is another widget
@@ -697,6 +729,8 @@ private:
     bool m_viewportHovered = false;
     bool m_orbiting = false;
     bool m_panning = false;
+    // The 2D view: orthographic, straight at the XY plane, no orbit. Off by default.
+    bool m_view2d = false;
     // Inspector transport. The viewport holds the current frame.
     bool m_clipPreview = false;
     mh::Animator* m_clipPreviewAnimator = nullptr;
@@ -860,6 +894,11 @@ private:
     int m_newSceneKind = 0; // 0=world3d, 1=world2d, 2=ui
     // Inspector brush for the open tilemap. Not saved.
     int m_tilemapBrush = 0;
+    // What a click on a cell paints with: 0 the tile brush, 1 empties the cell and joins the
+    // terrains round it, 2 and up the terrain of that place in the map's list. Not saved.
+    int m_tilemapPaintWith = 0;
+    // Draft name for a new terrain of the open tilemap. Not saved.
+    char m_tilemapTerrainName[65]{};
     // Draft name for a new sprite clip. Not saved.
     char m_spriteClipName[65]{};
     int m_spriteClipStart = 0;
@@ -868,6 +907,8 @@ private:
     enum class HierarchyOp
     {
         None,
+        // Builds the node, a linked prefab instance, again as its prefab is.
+        RevertPrefab,
         CreateEmpty,
         CreateLight,
         CreateParticles,
@@ -923,6 +964,29 @@ private:
     std::string m_importScaleEditId;
     float m_importScaleEdit = 1.f;
     char m_prefabFilter[128]{};
+    // Content browser. What it read of the disk is kept until a folder is chosen or Refresh.
+    struct ContentFile
+    {
+        std::string name;
+        // From the project's folder, with forward slashes.
+        std::string relative;
+        std::string kind;
+        std::uintmax_t size = 0;
+        // The id of the library's asset that is this file, or empty. Not its place in the
+        // library: that changes when an asset is deleted or added after the folder was read.
+        std::string libraryId;
+    };
+    // The place in the library of the asset with that id now, or -1.
+    int contentLibraryIndex(const std::string& id) const;
+    bool m_showContentBrowser = false;
+    bool m_contentStale = true;
+    std::string m_contentRoot;
+    // The folder shown, from the project's folder; "" is the project's folder itself.
+    std::string m_contentFolder;
+    std::string m_contentSelected;
+    std::vector<std::string> m_contentFolders;
+    std::vector<ContentFile> m_contentFiles;
+    char m_contentFilter[128]{};
     // Asset Library display. The stored vector stays in project.json order.
     char m_libraryNameFilter[128]{};
     int m_libraryTypeFilter = 0; // 0 all, 1 mesh, 2 texture, 3 audio
@@ -1013,6 +1077,9 @@ private:
     bool m_uiDocumentOpen = false;
     std::filesystem::path m_uiDocumentPath;
     int m_selectedUiWidget = -1;
+    // A click in the UI preview selected a widget: the UI Hierarchy opens the widgets that
+    // hold it and scrolls to it the next time it draws its tree.
+    bool m_revealSelectedUi = false;
     int m_uiEditWidgetIndex = -1;
     char m_uiIdEdit[128]{};
     char m_uiOnClickEdit[128]{};

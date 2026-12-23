@@ -27,6 +27,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -113,6 +114,18 @@ struct ScenePoolDesc
     int warm = 0;
     int limit = 0;
 };
+
+// What an instance of a prefab holds that the prefab does not: a list of {"path", "value"}
+// (set what is there, or add it) and {"path", "remove": true}, the path a JSON pointer into
+// the node ("/children/0/objects/1/color"). Numbers that differ by rounding are the same. A
+// list of plain values (a position, a colour) is one value; in a list of things (children,
+// objects, behaviours) each is compared with the one at its place, what the instance has
+// more is added at the end (a path that ends in "-"), and what it has fewer is removed from
+// the end. The root's name,
+// position, rotation, scale and active are not looked at: a scene file keeps those itself.
+MH_API nlohmann::json prefabOverrides(const nlohmann::json& prefab, const nlohmann::json& instance);
+// Gives a prefab's node those differences. One whose path the prefab no longer has is left out.
+MH_API void applyPrefabOverrides(nlohmann::json& node, const nlohmann::json& overrides);
 
 class MH_API Scene
 {
@@ -241,6 +254,34 @@ public:
         const vector3* worldEulerDegrees = nullptr);
     // True when json is a UI prefab (kind==ui or widgets without objects).
     bool prefabIsUi(const nlohmann::json& json) const;
+
+    // ---- Linked prefab instances (Node::prefabLink).
+    // Builds, from its prefab and the differences it holds, every node under `under` that a
+    // scene file brought as a linked instance and that is still empty (Node::prefabPending).
+    // A prefab inside a prefab is built too. One whose prefab is not in the project is left
+    // empty, and says so in the log. Loading a scene and instantiatePrefab do this; returns
+    // how many were built. The node built takes the place of the empty one: a pointer to
+    // that one is no longer good.
+    int expandPrefabLinks(Node& under);
+    // The same for one node. The node that took its place, or `stub` when it could not be
+    // built. Its behaviours start once it is whole and in its place; null when one of them
+    // destroyed it as it started. A mesh or a material the prefab names and the scene does
+    // not list is added to the scene from the project's library (project.json "assets").
+    Node* fillPrefabInstance(Node* stub);
+    // Builds again every node of the scene linked to that prefab, from the prefab's file as
+    // it is now: each keeps its place, its name and what it had changed. For the editor,
+    // after the prefab's file was written. `replaced` is called for each with the node that
+    // goes and the one that takes its place, before the first is destroyed. Returns how many.
+    int refreshPrefabInstances(const std::string& prefabId, const std::function<void(Node* old, Node* fresh)>& replaced = {});
+    // exportNode with the node itself written whole when it is a linked instance, and no
+    // link: what a prefab's own file holds. What is under it keeps its links.
+    nlohmann::json exportNodeWhole(const Node& node) const;
+    // Builds a linked instance again as its prefab is, dropping what it had changed; it keeps
+    // its name, its place and whether it is active. The node that takes its place, or null
+    // when the node is not linked or its prefab is not in the project.
+    Node* revertPrefabInstance(Node* node);
+    // How many differences from its prefab a linked instance holds. 0 for any other node.
+    int prefabOverrideCount(const Node& node) const;
     Node* createLightNode(Node* parent, std::string name);
     Node* createCameraNode(Node* parent, std::string name);
     Node* createParticleNode(Node* parent, std::string name);
@@ -703,6 +744,18 @@ private:
     // local light and still submits at most kMaxLights.
     void submitFrame(RenderSystem& renderSystem, const Matrix4* projection);
     void ensurePrefabsLoaded();
+    Node* instantiatePrefabNamed(
+        Node* parent,
+        const nlohmann::json& nodeJson,
+        float aspect,
+        const vector3* worldPosition,
+        const vector3* worldEulerDegrees,
+        bool uniqueName);
+    // A node's JSON as writeNode gave it, with every linked instance in it turned into what
+    // a scene file keeps of one. `whole`: but not the node itself.
+    void collapsePrefabLinks(nlohmann::json& nodeJson, bool whole) const;
+    // How deep fillPrefabInstance is in prefabs that hold prefabs.
+    int m_prefabDepth = 0;
     const PrefabRecord* findPrefab(const std::string& prefabId) const;
     // Appended, so earlier members keep their place for behaviours built before it.
     bool m_videosHeld = false;
@@ -725,6 +778,20 @@ private:
     void sweepVirtualProxies();
     // Appended. setVirtualGeometryMemory's.
     std::size_t m_virtualMemoryMb = 128;
+    // Appended. The meshes and materials of the project's library (project.json "assets"),
+    // by id, read with the prefab list: a mesh as its file, a material as its whole entry.
+    std::unordered_map<std::string, nlohmann::json> m_libraryAssets;
+    // Adds to the scene, from the project's library, the meshes and materials `json` names
+    // that the scene does not list. A linked instance is built from its prefab's file as it
+    // is now, which may name what the scene was never told of.
+    void addLibraryAssets(const nlohmann::json& json);
+    // Appended. By prefab file: what an untouched instance of the prefab differs from that
+    // file in when both are written (prefabNoise), by the path of each difference.
+    std::unordered_map<std::string, std::unordered_multimap<std::string, nlohmann::json>> m_prefabNoise;
+    // Works it out the first time, from a copy of the prefab built aside, in no scene.
+    const std::unordered_multimap<std::string, nlohmann::json>& prefabNoise(const std::string& file, const nlohmann::json& base);
+    // The prefabs a node was found linked to that are not in the project: each is said once.
+    std::unordered_set<std::string> m_prefabMissingSaid;
 };
 
 } // namespace mh

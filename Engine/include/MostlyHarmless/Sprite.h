@@ -16,11 +16,25 @@ class RenderSystem;
 class Texture;
 struct Matrix4;
 
+// A message a clip publishes when it comes to one of its frames (Sprite::update).
+struct SpriteClipEvent
+{
+    // Counted from the clip's first frame, 0 for it.
+    int frame = 0;
+    std::string message;
+};
+
 struct SpriteClip
 {
     std::string name;
     int startFrame = 0;
     int frameCount = 1;
+    // Frames a second while this clip plays. 0: the sprite's.
+    float fps = 0.f;
+    // Whether it starts over at its end: 1 it does, 0 it plays once, -1 as the sprite says.
+    int loop = -1;
+    // What it tells the node as it plays.
+    std::vector<SpriteClipEvent> events;
 };
 
 // Single-pass sprite effects. Up to three stack, with one shared color.
@@ -158,6 +172,14 @@ public:
     void setColor(const vector3& color) { m_color = color; }
     const vector3& color() const { return m_color; }
 
+    // The point of the picture that is at the node, as a share of its width and height
+    // from its bottom-left corner: 0.5, 0.5 its middle (the default), 0.5, 0 the middle of
+    // its bottom edge (a character's feet), 0, 0 its bottom-left corner. It is a point of
+    // the picture: flipped, the sprite turns over about it. Each is held to -8..9.
+    void setPivot(float x, float y);
+    float pivotX() const { return m_pivotX; }
+    float pivotY() const { return m_pivotY; }
+
     void setFlipX(bool flip) { m_flipX = flip; m_uvDirty = true; }
     bool flipX() const { return m_flipX; }
     void setFlipY(bool flip) { m_flipY = flip; m_uvDirty = true; }
@@ -177,14 +199,25 @@ public:
     bool loop() const { return m_loop; }
 
     // Named ranges on this sheet. Play copies one range into the live start and count.
-    // FPS and loop stay on the sprite. At most kMaxClips, names at most kMaxClipName.
+    // A clip plays at the sprite's fps and loop unless it has its own (SpriteClip::fps,
+    // SpriteClip::loop). At most kMaxClips, names at most kMaxClipName.
     static constexpr int kMaxClips = 32;
     static constexpr int kMaxClipName = 64;
+    // A clip's events: at most kMaxClipEvents, messages at most kMaxClipName long.
+    static constexpr int kMaxClipEvents = 16;
+    // Makes the clip, or changes the range of the one of that name, whose fps, loop and
+    // events stay as they were.
     bool setClip(const std::string& name, int startFrame, int frameCount);
+    // The same with all a clip has: its own fps and loop and its events. An event with no
+    // message, or past the clip's last frame, is left out.
+    bool setClip(const SpriteClip& clip);
     bool removeClip(const std::string& name);
     void setClips(std::vector<SpriteClip> clips);
     bool playClip(const std::string& name);
     void clearActiveClip() { m_clip.clear(); }
+    // What it plays at now: the clip's own when it has one, else the sprite's.
+    float playingFps() const;
+    bool playingLoop() const;
     const std::string& clip() const { return m_clip; }
     int clipCount() const { return static_cast<int>(m_clips.size()); }
     const SpriteClip* clipAt(int index) const;
@@ -196,7 +229,17 @@ public:
     void setFrame(int frame);
     int frame() const { return m_frame; }
 
+    // Advances the frame. It also tells the node what happens, on its own bus
+    // (Node::local, EventBus.h), each with "clip" (the clip's name, "" for none) and
+    // "frame" (counted from the range's first):
+    // - a clip's events, each as the clip comes to its frame: the first frame's at the
+    //   first update after the clip starts, and those of every frame a long update passes
+    //   over, in order, a whole round at most;
+    // - kFinishedMessage when what plays once comes to its end and stops.
+    // They are published once the sprite is as the update leaves it, so a handler may
+    // play another clip.
     void update(float dt);
+    static constexpr const char* kFinishedMessage = "spriteFinished";
     void submit(RenderSystem& renderSystem, Texture* texture, const Matrix4& view);
 
 private:
@@ -205,6 +248,7 @@ private:
     Matrix4 worldMatrix(const Matrix4& view, float widthScale, float heightScale) const;
     void forgetClipIfRangeDrifted();
     static void clampClipRange(int& startFrame, int& frameCount);
+    const SpriteClip* activeClip() const;
 
     std::string m_textureFile;
     ParticleShading m_shading = ParticleShading::Alpha;
@@ -233,6 +277,11 @@ private:
     bool m_uvDirty = true;
     Mesh m_quad;
     bool m_quadReady = false;
+    float m_pivotX = 0.5f;
+    float m_pivotY = 0.5f;
+    // How many frames on from the start of what plays the events have been told for; -1
+    // before the first.
+    int m_firedStep = -1;
 };
 
 } // namespace mh

@@ -70,6 +70,7 @@ set(EDITOR_SOURCES
     src/EditorInspector.cpp
     src/EditorViewport.cpp
     src/EditorUi.cpp
+    src/EditorContentBrowser.cpp
     src/Editor.h
     src/ProjectLibrary.cpp
     src/ProjectLibrary.h
@@ -123,6 +124,7 @@ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES
     src/EditorInspector.cpp
     src/EditorViewport.cpp
     src/EditorUi.cpp
+    src/EditorContentBrowser.cpp
     src/Editor.h
     src/ProjectLibrary.cpp
     src/ProjectLibrary.h

@@ -119,6 +119,31 @@ def select_node(name: str) -> str:
 
 
 @mcp.tool()
+def set_editor_view(
+    mode: str | None = None,
+    target: list[float] | None = None,
+    distance: float | None = None,
+    height: float | None = None,
+) -> str:
+    """Set the editor viewport's own camera: the 2D view or the orbit view, and where it looks.
+
+    mode "2d" looks straight at the XY plane with no perspective (for 2D scenes: tile maps,
+    sprites); "3d" is the orbit view. Another value is bad_mode. target = [x, y, z] is the
+    point looked at (bad_target). distance is how far the orbit camera is from it; height is,
+    in place of a distance, how much of the world's height the view shows at the target, which
+    is what frames a 2D level: height=20 shows 20 units from bottom to top (bad_distance,
+    bad_height: both over 0). Omitted fields stay. With nothing given it reads the view.
+    This is the editor's camera, not the game's: the game draws with the scene's Camera node.
+    Call capture_viewport after it returns to see the result.
+    """
+    params: dict[str, Any] = {}
+    for key, val in (("mode", mode), ("target", target), ("distance", distance), ("height", height)):
+        if val is not None:
+            params[key] = val
+    return _call("set_editor_view", params)
+
+
+@mcp.tool()
 def frame_node(name: str) -> str:
     """Move the editor camera onto a node, the same as selecting it and pressing F.
 
@@ -480,8 +505,13 @@ def close_prefab_edit(discard: bool = False) -> str:
 
 
 @mcp.tool()
-def play_game(port: int | None = None) -> str:
+def play_game(port: int | None = None, livePreview: bool | None = None) -> str:
     """Start the game on the open project, as the Play button does, and connect the editor to it.
+
+    livePreview=true turns live preview on (false turns it off; left out, it stays): from then on
+    every save_scene makes the running game load that scene again from its file, so what was
+    changed in the editor is on the game's window a moment later. The scene starts over each time.
+    A value that is not a bool is bad_livePreview.
 
     It runs the engine's Game.exe of the editor's own build with --debug-port and the project's folder,
     from the files on disk: save_scene first. The call answers at once; starting takes several
@@ -493,6 +523,8 @@ def play_game(port: int | None = None) -> str:
     params: dict[str, Any] = {}
     if port is not None:
         params["port"] = port
+    if livePreview is not None:
+        params["livePreview"] = livePreview
     return _call("play_game", params)
 
 
@@ -505,9 +537,10 @@ def stop_game() -> str:
 
 @mcp.tool()
 def get_game_state() -> str:
-    """Where Play is: connected (the editor talks to a running game), starting, startedByEditor (the
-    game's process is the editor's), port, status (the text the Remote debugger shows, which says why
-    a start failed) and runState."""
+    """Where Play is: connected (the editor talks to a running game), loading (the game is loading a
+    scene it was told to reload, and answers nothing until it is done), starting, startedByEditor
+    (the game's process is the editor's), port, status (the text the Remote debugger shows, which
+    says why a start failed) and runState."""
     return _call("get_game_state")
 
 
@@ -516,7 +549,11 @@ def game_command(command: dict[str, Any], timeoutMs: int | None = None) -> str:
     """Send one command to the running game over the editor's connection (the game takes one client,
     and after play_game that is the editor). command is the JSON the game's debug port takes, with its
     type: ping, stats, log, frame, set_frame, list_nodes, behaviours, set_node, set_field, pause,
-    resume, step, input, screenshot, language, cutscene, video, ragdoll, replay, reload_behaviours.
+    resume, step, input, screenshot, language, cutscene, video, ragdoll, replay, reload_behaviours,
+    reload_scene ({"type": "reload_scene"} loads again the scene the game shows from its file; with
+    "scene": "level2.json" it loads that one; the game answers nothing else until the scene is
+    loaded, and a command sent meanwhile waits up to timeoutMs and then answers game_loading, with
+    the connection kept; get_game_state has loading true until then).
     The guide's section on the game's debug port describes each.
     {"type": "screenshot", "path": "shots/a.png"} writes a PNG of the frame the game presents, UI
     included (a relative path is inside the project). {"type": "log", "after": n} reads the log.
@@ -524,7 +561,7 @@ def game_command(command: dict[str, Any], timeoutMs: int | None = None) -> str:
     timeoutMs: how long to wait for the answer (3000 by default, 100 to 30000). The editor does not
     draw while it waits, and a timeout drops the connection (debug_timeout).
     Returns response, the game's answer. Errors: game_not_connected, bad_command_type,
-    command_required, or the game's own error.
+    command_required, game_loading, or the game's own error.
     """
     params: dict[str, Any] = {"command": command}
     if timeoutMs is not None:
@@ -3943,14 +3980,55 @@ def instantiate_prefab(
     prefabId: str,
     parent: str = "",
     position: list[float] | None = None,
+    linked: bool | None = None,
 ) -> str:
-    """Instantiate a world (or UI) prefab from the project library. UI prefabs require an open UI document."""
+    """Instantiate a world (or UI) prefab from the project library. UI prefabs require an open UI document.
+
+    linked=true makes the instance stay linked to the prefab (world prefabs only, else prefab_is_ui):
+    the scene keeps it as the prefab's id, its name, its place and what is changed in it afterwards,
+    so editing the prefab changes every linked instance in every scene. Left out, the instance is a
+    copy that never changes again. A value that is not a bool is bad_linked.
+    """
     params: dict[str, Any] = {"prefabId": prefabId}
     if parent:
         params["parent"] = parent
     if position is not None:
         params["position"] = position
+    if linked is not None:
+        params["linked"] = linked
     return _call("instantiate_prefab", params)
+
+
+@mcp.tool()
+def set_prefab_link(
+    name: str,
+    prefabId: str | None = None,
+    unlink: bool | None = None,
+    revert: bool | None = None,
+) -> str:
+    """Link a scene node to a prefab, unlink it, or give it back to its prefab. One action a call.
+
+    name is a path or a unique bare name. With no action the call only reads the link.
+    prefabId links the node to that world prefab: what the node holds that the prefab does not
+    becomes its own changes (prefab_not_found, prefab_is_ui). An instance that was never built,
+    because its prefab was not in the project, is built from that prefab with the changes it
+    held (prefab_build_failed when it cannot be).
+    unlink=true keeps the node as it is, as a copy that no longer follows the prefab; an
+    instance that was never built stays empty and the changes it held are dropped.
+    revert=true drops what was changed in the instance and builds it again as the prefab is; it
+    keeps its name, place and whether it is active (not_linked for a node with no link,
+    prefab_not_found when the prefab is gone). The node is a new one after a revert.
+    More than one action is one_action. The reply has prefab (the id, "" for none), linked and
+    overrides, the count of changes the instance holds.
+    """
+    params: dict[str, Any] = {"name": name}
+    if prefabId is not None:
+        params["prefabId"] = prefabId
+    if unlink is not None:
+        params["unlink"] = unlink
+    if revert is not None:
+        params["revert"] = revert
+    return _call("set_prefab_link", params)
 
 
 @mcp.tool()
@@ -3958,7 +4036,9 @@ def save_as_prefab(name: str = "", prefabId: str = "") -> str:
     """Save a scene node as a world prefab (select a node or pass name/path).
 
     Omit prefabId to create a new library id. If that id already exists, the new file uses a _2 suffix.
-    Pass prefabId to overwrite that library prefab's file and keep the id.
+    Pass prefabId to overwrite that library prefab's file and keep the id: the linked instances of
+    that prefab in the open scene are built again from the new file, each keeping its own changes,
+    and a node linked to it that the prefab is saved from holds no change afterwards.
     """
     params: dict[str, Any] = {}
     if name:
@@ -4012,8 +4092,19 @@ def ui_create(
     volume: float | None = None,
     muted: bool | None = None,
     fit: str | None = None,
+    anchor: str | None = None,
+    anchorMargin: list[float] | None = None,
+    layout: str | None = None,
+    layoutSpacing: float | None = None,
+    layoutPadding: list[float] | None = None,
+    layoutAlign: str | None = None,
+    layoutColumns: int | None = None,
+    layoutFit: bool | None = None,
 ) -> str:
-    """Create a UI widget. kind: sprite|button|toggle|slider|label|scrollview|input|puppet (a 2D character from a .mhpuppet: give it "puppet", the file, and optionally "expression")|video. UI document must be open.
+    """Create a UI widget. kind: sprite|button|toggle|slider|label|scrollview|input|puppet (a 2D character from a .mhpuppet: give it "puppet", the file, and optionally "expression")|video|group (draws nothing and is never picked: it holds other widgets and lays them out). UI document must be open.
+
+    anchor, anchorMargin and the layout fields are those of ui_set: a group made with
+    layout="column" arranges the widgets created under it (parentId) as they come.
 
     kind=video plays a .mpg (video, a path from the project folder; a document is not saved
     without one). loop (default off), autoplay (default on), volume 0..1, muted, and fit:
@@ -4050,6 +4141,14 @@ def ui_create(
         ("volume", volume),
         ("muted", muted),
         ("fit", fit),
+        ("anchor", anchor),
+        ("anchorMargin", anchorMargin),
+        ("layout", layout),
+        ("layoutSpacing", layoutSpacing),
+        ("layoutPadding", layoutPadding),
+        ("layoutAlign", layoutAlign),
+        ("layoutColumns", layoutColumns),
+        ("layoutFit", layoutFit),
     ):
         if val is not None:
             params[key] = val
@@ -4127,8 +4226,32 @@ def ui_set(
     volume: float | None = None,
     muted: bool | None = None,
     fit: str | None = None,
+    anchorMargin: list[float] | None = None,
+    layout: str | None = None,
+    layoutSpacing: float | None = None,
+    layoutPadding: list[float] | None = None,
+    layoutAlign: str | None = None,
+    layoutColumns: int | None = None,
+    layoutFit: bool | None = None,
 ) -> str:
-    """Set UI widget props (anchors, button states/onClick, scroll, tweens, color effects).
+    """Set UI widget props (anchors, layout, button states/onClick, scroll, tweens, color effects).
+
+    anchor snaps the widget to its parent, or to the canvas when it has none: none, center,
+    left, right, top, bottom, tl, tr, bl, br, fill (the parent's size), stretchTop and
+    stretchBottom (as wide as the parent, held to that side), stretchLeft and stretchRight
+    (as tall). anchorOffset moves it from there. anchorMargin = [left, bottom, right, top]
+    is what fill and the stretch anchors leave free at each side. Another value is bad_anchor,
+    bad_anchor_margin.
+
+    layout makes the widget arrange its children: none, row (from the left), column (from
+    the top) or grid (rows of layoutColumns cells, each as large as the largest child). It
+    places the visible children that have no anchor, in their order in the document, and
+    places them again when one is added, hidden or resized. layoutSpacing is the gap between
+    them, layoutPadding = [left, bottom, right, top] the room at the edges, layoutAlign
+    (start, center, end, stretch) where a child goes across the row or column or in its cell,
+    layoutFit makes the widget take the size its children need. Errors: bad_layout,
+    bad_layout_align, bad_layout_spacing, bad_layout_padding, bad_layout_columns (1 to 64),
+    bad_layout_fit. All are checked before anything changes.
 
     A video widget takes video, loop, autoplay, volume (0..1), muted and fit
     (stretch|contain|cover), as in ui_create; on another type they are
@@ -4218,6 +4341,13 @@ def ui_set(
         ("volume", volume),
         ("muted", muted),
         ("fit", fit),
+        ("anchorMargin", anchorMargin),
+        ("layout", layout),
+        ("layoutSpacing", layoutSpacing),
+        ("layoutPadding", layoutPadding),
+        ("layoutAlign", layoutAlign),
+        ("layoutColumns", layoutColumns),
+        ("layoutFit", layoutFit),
     ):
         if val is not None:
             params[key] = val
@@ -4280,12 +4410,20 @@ def set_sprite(
     crisp: bool | None = None,
     spriteFx: list | None = None,
     fxColor: list[float] | None = None,
+    pivot: list[float] | None = None,
 ) -> str:
-    """Set Sprite Inspector fields (texture/color/size/billboard/shading/flip/sheet/order/clips/effects).
+    """Set Sprite Inspector fields (texture/color/size/billboard/shading/flip/pivot/sheet/order/clips/effects).
 
     sortingOrder: higher draws in front of other ordered sprites. 0 with ySort off keeps camera distance.
     ySort: inside the same order, a higher world Y draws behind.
-    clips: replaces named frame ranges. Each item is {name, startFrame, frameCount}.
+    pivot [x, y]: the point of the picture that is at the node, as a share of its width and height from its
+    bottom-left corner. [0.5, 0.5] is its middle (the default), [0.5, 0] the middle of its bottom edge (a
+    character's feet). Flipped, the sprite turns over about it. A bad one is bad_pivot.
+    clips: replaces named frame ranges. Each item is {name, startFrame, frameCount, fps?, loop?, events?}.
+    A clip plays at the sprite's fps and loop unless it gives its own (fps above 0, loop true or false).
+    events is a list of {frame, message}, at most 16: when the clip comes to that frame, counted from its
+    first (0), the node's bus gets the message with "clip" and "frame" (node->local().subscribe in a
+    behaviour). What plays once also publishes "spriteFinished" when it stops on its last frame.
     An empty list clears them. A bad list is bad_clips and the sprite does not change.
     clip: plays that named range. An unknown name is bad_clip and the sprite does not change.
     An empty clip clears the active name and leaves the live range.
@@ -4323,6 +4461,7 @@ def set_sprite(
         ("crisp", crisp),
         ("spriteFx", spriteFx),
         ("fxColor", fxColor),
+        ("pivot", pivot),
     ):
         if val is not None:
             params[key] = val
@@ -4341,16 +4480,50 @@ def set_tilemap(
     sortingOrder: int | None = None,
     cells: list[int] | None = None,
     crisp: bool | None = None,
+    fill: list[list[int]] | None = None,
+    setTiles: list[list[int]] | None = None,
+    read: list[int] | None = None,
+    terrains: list[dict[str, Any]] | None = None,
+    paintTerrain: list[dict[str, Any]] | None = None,
+    retile: bool | None = None,
+    animations: list[dict[str, Any]] | None = None,
+    collision: str | None = None,
+    solid: list[int] | None = None,
+    oneWay: list[int] | None = None,
+    collisionDepth: float | None = None,
 ) -> str:
     """Set a tilemap. Cell (0, 0) is the bottom-left corner. -1 is empty. Tile 0 is the top-left of the sheet.
 
-    name is a path or a unique bare name. Omitted fields stay unchanged.
-    width and height resize first and keep the overlapping corner. Each edge clamps to 1..256,
-    and the cell count clamps to 4096 by shrinking height, then width.
+    name is a path or a unique bare name. Omitted fields stay unchanged. A call that is refused changes nothing.
+    width and height resize first and keep the overlapping corner. Each edge clamps to 1..1024,
+    and the cell count clamps to 262144 by shrinking height, then width.
     cells is a flat row-major list, y = 0 is the bottom row. It must match the resulting width * height
-    or the call is bad_cells and nothing changes. sortingOrder is an integer, or bad_sorting_order.
-    crisp samples the nearest pixel. A non-bool crisp is bad_crisp and nothing changes.
-    The UI atlas stays linear. This map does not collide. Tile size stays tileSize.
+    or the call is bad_cells. sortingOrder is an integer, or bad_sorting_order.
+    crisp samples the nearest pixel (a non-bool is bad_crisp). The UI atlas stays linear.
+
+    Part of the map, applied in this order after the size and cells:
+    fill = [[x, y, width, height, tile], ...] sets the cells of each rectangle that are inside the map (bad_fill).
+    setTiles = [[x, y, tile], ...] sets single cells; one outside the map is bad_set_tiles.
+    paintTerrain = [{"terrain": name, "rect": [x, y, width, height]} or {"terrain": name, "cells": [[x, y], ...]}]
+    paints with a terrain, and each cell and those round it take the tile their neighbours call for;
+    "terrain": "" empties the cells and joins what is round them (bad_paint_terrain, unknown_terrain).
+    retile = true works out again the tile of every cell that is of a terrain, after cells set whole.
+    read = [x, y, width, height] gives back that rectangle's tiles as "tiles", rows from the bottom up,
+    with "read" the rectangle as cut to the map; more than 4096 cells or none is bad_read.
+
+    terrains = [{"name", "firstTile", "tiles": 16 or 47}] replaces the sets of tiles that join by themselves
+    (32 at most, bad_terrains). A set's tiles follow each other on the sheet from firstTile. With 16, the
+    tile is firstTile + mask, the mask having 1 for a neighbour of the set above, 2 to the right, 4 below,
+    8 to the left. With 47 the corners count too, in the order guide(topic="terrain-sprites-lines") gives.
+    animations = [{"tile", "frames": [tile, ...], "fps"}] replaces the tiles that change by themselves
+    (64 at most, 32 frames each, fps over 0 and 6 when left out; bad_animations). The cell keeps its tile.
+
+    collision is "none" or "solid" (bad_collision). With "solid" the tiles listed in solid stop bodies and
+    characters, or every tile when solid is empty; the tiles of oneWay are platforms, solid from above only
+    (bad_solid, bad_one_way: lists of indices from 0 up). collisionDepth is how thick they are along z, 0 for
+    one tile (bad_collision_depth). The scene keeps a Collider on the node for the solid tiles and one on a
+    child "One way" for the platforms; set their layer and friction with set_collider. Do not put another
+    collider or a character on the tilemap's node.
     """
     params: dict[str, Any] = {"name": name}
     for key, val in (
@@ -4363,6 +4536,17 @@ def set_tilemap(
         ("sortingOrder", sortingOrder),
         ("cells", cells),
         ("crisp", crisp),
+        ("fill", fill),
+        ("setTiles", setTiles),
+        ("read", read),
+        ("terrains", terrains),
+        ("paintTerrain", paintTerrain),
+        ("retile", retile),
+        ("animations", animations),
+        ("collision", collision),
+        ("solid", solid),
+        ("oneWay", oneWay),
+        ("collisionDepth", collisionDepth),
     ):
         if val is not None:
             params[key] = val

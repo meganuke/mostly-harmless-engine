@@ -33,6 +33,8 @@ public:
     // Takes ownership only on success; on reject the caller's unique_ptr stays valid.
     Node* addChild(std::unique_ptr<Node>&& child);
     std::unique_ptr<Node> removeChild(Node* child);
+    // Puts a child at another place among its siblings; an index past the end is the last.
+    void moveChild(Node* child, std::size_t index);
 
     void setName(std::string name) { m_name = std::move(name); }
     const std::string& name() const { return m_name; }
@@ -94,6 +96,23 @@ public:
     void clearUnknownBehaviours() { m_unknownBehaviours.clear(); }
     bool removeUnknownBehaviourAt(std::size_t index);
 
+    // The prefab of the project this node is a linked instance of, by id; "" for a node of
+    // its own. A scene file keeps a linked node as that id, its name, its place, whether it
+    // is active, and what else differs from the prefab ("overrides"); loading builds it from
+    // the prefab as its file is then (Scene::expandPrefabLinks). Setting the id links a node
+    // that is already there: what it holds that the prefab does not becomes its overrides.
+    const std::string& prefabLink() const { return m_prefabLink; }
+    void setPrefabLink(std::string id) { m_prefabLink = std::move(id); }
+    // A linked node as a scene file brought it, before the scene builds it from its prefab:
+    // empty, with the differences it is to be given. It stays so when its prefab is missing,
+    // and is saved as it was read.
+    bool prefabPending() const { return m_prefabPending; }
+    const nlohmann::json& prefabOverrides() const { return m_prefabOverrides; }
+    void setPrefabPending(bool pending, nlohmann::json overrides = nlohmann::json())
+    {
+        m_prefabPending = pending;
+        m_prefabOverrides = std::move(overrides);
+    }
 
 private:
     void markLocalDirty();
@@ -118,6 +137,9 @@ private:
     EventBus m_local;
     Scene* m_scene = nullptr;
     std::vector<nlohmann::json> m_unknownBehaviours;
+    std::string m_prefabLink;
+    nlohmann::json m_prefabOverrides;
+    bool m_prefabPending = false;
 };
 
 } // namespace mh

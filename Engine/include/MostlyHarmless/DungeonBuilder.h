@@ -579,7 +579,7 @@ struct DungeonLockEntry
 // indices set here, and the rest is left empty. The tilemap lies on its node's XY plane, so
 // this is the model for 2D; a room's cell is a tile, and the tile size is the Tilemap's.
 // With wallColliders, the walls get static box colliders under a "Generated" child of the
-// tilemap's node, as few as cover them. A Tilemap holds 4096 tiles at most, which is the
+// tilemap's node, as few as cover them. The builder draws 4096 tiles at most, which is the
 // largest grid (64 x 64, 128 x 32...).
 //
 // Caves: a cave grown by the algorithm (planCaveDungeon) onto a Tilemap, with everything the
@@ -708,7 +708,7 @@ public:
     // prefab and each wall tile the wall prefab, standing upright, as nodes "Tile n" under
     // "Generated"; the wall colliders rise from the floor by the wall thickness; keys, locks,
     // corridor doors and spawns stand upright too. The grid may then be as large as 256 a
-    // side, not held to the 4096 tiles a Tilemap draws. Thousands of tiles are thousands of
+    // side, not held to the 4096 tiles the builder draws. Thousands of tiles are thousands of
     // nodes: set instanced, and a tile prefab that is only meshes (no collider, no light,
     // nothing but what is drawn; the walls have their own colliders) makes no node a tile at
     // all: each of its meshes is one "Instances" node with a copy for every tile. A tile

@@ -138,6 +138,8 @@ A metallic-roughness map is split into two single-channel PNG files:
 
 Call `capture_viewport` to check a change. Do not claim that you saw the result if you did not read that PNG.
 
+For a 2D scene, put the viewport in the 2D view first: `set_editor_view(mode="2d", target=[x, y, 0], height=20)` looks straight at the XY plane and shows 20 units of the level from bottom to top around that point. `mode="3d"` goes back to the orbit view. The person at the editor has the same switch in View → 2D view.
+
 ## Materials
 
 ### Cutout, alpha cutoff and double-sided

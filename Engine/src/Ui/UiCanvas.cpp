@@ -174,16 +174,64 @@ void Canvas::applyAnchors()
 {
     const float cw = canvasWidth();
     const float ch = canvasHeight();
-    // Anchors are canvas-relative: parented widgets are skipped.
-    for (Widget* w : m_panel.widgets())
+    // A root is anchored to the canvas, and a child to its parent. A widget that fits its
+    // children has its size before it is anchored, and gives it to the children it anchors.
+    const std::vector<Widget*> widgets = m_panel.widgets();
+    for (Widget* w : widgets)
+    {
+        if (w && w->parent() == nullptr)
+        {
+            w->sizeToChildren();
+        }
+    }
+    for (Widget* w : widgets)
     {
         if (w && w->parent() == nullptr)
         {
             w->applyAnchor(cw, ch);
+            w->arrangeChildren(true);
         }
     }
     m_bakedCanvasW = cw;
     m_bakedCanvasH = ch;
+}
+
+void Canvas::refreshLayouts()
+{
+    const std::vector<Widget*>& listed = m_panel.widgets();
+    bool stale = false;
+    for (const Widget* w : listed)
+    {
+        if (w && w->layoutStale())
+        {
+            stale = true;
+            break;
+        }
+    }
+    if (!stale)
+    {
+        return;
+    }
+    const float cw = canvasWidth();
+    const float ch = canvasHeight();
+    const std::vector<Widget*> widgets = listed;
+    for (Widget* w : widgets)
+    {
+        if (!w || w->parent() != nullptr)
+        {
+            continue;
+        }
+        const float beforeW = w->w;
+        const float beforeH = w->h;
+        w->sizeToChildren();
+        // A root that took another size is anchored again; one that did not stays where it
+        // is, wherever the game moved it.
+        if (w->w != beforeW || w->h != beforeH)
+        {
+            w->applyAnchor(cw, ch);
+        }
+        w->arrangeChildren(false);
+    }
 }
 
 float Canvas::canvasScale() const
@@ -821,6 +869,7 @@ void Canvas::update(float dt)
     }
     tickTooltip(dt);
     m_tooltip.update(dt, canvasWidth(), canvasHeight());
+    refreshLayouts();
     m_panel.update();
 }
 

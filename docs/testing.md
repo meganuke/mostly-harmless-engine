@@ -28,11 +28,11 @@ This file covers the two automatic test programs of the engine: `EngineTests`, w
 | Physics | Collision layers, interpolation, the fixed step, joints, rag dolls, planar bodies, one-way platforms, overlap of moving bodies. |
 | Swarm and liquids | The swarm map, swarm rag doll rigs and meshes, navigation areas of the swarm, liquid ground, the shore of a liquid surface. |
 | Navigation and dungeons | Navigation, avoidance, the navigation mesh and its links, the dungeon builder (rooms, tiles, caves, missions, doors, pieces, learned levels, floors, populate), the city builder. |
-| 2D | `world2d` scenes, tilemap grids, sprite clips, sprite effects, filled sprites. |
-| UI | Sliders, tweens, clipping, text shaping with HarfBuzz, modal documents, toggle groups, UI colour effects, localized widgets. |
+| 2D | `world2d` scenes, tilemap grids, large tile maps in parts, terrains, animated tiles, tile collision (boxes, a body in the physics world, a box moved without it), sprite clips, a sprite's pivot and the events of its clips, sprite effects, filled sprites. |
+| UI | Sliders, tweens, clipping, text shaping with HarfBuzz, modal documents, toggle groups, UI colour effects, localized widgets, anchors against a parent and layouts. |
 | Input | The input map, gamepads, gamepad navigation of the UI, the mouse wheel. |
-| Scenes and projects | Project scenes, session scripts, the splash screen, async and additive loading, scene pools, prefab pools, the lifetime of behaviours and nodes. |
-| Files | The content pack, packs per scene, pack sections, the log ring and the log file, engine configuration, window resolution. |
+| Scenes and projects | Project scenes, session scripts, the splash screen, async and additive loading, scene pools, prefab pools, linked prefab instances and their overrides, the lifetime of behaviours and nodes. |
+| Files | The content pack, packs per scene, pack sections, the log ring and the log file, engine configuration, window resolution, saved games. |
 | Sound and video | The choice of a Sound clip, sources created during async loads, PCM streams, video streams, the video player. |
 | Localization | Text lookup and locale files. |
 | Renderer | The clear of the WebGPU renderer, when the build has it. |

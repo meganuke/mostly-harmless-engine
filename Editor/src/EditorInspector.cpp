@@ -6807,7 +6807,7 @@ void Editor::drawDungeonBuilderInspector(mh::DungeonBuilder& builder)
         }
         if (ImGui::IsItemHovered())
         {
-            ImGui::SetTooltip("A Tilemap holds 4096 tiles at most: 64 x 64, 128 x 32...");
+            ImGui::SetTooltip("The builder draws 4096 tiles at most: 64 x 64, 128 x 32...");
         }
         if (learnedModel)
         {
@@ -9698,6 +9698,15 @@ void Editor::drawSpriteInspector(mh::Sprite& sprite)
     {
         sprite.setFlipY(flipY);
     }
+    float pivot[2] = {sprite.pivotX(), sprite.pivotY()};
+    if (ImGui::DragFloat2("Pivot", pivot, 0.01f, -8.f, 9.f, "%.2f"))
+    {
+        sprite.setPivot(pivot[0], pivot[1]);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("The point of the picture that is at the node: 0.5, 0.5 its middle, 0.5, 0 the middle of its bottom edge.");
+    }
 
     int order = sprite.sortingOrder();
     if (ImGui::DragInt("Order", &order, 1.f, -100000, 100000))
@@ -9805,7 +9814,8 @@ void Editor::drawSpriteInspector(mh::Sprite& sprite)
     ImGui::TextUnformatted("Clips");
     ImGui::TextDisabled(
         "A named range on this sheet, such as idle or run. Play copies that range into Start frame and Frame count. "
-        "FPS and Loop stay on the sprite. The Animator still moves bones.");
+        "A clip plays at the sprite's FPS and Loop unless it has its own. Its events are messages it sends the node "
+        "when it comes to a frame. The Animator still moves bones.");
     std::string removeClip;
     for (int i = 0; i < sprite.clipCount(); ++i)
     {
@@ -9833,6 +9843,70 @@ void Editor::drawSpriteInspector(mh::Sprite& sprite)
         if (ImGui::DragInt("Count", &count, 1.f, 1, 4096))
         {
             sprite.setClip(clip->name, clip->startFrame, count);
+        }
+        // Its own FPS and Loop, and the messages it sends. The clip is copied, changed and
+        // set whole: setClip holds it to what a clip may be.
+        clip = sprite.clipAt(i);
+        mh::SpriteClip changed = *clip;
+        bool clipChanged = false;
+        ImGui::SetNextItemWidth(90.f);
+        if (ImGui::DragFloat("FPS (0: sprite's)", &changed.fps, 0.25f, 0.f, 240.f, "%.2f"))
+        {
+            clipChanged = true;
+        }
+        int loopChoice = changed.loop < 0 ? 0 : (changed.loop != 0 ? 1 : 2);
+        ImGui::SetNextItemWidth(120.f);
+        if (ImGui::Combo("Loop##clip", &loopChoice, "Sprite's\0Loops\0Plays once\0"))
+        {
+            changed.loop = loopChoice == 0 ? -1 : (loopChoice == 1 ? 1 : 0);
+            clipChanged = true;
+        }
+        int removeEvent = -1;
+        for (std::size_t e = 0; e < changed.events.size(); ++e)
+        {
+            ImGui::PushID(static_cast<int>(e));
+            ImGui::SetNextItemWidth(70.f);
+            if (ImGui::DragInt("At frame", &changed.events[e].frame, 1.f, 0, std::max(changed.frameCount - 1, 0)))
+            {
+                clipChanged = true;
+            }
+            ImGui::SameLine();
+            char message[mh::Sprite::kMaxClipName + 1];
+            std::snprintf(message, sizeof(message), "%s", changed.events[e].message.c_str());
+            ImGui::SetNextItemWidth(140.f);
+            if (ImGui::InputText("Message", message, sizeof(message)) && message[0] != '\0')
+            {
+                changed.events[e].message = message;
+                clipChanged = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("x"))
+            {
+                removeEvent = static_cast<int>(e);
+            }
+            ImGui::PopID();
+        }
+        if (removeEvent >= 0)
+        {
+            changed.events.erase(changed.events.begin() + removeEvent);
+            clipChanged = true;
+        }
+        if (static_cast<int>(changed.events.size()) < mh::Sprite::kMaxClipEvents && ImGui::SmallButton("Add event"))
+        {
+            changed.events.push_back({0, "event"});
+            clipChanged = true;
+        }
+        if (clipChanged)
+        {
+            // Not through the active clip's reset: it would start the clip over at each change.
+            const bool clipPlaying = sprite.clip() == changed.name;
+            const int clipFrame = sprite.frame();
+            sprite.setClip(changed);
+            if (clipPlaying)
+            {
+                sprite.setFrame(clipFrame);
+            }
+            clip = sprite.clipAt(i);
         }
         if (ImGui::SmallButton("Play"))
         {
@@ -9862,6 +9936,73 @@ void Editor::drawSpriteInspector(mh::Sprite& sprite)
         }
     }
 }
+
+namespace
+{
+
+// A list of tile indices as text ("3, 4, 9"), and back: whatever is not a number parts them.
+std::string tileListText(const std::vector<int>& tiles)
+{
+    std::string text;
+    for (const int tile : tiles)
+    {
+        text += (text.empty() ? "" : ", ") + std::to_string(tile);
+    }
+    return text;
+}
+
+std::vector<int> tileListFromText(const char* text, std::size_t most)
+{
+    std::vector<int> tiles;
+    long long value = -1;
+    for (const char* at = text;; ++at)
+    {
+        if (*at >= '0' && *at <= '9')
+        {
+            value = std::min<long long>((value < 0 ? 0 : value) * 10 + (*at - '0'), 1000000);
+            continue;
+        }
+        if (value >= 0 && tiles.size() < most)
+        {
+            tiles.push_back(static_cast<int>(value));
+        }
+        value = -1;
+        if (*at == '\0')
+        {
+            break;
+        }
+    }
+    return tiles;
+}
+
+// A field for a list of tiles. True when what was typed is another list than `tiles`,
+// which then holds it. `sorted`: the list is a set, kept in order with no tile twice.
+bool tileListField(const char* label, std::vector<int>& tiles, std::size_t most, bool sorted)
+{
+    // As long as the list is, with room to type more: a list read back from a field too
+    // short for it would be cut.
+    const std::string text = tileListText(tiles);
+    std::vector<char> buffer(text.size() + 1024, '\0');
+    std::memcpy(buffer.data(), text.data(), text.size());
+    if (!ImGui::InputText(label, buffer.data(), buffer.size()))
+    {
+        return false;
+    }
+    std::vector<int> typed = tileListFromText(buffer.data(), most);
+    if (sorted)
+    {
+        std::sort(typed.begin(), typed.end());
+        typed.erase(std::unique(typed.begin(), typed.end()), typed.end());
+    }
+    if (typed == tiles)
+    {
+        return false;
+    }
+    tiles = std::move(typed);
+    return true;
+}
+
+} // namespace
 
 void Editor::drawTilemapInspector(mh::Tilemap& map)
 {
@@ -9970,9 +10111,209 @@ void Editor::drawTilemapInspector(mh::Tilemap& map)
             m_tilemapBrush = -1;
         }
     }
-    ImGui::TextDisabled(
-        "Cell (0, 0) is the bottom-left corner. -1 is empty. Tile 0 is the top-left of the sheet. "
-        "This map does not collide.");
+    ImGui::TextDisabled("Cell (0, 0) is the bottom-left corner. -1 is empty. Tile 0 is the top-left of the sheet.");
+
+    // What the map stops.
+    int collision = map.collision() == mh::TilemapCollision::Solid ? 1 : 0;
+    const char* collisions[] = {"None", "Solid tiles"};
+    if (ImGui::Combo("Collision", &collision, collisions, 2))
+    {
+        map.setCollision(collision == 1 ? mh::TilemapCollision::Solid : mh::TilemapCollision::None);
+    }
+    if (collision == 1)
+    {
+        std::vector<int> solid = map.solidTiles();
+        if (tileListField("Solid tiles", solid, mh::Tilemap::kMaxListedTiles, true))
+        {
+            map.setSolidTiles(std::move(solid));
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("The tiles that stop what moves, as indices into the sheet: 3, 4, 9.\nLeft empty, every tile does but the one-way ones.");
+        }
+        std::vector<int> oneWay = map.oneWayTiles();
+        if (tileListField("One-way tiles", oneWay, mh::Tilemap::kMaxListedTiles, true))
+        {
+            map.setOneWayTiles(std::move(oneWay));
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Platforms: solid from above only, jumped up through from below.");
+        }
+        float depth = map.collisionDepth();
+        if (ImGui::DragFloat("Collision depth", &depth, 0.01f, 0.f, 64.f))
+        {
+            map.setCollisionDepth(depth);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("How thick the solid tiles are across the map, along its z. 0 is one tile.");
+        }
+        ImGui::TextDisabled(
+            "The solid tiles are a Collider on this node, and the one-way ones a Collider on a node under it "
+            "called One way. Both follow the tiles; set their layer and friction on them.");
+    }
+
+    // Tiles that join by themselves.
+    if (ImGui::TreeNode("Terrains"))
+    {
+        std::vector<mh::TilemapTerrain> terrains = map.terrains();
+        bool changed = false;
+        int removed = -1;
+        for (std::size_t i = 0; i < terrains.size(); ++i)
+        {
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::TextUnformatted(terrains[i].name.c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Remove"))
+            {
+                removed = static_cast<int>(i);
+            }
+            if (ImGui::DragInt("First tile", &terrains[i].firstTile, 1.f, 0, std::max(0, sheet - 1)))
+            {
+                terrains[i].firstTile = std::max(0, terrains[i].firstTile);
+                changed = true;
+            }
+            int kind = terrains[i].tiles == 47 ? 1 : 0;
+            const char* kinds[] = {"16 tiles (sides)", "47 tiles (sides and corners)"};
+            if (ImGui::Combo("Set", &kind, kinds, 2))
+            {
+                terrains[i].tiles = kind == 1 ? 47 : 16;
+                changed = true;
+            }
+            ImGui::PopID();
+        }
+        if (removed >= 0)
+        {
+            terrains.erase(terrains.begin() + removed);
+            changed = true;
+        }
+        ImGui::InputText("Name##terrain", m_tilemapTerrainName, sizeof(m_tilemapTerrainName));
+        ImGui::SameLine();
+        const bool canAdd = m_tilemapTerrainName[0] != '\0' && map.findTerrain(m_tilemapTerrainName) < 0 &&
+                            terrains.size() < static_cast<std::size_t>(mh::Tilemap::kMaxTerrains);
+        ImGui::BeginDisabled(!canAdd);
+        if (ImGui::Button("Add terrain"))
+        {
+            mh::TilemapTerrain terrain;
+            terrain.name = m_tilemapTerrainName;
+            terrain.firstTile = std::max(0, m_tilemapBrush);
+            terrains.push_back(std::move(terrain));
+            m_tilemapTerrainName[0] = '\0';
+            changed = true;
+        }
+        ImGui::EndDisabled();
+        if (changed)
+        {
+            // The cells stay as they are: a terrain that is new, or was moved on the sheet,
+            // covers tiles that may have been painted by hand.
+            map.setTerrains(std::move(terrains));
+        }
+        ImGui::BeginDisabled(map.terrains().empty());
+        if (ImGui::Button("Join all cells again"))
+        {
+            map.retile();
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        {
+            ImGui::SetTooltip("Gives every cell whose tile is one of a terrain's the tile its neighbours call for.\n"
+                              "It rewrites cells painted by hand with those tiles. Use it after changing a terrain's\n"
+                              "set or its first tile.");
+        }
+        ImGui::TextDisabled(
+            "A terrain is 16 or 47 tiles that follow each other on the sheet from First tile. Painted with it, "
+            "a cell takes the tile its neighbours call for. Changing this list leaves the cells as they are.");
+        ImGui::TreePop();
+    }
+
+    // Tiles that change by themselves.
+    if (ImGui::TreeNode("Animated tiles"))
+    {
+        std::vector<mh::TilemapAnimation> animations = map.animations();
+        bool changed = false;
+        int removed = -1;
+        for (std::size_t i = 0; i < animations.size(); ++i)
+        {
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::Text("Tile %d", animations[i].tile);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Remove"))
+            {
+                removed = static_cast<int>(i);
+            }
+            std::vector<int> frames = animations[i].frames;
+            if (tileListField("Frames", frames, mh::Tilemap::kMaxAnimationFrames, false) && !frames.empty())
+            {
+                animations[i].frames = std::move(frames);
+                changed = true;
+            }
+            if (ImGui::DragFloat("FPS", &animations[i].fps, 0.1f, 0.1f, 60.f))
+            {
+                animations[i].fps = std::max(0.1f, animations[i].fps);
+                changed = true;
+            }
+            ImGui::PopID();
+        }
+        if (removed >= 0)
+        {
+            animations.erase(animations.begin() + removed);
+            changed = true;
+        }
+        bool taken = m_tilemapBrush < 0 || animations.size() >= static_cast<std::size_t>(mh::Tilemap::kMaxAnimations);
+        for (const mh::TilemapAnimation& animation : animations)
+        {
+            taken = taken || animation.tile == m_tilemapBrush;
+        }
+        ImGui::BeginDisabled(taken);
+        if (ImGui::Button("Animate the brush tile"))
+        {
+            mh::TilemapAnimation animation;
+            animation.tile = m_tilemapBrush;
+            animation.frames = {m_tilemapBrush, std::min(m_tilemapBrush + 1, std::max(0, sheet - 1))};
+            animations.push_back(std::move(animation));
+            changed = true;
+        }
+        ImGui::EndDisabled();
+        if (changed)
+        {
+            map.setAnimations(std::move(animations));
+        }
+        ImGui::TextDisabled("Every cell with the tile shows the frames one after another. The cell keeps its tile.");
+        ImGui::TreePop();
+    }
+
+    // What a click on a cell paints with.
+    {
+        const std::vector<mh::TilemapTerrain>& terrains = map.terrains();
+        if (m_tilemapPaintWith < 0 || m_tilemapPaintWith > static_cast<int>(terrains.size()) + 1)
+        {
+            m_tilemapPaintWith = 0;
+        }
+        const std::string preview = m_tilemapPaintWith == 0   ? std::string("The brush tile")
+                                    : m_tilemapPaintWith == 1 ? std::string("Nothing, joining the terrains")
+                                                              : "Terrain " + terrains[static_cast<std::size_t>(m_tilemapPaintWith - 2)].name;
+        if (ImGui::BeginCombo("Paint with", preview.c_str()))
+        {
+            if (ImGui::Selectable("The brush tile", m_tilemapPaintWith == 0))
+            {
+                m_tilemapPaintWith = 0;
+            }
+            if (ImGui::Selectable("Nothing, joining the terrains", m_tilemapPaintWith == 1))
+            {
+                m_tilemapPaintWith = 1;
+            }
+            for (std::size_t i = 0; i < terrains.size(); ++i)
+            {
+                const std::string label = "Terrain " + terrains[i].name;
+                if (ImGui::Selectable(label.c_str(), m_tilemapPaintWith == static_cast<int>(i) + 2))
+                {
+                    m_tilemapPaintWith = static_cast<int>(i) + 2;
+                }
+            }
+            ImGui::EndCombo();
+        }
+    }
 
     const int cellCount = map.width() * map.height();
     if (cellCount > 256)
@@ -10002,7 +10343,14 @@ void Editor::drawTilemapInspector(mh::Tilemap& map)
                 }
                 if (ImGui::Button(label, ImVec2(28.f, 28.f)))
                 {
-                    map.setTile(x, y, m_tilemapBrush);
+                    if (m_tilemapPaintWith == 0)
+                    {
+                        map.setTile(x, y, m_tilemapBrush);
+                    }
+                    else
+                    {
+                        map.paintTerrain(x, y, m_tilemapPaintWith - 2);
+                    }
                 }
                 ImGui::PopID();
             }

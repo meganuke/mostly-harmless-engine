@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 
 namespace mh::ui
 {
@@ -554,6 +556,63 @@ bool anchorSnapPoints(
     }
 }
 
+// Where a stretched widget's corner goes before its offsets, and its size; false for an
+// anchor that stretches nothing. The margins are left, bottom, right, top.
+bool anchorStretch(Anchor anchor, float pw, float ph, const float margin[4], float w, float h, float& x, float& y, float& outW, float& outH)
+{
+    outW = w;
+    outH = h;
+    switch (anchor)
+    {
+    case Anchor::Fill:
+        outW = pw - margin[0] - margin[2];
+        outH = ph - margin[1] - margin[3];
+        x = margin[0];
+        y = margin[1];
+        return true;
+    case Anchor::StretchTop:
+        outW = pw - margin[0] - margin[2];
+        x = margin[0];
+        y = ph - h - margin[3];
+        return true;
+    case Anchor::StretchBottom:
+        outW = pw - margin[0] - margin[2];
+        x = margin[0];
+        y = margin[1];
+        return true;
+    case Anchor::StretchLeft:
+        outH = ph - margin[1] - margin[3];
+        x = margin[0];
+        y = margin[1];
+        return true;
+    case Anchor::StretchRight:
+        outH = ph - margin[1] - margin[3];
+        x = pw - w - margin[2];
+        y = margin[1];
+        return true;
+    default:
+        return false;
+    }
+}
+
+// The children a layout places.
+bool inFlow(const Widget* child)
+{
+    return child && child->visible && child->anchor == Anchor::None;
+}
+
+void mix(std::uint64_t& hash, std::uint64_t value)
+{
+    hash ^= value + 0x9e3779b97f4a7c15ull + (hash << 6) + (hash >> 2);
+}
+
+void mix(std::uint64_t& hash, float value)
+{
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    mix(hash, static_cast<std::uint64_t>(bits));
+}
+
 } // namespace
 
 void computeAnchorOffsets(
@@ -567,18 +626,41 @@ void computeAnchorOffsets(
     float& outOx,
     float& outOy)
 {
+    const float none[4] = {0.f, 0.f, 0.f, 0.f};
+    computeAnchorOffsets(anchor, x, y, w, h, canvasW, canvasH, none, outOx, outOy);
+}
+
+void computeAnchorOffsets(
+    Anchor anchor,
+    float x,
+    float y,
+    float w,
+    float h,
+    float canvasW,
+    float canvasH,
+    const float margin[4],
+    float& outOx,
+    float& outOy)
+{
     if (anchor == Anchor::None)
     {
         outOx = 0.f;
         outOy = 0.f;
         return;
     }
-    if (anchor == Anchor::Fill)
     {
-        // Fill bakes x,y = offsets and w,h = canvas; size edits do not stick.
-        outOx = x;
-        outOy = y;
-        return;
+        // Fill bakes x,y = margins + offsets and w,h = the parent less the margins; a size
+        // edit along a stretched side does not stick.
+        float sx = 0.f;
+        float sy = 0.f;
+        float sw = 0.f;
+        float sh = 0.f;
+        if (anchorStretch(anchor, canvasW, canvasH, margin, w, h, sx, sy, sw, sh))
+        {
+            outOx = x - sx;
+            outOy = y - sy;
+            return;
+        }
     }
 
     float ax = 0.f;
@@ -608,11 +690,19 @@ void Widget::applyAnchor(float canvasW, float canvasH)
     const float ox = anchorOffsetX;
     const float oy = anchorOffsetY;
 
-    if (anchor == Anchor::Fill)
     {
-        setSize(cw, ch);
-        setPosition(ox, oy);
-        return;
+        float sx = 0.f;
+        float sy = 0.f;
+        float sw = 0.f;
+        float sh = 0.f;
+        if (anchorStretch(anchor, cw, ch, anchorMargin, w, h, sx, sy, sw, sh))
+        {
+            setSize(std::max(sw, 0.f), std::max(sh, 0.f));
+            // The side it is held to is worked out from the size it had: again with the new one.
+            anchorStretch(anchor, cw, ch, anchorMargin, w, h, sx, sy, sw, sh);
+            setPosition(sx + ox, sy + oy);
+            return;
+        }
     }
 
     float ax = 0.f;
@@ -629,7 +719,233 @@ void Widget::applyAnchor(float canvasW, float canvasH)
 
 void Widget::deriveAnchorOffsets(float canvasW, float canvasH)
 {
-    computeAnchorOffsets(anchor, x, y, w, h, canvasW, canvasH, anchorOffsetX, anchorOffsetY);
+    computeAnchorOffsets(anchor, x, y, w, h, canvasW, canvasH, anchorMargin, anchorOffsetX, anchorOffsetY);
+}
+
+std::uint64_t Widget::layoutSignature() const
+{
+    // What the children's places come from. Where a child is does not count: a child a
+    // layout placed may be moved (a tween) without being put back.
+    std::uint64_t hash = 1;
+    mix(hash, w);
+    mix(hash, h);
+    mix(hash, static_cast<std::uint64_t>(layout));
+    mix(hash, layoutSpacing);
+    for (const float side : layoutPadding)
+    {
+        mix(hash, side);
+    }
+    mix(hash, static_cast<std::uint64_t>(layoutAlign));
+    mix(hash, static_cast<std::uint64_t>(layoutColumns));
+    mix(hash, static_cast<std::uint64_t>(layoutFit ? 1 : 0));
+    for (const Widget* child : m_children)
+    {
+        if (!child)
+        {
+            continue;
+        }
+        mix(hash, static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(child)));
+        mix(hash, static_cast<std::uint64_t>(child->visible ? 1 : 0));
+        mix(hash, static_cast<std::uint64_t>(child->anchor));
+        mix(hash, child->w);
+        mix(hash, child->h);
+        if (child->anchor != Anchor::None)
+        {
+            mix(hash, child->anchorOffsetX);
+            mix(hash, child->anchorOffsetY);
+            for (const float side : child->anchorMargin)
+            {
+                mix(hash, side);
+            }
+        }
+    }
+    return hash == 0 ? 1 : hash;
+}
+
+bool Widget::layoutStale() const
+{
+    if (m_children.empty())
+    {
+        return false;
+    }
+    if (layout == Layout::None && m_layoutSeen == 0)
+    {
+        // Never arranged, and nothing to arrange unless a child is anchored.
+        bool anchored = false;
+        for (const Widget* child : m_children)
+        {
+            anchored = anchored || (child && child->anchor != Anchor::None);
+        }
+        if (!anchored)
+        {
+            return false;
+        }
+    }
+    return layoutSignature() != m_layoutSeen;
+}
+
+void Widget::sizeToChildren()
+{
+    for (Widget* child : m_children)
+    {
+        if (child)
+        {
+            child->sizeToChildren();
+        }
+    }
+    if (layout == Layout::None || !layoutFit)
+    {
+        return;
+    }
+    int count = 0;
+    float sumW = 0.f;
+    float sumH = 0.f;
+    float mostW = 0.f;
+    float mostH = 0.f;
+    for (const Widget* child : m_children)
+    {
+        if (inFlow(child))
+        {
+            ++count;
+            sumW += child->w;
+            sumH += child->h;
+            mostW = std::max(mostW, child->w);
+            mostH = std::max(mostH, child->h);
+        }
+    }
+    const float gaps = layoutSpacing * static_cast<float>(std::max(count - 1, 0));
+    float contentW = 0.f;
+    float contentH = 0.f;
+    if (layout == Layout::Row)
+    {
+        contentW = sumW + gaps;
+        contentH = mostH;
+    }
+    else if (layout == Layout::Column)
+    {
+        contentW = mostW;
+        contentH = sumH + gaps;
+    }
+    else
+    {
+        const int columns = std::max(1, std::min(layoutColumns, std::max(count, 1)));
+        const int rows = count > 0 ? (count + columns - 1) / columns : 0;
+        contentW = count > 0 ? mostW * static_cast<float>(columns) + layoutSpacing * static_cast<float>(columns - 1) : 0.f;
+        contentH = rows > 0 ? mostH * static_cast<float>(rows) + layoutSpacing * static_cast<float>(rows - 1) : 0.f;
+    }
+    setSize(contentW + layoutPadding[0] + layoutPadding[2], contentH + layoutPadding[1] + layoutPadding[3]);
+}
+
+void Widget::arrangeChildren(bool all)
+{
+    if (!m_children.empty() && (all || layoutStale()))
+    {
+        const float innerW = w - layoutPadding[0] - layoutPadding[2];
+        const float innerH = h - layoutPadding[1] - layoutPadding[3];
+        const float left = layoutPadding[0];
+        const float bottom = layoutPadding[1];
+        const float top = h - layoutPadding[3];
+        if (layout == Layout::Row)
+        {
+            float at = left;
+            for (Widget* child : m_children)
+            {
+                if (!inFlow(child))
+                {
+                    continue;
+                }
+                if (layoutAlign == LayoutAlign::Stretch)
+                {
+                    child->setSize(child->w, std::max(innerH, 0.f));
+                }
+                const float y = layoutAlign == LayoutAlign::Start    ? top - child->h
+                                : layoutAlign == LayoutAlign::Center ? bottom + (innerH - child->h) * 0.5f
+                                                                     : bottom;
+                child->setPosition(at, y);
+                at += child->w + layoutSpacing;
+            }
+        }
+        else if (layout == Layout::Column)
+        {
+            float at = top;
+            for (Widget* child : m_children)
+            {
+                if (!inFlow(child))
+                {
+                    continue;
+                }
+                if (layoutAlign == LayoutAlign::Stretch)
+                {
+                    child->setSize(std::max(innerW, 0.f), child->h);
+                }
+                const float x = layoutAlign == LayoutAlign::Center ? left + (innerW - child->w) * 0.5f
+                                : layoutAlign == LayoutAlign::End  ? left + innerW - child->w
+                                                                   : left;
+                child->setPosition(x, at - child->h);
+                at -= child->h + layoutSpacing;
+            }
+        }
+        else if (layout == Layout::Grid)
+        {
+            float cellW = 0.f;
+            float cellH = 0.f;
+            for (const Widget* child : m_children)
+            {
+                if (inFlow(child))
+                {
+                    cellW = std::max(cellW, child->w);
+                    cellH = std::max(cellH, child->h);
+                }
+            }
+            const int columns = std::max(1, layoutColumns);
+            int index = 0;
+            for (Widget* child : m_children)
+            {
+                if (!inFlow(child))
+                {
+                    continue;
+                }
+                const float cellX = left + static_cast<float>(index % columns) * (cellW + layoutSpacing);
+                const float cellTop = top - static_cast<float>(index / columns) * (cellH + layoutSpacing);
+                ++index;
+                if (layoutAlign == LayoutAlign::Stretch)
+                {
+                    child->setSize(cellW, cellH);
+                }
+                const float x = layoutAlign == LayoutAlign::Center ? cellX + (cellW - child->w) * 0.5f
+                                : layoutAlign == LayoutAlign::End  ? cellX + cellW - child->w
+                                                                   : cellX;
+                const float y = layoutAlign == LayoutAlign::Start    ? cellTop - child->h
+                                : layoutAlign == LayoutAlign::Center ? cellTop - cellH + (cellH - child->h) * 0.5f
+                                                                     : cellTop - cellH;
+                child->setPosition(x, y);
+            }
+        }
+        for (Widget* child : m_children)
+        {
+            if (child && child->anchor != Anchor::None)
+            {
+                child->applyAnchor(w, h);
+            }
+        }
+        m_layoutSeen = layoutSignature();
+    }
+    for (Widget* child : m_children)
+    {
+        if (child)
+        {
+            child->arrangeChildren(all);
+        }
+    }
+}
+
+void Group::onFill(Geometry&)
+{
+}
+
+bool Group::hitTest(float, float, bool) const
+{
+    return false;
 }
 
 void Widget::updateGeometry()

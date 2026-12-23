@@ -278,6 +278,20 @@ Disney's indirect bounces are the scene's too. `Scene::draw` hands them to the r
 
 Materials are the project's and keep their shader under any scene's style.
 
+### Linked prefab instances
+
+A node may be a linked instance of a prefab of the project (`Node::prefabLink`, the prefab's id). The link is a name on the node and nothing else: the node is edited like any other.
+
+- **Written.** `writeNode` writes a linked node whole with `"prefab"`, and `Scene::collapsePrefabLinks` (from `Scene::save` and `Scene::exportNode`) turns it into what a file keeps of one: `name`, `position`, `rotation`, `scale`, `active`, `prefab`, and `overrides`, the differences between the node as written and the prefab's file (`prefabOverrides`). The deepest instances are collapsed first, so a prefab that holds an instance of another is compared link against link.
+- **What is not a change.** A prefab's file and an instance nobody touched are not written alike: the file may be older than a field a behaviour has now, or written by hand with less in it. `Scene::prefabNoise` works those differences out once for each prefab, from a copy of the prefab built aside (under a node that is in no scene, with a `BehaviourSystem` of its own whose behaviours never start) and written as an instance is. `collapsePrefabLinks` leaves out of `overrides` every difference that is also one of those. The scene forgets them with the prefab's file (`clearPrefabCatalog`, `refreshPrefabInstances`), and the editor clears them when the behaviours are reloaded.
+- **Overrides** are a list of `{"path", "value"}` and `{"path", "remove": true}`, the path a JSON pointer into the node. Numbers that differ by rounding are equal. A list of plain values is one value. In a list of things, each is compared with the one at its place, or replaced whole when it is of another `type` or `name`; what the instance has more is added at the end (`/children/-`), and what it has fewer is removed from the end. A list that only one side has is compared with an empty one, since `writeNode` leaves out the children, objects and behaviours a node has none of: the first child given to a node is one `/children/-`, and `applyPrefabOverrides` makes the list when the prefab's file has none.
+- **Read.** `loadNode` makes a node with `"prefab"` an empty one that holds its overrides (`Node::prefabPending`). Once the file is read, `Scene::expandPrefabLinks` builds each: the prefab's JSON, the overrides applied to it (`applyPrefabOverrides`, which leaves out a path the prefab no longer has), the node's own name and place, instantiated the way `Scene::instantiate` does and put where the empty node was. `instantiatePrefab` does the same for what it makes, so a prefab in a prefab, a pasted instance and an undone edit are built too. A prefab that holds itself stops eight deep.
+- **Assets.** A scene lists the meshes and materials its nodes use, and a prefab's file may come to name one the scene was never told of. Before an instance is built, `Scene::addLibraryAssets` adds to the scene every mesh and material of the project's library (`project.json` `assets`, read with the prefab list) that the prefab's JSON names as a string and the scene does not list. The pieces of a model the library holds in pieces (`parts`, each with `meshId` and `meshFile`) are meshes under their own ids there, and in the packer's list of what an id names (`Files.cpp`).
+- **Behaviours.** `fillPrefabInstance` holds back the start of the behaviours it creates (`BehaviourSystem::exchangeDeferNodeStarts`) until the instance has taken the empty node's place, then starts them node by node. `Scene::load` holds them back around `expandPrefabLinks` as it does for the nodes the file brought whole, so every behaviour of the scene starts in `startLoadedWorld`. Before that, `Scene::load` binds the colliders and characters again: the first pass ran before the instances were built, and theirs need their bodies when `onStart` runs.
+- **A prefab that is gone.** The node stays empty and pending, and is written as it was read.
+- **In a running game** the scene keeps what it read of `project.json` and of each prefab's file from one scene to the next. The debug command `reload_scene` clears it (`Scene::clearPrefabCatalog`) before the scene is loaded, so a prefab written or made while the game runs is read.
+- **After a prefab's file is written** in the editor, `Scene::refreshPrefabInstances` exports each instance against the prefab as it was cached, drops the cached file and builds each again in its place. `Scene::revertPrefabInstance` builds one again without its overrides.
+
 ### Asset catalog
 
 Asset types in the catalog:
@@ -1232,6 +1246,27 @@ Progress is measured once a second:
 
 With `NavPlane::XY` all of this runs unchanged on the grid, and the world's y and z change places on the way in and out (`Navigation::toGrid`). The bake has no floor to find and tests one circle a cell.
 
+## Tile maps
+
+`Tilemap` is a grid of indices into a sheet, on its node's XY plane (`Tilemap.h`).
+
+**Drawing.** A map of `kWholeCells` (4096) cells or fewer is one mesh. A larger one is cut into parts of `kPartEdge` (64) cells a side, each with a mesh of its own: a changed cell marks its part, `submit` makes again the parts that are marked, and draws those whose box is in view (`RenderSystem::boxInView`). An empty part is not drawn.
+
+**Terrains.** A terrain names a run of 16 or 47 tiles on the sheet. `paintTerrain` sets a cell to the run's first tile and gives it and the eight cells round it the tile their neighbours call for (`fixTerrainAt`): a cell is of a terrain when its tile is inside the run, so nothing but the tiles is kept. With 16 the tile is the first plus a mask of the four sides. With 47 the mask has the corners too, a corner counting only when both cells beside it do, and the tile is the mask's rank among the 47 that can come out (`blobIndex`). Past the edge of the map the terrain goes on.
+
+**Animated tiles.** `m_shown` holds, for each animation, the tile its frame shows now; nothing is kept for each tile of the sheet, whose `columns` and `rows` are not bounded. `Tilemap::update`, called by `Scene::update` in the game and in the editor, moves the frames on with the scene's time and, when one changed, makes again only the parts that hold an animated tile. The cells keep their tiles.
+
+**Collision.** With `TilemapCollision::Solid` the map makes two meshes of boxes in its own space, one for the solid tiles and one for the one-way tiles: each row is cut into runs, a run that the row above repeats exactly is the same box made taller, and each box is as deep as `collisionDepth`. Both meshes are the whole map's: one changed tile makes them, and the body, again. `collisionVersion` grows whenever they would change, and only a cell that turns solid or stops being it counts.
+
+- `Scene::update` gives the solid mesh to a mesh `Collider` on the map's node, and the one-way mesh to one on a child node `One way` (`syncTilemapCollision`), making them when they are not there. The physics world builds the body again when the mesh's content changes.
+- Those colliders have `setCollisionMeshLarge` on: a map of the largest size with no two solid tiles side by side is 131072 boxes, twelve triangles each, far past what a mesh collider otherwise takes.
+- The scene then wakes the bodies in the box of the cells that changed (`Tilemap::takeCollisionChange`, `PhysicsWorld::wakeBodiesInBox`): a body asleep on a tile that is dug away would stay in the air.
+- A scene file keeps those colliders as mesh colliders with no mesh named. Loading takes such a collider up again, so its layer and friction are kept. A mesh collider with no mesh named and an empty mesh makes no body.
+- A map taken off its node clears the mesh of the colliders that pointed at its own.
+- `worldToCell`, `boxOverlapsSolid` and `moveBox` answer from the cells, with no physics world. `moveBox` sweeps along x and then along y, and a one-way tile stops only what comes down onto it from above.
+
+**Scene file.** A map of more than 4096 cells writes `cellRuns`, pairs of a tile and how many cells in a row have it, and a smaller one `cells`. `terrains`, `animations`, `collision`, `solid`, `oneWay` and `collisionDepth` are written when they are set.
+
 ## Dungeon builder
 
 A level is made in steps: a plan, an optional mission over the plan, the building, and populating. More than one generation model can share everything after the plan.
@@ -1338,7 +1373,7 @@ Four options sit on top of the models.
 
 **Tiles on the floor** (`setTiles3d`). The Tilemap's node is turned a quarter about x so the map's plane is the floor, nothing is drawn on the map, and what is placed on it is turned back to stand (`standUp`). Every piece of the tile models (rooms, doors, locks, spawns, `roomAt`) works as on XY.
 
-- Not drawing on the map frees the grid from the 4096 tiles a Tilemap holds.
+- Not drawing on the map frees the grid from the 4096 tiles the builder draws on one.
 - With copies asked for, a tile prefab that is nothing but meshes is not instanced a tile at all (`tileCopies`): one of it is made to see what it holds, each of its meshes becomes a `MeshInstances` with a copy for every tile, and it is destroyed. A tile prefab with a collider or a light in it keeps a node a tile.
 
 ### Doors

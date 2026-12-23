@@ -111,6 +111,25 @@ Node* Node::addChild(std::unique_ptr<Node>&& child)
     return raw;
 }
 
+void Node::moveChild(Node* child, std::size_t index)
+{
+    auto it = std::find_if(m_children.begin(), m_children.end(), [child](const std::unique_ptr<Node>& node) {
+        return node.get() == child;
+    });
+    if (it == m_children.end())
+    {
+        return;
+    }
+    std::unique_ptr<Node> owned = std::move(*it);
+    m_children.erase(it);
+    index = std::min(index, m_children.size());
+    m_children.insert(m_children.begin() + static_cast<std::ptrdiff_t>(index), std::move(owned));
+    if (m_scene)
+    {
+        m_scene->noteStructureChanged();
+    }
+}
+
 std::unique_ptr<Node> Node::removeChild(Node* child)
 {
     auto it = std::find_if(m_children.begin(), m_children.end(), [child](const std::unique_ptr<Node>& node) {

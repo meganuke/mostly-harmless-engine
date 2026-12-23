@@ -347,7 +347,7 @@ bool isKnownWidgetType(const std::string& type)
 {
     const std::string t = toLowerCopy(type);
     return t == "sprite" || t == "button" || t == "toggle" || t == "slider" || t == "label" ||
-           t == "scrollview" || t == "input" || t == "puppet" || t == "video";
+           t == "scrollview" || t == "input" || t == "puppet" || t == "video" || t == "group";
 }
 
 bool validateDocument(const Document& doc, std::string& error)
@@ -426,6 +426,16 @@ bool validateDocument(const Document& doc, std::string& error)
                 return false;
             }
         }
+        {
+            Layout unusedLayout{};
+            LayoutAlign unusedAlign{};
+            std::string layoutErr;
+            if (!parseLayout(w.layout, unusedLayout, layoutErr) || !parseLayoutAlign(w.layoutAlign, unusedAlign, layoutErr))
+            {
+                error = "Widget '" + w.id + "': " + layoutErr;
+                return false;
+            }
+        }
         const std::string t = toLowerCopy(w.type);
         if (t == "puppet")
         {
@@ -435,6 +445,11 @@ bool validateDocument(const Document& doc, std::string& error)
                 error = "Widget '" + w.id + "' (puppet) missing puppet";
                 return false;
             }
+            continue;
+        }
+        if (t == "group")
+        {
+            // Nothing of its own: it holds other widgets.
             continue;
         }
         if (t == "video")
@@ -663,6 +678,17 @@ void applyCommon(Widget& w, const DocumentWidget& desc)
     w.anchor = a;
     w.anchorOffsetX = desc.anchorOffsetX;
     w.anchorOffsetY = desc.anchorOffsetY;
+    std::string layoutErr;
+    parseLayout(desc.layout, w.layout, layoutErr);
+    parseLayoutAlign(desc.layoutAlign, w.layoutAlign, layoutErr);
+    for (int side = 0; side < 4; ++side)
+    {
+        w.anchorMargin[side] = desc.anchorMargin[side];
+        w.layoutPadding[side] = desc.layoutPadding[side];
+    }
+    w.layoutSpacing = desc.layoutSpacing;
+    w.layoutColumns = desc.layoutColumns;
+    w.layoutFit = desc.layoutFit;
     w.clearUiFx();
     for (int slot = 0; slot < Sprite::kMaxSpriteFx; ++slot)
     {
@@ -932,8 +958,107 @@ bool parseAnchor(const std::string& raw, Anchor& out, std::string& error)
         out = Anchor::Fill;
         return true;
     }
-    error = "Unknown anchor '" + raw + "' (expected none|center|left|right|top|bottom|tl|tr|bl|br|fill)";
+    if (a == "stretchtop" || a == "stretch-top")
+    {
+        out = Anchor::StretchTop;
+        return true;
+    }
+    if (a == "stretchbottom" || a == "stretch-bottom")
+    {
+        out = Anchor::StretchBottom;
+        return true;
+    }
+    if (a == "stretchleft" || a == "stretch-left")
+    {
+        out = Anchor::StretchLeft;
+        return true;
+    }
+    if (a == "stretchright" || a == "stretch-right")
+    {
+        out = Anchor::StretchRight;
+        return true;
+    }
+    error = "Unknown anchor '" + raw +
+            "' (expected none|center|left|right|top|bottom|tl|tr|bl|br|fill|stretchTop|stretchBottom|stretchLeft|stretchRight)";
     return false;
+}
+
+bool parseLayout(const std::string& raw, Layout& out, std::string& error)
+{
+    const std::string a = toLowerCopy(raw);
+    if (a.empty() || a == "none")
+    {
+        out = Layout::None;
+        return true;
+    }
+    if (a == "row")
+    {
+        out = Layout::Row;
+        return true;
+    }
+    if (a == "column")
+    {
+        out = Layout::Column;
+        return true;
+    }
+    if (a == "grid")
+    {
+        out = Layout::Grid;
+        return true;
+    }
+    error = "Unknown layout '" + raw + "' (expected none|row|column|grid)";
+    return false;
+}
+
+std::string layoutToString(Layout layout)
+{
+    switch (layout)
+    {
+    case Layout::Row: return "row";
+    case Layout::Column: return "column";
+    case Layout::Grid: return "grid";
+    case Layout::None:
+    default: return "none";
+    }
+}
+
+bool parseLayoutAlign(const std::string& raw, LayoutAlign& out, std::string& error)
+{
+    const std::string a = toLowerCopy(raw);
+    if (a.empty() || a == "start")
+    {
+        out = LayoutAlign::Start;
+        return true;
+    }
+    if (a == "center")
+    {
+        out = LayoutAlign::Center;
+        return true;
+    }
+    if (a == "end")
+    {
+        out = LayoutAlign::End;
+        return true;
+    }
+    if (a == "stretch")
+    {
+        out = LayoutAlign::Stretch;
+        return true;
+    }
+    error = "Unknown layoutAlign '" + raw + "' (expected start|center|end|stretch)";
+    return false;
+}
+
+std::string layoutAlignToString(LayoutAlign align)
+{
+    switch (align)
+    {
+    case LayoutAlign::Center: return "center";
+    case LayoutAlign::End: return "end";
+    case LayoutAlign::Stretch: return "stretch";
+    case LayoutAlign::Start:
+    default: return "start";
+    }
 }
 
 std::string anchorToString(Anchor a)
@@ -950,6 +1075,10 @@ std::string anchorToString(Anchor a)
     case Anchor::BottomLeft: return "bl";
     case Anchor::BottomRight: return "br";
     case Anchor::Fill: return "fill";
+    case Anchor::StretchTop: return "stretchTop";
+    case Anchor::StretchBottom: return "stretchBottom";
+    case Anchor::StretchLeft: return "stretchLeft";
+    case Anchor::StretchRight: return "stretchRight";
     case Anchor::None:
     default: return "none";
     }
@@ -1226,6 +1355,25 @@ bool loadDocument(const std::string& path, Document& out, std::string& error)
                 }
                 w.anchorOffsetX = wJson.value("anchorOffsetX", 0.f);
                 w.anchorOffsetY = wJson.value("anchorOffsetY", 0.f);
+                {
+                    // Four numbers a side: left, bottom, right, top. Anything else is no margin.
+                    const auto sides = [&wJson](const char* key, float out[4]) {
+                        if (wJson.contains(key) && wJson[key].is_array() && wJson[key].size() == 4)
+                        {
+                            for (std::size_t side = 0; side < 4; ++side)
+                            {
+                                out[side] = wJson[key][side].is_number() ? wJson[key][side].get<float>() : 0.f;
+                            }
+                        }
+                    };
+                    sides("anchorMargin", w.anchorMargin);
+                    sides("layoutPadding", w.layoutPadding);
+                }
+                w.layout = wJson.value("layout", std::string{});
+                w.layoutSpacing = wJson.value("layoutSpacing", 0.f);
+                w.layoutAlign = wJson.value("layoutAlign", std::string{});
+                w.layoutColumns = std::max(1, wJson.value("layoutColumns", 2));
+                w.layoutFit = wJson.value("layoutFit", false);
                 w.atlas = wJson.value("atlas", std::string{});
                 w.sprite = wJson.value("sprite", std::string{});
                 w.puppet = wJson.value("puppet", std::string{});
@@ -1536,6 +1684,48 @@ bool saveDocument(const std::string& path, const Document& doc, std::string& err
                 wJson["anchor"] = anchorToString(a);
                 wJson["anchorOffsetX"] = toJsonNumber(w.anchorOffsetX);
                 wJson["anchorOffsetY"] = toJsonNumber(w.anchorOffsetY);
+                if (w.anchorMargin[0] != 0.f || w.anchorMargin[1] != 0.f || w.anchorMargin[2] != 0.f || w.anchorMargin[3] != 0.f)
+                {
+                    wJson["anchorMargin"] = {
+                        toJsonNumber(w.anchorMargin[0]),
+                        toJsonNumber(w.anchorMargin[1]),
+                        toJsonNumber(w.anchorMargin[2]),
+                        toJsonNumber(w.anchorMargin[3])};
+                }
+            }
+            // A widget that arranges nothing writes none of the layout fields.
+            Layout layout = Layout::None;
+            LayoutAlign align = LayoutAlign::Start;
+            std::string layoutErr;
+            parseLayout(w.layout, layout, layoutErr);
+            parseLayoutAlign(w.layoutAlign, align, layoutErr);
+            if (layout != Layout::None)
+            {
+                wJson["layout"] = layoutToString(layout);
+                if (w.layoutSpacing != 0.f)
+                {
+                    wJson["layoutSpacing"] = toJsonNumber(w.layoutSpacing);
+                }
+                if (w.layoutPadding[0] != 0.f || w.layoutPadding[1] != 0.f || w.layoutPadding[2] != 0.f || w.layoutPadding[3] != 0.f)
+                {
+                    wJson["layoutPadding"] = {
+                        toJsonNumber(w.layoutPadding[0]),
+                        toJsonNumber(w.layoutPadding[1]),
+                        toJsonNumber(w.layoutPadding[2]),
+                        toJsonNumber(w.layoutPadding[3])};
+                }
+                if (align != LayoutAlign::Start)
+                {
+                    wJson["layoutAlign"] = layoutAlignToString(align);
+                }
+                if (layout == Layout::Grid)
+                {
+                    wJson["layoutColumns"] = std::max(1, w.layoutColumns);
+                }
+                if (w.layoutFit)
+                {
+                    wJson["layoutFit"] = true;
+                }
             }
         }
 
@@ -1623,6 +1813,10 @@ bool saveDocument(const std::string& path, const Document& doc, std::string& err
             {
                 wJson["restrictWithin"] = false;
             }
+        }
+        else if (t == "group")
+        {
+            // Nothing of its own to write.
         }
         else
         {
@@ -1794,7 +1988,7 @@ bool instantiateFrom(
         const DocumentWidget& desc = doc.widgets[widgetIndex];
         const std::string t = toLowerCopy(desc.type);
         Atlas* atlas = nullptr;
-        if (t != "label" && t != "scrollview" && t != "input" && t != "puppet" && t != "video")
+        if (t != "label" && t != "scrollview" && t != "input" && t != "puppet" && t != "video" && t != "group")
         {
             const auto atlasIt = newAtlases.find(desc.atlas);
             if (atlasIt != newAtlases.end())
@@ -1971,6 +2165,12 @@ bool instantiateFrom(
                 puppet->rig().setExpression(desc.puppetExpression, 0.f);
             }
             owned = std::move(puppet);
+        }
+        else if (t == "group")
+        {
+            auto group = std::make_unique<Group>();
+            applyCommon(*group, desc);
+            owned = std::move(group);
         }
         else if (t == "sprite")
 
@@ -2540,6 +2740,8 @@ Widget* instantiateUiPrefab(
     std::string anchorErr;
     if (parseAnchor(rootDesc->anchor, rootAnchor, anchorErr) && rootAnchor != Anchor::None)
     {
+        // With its margins, as applyAnchor puts it back: left out, a stretched root would be
+        // placed a margin further in.
         computeAnchorOffsets(
             rootAnchor,
             rootDesc->x,
@@ -2548,6 +2750,7 @@ Widget* instantiateUiPrefab(
             rootDesc->h,
             canvas.canvasWidth(),
             canvas.canvasHeight(),
+            rootDesc->anchorMargin,
             rootDesc->anchorOffsetX,
             rootDesc->anchorOffsetY);
     }

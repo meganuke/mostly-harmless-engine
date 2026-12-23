@@ -269,12 +269,21 @@ void Editor::drawViewport()
                             const mh::Matrix4 view =
                                 mh::Matrix4::lookAt(editorEye(), m_target, {0.f, 1.f, 0.f});
                             const mh::Matrix4 projection =
-                                mh::Matrix4::perspective(m_fovY, aspect, m_near, m_far);
+                                editorProjection(aspect);
                             const mh::Matrix4 invViewProj = (projection * view).inverse();
                             const mh::vector3 nearPoint = unproject(invViewProj, ndcX, ndcY, -1.f);
                             const mh::vector3 farPoint = unproject(invViewProj, ndcX, ndcY, 1.f);
                             mh::vector3 dir = farPoint - nearPoint;
-                            if (dir.lengthSquared() > 1.0e-12f)
+                            if (m_view2d)
+                            {
+                                // The 2D view sees the ground edge on: what is dropped lands on
+                                // the XY plane, under the pointer.
+                                if (std::fabs(dir.z) > 1.0e-6f)
+                                {
+                                    dropPos = nearPoint + dir * (-nearPoint.z / dir.z);
+                                }
+                            }
+                            else if (dir.lengthSquared() > 1.0e-12f)
                             {
                                 dir = dir.normalized();
                                 const mh::vector3 eye = editorEye();
@@ -309,7 +318,8 @@ void Editor::drawViewport()
     std::snprintf(
         status,
         sizeof(status),
-        "%s  %.0f fps   %s (%s)   W/E/R  X local   RMB orbit",
+        m_view2d ? "%s  %.0f fps   %s (%s)   W/E/R  X local   2D: RMB pan, wheel zoom"
+                 : "%s  %.0f fps   %s (%s)   W/E/R  X local   RMB orbit",
         renderer().name(),
         ImGui::GetIO().Framerate,
         opName,
@@ -359,7 +369,7 @@ void Editor::drawPhysicsWireframes(const ImVec2& origin, const ImVec2& size)
 
     const float aspect = size.y > 0.f ? size.x / size.y : 1.f;
     const mh::Matrix4 view = mh::Matrix4::lookAt(editorEye(), m_target, {0.f, 1.f, 0.f});
-    const mh::Matrix4 projection = mh::Matrix4::perspective(m_fovY, aspect, m_near, m_far);
+    const mh::Matrix4 projection = editorProjection(aspect);
     const mh::Matrix4 viewProj = projection * view;
     scene().physics().gatherDebugLines(editorEye(), highlightCollider, highlightCharacter);
 
@@ -620,7 +630,7 @@ void Editor::drawHelperIcons(const ImVec2& origin, const ImVec2& size)
 
     const float aspect = size.y > 0.f ? size.x / size.y : 1.f;
     const mh::Matrix4 view = mh::Matrix4::lookAt(editorEye(), m_target, {0.f, 1.f, 0.f});
-    const mh::Matrix4 projection = mh::Matrix4::perspective(m_fovY, aspect, m_near, m_far);
+    const mh::Matrix4 projection = editorProjection(aspect);
     const mh::Matrix4 viewProj = projection * view;
     const float radius = helperIconRadiusPx();
     const float minX = origin.x - radius;
@@ -729,7 +739,7 @@ void Editor::drawLightGizmo(const ImVec2& origin, const ImVec2& size)
 
     const float aspect = size.y > 0.f ? size.x / size.y : 1.f;
     const mh::Matrix4 view = mh::Matrix4::lookAt(editorEye(), m_target, {0.f, 1.f, 0.f});
-    const mh::Matrix4 projection = mh::Matrix4::perspective(m_fovY, aspect, m_near, m_far);
+    const mh::Matrix4 projection = editorProjection(aspect);
     const mh::Matrix4 viewProj = projection * view;
     const mh::Matrix4& world = m_selected->worldMatrix();
     const mh::vector3 originW{world.m[12], world.m[13], world.m[14]};
@@ -884,7 +894,7 @@ void Editor::drawSoundGizmo(const ImVec2& origin, const ImVec2& size)
 
     const float aspect = size.y > 0.f ? size.x / size.y : 1.f;
     const mh::Matrix4 view = mh::Matrix4::lookAt(editorEye(), m_target, {0.f, 1.f, 0.f});
-    const mh::Matrix4 projection = mh::Matrix4::perspective(m_fovY, aspect, m_near, m_far);
+    const mh::Matrix4 projection = editorProjection(aspect);
     const mh::Matrix4 viewProj = projection * view;
     const mh::Matrix4& world = m_selected->worldMatrix();
     const mh::vector3 center{world.m[12], world.m[13], world.m[14]};
@@ -943,7 +953,7 @@ void Editor::drawCameraGizmo(const ImVec2& origin, const ImVec2& size)
 
     const float aspect = size.y > 0.f ? size.x / size.y : 1.f;
     const mh::Matrix4 view = mh::Matrix4::lookAt(editorEye(), m_target, {0.f, 1.f, 0.f});
-    const mh::Matrix4 projection = mh::Matrix4::perspective(m_fovY, aspect, m_near, m_far);
+    const mh::Matrix4 projection = editorProjection(aspect);
     const mh::Matrix4 viewProj = projection * view;
     const mh::Matrix4 world = m_selected->worldMatrix();
     const mh::vector3 originW{world.m[12], world.m[13], world.m[14]};
@@ -1054,7 +1064,7 @@ void Editor::drawColliderFacingGizmo(const ImVec2& origin, const ImVec2& size)
 
     const float aspect = size.y > 0.f ? size.x / size.y : 1.f;
     const mh::Matrix4 view = mh::Matrix4::lookAt(editorEye(), m_target, {0.f, 1.f, 0.f});
-    const mh::Matrix4 projection = mh::Matrix4::perspective(m_fovY, aspect, m_near, m_far);
+    const mh::Matrix4 projection = editorProjection(aspect);
     drawWorldSegments(projection * view, origin, size, arrow, IM_COL32(255, 214, 64, 255), 2.5f);
 }
 
@@ -1096,7 +1106,7 @@ void Editor::drawLineRendererGizmo(const ImVec2& origin, const ImVec2& size)
 
     const float aspect = size.y > 0.f ? size.x / size.y : 1.f;
     const mh::Matrix4 view = mh::Matrix4::lookAt(editorEye(), m_target, {0.f, 1.f, 0.f});
-    const mh::Matrix4 projection = mh::Matrix4::perspective(m_fovY, aspect, m_near, m_far);
+    const mh::Matrix4 projection = editorProjection(aspect);
     const mh::Matrix4 viewProj = projection * view;
     drawWorldSegments(viewProj, origin, size, segs, IM_COL32(255, 220, 80, 255), 2.f);
 
@@ -1164,7 +1174,7 @@ void Editor::drawReactiveFogGizmo(const ImVec2& origin, const ImVec2& size)
 
     const float aspect = size.y > 0.f ? size.x / size.y : 1.f;
     const mh::Matrix4 view = mh::Matrix4::lookAt(editorEye(), m_target, {0.f, 1.f, 0.f});
-    const mh::Matrix4 projection = mh::Matrix4::perspective(m_fovY, aspect, m_near, m_far);
+    const mh::Matrix4 projection = editorProjection(aspect);
     const mh::Matrix4 viewProj = projection * view;
     drawWorldSegments(viewProj, origin, size, box, IM_COL32(140, 200, 255, 255), 1.5f);
     drawWorldSegments(viewProj, origin, size, level, IM_COL32(140, 200, 255, 140), 1.f);
@@ -1260,7 +1270,7 @@ void Editor::drawLiquidGizmo(const ImVec2& origin, const ImVec2& size)
     }
     const float aspect = size.y > 0.f ? size.x / size.y : 1.f;
     const mh::Matrix4 view = mh::Matrix4::lookAt(editorEye(), m_target, {0.f, 1.f, 0.f});
-    const mh::Matrix4 projection = mh::Matrix4::perspective(m_fovY, aspect, m_near, m_far);
+    const mh::Matrix4 projection = editorProjection(aspect);
     const mh::Matrix4 viewProj = projection * view;
     drawWorldSegments(viewProj, origin, size, box, IM_COL32(90, 190, 255, 255), 1.5f);
     drawWorldSegments(viewProj, origin, size, marks, IM_COL32(150, 220, 255, 220), 1.5f);
@@ -1322,7 +1332,7 @@ void Editor::drawSwarmGizmo(const ImVec2& origin, const ImVec2& size)
     }
     const float aspect = size.y > 0.f ? size.x / size.y : 1.f;
     const mh::Matrix4 view = mh::Matrix4::lookAt(editorEye(), m_target, {0.f, 1.f, 0.f});
-    const mh::Matrix4 projection = mh::Matrix4::perspective(m_fovY, aspect, m_near, m_far);
+    const mh::Matrix4 projection = editorProjection(aspect);
     const mh::Matrix4 viewProj = projection * view;
     drawWorldSegments(viewProj, origin, size, box, IM_COL32(255, 170, 90, 255), 1.5f);
     drawWorldSegments(viewProj, origin, size, marks, IM_COL32(255, 220, 120, 220), 1.5f);
@@ -1354,7 +1364,7 @@ void Editor::drawParticleEmitterGizmo(const ImVec2& origin, const ImVec2& size)
 
     const float aspect = size.y > 0.f ? size.x / size.y : 1.f;
     const mh::Matrix4 view = mh::Matrix4::lookAt(editorEye(), m_target, {0.f, 1.f, 0.f});
-    const mh::Matrix4 projection = mh::Matrix4::perspective(m_fovY, aspect, m_near, m_far);
+    const mh::Matrix4 projection = editorProjection(aspect);
     const mh::Matrix4 viewProj = projection * view;
     const mh::Matrix4 world = m_selected->worldMatrix();
     const mh::vector3 originW{world.m[12], world.m[13], world.m[14]};
@@ -1656,8 +1666,53 @@ void Editor::initEditorCamera()
     m_yaw = std::atan2(offset.x, offset.z) * kRadToDeg;
 }
 
+float Editor::editorHalfHeight2d() const
+{
+    constexpr float kDegToRad = 3.14159265358979323846f / 180.f;
+    return std::max(m_distance * std::tan(m_fovY * 0.5f * kDegToRad), 1.0e-4f);
+}
+
+mh::Matrix4 Editor::editorProjection(float aspect) const
+{
+    if (!m_view2d)
+    {
+        return mh::Matrix4::perspective(m_fovY, aspect, m_near, m_far);
+    }
+    const float halfHeight = editorHalfHeight2d();
+    const float halfWidth = halfHeight * aspect;
+    return mh::Matrix4::ortho(-halfWidth, halfWidth, -halfHeight, halfHeight, m_near, std::max(m_far, m_near + 1.f));
+}
+
+mh::Matrix4 Editor::editorProjectionReversed(float aspect) const
+{
+    if (!m_view2d)
+    {
+        return mh::Matrix4::perspectiveReversed(m_fovY, aspect, m_near, m_far);
+    }
+    const float halfHeight = editorHalfHeight2d();
+    const float halfWidth = halfHeight * aspect;
+    return mh::Matrix4::orthoReversed(-halfWidth, halfWidth, -halfHeight, halfHeight, m_near, std::max(m_far, m_near + 1.f));
+}
+
+float Editor::editorWorldPerPixel(const mh::vector3& at, float viewportHeight) const
+{
+    constexpr float kDegToRad = 3.14159265358979323846f / 180.f;
+    if (m_view2d)
+    {
+        return 2.f * editorHalfHeight2d() / std::max(viewportHeight, 1.f);
+    }
+    const float distance = std::max(0.15f, (at - editorEye()).length());
+    return (2.f * distance * std::tan(m_fovY * 0.5f * kDegToRad)) / std::max(viewportHeight, 1.f);
+}
+
 mh::vector3 Editor::editorEye() const
 {
+    // The 2D view looks straight down -Z from half the depth of the view back, so what is
+    // in front of the plane and behind it, half that depth each way, is in it at any zoom.
+    if (m_view2d)
+    {
+        return m_target + mh::vector3{0.f, 0.f, std::max(m_far, m_near + 1.f) * 0.5f};
+    }
     constexpr float kDegToRad = 3.14159265358979323846f / 180.f;
     const float yaw = m_yaw * kDegToRad;
     const float pitch = m_pitch * kDegToRad;
@@ -1931,7 +1986,7 @@ void Editor::updateColliderHandles(const ImVec2& origin, const ImVec2& size)
 
     const float aspect = size.y > 0.f ? size.x / size.y : 1.f;
     const mh::Matrix4 view = mh::Matrix4::lookAt(editorEye(), m_target, {0.f, 1.f, 0.f});
-    const mh::Matrix4 projection = mh::Matrix4::perspective(m_fovY, aspect, m_near, m_far);
+    const mh::Matrix4 projection = editorProjection(aspect);
     const mh::Matrix4 viewProj = projection * view;
     const mh::Matrix4 invViewProj = viewProj.inverse();
     const ImVec2 mouse = ImGui::GetIO().MousePos;
@@ -1945,7 +2000,8 @@ void Editor::updateColliderHandles(const ImVec2& origin, const ImVec2& size)
     {
         rayDir = rayDir.normalized();
     }
-    const mh::vector3 eye = editorEye();
+    // Where the pointer's ray starts: every ray of the 2D view is parallel, each from its own point.
+    const mh::vector3 eye = m_view2d ? nearPoint : editorEye();
 
     mh::Collider* dragged = nullptr;
     if (g_colliderDrag.kind != ColliderHandleKind::None)
@@ -1968,7 +2024,6 @@ void Editor::updateColliderHandles(const ImVec2& origin, const ImVec2& size)
 
     const mh::Matrix4 world = m_selected->worldMatrix();
     const float uniform = colliderUniformScale(world);
-    constexpr float kDegToRad = 3.14159265f / 180.f;
     const ImU32 axisColor[3] = {
         IM_COL32(220, 64, 64, 255),
         IM_COL32(64, 200, 96, 255),
@@ -1984,8 +2039,7 @@ void Editor::updateColliderHandles(const ImVec2& origin, const ImVec2& size)
         }
         const mh::quaternion localRot = collider->localRotation().normalized();
         const mh::vector3 center = colliderCenterWorld(world, collider->center());
-        const float distance = std::max(0.15f, (center - eye).length());
-        const float worldPerPx = (2.f * distance * std::tan(m_fovY * 0.5f * kDegToRad)) / std::max(size.y, 1.f);
+        const float worldPerPx = editorWorldPerPixel(center, size.y);
         const float arrowLen = std::max(worldPerPx * 56.f, 0.05f);
 
         for (int axis = 0; axis < 3; ++axis)
@@ -2175,7 +2229,7 @@ void Editor::drawColliderHandles(const ImVec2& origin, const ImVec2& size)
     }
     const float aspect = size.y > 0.f ? size.x / size.y : 1.f;
     const mh::Matrix4 view = mh::Matrix4::lookAt(editorEye(), m_target, {0.f, 1.f, 0.f});
-    const mh::Matrix4 projection = mh::Matrix4::perspective(m_fovY, aspect, m_near, m_far);
+    const mh::Matrix4 projection = editorProjection(aspect);
     const mh::Matrix4 viewProj = projection * view;
     ImDrawList* drawList = ImGui::GetWindowDrawList();
     for (int i = 0; i < static_cast<int>(g_colliderHandleViews.size()); ++i)
@@ -2221,12 +2275,12 @@ void Editor::drawGizmo(const ImVec2& origin, const ImVec2& size)
 
     const float aspect = size.y > 0.f ? size.x / size.y : 1.f;
     const mh::Matrix4 view = mh::Matrix4::lookAt(editorEye(), m_target, {0.f, 1.f, 0.f});
-    const mh::Matrix4 projection = mh::Matrix4::perspective(m_fovY, aspect, m_near, m_far);
+    const mh::Matrix4 projection = editorProjection(aspect);
     mh::Matrix4 world = m_selected->worldMatrix();
 
     ImGuizmo::SetDrawlist(ImGui::GetWindowDrawList());
     ImGuizmo::SetRect(origin.x, origin.y, size.x, size.y);
-    ImGuizmo::SetOrthographic(false);
+    ImGuizmo::SetOrthographic(m_view2d);
     ImGuizmo::Enable(!g_colliderHandleHot);
 
     // A joint's anchor in place of the node: the arrows sit on the anchor, and what they are
@@ -2641,7 +2695,7 @@ void Editor::pickViewport(const ImVec2& origin, const ImVec2& size)
     const float ndcY = 1.f - ((mouse.y - origin.y) / size.y) * 2.f;
     const float aspect = size.y > 0.f ? size.x / size.y : 1.f;
     const mh::Matrix4 view = mh::Matrix4::lookAt(editorEye(), m_target, {0.f, 1.f, 0.f});
-    const mh::Matrix4 projection = mh::Matrix4::perspective(m_fovY, aspect, m_near, m_far);
+    const mh::Matrix4 projection = editorProjection(aspect);
     const mh::Matrix4 viewProj = projection * view;
 
     // Helper icon disks win over mesh when the pointer is inside the drawn radius.
@@ -2687,6 +2741,8 @@ void Editor::pickViewport(const ImVec2& origin, const ImVec2& size)
             clearUiSelection();
             m_selected = iconBest;
             m_inspectAsset = false;
+            // The Hierarchy opens down to it and scrolls to it.
+            m_revealSelected = true;
             return;
         }
     }
@@ -2700,7 +2756,7 @@ void Editor::pickViewport(const ImVec2& origin, const ImVec2& size)
         return;
     }
     dir = dir.normalized();
-    const mh::vector3 eye = editorEye();
+    const mh::vector3 eye = m_view2d ? nearPoint : editorEye();
     const mh::vector3 invDir{
         std::fabs(dir.x) > 1.0e-12f ? 1.f / dir.x : (dir.x >= 0.f ? 1.0e12f : -1.0e12f),
         std::fabs(dir.y) > 1.0e-12f ? 1.f / dir.y : (dir.y >= 0.f ? 1.0e12f : -1.0e12f),
@@ -2719,6 +2775,8 @@ void Editor::pickViewport(const ImVec2& origin, const ImVec2& size)
     clearUiSelection();
     m_selected = best;
     m_inspectAsset = false;
+    // The Hierarchy opens down to it and scrolls to it.
+    m_revealSelected = best != nullptr;
 }
 
 void Editor::updateEditorCamera()
@@ -2749,6 +2807,22 @@ void Editor::updateEditorCamera()
     if (!middle && !(right && io.KeyShift))
     {
         m_panning = false;
+    }
+
+    if (m_view2d)
+    {
+        // No orbit: either button drags the picture, by exactly what the pointer moved.
+        if (m_orbiting || m_panning)
+        {
+            const float perPixel = editorWorldPerPixel(m_target, m_viewportHeight);
+            m_target += mh::vector3{-io.MouseDelta.x * perPixel, io.MouseDelta.y * perPixel, 0.f};
+        }
+        if (m_viewportHovered && io.MouseWheel != 0.f)
+        {
+            m_distance *= std::exp(-io.MouseWheel * 0.15f);
+            m_distance = std::clamp(m_distance, 0.05f, 2000.f);
+        }
+        return;
     }
 
     if (m_orbiting)
@@ -2799,7 +2873,7 @@ void Editor::drawScene()
     // The camera G-buffer is reverse-Z (clear 0, greater-or-equal). perspective()
     // puts the near plane at window depth 0, so the far side wins and near
     // fragments are treated as sky.
-    const mh::Matrix4 projection = mh::Matrix4::perspectiveReversed(m_fovY, aspect, m_near, m_far);
+    const mh::Matrix4 projection = editorProjectionReversed(aspect);
     scene().draw(renderer(), view, projection, eye);
 }
 

@@ -912,9 +912,13 @@ MeshShapeBuild makeCollisionMesh(const Collider& collider)
     const std::uint32_t vertexCount = mesh->vertexCount();
     const std::uint32_t indexCount = mesh->indexCount();
     const std::uint32_t triangles = indexCount / 3;
-    if (vertexCount > 200000u || triangles > 100000u)
+    // A mesh the scene makes of a tile map's solid tiles is as large as the map calls for.
+    const bool large = collider.collisionMeshLarge();
+    const std::uint32_t mostVertices = large ? Collider::kLargeMeshVertices : 200000u;
+    const std::uint32_t mostTriangles = large ? Collider::kLargeMeshTriangles : 100000u;
+    if (vertexCount > mostVertices || triangles > mostTriangles)
     {
-        built.error = "exceeds 100000 triangles or 200000 vertices";
+        built.error = large ? "exceeds 2000000 triangles or 1500000 vertices" : "exceeds 100000 triangles or 200000 vertices";
         return built;
     }
     const std::uint32_t* indices = mesh->indices();
@@ -1068,7 +1072,11 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
                 const MeshShapeBuild cooked = makeCollisionMesh(collider);
                 if (!cooked.shape)
                 {
-                    if (m_meshErrors.insert(&collider).second)
+                    // A mesh made as the game runs (it has no id: a tile map's solid tiles)
+                    // may have nothing in it, and that is no mistake: there is no body.
+                    const bool madeEmpty = collider.collisionMeshId().empty() && collider.collisionMesh() &&
+                                           collider.collisionMesh()->indexCount() == 0;
+                    if (!madeEmpty && m_meshErrors.insert(&collider).second)
                     {
                         logError("Collider '%s': %s", colliderName(collider), cooked.error.c_str());
                     }
@@ -4962,6 +4970,17 @@ bool PhysicsWorld::overlapSphere(const vector3& center, float radius,
         JPH::RVec3::sZero(),
         collector);
     return !out.empty();
+}
+
+void PhysicsWorld::wakeBodiesInBox(const vector3& min, const vector3& max)
+{
+    if (!m_impl || max.x < min.x || max.y < min.y || max.z < min.z)
+    {
+        return;
+    }
+    m_impl->ensureBroadPhase();
+    const JPH::AABox box(physics::toJolt(min), physics::toJolt(max));
+    m_impl->m_system.GetBodyInterfaceNoLock().ActivateBodiesInAABox(box, JPH::BroadPhaseLayerFilter(), JPH::ObjectLayerFilter());
 }
 
 void PhysicsWorld::overlapMovers(const vector3& center, float radius,

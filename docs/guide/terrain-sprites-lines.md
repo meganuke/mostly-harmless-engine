@@ -32,7 +32,7 @@ For the terrain system itself, see `docs/terrain.md`.
 
 `set_sprite` changes the world sprite of a node. It is not the UI sprite widget (see `guide(topic="ui")`).
 
-Its fields are `textureFile`, `color`, `size`, `billboard`, `shading`, `flipX`, `flipY`, the animation sheet (`columns`, `rows`, `startFrame`, `frameCount`, `fps`, `loop`, `playing`, `frame`), `sortingOrder`, `ySort`, `clips`, `clip`, `pixelsPerUnit`, `crisp`, `spriteFx` and `fxColor`.
+Its fields are `textureFile`, `color`, `size`, `billboard`, `shading`, `flipX`, `flipY`, `pivot`, the animation sheet (`columns`, `rows`, `startFrame`, `frameCount`, `fps`, `loop`, `playing`, `frame`), `sortingOrder`, `ySort`, `clips`, `clip`, `pixelsPerUnit`, `crisp`, `spriteFx` and `fxColor`.
 
 A field that is left out does not change. An error answer leaves the sprite as it was.
 
@@ -43,6 +43,22 @@ A field that is left out does not change. An error answer leaves the sprite as i
 Frame 0 of a world sprite, and frame 0 of a particle sheet, is the top left corner of the PNG. The top edge of the quad carries the small v of that row, the same as the UI.
 
 `flipY` flips only that sprite. The UI does not change.
+
+### Pivot
+
+`pivot` is the point of the picture that sits at the node, as `[x, y]` shares of its width and height from its bottom-left corner.
+
+| `pivot` | Where the node is |
+| --- | --- |
+| `[0.5, 0.5]` | The middle of the picture. This is the default. |
+| `[0.5, 0]` | The middle of its bottom edge: a character's feet. |
+| `[0, 0]` | Its bottom-left corner. |
+
+- The pivot is a point of the picture, so a flipped sprite turns over about it and the feet stay where they were.
+- A pivot at the feet makes `ySort` sort by where the character stands.
+- Values outside 0 to 1 put the node outside the picture. Each is held to -8..9. A value that is not two numbers answers `bad_pivot`.
+
+The scene JSON omits `pivot` when it is the middle.
 
 ### Draw order
 
@@ -55,7 +71,7 @@ Order 0 with `ySort` off keeps the order by distance to the camera. An opaque sp
 
 ### Named clips
 
-`clips` replaces the named frame ranges of the sheet, for example idle and run. Each entry is `{name, startFrame, frameCount}`.
+`clips` replaces the named frame ranges of the sheet, for example idle and run. Each entry is `{name, startFrame, frameCount}`, and may have `fps`, `loop` and `events` of its own (below).
 
 - The name is not empty, has at most 64 characters and is not repeated.
 - There are at most 32 entries.
@@ -70,9 +86,44 @@ A list that breaks one of these rules answers `bad_clips` and the sprite does no
 - An empty `clip` removes the active name and leaves the range that is already playing.
 - If the same call carries `clip` and `startFrame`, `clip` wins.
 
-FPS and loop belong to the sprite and are shared by all ranges. The Animator still moves bones and transforms.
+A clip plays at the sprite's `fps` and `loop` unless it gives its own:
+
+- `fps`: a number above 0. 0, or left out, is the sprite's.
+- `loop`: `true` or `false`. Left out, it is the sprite's.
+
+So an idle can loop at 6 frames a second and an attack play once at 20 on the same sprite: `{"name": "attack", "startFrame": 8, "frameCount": 5, "fps": 20, "loop": false}`.
+
+The Animator still moves bones and transforms.
 
 The result carries `clip` and `clips`.
+
+### Events on a clip's frames
+
+A clip tells the game when it comes to a frame. `events` on a clip is a list of `{frame, message}`:
+
+- `frame` is counted from the clip's first frame, 0 for it, and has to be inside the clip.
+- `message` is a name of your own, at most 64 characters. A clip has at most 16 events.
+
+```json
+{"name": "attack", "startFrame": 8, "frameCount": 5, "fps": 20, "loop": false,
+ "events": [{"frame": 2, "message": "hit"}]}
+```
+
+The message is published on the node's own bus with two values, `clip` (the clip's name) and `frame`. A behaviour on that node listens to it:
+
+```cpp
+node()->local().subscribe("hit", [this](const mh::EventArgs& args) { strike(); });
+node()->local().subscribe(mh::Sprite::kFinishedMessage, [this](const mh::EventArgs& args) {
+    if (args.getString("clip") == "attack") { sprite->playClip("idle"); }
+});
+```
+
+- The first frame's events come at the first update after the clip starts.
+- A slow frame that passes over several frames publishes the events of each, in order.
+- A clip that loops publishes its events every time round.
+- What plays once publishes `spriteFinished` (`mh::Sprite::kFinishedMessage`) when it stops on its last frame, clip or not. A clip of one frame that plays once stops, and publishes it, when that frame's time is up.
+- A handler may play another clip.
+- A handler may destroy the sprite's node. The messages that were left for that update are not published.
 
 ### Size from the texture and crisp sampling
 
@@ -124,33 +175,150 @@ Limits of the sprite effects:
 | `textureFile` | path | The tile sheet. |
 | `columns`, `rows` | integers | The grid of the tile sheet. |
 | `tileSize` | number | The size of one cell. The tilemap has no pixels per unit. |
-| `width`, `height` | 1 to 256 each | The size of the map in cells. |
+| `width`, `height` | 1 to 1024 each | The size of the map in cells, 262144 cells at most. |
 | `sortingOrder` | integer, -100000 to 100000 | A value that is not an integer answers `bad_sorting_order`. |
-| `cells` | list of integers | See below. |
-| `crisp` | bool | See below. |
+| `cells` | list of integers | The whole map. See Cells. |
+| `fill`, `setTiles`, `read` | lists | A part of the map. See A part of the map. |
+| `terrains`, `paintTerrain`, `retile` | | Tiles that join by themselves. See Terrains. |
+| `animations` | list | Tiles that change by themselves. See Animated tiles. |
+| `collision`, `solid`, `oneWay`, `collisionDepth` | | What the map stops. See Collision. |
+| `crisp` | bool | See Drawing. |
 
-A field that is left out does not change.
+A field that is left out does not change. A call that is refused changes nothing.
 
 ### Cells
 
 - Cell (0, 0) is the bottom left corner of the node.
 - -1 is an empty cell.
 - Tile 0 is the top left cell of the PNG and is drawn with that corner up.
-- If `width * height` is more than 4096 cells, the height is cut first and then the width.
+- Each side is held to 1 to 1024. If `width * height` is more than 262144 cells, the height is cut first and then the width.
 - `width` and `height`, when given, change the size first and keep the corner that overlaps. New cells are -1.
 - `cells` is a list of integers, row by row, with y = 0 in the bottom row. It must have the length of the resulting `width * height`. If it is not a list of integers of that length, the answer is `bad_cells` and the map does not change.
+
+### A part of the map
+
+A large map is edited a part at a time. These are applied after the size and `cells`, in this order:
+
+| Field | Value | Notes |
+| --- | --- | --- |
+| `fill` | `[[x, y, width, height, tile], ...]` | Sets every cell of each rectangle that is inside the map. `tile` -1 empties them. A bad entry answers `bad_fill`. |
+| `setTiles` | `[[x, y, tile], ...]` | Sets single cells. A cell outside the map answers `bad_set_tiles`. |
+| `paintTerrain` | see Terrains | |
+| `retile` | bool | see Terrains |
+
+```json
+{"name": "Level", "width": 200, "height": 40,
+ "fill": [[0, 0, 200, 2, 1], [30, 2, 6, 1, 1]],
+ "setTiles": [[12, 5, 7], [13, 5, 7]]}
+```
+
+`read` `[x, y, width, height]` gives back the tiles of a rectangle: the result has `tiles`, row by row from the bottom one, and `read`, the rectangle as cut to the map. A rectangle with no cell in the map, or with more than 4096, answers `bad_read`. With edits in the same call, it reads what they left.
+
+### Terrains
+
+A terrain is a set of tiles that join by themselves: painted with it, a cell takes the tile its neighbours of the same terrain call for, and the cells round it change to match. `terrains` replaces the map's list, 32 at most:
+
+| Field | Notes |
+| --- | --- |
+| `name` | The name to paint with. |
+| `firstTile` | The set's first tile on the sheet. Its tiles follow each other from there. |
+| `tiles` | 16 (the default) or 47. |
+
+- **16 tiles**: the four sides count. The tile is `firstTile + mask`, where the mask adds 1 for a neighbour above, 2 to the right, 4 below and 8 to the left. Tile `firstTile` stands alone and `firstTile + 15` is surrounded.
+- **47 tiles**: the corners count too. The mask adds 1 above, 2 above right, 4 right, 8 below right, 16 below, 32 below left, 64 left and 128 above left, and a corner counts only when the two cells beside it do. The tiles are in the order of the masks that can come out, the smallest first:
+
+  `0, 1, 4, 5, 7, 16, 17, 20, 21, 23, 28, 29, 31, 64, 65, 68, 69, 71, 80, 81, 84, 85, 87, 92, 93, 95, 112, 113, 116, 117, 119, 124, 125, 127, 193, 197, 199, 209, 213, 215, 221, 223, 241, 245, 247, 253, 255`
+
+  So `firstTile` stands alone, `firstTile + 1` has a neighbour above only, and `firstTile + 46` is surrounded.
+- A cell past the edge of the map counts as one of the terrain, so a terrain runs off the map with no border.
+- A cell is of a terrain when its tile is one of the set's. Sets whose tiles overlap are told apart by their place in the list: the first one wins.
+
+`paintTerrain` is a list of strokes, each `{"terrain": name, "rect": [x, y, width, height]}` or `{"terrain": name, "cells": [[x, y], ...]}`:
+
+- A rectangle paints what of it is inside the map. A cell of `cells` outside the map answers `bad_paint_terrain`.
+- `"terrain": ""` empties the cells and joins the terrain round them again.
+- A name that is not in `terrains` answers `unknown_terrain`.
+
+`retile` true works out again the tile of every cell that is of a terrain. Use it after `cells` or `fill` wrote the tiles of a terrain directly.
+
+```json
+{"name": "Level",
+ "terrains": [{"name": "grass", "firstTile": 16, "tiles": 16}],
+ "paintTerrain": [{"terrain": "grass", "rect": [0, 0, 40, 3]},
+                  {"terrain": "", "cells": [[10, 2], [11, 2]]}]}
+```
+
+### Animated tiles
+
+`animations` replaces the list of tiles that change by themselves, 64 at most:
+
+| Field | Notes |
+| --- | --- |
+| `tile` | The tile that is animated. A tile has one animation. |
+| `frames` | The tiles shown one after another, 1 to 32 of them. |
+| `fps` | Frames a second, over 0. 6 when left out. |
+
+Every cell that holds `tile` shows the frames in turn and starts over. The cell keeps its tile: `read` and collision see `tile`, never a frame. All the cells of a tile change together. A bad list answers `bad_animations`.
+
+```json
+{"name": "Level", "animations": [{"tile": 40, "frames": [40, 41, 42, 41], "fps": 5}]}
+```
+
+### Collision
+
+`collision` `solid` makes the map stop bodies and characters. `none`, the default, leaves it only drawn.
+
+| Field | Notes |
+| --- | --- |
+| `solid` | The tiles that are solid, as indices into the sheet. With an empty list, every tile is. |
+| `oneWay` | The tiles that are platforms: solid from above only, jumped up through from below. They are never in the solid set. |
+| `collisionDepth` | How thick the tiles are along the map's z. 0, the default, is one tile. |
+
+Other values answer `bad_collision`, `bad_solid`, `bad_one_way` and `bad_collision_depth`.
+
+- The scene keeps a Collider on the tilemap's node for the solid tiles, and a Collider on a child node `One way` for the platforms. Each is the tiles joined into as few boxes as cover them, and follows the map: a tile set or emptied while the game runs changes what stops, and a body that rested on it falls.
+- The colliders are ordinary ones: `set_collider` on the node sets their layer, friction and restitution. Leave their shape alone.
+- Do not put another collider or a character on the tilemap's node: the map's tiles then get no collider, and the log says so.
+- The tiles are boxes in 3D, centred on the map's plane. Bodies and characters with `planar` on stay on that plane.
+- The collider is as large as the map calls for, whatever its size: twelve triangles a box, past the 100 000 triangles of a mesh collider with a library mesh. Each tile set or emptied builds it again, which takes longer the more separate pieces the map has.
+
+A behaviour that moves things without the physics world asks the map itself. Points are in the world, on the map's plane:
+
+```cpp
+mh::Tilemap* map = nullptr;
+for (const auto& object : level->objects())
+{
+    map = object && object->asTilemap() ? object->asTilemap() : map;
+}
+
+// A box that slides along walls: first along x, then along y.
+bool hitX = false;
+bool hitY = false;
+const mh::vector3 next = map->moveBox(node()->position(), 0.4f, 0.6f, velocity * dt, &hitX, &hitY);
+node()->setPosition(next);
+if (hitY && velocity.y < 0.f) { onGround = true; }
+```
+
+| Call | What it gives |
+| --- | --- |
+| `worldToCell(point, x, y)` | The cell a point is in. False outside the map. |
+| `cellToWorld(x, y)` | The middle of a cell. |
+| `solidAt(x, y)`, `solidTile(tile)`, `oneWayTile(tile)` | Whether a cell or a tile is solid. False with `collision` `none`. |
+| `boxOverlapsSolid(center, halfWidth, halfHeight)` | Whether a box touches a solid tile. |
+| `moveBox(center, halfWidth, halfHeight, move, &hitX, &hitY)` | Moves a box and stops it at the solid tiles. A platform stops it only when it comes down onto it. |
+| `setTile`, `fillTiles`, `paintTerrain`, `fillTerrain` | Change the map while the game runs. |
 
 ### Drawing
 
 Order 0 keeps the order by distance to the camera. Another order draws like a sprite with that order.
 
-The map is a single draw with alpha blending. It does not collide.
+A map of 4096 cells or fewer is a single draw with alpha blending. A larger one is drawn in parts of 64 by 64 cells: only the parts in view are drawn, and a part is made again only when one of its cells changes.
 
 `crisp` true samples the nearest pixel, with clamp and without mipmaps, on a separate GPU copy. `crisp` false keeps the filter with mipmaps. The UI atlas stays linear. A `crisp` that is not a bool answers `bad_crisp` and the map does not change.
 
 The scene JSON omits `crisp` when it is false.
 
-The result carries `width`, `height`, `tileSize`, `sortingOrder`, `crisp` and `cellCount`, without the list of cells.
+The result carries `width`, `height`, `tileSize`, `sortingOrder`, `crisp`, `cellCount`, `collision`, `solid`, `oneWay`, `collisionDepth`, `terrains` and `animations`, without the list of cells. A call with `fill`, `setTiles` or `paintTerrain` adds `painted`, how many cells of the map they went over.
 
 ## Lines
 

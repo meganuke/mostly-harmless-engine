@@ -139,7 +139,13 @@ void Tween::apply(float t)
                 m_fromY + (m_toY - m_fromY) * k);
             if (m_widget->anchor != Anchor::None)
             {
-                if (Panel* panel = m_widget->panel())
+                // Against what the anchor is applied to: the parent for a child, the canvas
+                // for a root (Canvas::applyAnchors).
+                if (const Widget* parent = m_widget->parent())
+                {
+                    m_widget->deriveAnchorOffsets(parent->w, parent->h);
+                }
+                else if (Panel* panel = m_widget->panel())
                 {
                     if (Canvas* canvas = panel->canvas())
                     {

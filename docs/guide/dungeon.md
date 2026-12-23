@@ -111,7 +111,7 @@ The algorithm draws rooms and corridors on the Tilemap of the node or of a child
 
 | Key | Meaning |
 | --- | --- |
-| `grid` | `[width, height]` in tiles. A Tilemap holds at most 4096 tiles: 64 x 64, 128 x 32. |
+| `grid` | `[width, height]` in tiles. The builder draws at most 4096 tiles: 64 x 64, 128 x 32. |
 | `roomSize` | `[least, most]` tiles per side of a room. |
 | `corridorWidth` | 1 to 4. |
 | `loops` | 0 to 1: the chance that a room gets one corridor more. |

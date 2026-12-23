@@ -230,6 +230,8 @@ A capsule's height is kept at `2 * radius + 0.002` or more (`capsuleMinTotalHeig
 
 A collision mesh may have at most 100000 triangles and 200000 vertices. A mesh that is empty, is not a triangle list, has an index past its vertices, or exceeds those numbers gets no body and an error in the log. When the mesh's content changes, its body is rebuilt.
 
+`setCollisionMeshLarge(true)` raises those numbers to 2000000 triangles and 1500000 vertices (`Collider::kLargeMeshTriangles`, `kLargeMeshVertices`). It is off by default and is not in the scene file. A scene turns it on for the colliders it makes of a tile map's solid tiles, whose mesh is one box for each run of tiles and follows the size of the map. A larger mesh takes longer to build each time it changes.
+
 A mesh with a virtualized form (`.mhvmesh`) is usually over those numbers. With `meshCoarse` (`setCollisionMeshCoarse`, Coarse form in the collider's inspector, `meshCoarse` of `set_collider`) the collider is made of the file's coarse form instead, a fiftieth of the triangles (a thousand at least). Whoever sets the mesh from code passes the one `Scene::colliderMesh(id, coarse)` gives; a scene file's is found when the scene loads.
 
 A height field needs at least 4 x 4 samples. Samples are world Y heights in row-major order (`z * N + x`).
@@ -1268,7 +1270,7 @@ In the editor, View > Physics wires shows these lines over the viewport. It is o
 | Contact constraints per step | 16384 |
 | Step | 1/60 s, at most 4 per frame, frame time clamped to 0.25 s |
 | Collision layers | 32, 5 of them built in |
-| Collision mesh | 100000 triangles, 200000 vertices |
+| Collision mesh | 100000 triangles, 200000 vertices; 2000000 and 1500000 with `setCollisionMeshLarge` |
 | Height field | at least 4 x 4 samples |
 | Collider sizes | 0.0001 to 10000 m |
 | Mass override | 0.001 to 1000000 kg |

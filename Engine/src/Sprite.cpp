@@ -1,8 +1,10 @@
 #include "MostlyHarmless/Sprite.h"
 
+#include "MostlyHarmless/EventBus.h"
 #include "MostlyHarmless/Matrix4.h"
 #include "MostlyHarmless/Node.h"
 #include "MostlyHarmless/RenderSystem.h"
+#include "MostlyHarmless/Scene.h"
 #include "MostlyHarmless/Types.h"
 
 #include <algorithm>
@@ -129,6 +131,48 @@ bool Sprite::hasFx() const
     return false;
 }
 
+void Sprite::setPivot(float x, float y)
+{
+    // A number that is not one leaves the middle.
+    x = x == x ? std::clamp(x, -8.f, 9.f) : 0.5f;
+    y = y == y ? std::clamp(y, -8.f, 9.f) : 0.5f;
+    if (x == m_pivotX && y == m_pivotY)
+    {
+        return;
+    }
+    m_pivotX = x;
+    m_pivotY = y;
+    m_uvDirty = true;
+}
+
+const SpriteClip* Sprite::activeClip() const
+{
+    if (m_clip.empty())
+    {
+        return nullptr;
+    }
+    for (const SpriteClip& clip : m_clips)
+    {
+        if (clip.name == m_clip)
+        {
+            return &clip;
+        }
+    }
+    return nullptr;
+}
+
+float Sprite::playingFps() const
+{
+    const SpriteClip* clip = activeClip();
+    return clip && clip->fps > 0.f ? clip->fps : m_fps;
+}
+
+bool Sprite::playingLoop() const
+{
+    const SpriteClip* clip = activeClip();
+    return clip && clip->loop >= 0 ? clip->loop != 0 : m_loop;
+}
+
 void Sprite::setColumns(int columns)
 {
     m_columns = std::max(1, columns);
@@ -225,6 +269,7 @@ bool Sprite::setClip(const std::string& name, int startFrame, int frameCount)
             m_frameCount = frameCount;
             m_frame = startFrame;
             m_time = 0.f;
+            m_firedStep = -1;
             m_playing = true;
             m_uvDirty = true;
         }
@@ -239,6 +284,35 @@ bool Sprite::setClip(const std::string& name, int startFrame, int frameCount)
     clip.startFrame = startFrame;
     clip.frameCount = frameCount;
     m_clips.push_back(std::move(clip));
+    return true;
+}
+
+bool Sprite::setClip(const SpriteClip& clip)
+{
+    if (!setClip(clip.name, clip.startFrame, clip.frameCount))
+    {
+        return false;
+    }
+    for (SpriteClip& mine : m_clips)
+    {
+        if (mine.name != clip.name)
+        {
+            continue;
+        }
+        mine.fps = clip.fps == clip.fps && clip.fps > 0.f ? clip.fps : 0.f;
+        mine.loop = clip.loop < 0 ? -1 : (clip.loop != 0 ? 1 : 0);
+        mine.events.clear();
+        for (const SpriteClipEvent& event : clip.events)
+        {
+            if (event.message.empty() || static_cast<int>(event.message.size()) > kMaxClipName || event.frame < 0 ||
+                event.frame >= mine.frameCount || static_cast<int>(mine.events.size()) >= kMaxClipEvents)
+            {
+                continue;
+            }
+            mine.events.push_back(event);
+        }
+        break;
+    }
     return true;
 }
 
@@ -277,14 +351,16 @@ void Sprite::setClips(std::vector<SpriteClip> clips)
             {
                 continue;
             }
-            existing.startFrame = clip.startFrame;
-            existing.frameCount = clip.frameCount;
             replaced = true;
             break;
         }
-        if (!replaced && static_cast<int>(m_clips.size()) < kMaxClips)
+        if (replaced || static_cast<int>(m_clips.size()) < kMaxClips)
         {
-            m_clips.push_back(std::move(clip));
+            // Through setClip, which holds the clip's own fps, loop and events to what they may be.
+            const std::string playing = m_clip;
+            m_clip.clear();
+            setClip(clip);
+            m_clip = playing;
         }
     }
     forgetClipIfRangeDrifted();
@@ -302,6 +378,7 @@ bool Sprite::playClip(const std::string& name)
         m_frameCount = clip.frameCount;
         m_frame = clip.startFrame;
         m_time = 0.f;
+        m_firedStep = -1;
         m_playing = true;
         m_clip = name;
         m_uvDirty = true;
@@ -386,6 +463,13 @@ void Sprite::applyUvs()
         vertices[1].texCoord = {u1, v0};
         vertices[2].texCoord = {u1, v1};
         vertices[3].texCoord = {u0, v1};
+        // The pivot is a point of the picture, so it goes to the other side with a flip.
+        const float left = -(m_flipX ? 1.f - m_pivotX : m_pivotX);
+        const float bottom = -(m_flipY ? 1.f - m_pivotY : m_pivotY);
+        vertices[0].position = {left, bottom, 0.f};
+        vertices[1].position = {left + 1.f, bottom, 0.f};
+        vertices[2].position = {left + 1.f, bottom + 1.f, 0.f};
+        vertices[3].position = {left, bottom + 1.f, 0.f};
         m_quad.setVertices(std::move(vertices));
     }
     m_uvDirty = false;
@@ -397,30 +481,87 @@ void Sprite::update(float dt)
     {
         dt = 0.f;
     }
-    if (m_frameCount <= 1 || !m_playing || m_fps <= 0.f)
+    const SpriteClip* clip = activeClip();
+    const float fps = clip && clip->fps > 0.f ? clip->fps : m_fps;
+    const bool loop = clip && clip->loop >= 0 ? clip->loop != 0 : m_loop;
+    if (!m_playing || fps <= 0.f)
     {
         return;
     }
-    m_time += dt;
-    int local = static_cast<int>(m_time * m_fps);
-    if (m_loop)
+    // What it tells the node, kept until the sprite is as this update leaves it: a handler
+    // may play another clip, or change the clips.
+    struct Told
     {
-        local %= m_frameCount;
-        if (local < 0)
+        std::string message;
+        int frame = 0;
+    };
+    std::vector<Told> told;
+    const std::string playing = m_clip;
+    const auto tell = [&told, clip](int frame) {
+        for (std::size_t e = 0; clip && e < clip->events.size(); ++e)
         {
-            local += m_frameCount;
+            if (clip->events[e].frame == frame)
+            {
+                told.push_back({clip->events[e].message, frame});
+            }
+        }
+    };
+    const int count = std::max(1, m_frameCount);
+    if (m_firedStep < 0)
+    {
+        // The first frame is shown from the moment the clip starts.
+        tell(0);
+        m_firedStep = 0;
+    }
+    // One frame that loops has nowhere to go. One frame that plays once ends when its time
+    // is up, as the last frame of a longer clip does.
+    if (count > 1 || !loop)
+    {
+        m_time += dt;
+        const int total = std::max(0, static_cast<int>(m_time * fps));
+        // Every frame it came to since the last update, a whole round of them at most.
+        // What plays once has no frame past its last.
+        const int last = loop ? total : std::min(total, count - 1);
+        for (int step = std::max(m_firedStep + 1, last - count + 1); step <= last; ++step)
+        {
+            tell(loop ? step % count : step);
+        }
+        m_firedStep = total;
+        int local = total;
+        bool finished = false;
+        if (loop)
+        {
+            local %= count;
+        }
+        else if (local >= count)
+        {
+            local = count - 1;
+            m_playing = false;
+            finished = true;
+        }
+        const int next = m_startFrame + local;
+        if (next != m_frame)
+        {
+            m_frame = next;
+            m_uvDirty = true;
+        }
+        if (finished)
+        {
+            told.push_back({kFinishedMessage, local});
         }
     }
-    else if (local >= m_frameCount)
+    // A handler may destroy the node, and this sprite with it: from the first message on,
+    // nothing of either is read but what was kept before, and the rest are not told.
+    Node* owner = told.empty() ? nullptr : node();
+    Scene* scene = owner ? owner->scene() : nullptr;
+    const std::uint32_t generation = owner ? owner->generation() : 0;
+    for (std::size_t i = 0; owner && i < told.size(); ++i)
     {
-        local = m_frameCount - 1;
-        m_playing = false;
-    }
-    const int next = m_startFrame + local;
-    if (next != m_frame)
-    {
-        m_frame = next;
-        m_uvDirty = true;
+        owner->local().publish(told[i].message, EventArgs().set("clip", playing).set("frame", told[i].frame));
+        if (scene && !scene->isLive(owner, generation))
+        {
+            return;
+        }
     }
 }
 

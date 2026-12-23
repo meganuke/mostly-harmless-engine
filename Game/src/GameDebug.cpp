@@ -1050,6 +1050,46 @@ nlohmann::json Game::handleDebugRequest(const nlohmann::json& request)
     {
         return reloadGameBehaviours();
     }
+    if (type == "reload_scene")
+    {
+        // The scene named, or the one the game shows, read again from its file once the
+        // commands of this frame are answered: what the editor saved a moment ago. It starts
+        // over. The game answers nothing more until the scene is loaded.
+        if (request.contains("scene") && !request["scene"].is_string())
+        {
+            return fail("bad_scene");
+        }
+        std::string relative = request.value("scene", "");
+        if (relative.empty())
+        {
+            const std::filesystem::path shown = shownScene().sourcePath();
+            std::error_code ec;
+            const std::filesystem::path inProject = std::filesystem::relative(shown, mh::contentDir(), ec);
+            if (!shown.empty() && !ec && !inProject.empty() && *inProject.begin() != "..")
+            {
+                relative = inProject.generic_string();
+            }
+        }
+        if (relative.empty())
+        {
+            return fail("no_scene");
+        }
+        // What each scene read of the project's prefabs and library is from before: a prefab's
+        // file may have been written since, and a prefab made since is not in that list.
+        scene().clearPrefabCatalog();
+        if (m_scenes)
+        {
+            for (const mh::WorldEntry& entry : m_scenes->worlds())
+            {
+                if (entry.scene)
+                {
+                    entry.scene->clearPrefabCatalog();
+                }
+            }
+        }
+        m_pendingScene = relative;
+        return nlohmann::json{{"reloading", relative}};
+    }
     if (type == "replay")
     {
         return handleReplay(request);

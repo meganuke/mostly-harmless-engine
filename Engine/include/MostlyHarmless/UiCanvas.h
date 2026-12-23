@@ -45,9 +45,14 @@ public:
     int screenWidth() const { return m_screenW; }
     int screenHeight() const { return m_screenH; }
 
-    // Recompute anchored widget x,y (and w,h for Fill) from current canvas metrics.
+    // Recompute anchored widget x,y (and w,h for Fill and the Stretch anchors) from current
+    // canvas metrics, for a root, and from its parent's size, for a child; and arrange the
+    // children of every widget with a layout.
     // Called from setScreen when aspect/size changes, and once after instantiate.
     void applyAnchors();
+    // The same for the widgets whose layout went stale, and no others (Widget::layoutStale):
+    // a root keeps where it was put unless its own size changed. update() calls it.
+    void refreshLayouts();
 
     float canvasWidth() const;
     float canvasHeight() const { return static_cast<float>(referenceHeight); }

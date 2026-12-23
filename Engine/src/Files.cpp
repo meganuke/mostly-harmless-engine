@@ -795,9 +795,10 @@ bool engineReads(const std::string& key)
 
 // What names what. A scene names its files as strings in its JSON: a path under the folder, or
 // the id of an asset of the project's library (project.json "assets"), whose own strings name
-// files. A document reached that way (a prefab, a UI document, a puppet, a font) is read for
-// more, and a texture brings its compressed copies. A name inside a document may also be
-// beside that document or under ui/, and a font may be named without its extension.
+// files, or the id of one piece of a model the library holds in pieces, which names that
+// piece's mesh. A document reached that way (a prefab, a UI document, a puppet, a font) is
+// read for more, and a texture brings its compressed copies. A name inside a document may
+// also be beside that document or under ui/, and a font may be named without its extension.
 //
 // `users[i]` is how many scenes name file i, plus 2 when something that belongs to no scene
 // names it: the engine's own files, project.json outside its library, and `alsoNamed` (the
@@ -868,11 +869,8 @@ std::vector<int> assignToScenes(
                     {
                         continue;
                     }
-                    std::vector<std::string> strings;
-                    collectStrings(asset, strings);
-                    std::vector<std::size_t>& files = library[asset["id"].get<std::string>()];
-                    for (const std::string& text : strings)
-                    {
+                    const auto names = [&](const std::string& id, const std::string& text) {
+                        std::vector<std::size_t>& files = library[id];
                         const std::string key = entryKey(text);
                         const auto file = byKey.find(key);
                         if (file != byKey.end())
@@ -886,6 +884,28 @@ std::vector<int> assignToScenes(
                             if (beside != byKey.end())
                             {
                                 files.push_back(beside->second);
+                            }
+                        }
+                    };
+                    std::vector<std::string> strings;
+                    collectStrings(asset, strings);
+                    const std::string id = asset["id"].get<std::string>();
+                    library[id];
+                    for (const std::string& text : strings)
+                    {
+                        names(id, text);
+                    }
+                    // A model imported in pieces: each piece is a mesh under its own id, and
+                    // that id is what a scene and a prefab name.
+                    if (asset.contains("parts") && asset["parts"].is_array())
+                    {
+                        for (const auto& part : asset["parts"])
+                        {
+                            if (part.is_object() && part.contains("meshId") && part["meshId"].is_string() &&
+                                part.contains("meshFile") && part["meshFile"].is_string() &&
+                                !part["meshId"].get<std::string>().empty())
+                            {
+                                names(part["meshId"].get<std::string>(), part["meshFile"].get<std::string>());
                             }
                         }
                     }

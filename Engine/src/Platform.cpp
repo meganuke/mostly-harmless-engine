@@ -5,14 +5,21 @@
 #include "MostlyHarmless/Log.h"
 #include "MostlyHarmless/Paths.h"
 
+#include <cerrno>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <string>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#elif defined(__linux__) || defined(__APPLE__)
+#include <signal.h>
+#include <unistd.h>
 #endif
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
@@ -252,6 +259,85 @@ bool tryUseProjectDirectory(const std::filesystem::path& path)
     }
     setContentDir(root);
     return true;
+}
+
+namespace
+{
+
+unsigned long ownProcessId()
+{
+#ifdef _WIN32
+    return static_cast<unsigned long>(GetCurrentProcessId());
+#elif defined(__linux__) || defined(__APPLE__)
+    return static_cast<unsigned long>(getpid());
+#else
+    return 0;
+#endif
+}
+
+bool processRunning(unsigned long id)
+{
+#ifdef _WIN32
+    const HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(id));
+    if (!process)
+    {
+        // One that may not be opened is there. One that does not exist is not.
+        return GetLastError() == ERROR_ACCESS_DENIED;
+    }
+    const bool running = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+    CloseHandle(process);
+    return running;
+#elif defined(__linux__) || defined(__APPLE__)
+    return kill(static_cast<pid_t>(id), 0) == 0 || errno == EPERM;
+#else
+    (void)id;
+    return false;
+#endif
+}
+
+} // namespace
+
+std::filesystem::path processFolder(const std::filesystem::path& parent)
+{
+    if (parent.empty())
+    {
+        return {};
+    }
+    const unsigned long own = ownProcessId();
+    // The folders of the processes that are gone, listed before any is removed. One named
+    // with the id of a process that is running is that process's, or will be removed once
+    // whatever took the id is gone.
+    std::vector<std::filesystem::path> gone;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(parent, std::filesystem::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end;
+         it.increment(ec))
+    {
+        std::error_code entryError;
+        if (!it->is_directory(entryError))
+        {
+            continue;
+        }
+        const std::string name = pathToUtf8(it->path().filename());
+        if (name.empty() || name.size() > 10 || name.find_first_not_of("0123456789") != std::string::npos)
+        {
+            continue;
+        }
+        const unsigned long id = std::strtoul(name.c_str(), nullptr, 10);
+        if (id != own && !processRunning(id))
+        {
+            gone.push_back(it->path());
+        }
+    }
+    for (const std::filesystem::path& folder : gone)
+    {
+        std::error_code removeError;
+        std::filesystem::remove_all(folder, removeError);
+    }
+    const std::filesystem::path folder = parent / std::to_string(own);
+    ec.clear();
+    std::filesystem::create_directories(folder, ec);
+    return ec ? std::filesystem::path() : folder;
 }
 
 std::filesystem::path builtinPauseDocument()

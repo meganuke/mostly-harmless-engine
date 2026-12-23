@@ -51,7 +51,9 @@ Decide which document the request is about, and say so when there is doubt.
 
 ## Create widgets
 
-`ui_create` takes `kind`: `sprite`, `button`, `toggle`, `slider`, `label`, `scrollview`, `input`, `puppet` or `video`. You can pass `id`, `parentId`, `x`, `y`, `w`, `h` and `text`. A UI document must be open.
+`ui_create` takes `kind`: `sprite`, `button`, `toggle`, `slider`, `label`, `scrollview`, `input`, `puppet`, `video` or `group`. You can pass `id`, `parentId`, `x`, `y`, `w`, `h` and `text`, and the anchor and layout fields of `ui_set`. A UI document must be open.
+
+- `group` draws nothing and is never picked. It holds other widgets: give it a `layout` to arrange them, and move or hide it to move or hide them all.
 
 - `textKey` is for labels only. On another kind it returns `text_key_label_only`. A malformed key returns `bad_locale_key`. See `guide(topic="localization")`.
 - `puppet` is a 2D character from a `.mhpuppet` file: give it `puppet`, the file, and optionally `expression`. See `guide(topic="characters")`.
@@ -71,9 +73,36 @@ Decide which document the request is about, and say so when there is doubt.
 
 - The origin is at the bottom left, with Y up.
 - `x` and `y` are local to the parent. On a root widget they are canvas coordinates.
-- The anchor applies to root widgets only. A child with an anchor is not supported.
-- Values of `anchor`: `none`, `center`, `left`, `right`, `top`, `bottom`, `tl`, `tr`, `bl`, `br`, `fill`. `fill` covers the canvas.
+- An anchor snaps a widget to its parent's rectangle, or to the canvas when it has no parent. An anchored widget follows when the window or its parent changes size, so use anchors in place of fixed positions for anything that must hold to an edge or stay centred.
+- Values of `anchor`: `none`, `center`, `left`, `right`, `top`, `bottom`, `tl`, `tr`, `bl`, `br`, `fill`, `stretchTop`, `stretchBottom`, `stretchLeft`, `stretchRight`. Another value answers `bad_anchor`.
+  - `fill` takes the parent's size.
+  - `stretchTop` and `stretchBottom` take the parent's width and hold to that side: a title bar, a status bar. `stretchLeft` and `stretchRight` take its height: a side bar.
 - Offsets go in `anchorOffsetX` and `anchorOffsetY`, or in `anchorOffset` as a pair.
+- `anchorMargin` `[left, bottom, right, top]` is what `fill` and the stretch anchors leave free at each side.
+
+### Layout
+
+A widget with a `layout` arranges its children, so their positions need not be worked out by hand:
+
+| Field | Values | Notes |
+| --- | --- | --- |
+| `layout` | `none`, `row`, `column`, `grid` | A row goes from the left, a column from the top, a grid in rows from the top left. |
+| `layoutSpacing` | number | The gap between children. |
+| `layoutPadding` | `[left, bottom, right, top]` | The room at the widget's edges. |
+| `layoutAlign` | `start`, `center`, `end`, `stretch` | Across a row (`start` is the top) or a column (`start` is the left), or inside a grid cell. `stretch` gives the child the whole of it. |
+| `layoutColumns` | 1 to 64 | Grid: cells in a row. Every cell is as large as the largest child. |
+| `layoutFit` | bool | The widget takes the size its children need. |
+
+- The children placed are the visible ones that have no anchor, in the order they were created. A child with an anchor is anchored to the widget instead: a background with `fill`, a close button with `tr`.
+- The layout sets those children's `x` and `y`: do not set them yourself.
+- The game arranges again by itself when a child is added, removed, hidden, shown or resized.
+- A menu: a `group` with `anchor` `center`, `layout` `column`, `layoutSpacing`, `layoutAlign` `stretch` and `layoutFit` true, and the buttons created with it as `parentId`.
+- A HUD bar: a `group` with `anchor` `stretchTop`, `layout` `row` and `layoutPadding`.
+
+```json
+{"kind": "group", "id": "menu", "anchor": "center", "layout": "column",
+ "layoutSpacing": 12, "layoutAlign": "stretch", "layoutFit": true}
+```
 
 ### Depth
 
@@ -85,7 +114,7 @@ A ScrollView must be below the buttons it carries on top: a drag that starts on 
 
 ### Common fields
 
-`visible`, `enabled`, `alpha`, `depth`, `color` as `[r, g, b, a]`, `raycastTarget`, `tooltip`, `tooltipKey`, `parentId`, `uiFx`, `uiFxColor`.
+`visible`, `enabled`, `alpha`, `depth`, `color` as `[r, g, b, a]`, `raycastTarget`, `tooltip`, `tooltipKey`, `parentId`, `uiFx`, `uiFxColor`, and the anchor and layout fields above.
 
 ### Sprite, button and toggle
 

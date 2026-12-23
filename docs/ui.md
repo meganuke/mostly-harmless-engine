@@ -47,6 +47,7 @@ The UI is drawn after tonemapping, with premultiplied alpha. UI colors are not i
 | `scrollview` | `ScrollView` | A drag surface that moves other widgets |
 | `puppet` | | A `.mhpuppet` character. `puppet` is its path from the project folder, and `expression` the expression it starts with. |
 | `video` | `VideoWidget` | A `.mpg` video |
+| `group` | `Group` | Nothing drawn and never picked: it holds other widgets, lays them out and moves them together |
 
 ### Keys every widget has
 
@@ -63,12 +64,13 @@ The UI is drawn after tonemapping, with premultiplied alpha. UI colors are not i
 | `visible` | `true` | |
 | `raycastTarget` | `true` | Whether the pointer hits it. Labels default to `false`. |
 | `enabled` | `true` | See [Button](#button) |
-| `anchor`, `anchorOffsetX`, `anchorOffsetY` | none | See [Anchors](#anchors) |
+| `anchor`, `anchorOffsetX`, `anchorOffsetY`, `anchorMargin` | none | See [Anchors](#anchors) |
+| `layout`, `layoutSpacing`, `layoutPadding`, `layoutAlign`, `layoutColumns`, `layoutFit` | none | See [Layout](#layout) |
 | `tooltip`, `tooltipKey` | empty | See [Tooltips](#tooltips) |
 | `tweens` | | See [Tweens](#tweens) |
 | `uiFx`, `uiFxColor` | | See [Color effects](#color-effects) |
 
-`sprite`, `button` and `toggle` store an `atlas` id, a `sprite` name and a `spriteType`. `slider` stores `atlas` and `sprite`. `label` and `input` use a font and no atlas.
+`sprite`, `button` and `toggle` store an `atlas` id, a `sprite` name and a `spriteType`. `slider` stores `atlas` and `sprite`. `label` and `input` use a font and no atlas. A `group` stores nothing of its own.
 
 ## Sprite
 
@@ -266,28 +268,71 @@ The video advances by the clock, and only while its canvas updates it. `stream()
 
 ## Anchors
 
-An anchor (`mh::ui::Anchor`) pins a widget to a side, a corner or the centre of the **canvas**, with a pixel offset, or makes it fill the canvas.
+An anchor (`mh::ui::Anchor`) pins a widget to a side, a corner or the centre of what holds it, with a pixel offset, or stretches it along it. A root widget (an empty `parentId`) is anchored to the **canvas**, and a widget with a parent to its **parent's rectangle**.
 
 | Key | Values |
 |---|---|
-| `anchor` | `none`, `center`, `left`, `right`, `top`, `bottom`, `tl`, `tr`, `bl`, `br`, `fill` |
+| `anchor` | `none`, `center`, `left`, `right`, `top`, `bottom`, `tl`, `tr`, `bl`, `br`, `fill`, `stretchTop`, `stretchBottom`, `stretchLeft`, `stretchRight` |
 | `anchorOffsetX`, `anchorOffsetY` | Offset in canvas units |
+| `anchorMargin` | `[left, bottom, right, top]`: what `fill` and the stretch anchors leave free at each side. Omitted when all are 0. |
 
-What each value does (Y is up, the origin is the bottom-left):
+What each value does (Y is up, the origin is the bottom-left; "the parent" is the canvas for a root):
 
 | Anchor | Result |
 |---|---|
-| `none` | The absolute `x`, `y`, `w`, `h` as authored |
-| `center` | The widget's centre at the canvas centre plus the offset |
-| `tl`, `tr`, `bl`, `br` | The matching corner of the widget at the canvas corner plus the offset |
-| `left`, `right`, `top`, `bottom` | The centre of the matching edge of the widget at the centre of the canvas edge plus the offset |
-| `fill` | `x, y` are the offset and `w, h` are the canvas size. Use it for a backdrop. |
+| `none` | `x`, `y`, `w`, `h` as authored |
+| `center` | The widget's centre at the parent's centre plus the offset |
+| `tl`, `tr`, `bl`, `br` | The matching corner of the widget at the parent's corner plus the offset |
+| `left`, `right`, `top`, `bottom` | The centre of the matching edge of the widget at the centre of the parent's edge plus the offset |
+| `fill` | `w, h` are the parent's size less the margins, and `x, y` the left and bottom margins plus the offset. Use it for a backdrop. |
+| `stretchTop`, `stretchBottom` | `w` is the parent's width less the left and right margins; the widget keeps its height and is held to the top or the bottom, the top or bottom margin away, plus the offset. A title bar, a status bar. |
+| `stretchLeft`, `stretchRight` | `h` is the parent's height less the bottom and top margins; the widget keeps its width and is held to the left or the right, that margin away, plus the offset. A side bar. |
 
-Anchors are applied when the canvas metrics change (the aspect, through `Canvas::setScreen`, or `referenceHeight`) and once after the document is instantiated. They are not applied every frame. Hit tests follow the resulting rectangle.
+When anchors are applied:
 
-Only root widgets (those with an empty `parentId`) are anchored. An anchor on a widget that has a parent is ignored.
+- When the canvas metrics change (the aspect, through `Canvas::setScreen`, or `referenceHeight`) and once after the document is instantiated: every widget, the roots first and then each one's children (`Canvas::applyAnchors`).
+- In `Canvas::update`, for the children of a widget whose size changed, and for a child whose anchor, offset, margin or size changed (`Canvas::refreshLayouts`). A root is not anchored again then, so a root the game moved stays where it was put.
+
+A UI prefab that code puts under a widget (`Scene::instantiate(prefabId, parentWidget, position)`) has its anchored root held to that widget: its offsets are worked out against the parent from `position`, which is in the parent's space, so it starts there and follows the parent's size from then on.
+
+Hit tests follow the resulting rectangle. A child's `x, y` stay local to its parent.
 
 `Content/ui/pause.json` is an example: its backdrop uses `fill` and the menu's widgets use `center` with offsets.
+
+## Layout
+
+A widget with a `layout` arranges its children (`mh::ui::Layout`). Any widget can; a `group` is the one that draws nothing.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `layout` | `none` | `row`, `column` or `grid` |
+| `layoutSpacing` | 0 | The gap between one child and the next |
+| `layoutPadding` | `[0, 0, 0, 0]` | `[left, bottom, right, top]`: the room between the widget's edges and its children |
+| `layoutAlign` | `start` | `start`, `center`, `end` or `stretch`. See below. |
+| `layoutColumns` | 2 | `grid`: the cells in a row |
+| `layoutFit` | `false` | The widget takes the size its children need, padding included |
+
+A widget with no layout writes none of these keys.
+
+| Layout | Children go | `layoutAlign` |
+|---|---|---|
+| `row` | One after another from the left | Across the row: `start` is the top, `end` the bottom, `stretch` gives each child the inside height |
+| `column` | One under another from the top | Across the column: `start` is the left, `end` the right, `stretch` gives each child the inside width |
+| `grid` | In rows of `layoutColumns` cells from the top left. Every cell is as large as the largest child. | Inside the cell: `start` is its top left, `end` its bottom right, `stretch` gives each child the cell's size |
+
+- The children placed are those that are visible and have no anchor, in the order they are in the document. A hidden child takes no room. A child with an anchor is anchored to the widget instead: a background with `fill`, a badge on a corner.
+- The layout sets the `x, y` of the children it places, and their size along a stretched side. What the document says for those is overwritten when it is instantiated.
+- With `layoutFit`, the widget's size is worked out before its own anchor, so a fitted row anchored `bottom` stays centred whatever it holds.
+- `Canvas::update` arranges a widget's children again when what the arrangement depends on changed: the widget's size or layout fields, a child added or taken away (`setParent`), shown or hidden (`visible`), or resized. A child's position is not part of it: a child a tween moves is not put back until one of those changes.
+- Code that changes several of these in a frame needs no call: the next `Canvas::update` arranges once. `Widget::sizeToChildren` and `Widget::arrangeChildren` do it at once for one subtree.
+
+```json
+{"id": "menu", "type": "group", "anchor": "center", "w": 1, "h": 1,
+ "layout": "column", "layoutSpacing": 12, "layoutAlign": "stretch", "layoutFit": true,
+ "layoutPadding": [24, 24, 24, 24]},
+{"id": "play", "type": "button", "parentId": "menu", "w": 260, "h": 56, "...": "..."},
+{"id": "quit", "type": "button", "parentId": "menu", "w": 260, "h": 56, "...": "..."}
+```
 
 ## Hierarchy
 
@@ -303,7 +348,7 @@ The panel keeps a flat list of every widget for batching by depth, clipping and 
 
 ### Limits of the hierarchy
 
-- Anchors are relative to the canvas, not to the parent.
+- A layout has one row or column: children do not wrap onto another line, and none takes a share of the room left over.
 - There are no nested clipping panels.
 - Widgets have no rotation.
 - A child does not take its depth from its parent.
@@ -426,6 +471,8 @@ The bounce curves stay within 0..1 and pull back three times. `BounceOut` settle
 
 Bind a tween with `bindAlpha`, `bindScale`, `bindPosition` or `bindFloat`, then call `play()`. The canvas updates the tweens that widgets own.
 
+A position tween on an anchored widget keeps the widget where the tween puts it: each step works the anchor offsets out again, against the parent for a child and against the canvas for a root, so the next pass over the anchors does not move it.
+
 ### Tweens in the document
 
 A widget can save tweens in its `tweens` array:
@@ -467,6 +514,8 @@ Create → UI has an entry for each widget type. The Inspector edits the keys de
 With no widget selected, the Inspector shows the document: name, reference height, modal, the clipping toggle with its centre, size and offset, and the path.
 
 The Hierarchy has a Parent combo and an indented list for `parentId`. Reparenting, creating and deleting keep a scroll view's `content` in step.
+
+A click on a widget in the preview selects it and shows it in the Hierarchy: the widgets that hold it are opened and the list scrolls to it.
 
 The preview does not run actions: a button's `onClick` and an input's `onSubmit` are stubs there. The preview draws with the clip applied and refreshes when an anchor or the reference height changes.
 

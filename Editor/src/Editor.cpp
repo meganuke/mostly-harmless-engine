@@ -204,12 +204,117 @@ bool drawProjectImageField(const char* label, std::string& value, const std::fil
 bool ensureBehaviourProjectFiles(const std::filesystem::path& project, std::string& error);
 
 
-void eraseParticlesPlaying(nlohmann::json& node)
+// Reads the file of a prefab of the project by its id, or null when there is none.
+using PrefabReader = std::function<const nlohmann::json*(const std::string&)>;
+
+// A linked instance of a prefab is written as its link and what was changed in it, each
+// change with the path of what it changes (Scene::collapsePrefabLinks). What such a path
+// is: 1 the position, rotation or scale of a node under the instance, 2 the time of an
+// Animator on the instance or under it (the only object that writes "time"), 3 whether an
+// object on the instance or under it is playing, 0 anything else.
+int poseOverrideKind(const nlohmann::json& op)
+{
+    if (!op.is_object() || !op.contains("path") || !op["path"].is_string())
+    {
+        return 0;
+    }
+    const std::string& path = op["path"].get_ref<const std::string&>();
+    std::vector<std::string> parts;
+    for (std::size_t at = 0; at < path.size();)
+    {
+        const std::size_t next = path.find('/', at + 1);
+        parts.push_back(path.substr(at + 1, next == std::string::npos ? std::string::npos : next - at - 1));
+        at = next == std::string::npos ? path.size() : next;
+    }
+    const auto index = [](const std::string& part) {
+        return !part.empty() && part.find_first_not_of("0123456789") == std::string::npos;
+    };
+    std::size_t at = 0;
+    while (at + 1 < parts.size() && parts[at] == "children" && index(parts[at + 1]))
+    {
+        at += 2;
+    }
+    if (at + 1 == parts.size() && (parts[at] == "position" || parts[at] == "rotation" || parts[at] == "scale"))
+    {
+        return 1;
+    }
+    if (at + 3 == parts.size() && parts[at] == "objects" && index(parts[at + 1]) && parts[at + 2] == "time")
+    {
+        return 2;
+    }
+    if (at + 3 == parts.size() && parts[at] == "objects" && index(parts[at + 1]) && parts[at + 2] == "playing")
+    {
+        return 3;
+    }
+    return 0;
+}
+
+// True for the change of a linked instance that says whether a particle emitter is playing.
+// Sprites, Animators and sounds have a "playing" too, so the object's type is read from the
+// instance's prefab, where the change's path leads.
+bool particlesPlayingOverride(const nlohmann::json& instance, const nlohmann::json& op, const PrefabReader& reader)
+{
+    if (poseOverrideKind(op) != 3 || !reader || !instance.contains("prefab") || !instance["prefab"].is_string())
+    {
+        return false;
+    }
+    const nlohmann::json* prefab = reader(instance["prefab"].get_ref<const std::string&>());
+    if (!prefab)
+    {
+        return false;
+    }
+    const std::string& path = op["path"].get_ref<const std::string&>();
+    try
+    {
+        const nlohmann::json::json_pointer at(path.substr(0, path.rfind('/')));
+        if (!prefab->contains(at))
+        {
+            return false;
+        }
+        const nlohmann::json& object = prefab->at(at);
+        return object.is_object() && object.value("type", "") == "particles";
+    }
+    catch (const std::exception&)
+    {
+        return false;
+    }
+}
+
+// Takes out of a linked instance's changes those that are not edits: whether a particle
+// emitter is playing and, with `times`, the time of an Animator.
+void eraseInstanceTransients(nlohmann::json& node, const PrefabReader& reader, bool times)
+{
+    if (!node.contains("prefab") || !node.contains("overrides") || !node["overrides"].is_array())
+    {
+        return;
+    }
+    nlohmann::json kept = nlohmann::json::array();
+    for (auto& op : node["overrides"])
+    {
+        if ((times && poseOverrideKind(op) == 2) || particlesPlayingOverride(node, op, reader))
+        {
+            continue;
+        }
+        kept.push_back(std::move(op));
+    }
+    if (kept.empty())
+    {
+        node.erase("overrides");
+    }
+    else
+    {
+        node["overrides"] = std::move(kept);
+    }
+}
+
+void eraseParticlesPlaying(nlohmann::json& node, const PrefabReader& reader)
 {
     if (!node.is_object())
     {
         return;
     }
+    // A linked instance holds no objects: an emitter of its own is among its changes.
+    eraseInstanceTransients(node, reader, false);
     if (node.contains("objects") && node["objects"].is_array())
     {
         for (auto& object : node["objects"])
@@ -224,19 +329,22 @@ void eraseParticlesPlaying(nlohmann::json& node)
     {
         for (auto& child : node["children"])
         {
-            eraseParticlesPlaying(child);
+            eraseParticlesPlaying(child, reader);
         }
     }
 }
 
 // Compare-only. Stored snapshots keep time and playing so a restore does not
 // restart a clip at frame 0 or force particles back on.
-void normalizeHistoryNode(nlohmann::json& node)
+void normalizeHistoryNode(nlohmann::json& node, const PrefabReader& reader)
 {
     if (!node.is_object())
     {
         return;
     }
+    // A linked instance: the time of an Animator in it and whether an emitter in it is
+    // playing are among its changes.
+    eraseInstanceTransients(node, reader, true);
     if (node.contains("objects") && node["objects"].is_array())
     {
         for (auto& object : node["objects"])
@@ -260,12 +368,12 @@ void normalizeHistoryNode(nlohmann::json& node)
     {
         for (auto& child : node["children"])
         {
-            normalizeHistoryNode(child);
+            normalizeHistoryNode(child, reader);
         }
     }
 }
 
-bool historyNodesSame(const nlohmann::json& a, const nlohmann::json& b)
+bool historyNodesSame(const nlohmann::json& a, const nlohmann::json& b, const PrefabReader& reader)
 {
     if (a == b)
     {
@@ -277,14 +385,14 @@ bool historyNodesSame(const nlohmann::json& a, const nlohmann::json& b)
     {
         for (auto& node : left)
         {
-            normalizeHistoryNode(node);
+            normalizeHistoryNode(node, reader);
         }
     }
     if (right.is_array())
     {
         for (auto& node : right)
         {
-            normalizeHistoryNode(node);
+            normalizeHistoryNode(node, reader);
         }
     }
     return left == right;
@@ -319,6 +427,55 @@ void copyPoseFields(const nlohmann::json& from, nlohmann::json& to)
     else
     {
         to.erase("scale");
+    }
+    // A linked instance holds no nodes, only what was changed in it: the poses under it and
+    // the time of its Animators are among those changes. `to` takes those of `from` and
+    // keeps its others. With the same others it ends as `from` is, in the same order.
+    if (from.contains("prefab") && to.contains("prefab") && from["prefab"] == to["prefab"])
+    {
+        nlohmann::json others = nlohmann::json::array();
+        if (to.contains("overrides") && to["overrides"].is_array())
+        {
+            for (const auto& op : to["overrides"])
+            {
+                if (poseOverrideKind(op) == 0)
+                {
+                    others.push_back(op);
+                }
+            }
+        }
+        nlohmann::json fromOthers = nlohmann::json::array();
+        nlohmann::json fromPoses = nlohmann::json::array();
+        const bool fromHas = from.contains("overrides") && from["overrides"].is_array();
+        if (fromHas)
+        {
+            for (const auto& op : from["overrides"])
+            {
+                (poseOverrideKind(op) == 0 ? fromOthers : fromPoses).push_back(op);
+            }
+        }
+        nlohmann::json merged;
+        if (others == fromOthers)
+        {
+            merged = fromHas ? from["overrides"] : nlohmann::json::array();
+        }
+        else
+        {
+            merged = std::move(others);
+            for (auto& op : fromPoses)
+            {
+                merged.push_back(std::move(op));
+            }
+        }
+        if (merged.empty())
+        {
+            to.erase("overrides");
+        }
+        else
+        {
+            to["overrides"] = std::move(merged);
+        }
+        return;
     }
     if (from.contains("objects") && to.contains("objects") && from["objects"].is_array()
         && to["objects"].is_array() && from["objects"].size() == to["objects"].size())
@@ -554,6 +711,32 @@ bool sameWidget(const mh::ui::DocumentWidget& a, const mh::ui::DocumentWidget& b
         {
             return false;
         }
+    }
+    // The margins of a stretched anchor, and how the widget lays out its children.
+    for (int side = 0; side < 4; ++side)
+    {
+        if (a.anchorMargin[side] != b.anchorMargin[side] || a.layoutPadding[side] != b.layoutPadding[side])
+        {
+            return false;
+        }
+    }
+    if (a.layout != b.layout || a.layoutSpacing != b.layoutSpacing || a.layoutAlign != b.layoutAlign ||
+        a.layoutColumns != b.layoutColumns || a.layoutFit != b.layoutFit)
+    {
+        return false;
+    }
+    // Its colour effects and their tint.
+    for (int slot = 0; slot < mh::Sprite::kMaxSpriteFx; ++slot)
+    {
+        if (a.uiFx[slot].id != b.uiFx[slot].id || a.uiFx[slot].amount != b.uiFx[slot].amount ||
+            a.uiFx[slot].speed != b.uiFx[slot].speed)
+        {
+            return false;
+        }
+    }
+    if (!sameVec3(a.uiFxColor, b.uiFxColor))
+    {
+        return false;
     }
     return a.id == b.id && a.type == b.type && a.parentId == b.parentId && a.depth == b.depth && a.x == b.x
         && a.y == b.y && a.w == b.w && a.h == b.h && a.alpha == b.alpha && sameVec3(a.color, b.color)
@@ -1799,6 +1982,7 @@ bool Editor::onUpdate()
     drawUiAtlasPanel();
     drawUiPreviewWindow();
     drawAssetLibrary();
+    drawContentBrowser();
     drawPuppetEditor();
     drawPrefabsPanel();
     drawBehaviourLibrary();
@@ -2078,6 +2262,24 @@ void Editor::drawDockspace()
             if (ImGui::MenuItem("Post-process", nullptr, post))
             {
                 scene().setPostProcessEnabled(!post);
+            }
+            ImGui::MenuItem("Content browser", nullptr, &m_showContentBrowser);
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("The project's folder as a tree, and the files of a folder: open a scene, add a prefab,\n"
+                                  "select what the library holds, reveal a file.");
+            }
+            ImGui::MenuItem("Live preview", nullptr, &remoteDebugLivePreview());
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("With the game started from the editor (Play): each save of the scene makes the game\n"
+                                  "load it again, so a change shows on the game's window a moment later.");
+            }
+            ImGui::MenuItem("2D view", nullptr, &m_view2d);
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("Looks straight at the XY plane with no perspective: for 2D scenes.\n"
+                                  "The right button drags the picture and the wheel zooms.");
             }
             ImGui::MenuItem("Physics wires", nullptr, &m_showPhysicsWires);
             ImGui::MenuItem("Helper icons", nullptr, &m_showHelperIcons);
@@ -2393,17 +2595,43 @@ void Editor::drawDockspace()
     ImGui::End();
 }
 
+namespace
+{
+
+// The nodes from `node` down to the one that holds `target`, when `target` is under `node`.
+// Looked for from the root, so a pointer to a node that is gone finds nothing.
+bool hierarchyPathTo(const mh::Node& node, const mh::Node* target, std::vector<const mh::Node*>& above)
+{
+    for (const auto& child : node.children())
+    {
+        if (!child)
+        {
+            continue;
+        }
+        if (child.get() == target || hierarchyPathTo(*child, target, above))
+        {
+            above.push_back(&node);
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
 void Editor::drawHierarchy()
 {
-    ImGui::Begin("Hierarchy");
+    const bool shown = ImGui::Begin("Hierarchy");
     if (remoteDebugShowsGameScene())
     {
+        m_revealSelected = false;
         drawRemoteGameHierarchy();
         ImGui::End();
         return;
     }
     if (m_prefabEdit && m_prefabEditIsUi)
     {
+        m_revealSelected = false;
         ImGui::TextDisabled("Editing a UI prefab - use UI Hierarchy.");
         ImGui::End();
         return;
@@ -2425,7 +2653,25 @@ void Editor::drawHierarchy()
     }
     ImGui::EndDisabled();
     ImGui::Separator();
+    // The node a click in the viewport selected is shown in the tree: the nodes that hold
+    // it are opened, and the tree scrolls to it. While the panel is hidden (another tab
+    // over it) the tree is not drawn: nothing is opened then, since what is asked of the
+    // next item would go to another panel's, and this waits until the tree is drawn.
+    m_revealAbove.clear();
+    if (m_revealSelected && (!m_selected || !hierarchyPathTo(scene().root(), m_selected, m_revealAbove)))
+    {
+        m_revealSelected = false;
+    }
+    if (!shown)
+    {
+        m_revealAbove.clear();
+    }
     drawHierarchyNode(scene().root());
+    if (shown)
+    {
+        m_revealSelected = false;
+    }
+    m_revealAbove.clear();
     ImGui::End();
 }
 
@@ -2470,10 +2716,22 @@ void Editor::drawHierarchyNode(mh::Node& node)
     {
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     }
+    // One of the nodes that hold the node to show (drawHierarchy lists them): opened,
+    // whatever it was.
+    const bool revealing = !m_revealAbove.empty();
+    if (revealing && std::find(m_revealAbove.begin(), m_revealAbove.end(), &node) != m_revealAbove.end())
+    {
+        ImGui::SetNextItemOpen(true);
+    }
     const bool open = ImGui::TreeNodeEx(static_cast<void*>(&node), flags, "%s", label);
     if (dimmed)
     {
         ImGui::PopStyleColor();
+    }
+    // The node to show itself: brought into view when it is outside what the panel shows.
+    if (revealing && &node == m_selected && !ImGui::IsItemVisible())
+    {
+        ImGui::SetScrollHereY(0.5f);
     }
     if (ImGui::IsItemClicked())
     {
@@ -2671,6 +2929,45 @@ void Editor::drawInspector()
         if (ImGui::Checkbox("Active", &nodeActive))
         {
             m_selected->setActive(nodeActive);
+        }
+        // A linked instance of a prefab: it follows the prefab but for what was changed here.
+        if (!m_selected->prefabLink().empty())
+        {
+            ImGui::Text("Linked to prefab %s", m_selected->prefabLink().c_str());
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("The scene keeps this node as a link to the prefab, its name, its place and what was\n"
+                                  "changed in it here. Editing the prefab changes it too.");
+            }
+            if (m_selected->prefabPending())
+            {
+                ImGui::TextColored(ImVec4(1.f, 0.6f, 0.3f, 1.f), "The prefab is not in the project: the node is empty.");
+            }
+            if (ImGui::SmallButton("Unlink"))
+            {
+                m_selected->setPrefabLink("");
+                m_selected->setPrefabPending(false);
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip(
+                    m_selected->prefabPending()
+                        ? "Makes it a node of its own. It was never built: it stays empty, and what it had\n"
+                          "changed in the prefab is dropped."
+                        : "Keeps the node as it is, as a copy that no longer follows the prefab.");
+            }
+            ImGui::SameLine();
+            ImGui::BeginDisabled(m_selected->prefabPending());
+            if (ImGui::SmallButton("Revert to prefab"))
+            {
+                m_pendingOp = HierarchyOp::RevertPrefab;
+                m_pendingOpNode = m_selected;
+            }
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("Drops what was changed in this instance: it is built again as the prefab is.");
+            }
         }
     }
 
@@ -8192,6 +8489,32 @@ void Editor::flushHierarchyEdits()
         }
         break;
     }
+    case HierarchyOp::RevertPrefab:
+    {
+        const bool wasSelected = m_selected == node;
+        bool selectedInside = false;
+        for (mh::Node* selected = m_selected; selected; selected = selected->parent())
+        {
+            selectedInside = selectedInside || selected == node;
+        }
+        const std::string name = node->name();
+        mh::Node* fresh = scene().revertPrefabInstance(node);
+        if (!fresh)
+        {
+            setStatus("Could not revert '" + name + "': its prefab is not in the project", 4.0);
+            break;
+        }
+        // The node is another one now: nothing may keep the old one.
+        m_nameEditNode = nullptr;
+        if (wasSelected || selectedInside)
+        {
+            clearUiSelection();
+            m_selected = fresh;
+        }
+        ImGui::ClearDragDrop();
+        setStatus("Reverted '" + name + "' to its prefab", 3.0);
+        break;
+    }
     case HierarchyOp::Delete:
     {
         mh::Node* parent = node->parent();
@@ -8794,6 +9117,9 @@ bool Editor::adoptCompiledBehaviours(std::string& error)
     mh::BehaviourRegistry::instance().clear();
     std::string commitError;
     const bool committed = m_behaviourModule.commitReload(commitError);
+    // What the scene worked out about each prefab was with the behaviours as they were: a
+    // field one of them has now is not a change made to an instance (Scene::prefabNoise).
+    scene().clearPrefabCatalog();
 
     mh::BehaviourCreateContext ctx = scene().behaviourCreateContext();
     ctx.input = &input;
@@ -12412,7 +12738,25 @@ bool Editor::renameSelectedLibraryAsset()
             m_prefabIsUiCache.erase(it);
             m_prefabIsUiCache[newId] = isUi;
         }
+        // The nodes of the open scene linked to it follow the new id, and the scene reads
+        // the project's prefabs again. The files of other scenes keep the old id.
+        const std::function<void(mh::Node&)> relink = [&](mh::Node& node) {
+            if (node.prefabLink() == oldId)
+            {
+                node.setPrefabLink(newId);
+            }
+            for (const auto& child : node.children())
+            {
+                if (child)
+                {
+                    relink(*child);
+                }
+            }
+        };
+        relink(scene().root());
+        scene().clearPrefabCatalog();
     }
+    m_contentStale = true;
     setStatus("Renamed '" + oldId + "' to '" + newId + "'", 3.0);
     return true;
 }
@@ -12771,13 +13115,17 @@ bool Editor::overwriteSelectedPrefab(const std::string& prefabId, bool asUi, std
         error = "select_node_required";
         return false;
     }
-    nlohmann::json nodeJson = scene().exportNode(*m_selected);
+    // Whole, with no link of its own: a prefab's file is not an instance of itself.
+    nlohmann::json nodeJson = scene().exportNodeWhole(*m_selected);
     if (!nodeJson.is_object() || nodeJson.empty())
     {
         error = "save_prefab_failed";
         return false;
     }
-    eraseParticlesPlaying(nodeJson);
+    eraseParticlesPlaying(nodeJson, [this](const std::string& id) { return prefabFile(id); });
+    // The prefab as it was, read before its file is written: the instances linked to it are
+    // built again below, and what each had changed is worked out against this.
+    scene().prefabJson(prefabId);
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
     std::ofstream out(path, std::ios::trunc);
@@ -12787,12 +13135,43 @@ bool Editor::overwriteSelectedPrefab(const std::string& prefabId, bool asUi, std
         return false;
     }
     out << nodeJson.dump(2);
+    // Closed here: the instances are built again from this file a few lines below, and an
+    // open stream may still hold what was written.
+    out.close();
     if (!out)
     {
         error = "save_prefab_failed";
         return false;
     }
     m_prefabIsUiCache[prefabId] = false;
+    {
+        // The node the prefab was saved from is the prefab now: it is not built again, and
+        // holds no difference. The other instances of the open scene follow the new file.
+        mh::Node* source = m_selected;
+        const bool sourceLinked = source->prefabLink() == prefabId;
+        if (sourceLinked)
+        {
+            source->setPrefabLink("");
+        }
+        scene().refreshPrefabInstances(prefabId, [this](mh::Node* old, mh::Node* fresh) {
+            if (m_nameEditNode == old)
+            {
+                m_nameEditNode = nullptr;
+            }
+            for (mh::Node* selected = m_selected; selected; selected = selected->parent())
+            {
+                if (selected == old)
+                {
+                    m_selected = fresh;
+                    break;
+                }
+            }
+        });
+        if (sourceLinked)
+        {
+            source->setPrefabLink(prefabId);
+        }
+    }
     scene().clearPrefabCatalog();
     if (m_prefabEdit && !m_prefabEditIsUi && m_prefabEditId == prefabId)
     {
@@ -12823,7 +13202,8 @@ bool Editor::saveSelectedAsPrefab(std::string* outPrefabId)
         return false;
     }
 
-    const nlohmann::json nodeJson = scene().exportNode(*m_selected);
+    // Whole: a node that is a linked instance of another prefab gives the new one all it holds.
+    const nlohmann::json nodeJson = scene().exportNodeWhole(*m_selected);
     if (!nodeJson.is_object() || nodeJson.empty())
     {
         setStatus("Could not export the node", 4.0);
@@ -12853,6 +13233,7 @@ bool Editor::saveSelectedAsPrefab(std::string* outPrefabId)
         return false;
     }
     out << nodeJson.dump(2);
+    out.close();
     if (!out)
     {
         setStatus("Could not write " + relative, 4.0);
@@ -12869,6 +13250,9 @@ bool Editor::saveSelectedAsPrefab(std::string* outPrefabId)
         setStatus("Prefab file written, but project.json was not updated", 5.0);
         return false;
     }
+    // The scene's list of the project's prefabs is from before this one: read again, so a
+    // node can be linked to it now.
+    scene().clearPrefabCatalog();
     for (int i = 0; i < static_cast<int>(m_library.assets().size()); ++i)
     {
         if (m_library.assets()[static_cast<std::size_t>(i)].id == id)
@@ -12885,6 +13269,12 @@ bool Editor::saveSelectedAsPrefab(std::string* outPrefabId)
     return true;
 }
 
+
+const nlohmann::json* Editor::prefabFile(const std::string& id) const
+{
+    // Reading a prefab's file fills a cache of the scene's and changes nothing else.
+    return const_cast<Editor*>(this)->scene().prefabJson(id);
+}
 
 void Editor::focusSelectedNode()
 {
@@ -12950,11 +13340,11 @@ bool Editor::openSceneIsDirty()
     nlohmann::json baseline = m_sceneBaselineNodes;
     for (auto& node : now)
     {
-        eraseParticlesPlaying(node);
+        eraseParticlesPlaying(node, [this](const std::string& id) { return prefabFile(id); });
     }
     for (auto& node : baseline)
     {
-        eraseParticlesPlaying(node);
+        eraseParticlesPlaying(node, [this](const std::string& id) { return prefabFile(id); });
     }
     if (now != baseline)
     {
@@ -13147,7 +13537,7 @@ bool Editor::historyUiContentSame(const EditorHistoryState& a, const EditorHisto
 
 bool Editor::historyDocumentSame(const EditorHistoryState& a, const EditorHistoryState& b) const
 {
-    return historyNodesSame(a.nodes, b.nodes) && a.physicsEnabled == b.physicsEnabled
+    return historyNodesSame(a.nodes, b.nodes, [this](const std::string& id) { return prefabFile(id); }) && a.physicsEnabled == b.physicsEnabled
         && sameVec3(a.ambient, b.ambient) && sameSky(a.sky, b.sky) && sameSkyImage(a.skyImage, b.skyImage)
         && sameSoftToon(a.softToon, b.softToon) && sameWatercolor(a.watercolor, b.watercolor)
         && samePencil(a.pencil, b.pencil) && sameComic(a.comic, b.comic) && sameToon(a.toon, b.toon)
@@ -13191,7 +13581,7 @@ void Editor::rebaseEditorHistory()
     {
         nlohmann::json hidden = now.nodes;
         copyPoseFieldsArray(m_historyFrameEndNodes, hidden);
-        if (historyNodesSame(hidden, m_historyFrameEndNodes))
+        if (historyNodesSame(hidden, m_historyFrameEndNodes, [this](const std::string& id) { return prefabFile(id); }))
         {
             nlohmann::json posed = m_historyGestureBefore.nodes;
             copyPoseFieldsArray(now.nodes, posed);
@@ -13247,8 +13637,8 @@ void Editor::commitEditorHistory()
         }
         nlohmann::json hidden = now.nodes;
         copyPoseFieldsArray(m_historyFrameStartNodes, hidden);
-        const bool nonPose = !historyNodesSame(hidden, m_historyFrameStartNodes);
-        const bool anyNode = !historyNodesSame(now.nodes, m_historyFrameStartNodes);
+        const bool nonPose = !historyNodesSame(hidden, m_historyFrameStartNodes, [this](const std::string& id) { return prefabFile(id); });
+        const bool anyNode = !historyNodesSame(now.nodes, m_historyFrameStartNodes, [this](const std::string& id) { return prefabFile(id); });
         if (transformTool || (anyNode && !nonPose && !ignorePose))
         {
             m_historyGestureTransform = true;
@@ -13427,7 +13817,7 @@ void Editor::applyEditorState(const EditorHistoryState& state)
     m_pendingUiOp = UiOp::None;
 
     const EditorHistoryState live = captureEditorState();
-    if (!historyNodesSame(live.nodes, state.nodes))
+    if (!historyNodesSame(live.nodes, state.nodes, [this](const std::string& id) { return prefabFile(id); }))
     {
         restoreHistoryNodes(state);
     }
@@ -13917,8 +14307,8 @@ bool Editor::prefabEditIsDirty()
     nlohmann::json now = scene().exportNode(*root);
     nlohmann::json baseline = m_prefabEditBaseline;
     // Once play-out flips playing false and would false-dirty the prefab.
-    eraseParticlesPlaying(now);
-    eraseParticlesPlaying(baseline);
+    eraseParticlesPlaying(now, [this](const std::string& id) { return prefabFile(id); });
+    eraseParticlesPlaying(baseline, [this](const std::string& id) { return prefabFile(id); });
     return now != baseline;
 }
 
@@ -14298,7 +14688,7 @@ void Editor::savePrefabEdit()
         return;
     }
     // Do not persist transient particles.playing on prefab Save.
-    eraseParticlesPlaying(nodeJson);
+    eraseParticlesPlaying(nodeJson, [this](const std::string& id) { return prefabFile(id); });
     std::error_code ec;
     std::filesystem::create_directories(m_prefabEditFile.parent_path(), ec);
     std::ofstream out(m_prefabEditFile, std::ios::trunc);
@@ -14308,6 +14698,7 @@ void Editor::savePrefabEdit()
         return;
     }
     out << nodeJson.dump(2);
+    out.close();
     if (!out)
     {
         setStatus("Could not write " + m_prefabEditFile.filename().string(), 4.0);
@@ -14315,6 +14706,9 @@ void Editor::savePrefabEdit()
     }
     m_prefabEditBaseline = nodeJson;
     m_prefabIsUiCache[m_prefabEditId] = false;
+    // The scene keeps what it read of each prefab's file. Without this the scene loaded when
+    // the edit closes would build its linked instances from the file as it was.
+    scene().clearPrefabCatalog();
     setStatus("Saved prefab " + m_prefabEditId, 3.0);
 }
 
@@ -15129,7 +15523,12 @@ bool Editor::deleteLibraryAssetById(const std::string& id, nlohmann::json& out, 
     if (wantType == "prefab")
     {
         m_prefabIsUiCache.erase(id);
+        // No longer a prefab of the project: a node of the open scene still linked to it is
+        // written as a node of its own, and the log says so.
+        scene().clearPrefabCatalog();
     }
+    // The content browser shows which files the library holds.
+    m_contentStale = true;
     if (m_selectedLibrary == index)
     {
         int nextSel = -1;
@@ -16992,6 +17391,17 @@ bool Editor::saveScene()
         m_saveStatus = "Saved " + scene().sourcePath().filename().string();
         m_saveStatusUntil = ImGui::GetTime() + 3.0;
         captureSceneBaseline();
+        // Live preview: the running game reads what was just written. Not while a prefab is
+        // open for editing: what is saved then is the prefab, not a scene the game can load.
+        if (remoteDebugLivePreview() && !m_prefabEdit)
+        {
+            std::error_code ec;
+            const std::filesystem::path inProject = std::filesystem::relative(scene().sourcePath(), mh::contentDir(), ec);
+            if (!ec && !inProject.empty() && *inProject.begin() != ".." && remoteDebugReloadScene(inProject.generic_string()))
+            {
+                m_saveStatus += ", reloaded in the game";
+            }
+        }
         return true;
     }
 

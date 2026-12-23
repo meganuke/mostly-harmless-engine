@@ -119,6 +119,7 @@ set(MH_SOURCES
     src/CharacterController.cpp
     src/Collider.cpp
     src/Files.cpp
+    src/SaveData.cpp
     src/Joint.cpp
     src/Vehicle.cpp
     src/Ragdoll.cpp

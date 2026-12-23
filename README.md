@@ -54,7 +54,8 @@ the editor's MCP server, and the agent's first call is the `guide` tool.
 - The engine, the editor and the player build on Windows, Linux and macOS.
 - A player for Windows, Linux, macOS and the browser (Emscripten and WebGPU).
 - Three render backends: OpenGL, Vulkan and WebGPU.
-- An editor with undo and redo, copy and paste, prefabs, and editors for scenes, UI, materials,
+- An editor with undo and redo, copy and paste, prefabs, a 2D view, a content browser, a live
+  preview that reloads the running game when the scene is saved, and editors for scenes, UI, materials,
   particles and 2D puppets.
 - An MCP server with more than a hundred tools, so an agent builds a game in the editor, and a
   guide it reads one topic at a time.
@@ -106,8 +107,11 @@ on an RTX 3070 at 1080p.*
 ### World
 
 - A scene graph in JSON, several scenes loaded at once, additive worlds and scene pools.
-- 3D and 2D scenes: sprites with named clips and effects, tilemaps, 2D collision, pixel
-  presentation and lines.
+- Prefabs, as copies or as linked instances that follow the prefab and keep what was changed
+  in each.
+- 3D and 2D scenes: sprites with a pivot, named clips with their own speed and events on
+  their frames, and effects; tilemaps of up to 262144 cells with collision, tiles that join
+  by themselves and animated tiles; 2D collision, pixel presentation and lines.
 - Terrain with layers blended by height and slope.
 - Particles: modules over the lifetime, noise, force fields, collision, trails, ribbons, rings,
   sub-emitters, an emitter tree, distortion, and an importer for Effekseer effects.
@@ -139,11 +143,14 @@ with WebGPU at 120 fps on an RTX 3070.*
 - Expressions: face rigs over blend shapes and over soft parts with no blend shape, and 2D
   puppets imported from layered art or drawn from vector shapes, in the scene and in the UI.
 - Messages between nodes: a mailbox per node and a bus per scene.
+- Saved games: slots of text kept for whoever plays, in a folder of the user's on a desktop and
+  in the browser's storage on the web.
 
 ### Interface, input and sound
 
-- A UI described in JSON: widgets, atlases, fonts shaped with HarfBuzz, tweens, colour effects,
-  UI prefabs, and navigation with keyboard or gamepad.
+- A UI described in JSON: widgets, atlases, fonts shaped with HarfBuzz, anchors to the canvas
+  or to a parent, layouts in rows, columns and grids, tweens, colour effects, UI prefabs, and
+  navigation with keyboard or gamepad.
 - Input actions bound to keyboard, mouse and gamepad.
 - Localization with one JSON file per language.
 - Audio: buses, 3D sound, music streams, reverb, `.wav` and `.ogg`.
@@ -205,6 +212,8 @@ What is not built yet. Nothing here is scheduled.
   - locked doors in the `caves` and `learned` models;
   - things that must not be placed near a door.
 - Terrain: paint, sculpt, level of detail by chunks, holes, streaming, erosion, normals per layer.
+- Tile maps: slopes, tiles flipped or turned in a cell, several layers in one map, and a
+  collider in parts (one changed tile makes the whole map's collider again).
 - Networking: multiplayer between players, with reliable and unreliable messages, on the native
   players and in the browser.
 - Messages: ids authored in the editor, and payloads that return a value.
@@ -213,7 +222,13 @@ What is not built yet. Nothing here is scheduled.
 ### Editor
 
 - An MCP tool to change projects.
-- Plugins, and a content browser.
+- Plugins.
+- The content browser: thumbnails, moving and renaming files, and a watch on the folder (it
+  reads the disk when it is opened, when a folder is chosen and on Refresh).
+- The 2D view: a grid, snapping, and painting tiles on the map in the viewport.
+- The Remote debugger staying connected to a game that is busy by itself for longer than the
+  750 ms the panel waits, such as one that loads its next scene from its own code (the panel
+  drops the connection then, and connects again by itself only in the 20 s after Play).
 - ImGui on Vulkan, so the viewport can show the Vulkan renderer.
 
 ### Foundation

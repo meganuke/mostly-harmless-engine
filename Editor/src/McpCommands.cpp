@@ -1441,6 +1441,11 @@ nlohmann::json tweenDescJson(const mh::ui::DocumentWidget::TweenDesc& tween)
 
 void appendNodeDetailProps(const mh::Scene& scene, const mh::Node& node, nlohmann::json& entry)
 {
+    // A linked instance of a prefab says which.
+    if (!node.prefabLink().empty())
+    {
+        entry["prefab"] = node.prefabLink();
+    }
     nlohmann::json kinds = nlohmann::json::array();
     std::string video;
     std::string meshId;
@@ -1777,12 +1782,120 @@ nlohmann::json uiWidgetSummaryJson(const mh::ui::DocumentWidget& w)
         {"anchor", w.anchor},
         {"anchorOffsetX", w.anchorOffsetX},
         {"anchorOffsetY", w.anchorOffsetY},
+        {"anchorMargin", nlohmann::json::array({w.anchorMargin[0], w.anchorMargin[1], w.anchorMargin[2], w.anchorMargin[3]})},
+        {"layout", w.layout.empty() ? std::string("none") : w.layout},
+        {"layoutSpacing", w.layoutSpacing},
+        {"layoutPadding", nlohmann::json::array({w.layoutPadding[0], w.layoutPadding[1], w.layoutPadding[2], w.layoutPadding[3]})},
+        {"layoutAlign", w.layoutAlign.empty() ? std::string("start") : w.layoutAlign},
+        {"layoutColumns", w.layoutColumns},
+        {"layoutFit", w.layoutFit},
         {"color", nlohmann::json::array({w.color.x, w.color.y, w.color.z})},
         {"onClick", w.onClick},
         {"raycastTarget", w.raycastTarget},
         {"uiFx", uiColorFxJson(w)},
         {"uiFxColor", nlohmann::json::array({w.uiFxColor.x, w.uiFxColor.y, w.uiFxColor.z})},
     };
+}
+
+// The anchor and layout fields of ui_create and ui_set (anchor, anchorMargin, layout,
+// layoutSpacing, layoutPadding, layoutAlign, layoutColumns, layoutFit) onto w. Refused with a
+// code and w unchanged on a bad value.
+bool applyUiLayoutParams(const nlohmann::json& params, mh::ui::DocumentWidget& w, std::string& error)
+{
+    const auto sides = [&params](const char* key, float out[4]) {
+        if (!params.contains(key))
+        {
+            return true;
+        }
+        const nlohmann::json& value = params[key];
+        if (!value.is_array() || value.size() != 4)
+        {
+            return false;
+        }
+        for (std::size_t side = 0; side < 4; ++side)
+        {
+            if (!value[side].is_number())
+            {
+                return false;
+            }
+        }
+        for (std::size_t side = 0; side < 4; ++side)
+        {
+            out[side] = value[side].get<float>();
+        }
+        return true;
+    };
+    mh::ui::DocumentWidget next = w;
+    std::string parseError;
+    if (params.contains("anchor"))
+    {
+        mh::ui::Anchor anchor = mh::ui::Anchor::None;
+        if (!params["anchor"].is_string() || !mh::ui::parseAnchor(params["anchor"].get<std::string>(), anchor, parseError))
+        {
+            error = "bad_anchor";
+            return false;
+        }
+        next.anchor = mh::ui::anchorToString(anchor);
+    }
+    if (!sides("anchorMargin", next.anchorMargin))
+    {
+        error = "bad_anchor_margin";
+        return false;
+    }
+    if (params.contains("layout"))
+    {
+        mh::ui::Layout layout = mh::ui::Layout::None;
+        if (!params["layout"].is_string() || !mh::ui::parseLayout(params["layout"].get<std::string>(), layout, parseError))
+        {
+            error = "bad_layout";
+            return false;
+        }
+        next.layout = layout == mh::ui::Layout::None ? std::string() : mh::ui::layoutToString(layout);
+    }
+    if (params.contains("layoutAlign"))
+    {
+        mh::ui::LayoutAlign align = mh::ui::LayoutAlign::Start;
+        if (!params["layoutAlign"].is_string() || !mh::ui::parseLayoutAlign(params["layoutAlign"].get<std::string>(), align, parseError))
+        {
+            error = "bad_layout_align";
+            return false;
+        }
+        next.layoutAlign = align == mh::ui::LayoutAlign::Start ? std::string() : mh::ui::layoutAlignToString(align);
+    }
+    if (params.contains("layoutSpacing"))
+    {
+        if (!params["layoutSpacing"].is_number())
+        {
+            error = "bad_layout_spacing";
+            return false;
+        }
+        next.layoutSpacing = params["layoutSpacing"].get<float>();
+    }
+    if (!sides("layoutPadding", next.layoutPadding))
+    {
+        error = "bad_layout_padding";
+        return false;
+    }
+    if (params.contains("layoutColumns"))
+    {
+        if (!params["layoutColumns"].is_number_integer() || params["layoutColumns"].get<int>() < 1 || params["layoutColumns"].get<int>() > 64)
+        {
+            error = "bad_layout_columns";
+            return false;
+        }
+        next.layoutColumns = params["layoutColumns"].get<int>();
+    }
+    if (params.contains("layoutFit"))
+    {
+        if (!params["layoutFit"].is_boolean())
+        {
+            error = "bad_layout_fit";
+            return false;
+        }
+        next.layoutFit = params["layoutFit"].get<bool>();
+    }
+    w = std::move(next);
+    return true;
 }
 
 // The video fields of ui_create and ui_set (video, loop, autoplay, volume, muted, fit) onto w.
@@ -1985,6 +2098,68 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         clearUiSelection();
         m_selected = node;
         return okResult(request, {{"selected", node->name()}});
+    }
+
+    if (type == "set_editor_view")
+    {
+        // The viewport's own camera: the 2D view or the orbit one, where it looks and how far.
+        bool view2d = m_view2d;
+        if (params.contains("mode"))
+        {
+            const std::string mode = params["mode"].is_string() ? params["mode"].get<std::string>() : std::string("?");
+            if (mode == "2d")
+            {
+                view2d = true;
+            }
+            else if (mode == "3d")
+            {
+                view2d = false;
+            }
+            else
+            {
+                return errResult(request, "bad_mode");
+            }
+        }
+        mh::vector3 target = m_target;
+        if (params.contains("target") && !parseVec3(params["target"], target))
+        {
+            return errResult(request, "bad_target");
+        }
+        float distance = m_distance;
+        if (params.contains("distance"))
+        {
+            if (!params["distance"].is_number() || !(params["distance"].get<float>() > 0.f))
+            {
+                return errResult(request, "bad_distance");
+            }
+            distance = params["distance"].get<float>();
+        }
+        // In the 2D view, how much of the world's height is shown, in place of a distance.
+        float height = 0.f;
+        if (params.contains("height"))
+        {
+            if (!params["height"].is_number() || !(params["height"].get<float>() > 0.f))
+            {
+                return errResult(request, "bad_height");
+            }
+            height = params["height"].get<float>();
+        }
+        m_view2d = view2d;
+        m_target = target;
+        m_distance = std::clamp(distance, 0.05f, 2000.f);
+        if (height > 0.f)
+        {
+            constexpr float kDegToRad = 3.14159265358979323846f / 180.f;
+            m_distance = std::clamp(height * 0.5f / std::max(std::tan(m_fovY * 0.5f * kDegToRad), 1.0e-4f), 0.05f, 2000.f);
+        }
+        m_orbiting = false;
+        m_panning = false;
+        return okResult(
+            request,
+            {{"mode", m_view2d ? "2d" : "3d"},
+             {"target", vec3Json(m_target)},
+             {"distance", m_distance},
+             {"height", 2.f * editorHalfHeight2d()}});
     }
 
     if (type == "frame_node")
@@ -9773,6 +9948,21 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             }
             positionPtr = &position;
         }
+        // linked: the instance stays linked to the prefab. World prefabs only.
+        if (params.contains("linked") && !params["linked"].is_boolean())
+        {
+            return errResult(request, "bad_linked");
+        }
+        const bool linked = params.value("linked", false);
+        if (linked)
+        {
+            const auto kind = peekLibraryPrefabIsUi(*asset);
+            if (kind.has_value() && *kind)
+            {
+                return errResult(request, "prefab_is_ui");
+            }
+        }
+        mh::Node* selectedBefore = m_selected;
         if (!instantiateLibraryPrefab(*asset, parent, positionPtr, -1))
         {
             const auto kind = peekLibraryPrefabIsUi(*asset);
@@ -9784,7 +9974,13 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         }
         if (m_selected)
         {
-            return okResult(request, {{"name", m_selected->name()}, {"prefabId", prefabId}});
+            if (linked && m_selected != selectedBefore)
+            {
+                m_selected->setPrefabLink(prefabId);
+            }
+            return okResult(
+                request,
+                {{"name", m_selected->name()}, {"prefabId", prefabId}, {"linked", m_selected->prefabLink() == prefabId}});
         }
         if (uiSelectionActive())
         {
@@ -9793,6 +9989,123 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             return okResult(request, {{"widgetId", w.id}, {"prefabId", prefabId}, {"ui", true}});
         }
         return okResult(request, {{"prefabId", prefabId}});
+    }
+
+    if (type == "set_prefab_link")
+    {
+        std::string nodeResolveError;
+        mh::Node* node = resolveNode(scene(), params.value("name", ""), &nodeResolveError);
+        if (!node)
+        {
+            return errResult(request, nodeResolveError.empty() ? "node_not_found" : nodeResolveError);
+        }
+        if (node->parent() == nullptr)
+        {
+            return errResult(request, "node_not_found");
+        }
+        for (const char* key : {"unlink", "revert"})
+        {
+            if (params.contains(key) && !params[key].is_boolean())
+            {
+                return errResult(request, "bad_flag");
+            }
+        }
+        const bool unlink = params.value("unlink", false);
+        const bool revert = params.value("revert", false);
+        const std::string prefabId = params.contains("prefabId") && params["prefabId"].is_string() ? params["prefabId"].get<std::string>() : std::string();
+        if ((unlink ? 1 : 0) + (revert ? 1 : 0) + (prefabId.empty() ? 0 : 1) > 1)
+        {
+            return errResult(request, "one_action");
+        }
+        if (!prefabId.empty())
+        {
+            LibraryAsset* found = m_library.find(prefabId);
+            if (!found || found->type != "prefab")
+            {
+                return errResult(request, "prefab_not_found");
+            }
+            const auto kind = peekLibraryPrefabIsUi(*found);
+            if (kind.has_value() && *kind)
+            {
+                return errResult(request, "prefab_is_ui");
+            }
+            // The prefab open for editing cannot be an instance of itself.
+            if (m_prefabEdit && m_prefabEditId == prefabId)
+            {
+                return errResult(request, "prefab_edit_active");
+            }
+            if (node->prefabPending())
+            {
+                // An instance that was never built (its prefab was not in the project) holds
+                // nothing but its link and its changes: it is built from the prefab named,
+                // with those changes, and takes the empty node's place.
+                const std::string before = node->prefabLink();
+                bool selectedInside = false;
+                for (mh::Node* selected = m_selected; selected; selected = selected->parent())
+                {
+                    selectedInside = selectedInside || selected == node;
+                }
+                const bool naming = m_nameEditNode == node;
+                node->setPrefabLink(prefabId);
+                mh::Node* built = scene().fillPrefabInstance(node);
+                if (!built || built->prefabPending())
+                {
+                    if (built)
+                    {
+                        built->setPrefabLink(before);
+                    }
+                    return errResult(request, "prefab_build_failed");
+                }
+                if (naming)
+                {
+                    m_nameEditNode = nullptr;
+                }
+                if (selectedInside)
+                {
+                    m_selected = built;
+                }
+                node = built;
+            }
+            else
+            {
+                node->setPrefabLink(prefabId);
+            }
+        }
+        else if (unlink)
+        {
+            node->setPrefabLink("");
+            node->setPrefabPending(false);
+        }
+        else if (revert)
+        {
+            if (node->prefabLink().empty())
+            {
+                return errResult(request, "not_linked");
+            }
+            bool selectedInside = false;
+            for (mh::Node* selected = m_selected; selected; selected = selected->parent())
+            {
+                selectedInside = selectedInside || selected == node;
+            }
+            mh::Node* fresh = scene().revertPrefabInstance(node);
+            if (!fresh)
+            {
+                return errResult(request, "prefab_not_found");
+            }
+            m_nameEditNode = nullptr;
+            if (selectedInside)
+            {
+                m_selected = fresh;
+            }
+            node = fresh;
+        }
+        return okResult(
+            request,
+            {{"name", node->name()},
+             {"path", nodePathOf(*node)},
+             {"prefab", node->prefabLink()},
+             {"linked", !node->prefabLink().empty()},
+             {"overrides", scene().prefabOverrideCount(*node)}});
     }
 
     if (type == "save_as_prefab" || type == "save_prefab")
@@ -10068,7 +10381,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             return errResult(request, "type_required");
         }
         static const char* kUiTypes[] = {
-            "sprite", "button", "toggle", "slider", "label", "scrollview", "input", "puppet", "video"};
+            "sprite", "button", "toggle", "slider", "label", "scrollview", "input", "puppet", "video", "group"};
         bool known = false;
         for (const char* t : kUiTypes)
         {
@@ -10145,6 +10458,11 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             if (!applyUiVideoParams(params, w, videoError))
             {
                 return errResult(request, videoError);
+            }
+            std::string layoutError;
+            if (!applyUiLayoutParams(params, w, layoutError))
+            {
+                return errResult(request, layoutError);
             }
         }
         if (params.contains("textKey"))
@@ -10227,6 +10545,11 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             if (!applyUiVideoParams(params, probe, videoError))
             {
                 return errResult(request, videoError);
+            }
+            std::string layoutError;
+            if (!applyUiLayoutParams(params, probe, layoutError))
+            {
+                return errResult(request, layoutError);
             }
         }
         struct ParsedUiFx
@@ -10423,9 +10746,10 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             widget->raycastTarget = params["raycastTarget"].get<bool>();
         }
-        if (params.contains("anchor") && params["anchor"].is_string())
         {
-            widget->anchor = params["anchor"].get<std::string>();
+            // Checked above: anchor, its margins and the layout fields.
+            std::string layoutError;
+            applyUiLayoutParams(params, *widget, layoutError);
         }
         if (params.contains("anchorOffsetX") && params["anchorOffsetX"].is_number())
         {
@@ -10724,6 +11048,15 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"anchor", widget->anchor},
              {"anchorOffsetX", widget->anchorOffsetX},
              {"anchorOffsetY", widget->anchorOffsetY},
+             {"anchorMargin",
+              nlohmann::json::array({widget->anchorMargin[0], widget->anchorMargin[1], widget->anchorMargin[2], widget->anchorMargin[3]})},
+             {"layout", widget->layout.empty() ? std::string("none") : widget->layout},
+             {"layoutSpacing", widget->layoutSpacing},
+             {"layoutPadding",
+              nlohmann::json::array({widget->layoutPadding[0], widget->layoutPadding[1], widget->layoutPadding[2], widget->layoutPadding[3]})},
+             {"layoutAlign", widget->layoutAlign.empty() ? std::string("start") : widget->layoutAlign},
+             {"layoutColumns", widget->layoutColumns},
+             {"layoutFit", widget->layoutFit},
              {"onClick", widget->onClick},
              {"scrollMovement", widget->scrollMovement},
              {"restrictWithin", widget->restrictWithin},
@@ -10929,9 +11262,60 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 clip.name = clipName;
                 clip.startFrame = entry["startFrame"].get<int>();
                 clip.frameCount = entry["frameCount"].get<int>();
+                // Its own fps and loop: left out, the sprite's.
+                if (entry.contains("fps"))
+                {
+                    if (!entry["fps"].is_number() || !(entry["fps"].get<float>() >= 0.f))
+                    {
+                        return errResult(request, "bad_clips: a clip's fps is a number from 0 up (0 is the sprite's)");
+                    }
+                    clip.fps = entry["fps"].get<float>();
+                }
+                if (entry.contains("loop"))
+                {
+                    if (!entry["loop"].is_boolean())
+                    {
+                        return errResult(request, "bad_clips: a clip's loop is true or false");
+                    }
+                    clip.loop = entry["loop"].get<bool>() ? 1 : 0;
+                }
+                if (entry.contains("events"))
+                {
+                    if (!entry["events"].is_array() || entry["events"].size() > static_cast<std::size_t>(mh::Sprite::kMaxClipEvents))
+                    {
+                        return errResult(request, "bad_clips: a clip's events are a list of at most 16");
+                    }
+                    for (const auto& event : entry["events"])
+                    {
+                        const bool whole = event.is_object() && event.contains("frame") && event["frame"].is_number_integer() &&
+                                           event.contains("message") && event["message"].is_string();
+                        const int frame = whole ? event["frame"].get<int>() : -1;
+                        const std::string message = whole ? event["message"].get<std::string>() : std::string();
+                        if (!whole || frame < 0 || frame >= std::max(clip.frameCount, 1) || message.empty() ||
+                            static_cast<int>(message.size()) > mh::Sprite::kMaxClipName)
+                        {
+                            return errResult(
+                                request, "bad_clips: an event is {\"frame\", \"message\"}, the frame counted from the clip's first and inside it");
+                        }
+                        clip.events.push_back({frame, message});
+                    }
+                }
                 parsedClips.push_back(std::move(clip));
             }
             replaceClips = true;
+        }
+        bool hasPivot = false;
+        float pivot[2] = {0.5f, 0.5f};
+        if (params.contains("pivot"))
+        {
+            const nlohmann::json& given = params["pivot"];
+            if (!given.is_array() || given.size() != 2 || !given[0].is_number() || !given[1].is_number())
+            {
+                return errResult(request, "bad_pivot");
+            }
+            pivot[0] = given[0].get<float>();
+            pivot[1] = given[1].get<float>();
+            hasPivot = true;
         }
         bool hasClip = false;
         bool clearClip = false;
@@ -11023,6 +11407,10 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         if (params.contains("flipY") && params["flipY"].is_boolean())
         {
             sprite->setFlipY(params["flipY"].get<bool>());
+        }
+        if (hasPivot)
+        {
+            sprite->setPivot(pivot[0], pivot[1]);
         }
         if (params.contains("shading"))
         {
@@ -11126,11 +11514,29 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             {
                 continue;
             }
-            clipsJson.push_back({
+            nlohmann::json clipJson = {
                 {"name", clip->name},
                 {"startFrame", clip->startFrame},
                 {"frameCount", clip->frameCount},
-            });
+            };
+            if (clip->fps > 0.f)
+            {
+                clipJson["fps"] = clip->fps;
+            }
+            if (clip->loop >= 0)
+            {
+                clipJson["loop"] = clip->loop != 0;
+            }
+            if (!clip->events.empty())
+            {
+                nlohmann::json events = nlohmann::json::array();
+                for (const mh::SpriteClipEvent& event : clip->events)
+                {
+                    events.push_back({{"frame", event.frame}, {"message", event.message}});
+                }
+                clipJson["events"] = std::move(events);
+            }
+            clipsJson.push_back(std::move(clipJson));
         }
         const char* shadingName = "alpha";
         switch (sprite->shading())
@@ -11162,6 +11568,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 {"shading", shadingName},
                 {"flipX", sprite->flipX()},
                 {"flipY", sprite->flipY()},
+                {"pivot", {sprite->pivotX(), sprite->pivotY()}},
                 {"columns", sprite->columns()},
                 {"rows", sprite->rows()},
                 {"startFrame", sprite->startFrame()},
@@ -11261,6 +11668,287 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             return errResult(request, "bad_cells");
         }
 
+        // Everything is read before anything is changed, so a call that is refused changes nothing.
+        const auto integers = [](const nlohmann::json& value, std::size_t count, int* out) {
+            if (!value.is_array() || value.size() != count)
+            {
+                return false;
+            }
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                if (!value[i].is_number_integer())
+                {
+                    return false;
+                }
+                out[i] = value[i].get<int>();
+            }
+            return true;
+        };
+        const auto tileList = [&params](const char* key, std::vector<int>& out) {
+            if (!params.contains(key))
+            {
+                return true;
+            }
+            const nlohmann::json& list = params[key];
+            if (!list.is_array() || list.size() > static_cast<std::size_t>(mh::Tilemap::kMaxListedTiles))
+            {
+                return false;
+            }
+            for (const auto& entry : list)
+            {
+                if (!entry.is_number_integer() || entry.get<int>() < 0)
+                {
+                    return false;
+                }
+                out.push_back(entry.get<int>());
+            }
+            return true;
+        };
+        std::vector<int> solid;
+        std::vector<int> oneWay;
+        if (!tileList("solid", solid))
+        {
+            return errResult(request, "bad_solid");
+        }
+        if (!tileList("oneWay", oneWay))
+        {
+            return errResult(request, "bad_one_way");
+        }
+        mh::TilemapCollision collision = map->collision();
+        if (params.contains("collision"))
+        {
+            const std::string text = params["collision"].is_string() ? params["collision"].get<std::string>() : std::string("?");
+            if (text == "none")
+            {
+                collision = mh::TilemapCollision::None;
+            }
+            else if (text == "solid")
+            {
+                collision = mh::TilemapCollision::Solid;
+            }
+            else
+            {
+                return errResult(request, "bad_collision");
+            }
+        }
+        if (params.contains("collisionDepth") && (!params["collisionDepth"].is_number() || params["collisionDepth"].get<float>() < 0.f))
+        {
+            return errResult(request, "bad_collision_depth");
+        }
+
+        std::vector<mh::TilemapTerrain> terrains = map->terrains();
+        if (params.contains("terrains"))
+        {
+            terrains.clear();
+            const nlohmann::json& list = params["terrains"];
+            if (!list.is_array() || list.size() > static_cast<std::size_t>(mh::Tilemap::kMaxTerrains))
+            {
+                return errResult(request, "bad_terrains");
+            }
+            for (const auto& entry : list)
+            {
+                if (!entry.is_object() || !entry.contains("name") || !entry["name"].is_string() || entry["name"].get<std::string>().empty() ||
+                    !entry.contains("firstTile") || !entry["firstTile"].is_number_integer() || entry["firstTile"].get<int>() < 0)
+                {
+                    return errResult(request, "bad_terrains");
+                }
+                mh::TilemapTerrain terrain;
+                terrain.name = entry["name"].get<std::string>();
+                terrain.firstTile = entry["firstTile"].get<int>();
+                if (entry.contains("tiles"))
+                {
+                    if (!entry["tiles"].is_number_integer() || (entry["tiles"].get<int>() != 16 && entry["tiles"].get<int>() != 47))
+                    {
+                        return errResult(request, "bad_terrains");
+                    }
+                    terrain.tiles = entry["tiles"].get<int>();
+                }
+                for (const mh::TilemapTerrain& other : terrains)
+                {
+                    if (other.name == terrain.name)
+                    {
+                        return errResult(request, "bad_terrains");
+                    }
+                }
+                terrains.push_back(std::move(terrain));
+            }
+        }
+
+        std::vector<mh::TilemapAnimation> animations;
+        if (params.contains("animations"))
+        {
+            const nlohmann::json& list = params["animations"];
+            if (!list.is_array() || list.size() > static_cast<std::size_t>(mh::Tilemap::kMaxAnimations))
+            {
+                return errResult(request, "bad_animations");
+            }
+            for (const auto& entry : list)
+            {
+                if (!entry.is_object() || !entry.contains("tile") || !entry["tile"].is_number_integer() || entry["tile"].get<int>() < 0 ||
+                    !entry.contains("frames") || !entry["frames"].is_array() || entry["frames"].empty() ||
+                    entry["frames"].size() > static_cast<std::size_t>(mh::Tilemap::kMaxAnimationFrames))
+                {
+                    return errResult(request, "bad_animations");
+                }
+                mh::TilemapAnimation animation;
+                animation.tile = entry["tile"].get<int>();
+                for (const auto& frame : entry["frames"])
+                {
+                    if (!frame.is_number_integer() || frame.get<int>() < 0)
+                    {
+                        return errResult(request, "bad_animations");
+                    }
+                    animation.frames.push_back(frame.get<int>());
+                }
+                if (entry.contains("fps"))
+                {
+                    if (!entry["fps"].is_number() || !(entry["fps"].get<float>() > 0.f))
+                    {
+                        return errResult(request, "bad_animations");
+                    }
+                    animation.fps = entry["fps"].get<float>();
+                }
+                for (const mh::TilemapAnimation& other : animations)
+                {
+                    if (other.tile == animation.tile)
+                    {
+                        return errResult(request, "bad_animations");
+                    }
+                }
+                animations.push_back(std::move(animation));
+            }
+        }
+
+        // Edits of part of the map: rectangles, single cells, and terrain that joins by itself.
+        struct TileFill
+        {
+            int values[5] = {};
+        };
+        std::vector<TileFill> fills;
+        if (params.contains("fill"))
+        {
+            if (!params["fill"].is_array())
+            {
+                return errResult(request, "bad_fill");
+            }
+            for (const auto& entry : params["fill"])
+            {
+                TileFill fill;
+                if (!integers(entry, 5, fill.values) || fill.values[2] < 1 || fill.values[3] < 1 || fill.values[4] < -1)
+                {
+                    return errResult(request, "bad_fill");
+                }
+                fills.push_back(fill);
+            }
+        }
+        struct TileSet
+        {
+            int values[3] = {};
+        };
+        std::vector<TileSet> setTiles;
+        if (params.contains("setTiles"))
+        {
+            if (!params["setTiles"].is_array())
+            {
+                return errResult(request, "bad_set_tiles");
+            }
+            for (const auto& entry : params["setTiles"])
+            {
+                TileSet cell;
+                if (!integers(entry, 3, cell.values) || cell.values[0] < 0 || cell.values[1] < 0 || cell.values[0] >= nextWidth ||
+                    cell.values[1] >= nextHeight || cell.values[2] < -1)
+                {
+                    return errResult(request, "bad_set_tiles");
+                }
+                setTiles.push_back(cell);
+            }
+        }
+        struct TerrainPaint
+        {
+            int terrain = -1;
+            bool whole = false;
+            int rect[4] = {};
+            std::vector<std::pair<int, int>> cells;
+        };
+        std::vector<TerrainPaint> paints;
+        if (params.contains("paintTerrain"))
+        {
+            if (!params["paintTerrain"].is_array())
+            {
+                return errResult(request, "bad_paint_terrain");
+            }
+            for (const auto& entry : params["paintTerrain"])
+            {
+                if (!entry.is_object() || !entry.contains("terrain") || !entry["terrain"].is_string() ||
+                    entry.contains("rect") == entry.contains("cells"))
+                {
+                    return errResult(request, "bad_paint_terrain");
+                }
+                TerrainPaint paint;
+                const std::string name = entry["terrain"].get<std::string>();
+                if (!name.empty())
+                {
+                    for (std::size_t i = 0; i < terrains.size(); ++i)
+                    {
+                        paint.terrain = terrains[i].name == name ? static_cast<int>(i) : paint.terrain;
+                    }
+                    if (paint.terrain < 0)
+                    {
+                        return errResult(request, "unknown_terrain");
+                    }
+                }
+                if (entry.contains("rect"))
+                {
+                    paint.whole = true;
+                    if (!integers(entry["rect"], 4, paint.rect) || paint.rect[2] < 1 || paint.rect[3] < 1)
+                    {
+                        return errResult(request, "bad_paint_terrain");
+                    }
+                }
+                else
+                {
+                    if (!entry["cells"].is_array())
+                    {
+                        return errResult(request, "bad_paint_terrain");
+                    }
+                    for (const auto& cell : entry["cells"])
+                    {
+                        int at[2] = {};
+                        if (!integers(cell, 2, at) || at[0] < 0 || at[1] < 0 || at[0] >= nextWidth || at[1] >= nextHeight)
+                        {
+                            return errResult(request, "bad_paint_terrain");
+                        }
+                        paint.cells.emplace_back(at[0], at[1]);
+                    }
+                }
+                paints.push_back(std::move(paint));
+            }
+        }
+        if (params.contains("retile") && !params["retile"].is_boolean())
+        {
+            return errResult(request, "bad_retile");
+        }
+        // The tiles of a rectangle, given back: what is inside the map, 4096 cells at most.
+        int read[4] = {};
+        const bool hasRead = params.contains("read");
+        if (hasRead)
+        {
+            if (!integers(params["read"], 4, read))
+            {
+                return errResult(request, "bad_read");
+            }
+            const int right = std::min(read[0] + read[2], nextWidth);
+            const int top = std::min(read[1] + read[3], nextHeight);
+            read[0] = std::max(read[0], 0);
+            read[1] = std::max(read[1], 0);
+            read[2] = right - read[0];
+            read[3] = top - read[1];
+            if (read[2] < 1 || read[3] < 1 || read[2] * read[3] > 4096)
+            {
+                return errResult(request, "bad_read");
+            }
+        }
+
         if (params.contains("textureFile") && params["textureFile"].is_string())
         {
             map->setTextureFile(params["textureFile"].get<std::string>());
@@ -11285,6 +11973,59 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             return errResult(request, "bad_cells");
         }
+        if (params.contains("terrains"))
+        {
+            map->setTerrains(terrains);
+        }
+        if (params.contains("animations"))
+        {
+            map->setAnimations(std::move(animations));
+        }
+        // How many cells of the map the edits went over: a rectangle counts for what of it is inside.
+        int painted = 0;
+        const auto inside = [map](int x, int y, int width, int height) {
+            const int across = std::min(x + width, map->width()) - std::max(x, 0);
+            const int up = std::min(y + height, map->height()) - std::max(y, 0);
+            return across > 0 && up > 0 ? across * up : 0;
+        };
+        for (const TileFill& fill : fills)
+        {
+            map->fillTiles(fill.values[0], fill.values[1], fill.values[2], fill.values[3], fill.values[4]);
+            painted += inside(fill.values[0], fill.values[1], fill.values[2], fill.values[3]);
+        }
+        for (const TileSet& cell : setTiles)
+        {
+            painted += map->setTile(cell.values[0], cell.values[1], cell.values[2]) ? 1 : 0;
+        }
+        for (const TerrainPaint& paint : paints)
+        {
+            if (paint.whole)
+            {
+                map->fillTerrain(paint.rect[0], paint.rect[1], paint.rect[2], paint.rect[3], paint.terrain);
+                painted += inside(paint.rect[0], paint.rect[1], paint.rect[2], paint.rect[3]);
+            }
+            for (const auto& cell : paint.cells)
+            {
+                painted += map->paintTerrain(cell.first, cell.second, paint.terrain) ? 1 : 0;
+            }
+        }
+        if (params.value("retile", false))
+        {
+            map->retile();
+        }
+        if (params.contains("solid"))
+        {
+            map->setSolidTiles(std::move(solid));
+        }
+        if (params.contains("oneWay"))
+        {
+            map->setOneWayTiles(std::move(oneWay));
+        }
+        if (params.contains("collisionDepth"))
+        {
+            map->setCollisionDepth(params["collisionDepth"].get<float>());
+        }
+        map->setCollision(collision);
         if (params.contains("sortingOrder"))
         {
             map->setSortingOrder(params["sortingOrder"].get<int>());
@@ -11293,20 +12034,53 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             map->setCrisp(params["crisp"].get<bool>());
         }
-        return okResult(
-            request,
+        nlohmann::json terrainsJson = nlohmann::json::array();
+        for (const mh::TilemapTerrain& terrain : map->terrains())
+        {
+            terrainsJson.push_back({{"name", terrain.name}, {"firstTile", terrain.firstTile}, {"tiles", terrain.tiles}});
+        }
+        nlohmann::json animationsJson = nlohmann::json::array();
+        for (const mh::TilemapAnimation& animation : map->animations())
+        {
+            animationsJson.push_back({{"tile", animation.tile}, {"frames", animation.frames}, {"fps", animation.fps}});
+        }
+        nlohmann::json reply = {
+            {"name", node->name()},
+            {"textureFile", map->textureFile()},
+            {"columns", map->columns()},
+            {"rows", map->rows()},
+            {"tileSize", map->tileSize()},
+            {"width", map->width()},
+            {"height", map->height()},
+            {"sortingOrder", map->sortingOrder()},
+            {"crisp", map->crisp()},
+            {"cellCount", static_cast<int>(map->cells().size())},
+            {"collision", map->collision() == mh::TilemapCollision::Solid ? "solid" : "none"},
+            {"solid", map->solidTiles()},
+            {"oneWay", map->oneWayTiles()},
+            {"collisionDepth", map->collisionDepth()},
+            {"terrains", std::move(terrainsJson)},
+            {"animations", std::move(animationsJson)},
+        };
+        if (!fills.empty() || !setTiles.empty() || !paints.empty())
+        {
+            reply["painted"] = painted;
+        }
+        if (hasRead)
+        {
+            // Rows from the bottom one up, each from left to right.
+            nlohmann::json tiles = nlohmann::json::array();
+            for (int y = read[1]; y < read[1] + read[3]; ++y)
             {
-                {"name", node->name()},
-                {"textureFile", map->textureFile()},
-                {"columns", map->columns()},
-                {"rows", map->rows()},
-                {"tileSize", map->tileSize()},
-                {"width", map->width()},
-                {"height", map->height()},
-                {"sortingOrder", map->sortingOrder()},
-                {"crisp", map->crisp()},
-                {"cellCount", static_cast<int>(map->cells().size())},
-            });
+                for (int x = read[0]; x < read[0] + read[2]; ++x)
+                {
+                    tiles.push_back(map->tileAt(x, y));
+                }
+            }
+            reply["read"] = {read[0], read[1], read[2], read[3]};
+            reply["tiles"] = std::move(tiles);
+        }
+        return okResult(request, std::move(reply));
     }
 
     if (type == "set_character")
@@ -14619,6 +15393,14 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             {
                 return errResult(request, "no_project");
             }
+            if (params.contains("livePreview"))
+            {
+                if (!params["livePreview"].is_boolean())
+                {
+                    return errResult(request, "bad_livePreview");
+                }
+                remoteDebugLivePreview() = params["livePreview"].get<bool>();
+            }
             remoteDebugPlay(params.value("port", 0));
         }
         else if (type == "stop_game")
@@ -14640,7 +15422,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         static const std::set<std::string> kGameCommands = {
             "ping", "stats", "log", "frame", "set_frame", "list_nodes", "behaviours", "set_node", "set_field",
             "pause", "resume", "step", "input", "screenshot", "language", "cutscene", "video", "ragdoll",
-            "replay", "reload_behaviours"};
+            "replay", "reload_behaviours", "reload_scene"};
         if (kGameCommands.count(what) == 0)
         {
             return errResult(request, "bad_command_type");

@@ -27,6 +27,8 @@ Do not add a behaviour class under `Game/src`, and do not make a second registry
 
 The editor does not link it either. It loads a private copy and can reload it after a compile.
 
+Each running game and each open editor keeps its copies in a folder of its own, `behaviour-hot/<process id>` beside its executable (`mh::processFolder`), so several can run from the same place and reload at the same time. The folders of the ones that are no longer running are removed when another starts.
+
 The library contains only the behaviour classes of the open project.
 
 ### Pieces
@@ -250,6 +252,23 @@ A behaviour changes the window while the game runs through `session->window` (`W
 
 `mh::savePlayerWindow(width, height, fullscreen)` (`Config.h`) keeps the choice for the next start. It writes those three values into `engine.json` and leaves the rest of the file. Nothing calls it automatically: a settings menu does, after `setResolution` or `setFullscreen`. It returns false when the size is not positive or the file cannot be written.
 
+## Saved games
+
+`mh::save` (`SaveData.h`) keeps what a game wants to find at its next run: named slots of text, JSON as a rule.
+
+```cpp
+mh::save::write("slot1", state.dump());
+std::string text;
+if (mh::save::read("slot1", text)) { /* parse it */ }
+```
+
+- `write`, `read`, `exists`, `remove` and `list` work on slots; a slot's name is 1 to 64 letters, digits, `-` and `_`.
+- On a desktop a slot is the file `<slot>.sav` in a folder of the user's, named after the project's executable (`%APPDATA%\<game>\saves` on Windows). The file is written beside the old one and then put in its place.
+- In a browser a slot is an entry of the page's `localStorage`, so a web game saves with the same calls.
+- `setGameName` gives the folder another name, and `setFolder` another place.
+
+`guide(topic="saves")` has the places on each platform and the limits of a browser.
+
 ## Fields, the registry and scene JSON
 
 ### Registering a type
@@ -349,7 +368,7 @@ Every package leaves out:
 
 An optimized package, Windows or web, also leaves out the files that nothing names. A file goes in when:
 
-- a scene of the project's scene list names it, by path or by library id, directly or through a prefab, a UI document, a puppet or a font;
+- a scene of the project's scene list names it, by path or by library id, directly or through a prefab, a UI document, a puppet or a font. The mesh id of one piece of a model imported in pieces names that piece's mesh file;
 - `project.json` names it outside its library; or
 - a string in the sources of `Behaviours/` names it.
 

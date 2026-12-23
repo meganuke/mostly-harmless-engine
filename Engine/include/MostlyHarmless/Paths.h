@@ -22,5 +22,10 @@ MH_API bool tryUseProjectDirectory(const std::filesystem::path& path);
 MH_API std::filesystem::path resolveResourcePath(const std::filesystem::path& path);
 // ui/pause.json from the active content folder, beside the executable, or engine Content/.
 MH_API std::filesystem::path builtinPauseDocument();
+// A folder of this process's own under `parent`, named with the process's id and made when it
+// is not there: for a file two running copies of a program must not share, such as the copy of
+// a library each one loads. The folders left under `parent` by processes that are no longer
+// running are removed first. Empty when the folder cannot be made.
+MH_API std::filesystem::path processFolder(const std::filesystem::path& parent);
 
 } // namespace mh
