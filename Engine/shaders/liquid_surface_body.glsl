@@ -314,6 +314,30 @@ vec3 liquidSolid(vec3 world, vec3 normal, vec3 dir)
     return lit;
 }
 
+// How far the sky drawn at a place by the edge of the picture can be taken to go on past
+// that edge, 0 to 1, for a ray that left the picture there. Not at all where the eye looks
+// down at that place: a sea with nothing under it is drawn as the lower half of the sky
+// there, which no ray that goes up comes to. And only as far as the sky is the whole of
+// that edge and not a patch of it: a window that reaches the top of the picture has a
+// ceiling over it, not more sky. Four places along the same edge say which.
+float liquidOpenSky(vec2 at, vec3 eye)
+{
+    if (normalize(liqWorld(at, 0.5) - eye).y <= 0.0)
+    {
+        return 0.0;
+    }
+    vec2 edge = min(at, vec2(1.0) - at);
+    vec2 along = edge.y < edge.x ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+    float open = 0.0;
+    for (int i = 0; i < 4; ++i)
+    {
+        float aside = i == 0 ? -0.3 : (i == 1 ? -0.12 : (i == 2 ? 0.12 : 0.3));
+        vec2 beside = clamp(at + along * aside, vec2(0.005), vec2(0.995));
+        open += liqSceneDepth(beside) <= 0.0001 ? 0.25 : 0.0;
+    }
+    return open * open;
+}
+
 // What a ray that leaves the surface sees of the lit picture. It is followed through the
 // world by steps that are so many pixels of the picture, two for the first steps and a
 // little more each time after them. Each time it passes behind what the picture shows, the
@@ -325,9 +349,11 @@ vec3 liquidSolid(vec3 world, vec3 normal, vec3 dir)
 // ray is behind for three pixels or fewer is not taken: a board seen edge on is a broken
 // line in the picture. Each pixel starts a part of a step further than its neighbours, so
 // that what some rays step over has a grainy edge and not a banded one.
-// found is how much of the mirror that gave, 0 to 1: nothing where the ray leaves the
-// picture or meets only the sky, and less toward the edges of the picture and for a ray
-// that comes back at the eye, which would show the side of things the picture does not have.
+// A ray that met nothing sees the sky, or what is farther than it was followed, where the
+// picture has it: at the place a ray that goes on for ever comes to.
+// found is how much of the mirror all that gave, 0 to 1: nothing where the ray leaves the
+// picture, and less toward the edges of the picture and for a ray that comes back at the
+// eye, which would show the side of things the picture does not have.
 vec3 liquidMirrored(vec3 from, vec3 mirrored, vec3 dir, out float found)
 {
     found = 0.0;
@@ -344,6 +370,9 @@ vec3 liquidMirrored(vec3 from, vec3 mirrored, vec3 dir, out float found)
     // The part of the mirror nothing has been seen in yet.
     float left = 1.0;
     bool behind = false;
+    // The last place of the picture the ray was over, and whether the sky is drawn there.
+    vec2 lastUv = vec2(0.5);
+    bool lastSky = false;
     for (int i = 0; i < 112; ++i)
     {
         vec4 c = c0 + cd * t;
@@ -370,6 +399,8 @@ vec3 liquidMirrored(vec3 from, vec3 mirrored, vec3 dir, out float found)
             break;
         }
         float depth = liqSceneDepth(uv);
+        lastUv = uv;
+        lastSky = depth <= 0.0001;
         bool now = depth > 0.0001 && distance(p, eye) > distance(liqWorld(uv, depth), eye);
         if (now && !behind)
         {
@@ -424,6 +455,38 @@ vec3 liquidMirrored(vec3 from, vec3 mirrored, vec3 dir, out float found)
             }
         }
         behind = now;
+    }
+    // What the ray met nothing in sees what is at the end of it: the place in the picture a
+    // ray that goes on for ever comes to, which is where the eye sees the same far thing.
+    // The sky is that (a window is the sky seen through a wall), and so is anything farther
+    // than the ray was followed. A ray that leaves the picture over open sky sees the sky
+    // too (liquidOpenSky): it goes on past the edge, and the water at one's feet mirrors the
+    // sky overhead.
+    if (left > 0.03)
+    {
+        vec2 far = cd.w > 0.001 ? liqUv(cd) : vec2(-1.0);
+        if (all(greaterThanEqual(far, vec2(0.0))) && all(lessThanEqual(far, vec2(1.0))))
+        {
+            float depth = liqSceneDepth(far);
+            if (depth <= 0.0001)
+            {
+                seen += left * liqScene(far);
+                left = 0.0;
+            }
+            else if (distance(liqWorld(far, depth), eye) > t)
+            {
+                vec2 edge = min(far, vec2(1.0) - far);
+                float share = smoothstep(0.0, 0.08, min(edge.x, edge.y));
+                seen += left * share * liqScene(far);
+                left *= 1.0 - share;
+            }
+        }
+        else if (lastSky)
+        {
+            float open = liquidOpenSky(lastUv, eye);
+            seen += left * open * liqScene(lastUv);
+            left *= 1.0 - open;
+        }
     }
     if (left > 0.999)
     {
@@ -487,19 +550,32 @@ bool liquidSurface(vec2 uv, out vec3 color)
     float facing = dot(normal, toSun);
     vec3 tint = uSurface.color.rgb;
     float hidden = 1.0 - exp(-thickness * uSurface.color.w);
+    // How much of the sun reaches the surface there: its shadow maps, read as the scene's
+    // light reads them (each map blends into the next, and the shadow fades where there is
+    // no farther one), and as dark as the light says its shadow is. The walls of a room keep
+    // the sun off the water in it, its colour and its highlight alike. Past the last map,
+    // and under a sun that casts none, all of it reaches. With the eye under the water the
+    // ray has no surface to ask at: what counts then is whether the eye itself is in the sun.
+    float sunlit = 1.0;
+    if (uSurface.sunDir.w > 0.5 && uSurface.shadowInfo.x > 0.5)
+    {
+        float reached = directionalCascadeShadow(
+            0, 1.0, 1.0, inside ? eye : world, inside ? vec3(0.0, 1.0, 0.0) : normal, toSun, MH_LIQUID_VULKAN_DEPTH);
+        sunlit = mix(1.0, reached, clamp(uSurface.shadowInfo.z, 0.0, 1.0));
+    }
     vec3 lit;
     if (plain)
     {
-        // Two flat tones and a hard highlight.
-        float tone = uSurface.sunDir.w > 0.5 ? (facing > 0.1 ? 1.0 : 0.6) : 1.0;
+        // Two flat tones and a hard highlight: what the sun does not reach is in the darker one.
+        float tone = uSurface.sunDir.w > 0.5 ? (facing > 0.1 && sunlit > 0.5 ? 1.0 : 0.6) : 1.0;
         vec3 body = tint * tone * (uSurface.sky.rgb + uSurface.sunColor.rgb * 0.5);
         lit = mix(behind, body, max(hidden, 0.55));
         vec3 halfway = normalize(toSun - dir);
-        lit += uSurface.sunColor.rgb * step(0.985, dot(normal, halfway)) * uSurface.sunDir.w * 0.5;
+        lit += uSurface.sunColor.rgb * step(0.985, dot(normal, halfway)) * uSurface.sunDir.w * 0.5 * step(0.5, sunlit);
     }
     else
     {
-        vec3 body = tint * (uSurface.sky.rgb + uSurface.sunColor.rgb * clamp(facing * 0.5 + 0.5, 0.0, 1.0) * 0.6);
+        vec3 body = tint * (uSurface.sky.rgb + uSurface.sunColor.rgb * clamp(facing * 0.5 + 0.5, 0.0, 1.0) * 0.6 * sunlit);
         // A thin layer already takes some of the liquid's colour.
         vec3 through = behind * mix(vec3(1.0), tint, clamp(thickness * uSurface.color.w * 2.0, 0.0, 0.6));
         lit = mix(through, body, hidden);
@@ -513,9 +589,11 @@ bool liquidSurface(vec2 uv, out vec3 color)
         if (asked > 0.0 && mirror > 0.0)
         {
             // A liquid that mirrors: what the picture shows where the mirrored ray goes, and
-            // where it shows nothing, the light from all round as dim as it is.
+            // where it shows nothing, the light from all round as dim as it is. Looked into
+            // from above it mirrors two parts in a hundred, which is enough for a flame or
+            // the sun to show in it: the ray is followed for every pixel.
             float found = 0.0;
-            vec3 seen = mirror * asked > 0.012 ? liquidMirrored(world + normal * 0.03, mirrored, dir, found) : vec3(0.0);
+            vec3 seen = liquidMirrored(world + normal * 0.03, mirrored, dir, found);
             vec3 around = mix(uSurface.sky.rgb * skyward, seen, found);
             lit = mix(lit, mix(sheen, around, asked), mirror * mix(0.6, 1.0, asked));
         }
@@ -525,7 +603,7 @@ bool liquidSurface(vec2 uv, out vec3 color)
         }
         vec3 halfway = normalize(toSun - dir);
         float spark = pow(clamp(dot(normal, halfway), 0.0, 1.0), 180.0);
-        lit += uSurface.sunColor.rgb * spark * uSurface.sunDir.w * (inside ? 0.0 : 1.0);
+        lit += uSurface.sunColor.rgb * spark * uSurface.sunDir.w * sunlit * (inside ? 0.0 : 1.0);
     }
     vec4 haze = mhFog(world, false);
     color = mix(lit, haze.rgb, haze.a);

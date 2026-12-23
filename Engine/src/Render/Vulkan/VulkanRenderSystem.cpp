@@ -3141,6 +3141,7 @@ void VulkanRenderSystem::drawTransparentPass()
                 sunShadow.matrices = m_frameUbo.shadowMatrix[slot * 6];
                 sunShadow.tiles = m_frameUbo.shadowTile[slot * 6];
                 sunShadow.phase = m_frameUbo.shadowParams[0];
+                sunShadow.light = sun;
             }
         }
         for (const LiquidSurfaceDraw& draw : m_liquidDraws)

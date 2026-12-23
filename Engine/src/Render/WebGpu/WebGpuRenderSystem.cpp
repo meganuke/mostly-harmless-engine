@@ -9352,6 +9352,7 @@ void WebGpuRenderSystem::liquidPass(wgpu::CommandEncoder& encoder)
             sunShadow.matrices = m_sceneLights.shadowMatrix[slot * 6];
             sunShadow.tiles = m_sceneLights.shadowTile[slot * 6];
             sunShadow.phase = m_sceneLights.shadowParams[0];
+            sunShadow.light = sun;
         }
     }
     for (std::size_t i = 0; i < draws.size(); ++i)

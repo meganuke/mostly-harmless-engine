@@ -9674,10 +9674,12 @@ CaseResult runT53(Session* session)
     return result;
 }
 
-// T54: water that mirrors and water that runs. A lake before a red wall, shot with its
-// mirror off and on: on, the lake shows the wall's red. Then a slab of liquid a cell and a
-// half deep laid on a stone in a LiquidVolume, with thin layers left as they land and then
-// made to run: left, a layer stays on the stone; made to run, most of it leaves by the edges.
+// T54: water that mirrors, keeps its level and runs. A lake before a red wall, shot with
+// its mirror off and on: on, the lake shows the wall's red. The same lake under a rain of
+// splashes for three seconds: each only throws water down, and the lake as a whole is still
+// at its level afterwards. Then a slab of liquid a cell and a half deep laid on a stone in a
+// LiquidVolume, with thin layers left as they land and then made to run: left, a layer stays
+// on the stone; made to run, most of it leaves by the edges.
 CaseResult runT54(Session* session)
 {
     CaseResult result;
@@ -9719,7 +9721,8 @@ CaseResult runT54(Session* session)
         wallMaterial.setEmissiveIntensity(4.f);
         wallMaterial.setDoubleSided(true);
         addSun(scene, false);
-        if (mh::Camera* camera = addCamera(scene, {0.f, 2.f, 9.f}, 60.f, 200.f))
+        mh::Camera* camera = addCamera(scene, {0.f, 2.f, 9.f}, 60.f, 200.f);
+        if (camera)
         {
             camera->node()->setEulerDegrees({-10.f, 0.f, 0.f});
         }
@@ -9740,9 +9743,16 @@ CaseResult runT54(Session* session)
         water->setColor({0.02f, 0.05f, 0.06f});
         const mh::Matrix4 bedWorld = mh::Matrix4::translation({0.f, -2.f, 0.f}) * mh::Matrix4::scale({60.f, 1.f, 60.f});
         const mh::Matrix4 wallWorld = mh::Matrix4::translation({0.f, 3.f, -9.f}) * mh::Matrix4::scale({16.f, 6.f, 0.5f});
+        // A roof over the whole lake, put up for the last pictures.
+        const mh::Matrix4 roofWorld = mh::Matrix4::translation({0.f, 7.f, 0.f}) * mh::Matrix4::scale({40.f, 0.5f, 40.f});
+        bool roofed = false;
         session->onDraw = [&]() {
             renderer.drawMesh(*box, bedMaterial, bedWorld, 0, box->indexCount());
             renderer.drawMesh(*box, wallMaterial, wallWorld, 0, box->indexCount());
+            if (roofed)
+            {
+                renderer.drawMesh(*box, bedMaterial, roofWorld, 0, box->indexCount());
+            }
         };
         const auto shoot = [&](mh::Image& shot, const char* name) {
             for (int i = 0; i < 30; ++i)
@@ -9786,12 +9796,216 @@ CaseResult runT54(Session* session)
         const bool plainTaken = shoot(plainShot, "plain");
         water->setReflection(1.f);
         const bool mirrorTaken = shoot(mirrorShot, "mirror");
+        // A rain of splashes over the middle of the lake, eight a frame for three seconds,
+        // then two seconds for the rings to die: the height far from them is the level's.
+        std::uint32_t seed = 12345u;
+        const auto random = [&seed]() {
+            seed = seed * 1664525u + 1013904223u;
+            return static_cast<float>(seed >> 8) / 16777216.f;
+        };
+        for (int frame = 0; frame < 180; ++frame)
+        {
+            for (int drop = 0; drop < 8; ++drop)
+            {
+                water->splash({(random() * 2.f - 1.f) * 3.f, water->level(), (random() * 2.f - 1.f) * 3.f}, 0.25f, 1.5f);
+            }
+            session->frame(scene, kDt, true, nullptr);
+        }
+        float lowest = 0.f;
+        for (int frame = 0; frame < 120; ++frame)
+        {
+            session->frame(scene, kDt, true, nullptr);
+        }
+        float corner = 0.f;
+        float side = 0.f;
+        const bool levelRead = water->surfaceHeight(6.5f, 6.5f, corner) && water->surfaceHeight(-6.5f, 0.f, side);
+        lowest = std::min(corner, side) - water->level();
+
+        // A splash smaller than a cell, four seconds after the rain: the water of the cell
+        // it falls in goes down. Read three frames after it is thrown, before its ring
+        // comes back, and strong enough to stand clear of what is left of the rain's rings.
+        float sunk = 0.f;
+        bool smallRead = false;
+        {
+            std::vector<float> before;
+            std::vector<float> after;
+            const auto heights = [&](std::vector<float>& out) {
+                bool got = false;
+                for (int i = 0; i < 30 && !water->requestHeights(); ++i)
+                {
+                    session->frame(scene, kDt, true, nullptr);
+                }
+                for (int i = 0; i < 200 && !got; ++i)
+                {
+                    session->frame(scene, kDt, true, nullptr);
+                    got = water->takeHeights(out);
+                }
+                return got;
+            };
+            for (int frame = 0; frame < 240; ++frame)
+            {
+                session->frame(scene, kDt, true, nullptr);
+            }
+            const bool first = heights(before);
+            water->splash({5.1f, water->level(), -5.1f}, 0.05f, 30.f);
+            for (int frame = 0; frame < 3; ++frame)
+            {
+                session->frame(scene, kDt, true, nullptr);
+            }
+            const bool second = heights(after);
+            int gx = 0;
+            int gz = 0;
+            water->gridSize(gx, gz);
+            const int cx = static_cast<int>(std::floor((5.1f + 8.f) / water->gridCell()));
+            const int cz = static_cast<int>(std::floor((-5.1f + 8.f) / water->gridCell()));
+            const std::size_t cell = static_cast<std::size_t>(cz) * static_cast<std::size_t>(gx > 0 ? gx : 0) + static_cast<std::size_t>(cx);
+            smallRead = first && second && before.size() == after.size() && cx < gx && cz < gz && cell < after.size();
+            if (smallRead)
+            {
+                sunk = after[cell] - before[cell];
+            }
+        }
+
+        // The sky in the mirror: behind a camera whose background is blue, the lake beside
+        // the wall's image shows that blue, and without its mirror it does not.
+        const auto meanOver = [](const mh::Image& shot, int x0, int x1, int y0, int y1, double& red, double& green, double& blue) {
+            red = green = blue = 0.0;
+            std::size_t count = 0;
+            for (int y = shot.height * y0 / 100; y < shot.height * y1 / 100; ++y)
+            {
+                for (int x = shot.width * x0 / 100; x < shot.width * x1 / 100; ++x)
+                {
+                    const std::uint8_t* pixel = &shot.pixels[(static_cast<std::size_t>(y) * shot.width + x) * 4];
+                    red += pixel[0];
+                    green += pixel[1];
+                    blue += pixel[2];
+                    ++count;
+                }
+            }
+            if (count > 0)
+            {
+                red /= static_cast<double>(count);
+                green /= static_cast<double>(count);
+                blue /= static_cast<double>(count);
+            }
+        };
+        mh::Image skyPlain;
+        mh::Image skyMirror;
+        bool skyTaken = false;
+        if (camera)
+        {
+            camera->setBackground({0.15f, 0.35f, 1.f});
+            water->setReflection(0.f);
+            skyTaken = shoot(skyPlain, "sky-plain");
+            water->setReflection(1.f);
+            skyTaken = shoot(skyMirror, "sky-mirror") && skyTaken;
+            camera->setBackground({0.f, 0.f, 0.f});
+        }
+        // The sun kept off: a liquid of a light colour that hides what is under it, under a
+        // sun that casts, in the open, then under a roof, then under the roof with shadows
+        // of half strength.
+        mh::Image openShot;
+        mh::Image roofShot;
+        mh::Image halfShot;
+        bool shadeTaken = false;
+        if (mh::Node* sunNode = scene.root().find("Sun"))
+        {
+            mh::Light* sun = nullptr;
+            for (const auto& object : sunNode->objects())
+            {
+                sun = object && object->asLight() ? object->asLight() : sun;
+            }
+            if (sun)
+            {
+                sunNode->setEulerDegrees({-60.f, 180.f, 0.f});
+                sun->setCastShadows(true);
+                water->setReflection(0.f);
+                water->setColor({0.2f, 0.5f, 0.6f});
+                water->setOpacity(20.f);
+                shadeTaken = shoot(openShot, "open");
+                roofed = true;
+                shadeTaken = shoot(roofShot, "roofed") && shadeTaken;
+                const float strength = sun->shadowStrength();
+                sun->setShadowStrength(0.5f);
+                shadeTaken = shoot(halfShot, "roofed-half") && shadeTaken;
+                sun->setShadowStrength(strength);
+                roofed = false;
+                sun->setCastShadows(false);
+            }
+        }
         session->onDraw = nullptr;
         if (!plainTaken || !mirrorTaken)
         {
             result.check(false, "pictures", "the lake's pictures were not taken");
             return result;
         }
+        if (skyTaken)
+        {
+            double r = 0.0;
+            double g = 0.0;
+            double b = 0.0;
+            // Beside the wall's image, a little under the far shore; and at the near edge of
+            // the picture, where what is mirrored is the sky over the top of it.
+            meanOver(skyPlain, 15, 25, 55, 61, r, g, b);
+            const double plainBlue = b - r;
+            meanOver(skyMirror, 15, 25, 55, 61, r, g, b);
+            const double mirrorBlue = b - r;
+            meanOver(skyMirror, 8, 20, 80, 90, r, g, b);
+            const double nearBlue = b - r;
+            result.extra["nearSkyBlueness"] = static_cast<float>(nearBlue);
+            result.check(
+                nearBlue > plainBlue + 8.0,
+                "sky overhead",
+                "nearer the camera the lake is " + num(static_cast<float>(nearBlue)) + " of 255 bluer than red with its mirror");
+            result.extra["skyBlueness"] = static_cast<float>(mirrorBlue);
+            result.check(
+                mirrorBlue > plainBlue + 15.0,
+                "sky",
+                "beside the wall's image the lake is " + num(static_cast<float>(mirrorBlue)) + " of 255 bluer than red with its mirror, " +
+                    num(static_cast<float>(plainBlue)) + " without");
+        }
+        else
+        {
+            result.check(false, "sky", "the pictures under a blue sky were not taken");
+        }
+        if (shadeTaken)
+        {
+            double r = 0.0;
+            double g = 0.0;
+            double b = 0.0;
+            meanOver(openShot, 30, 70, 72, 92, r, g, b);
+            const double open = (r + g + b) / 3.0;
+            meanOver(roofShot, 30, 70, 72, 92, r, g, b);
+            const double under = (r + g + b) / 3.0;
+            result.extra["openBrightness"] = static_cast<float>(open);
+            meanOver(halfShot, 30, 70, 72, 92, r, g, b);
+            const double half = (r + g + b) / 3.0;
+            result.extra["roofedBrightness"] = static_cast<float>(under);
+            result.extra["halfShadeBrightness"] = static_cast<float>(half);
+            result.check(
+                open > 10.0 && under < open * 0.85,
+                "shade",
+                "the lake is " + num(static_cast<float>(open)) + " of 255 bright under the sun and " + num(static_cast<float>(under)) +
+                    " under a roof");
+            result.check(
+                half > under + (open - under) * 0.15 && half < open - (open - under) * 0.15,
+                "shade strength",
+                "under the roof with shadows of half strength the lake is " + num(static_cast<float>(half)) + " of 255 bright");
+        }
+        else
+        {
+            result.check(false, "shade", "the pictures under the sun and under a roof were not taken");
+        }
+        result.extra["smallSplashUnder"] = sunk;
+        result.check(
+            smallRead && sunk < -0.004f,
+            "small splash",
+            "a splash a fifth of a cell wide moves the water of the cell it falls in " + num(sunk * 1000.f) + " mm (down is under 0)");
+        result.extra["levelAfterSplashes"] = lowest;
+        result.check(
+            levelRead && std::fabs(lowest) < 0.02f && std::fabs(std::max(corner, side) - water->level()) < 0.02f,
+            "level",
+            "after 1440 splashes the water far from them stands " + num(lowest * 100.f) + " cm from its level");
         const double plain = redness(plainShot);
         const double mirror = redness(mirrorShot);
         result.extra["plainRedness"] = static_cast<float>(plain);

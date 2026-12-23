@@ -44,7 +44,7 @@
 // waves bend what is seen through it.
 // sunShadow, sunTile: the sun's three shadow maps, a matrix and a tile of the atlas each
 //   (directional_cascade.glsl). shadowInfo: x 1 when the sun has them, y the number of the
-//   frame that turns the filter under TAA.
+//   frame that turns the filter under TAA, z how dark the sun's shadow is, 0 to 1.
 //
 // For the shadows the parent also declares uShadowAtlas (a sampler2DShadow, or what stands
 // for one), defines MH_SHADOW_MATRIX(i) and MH_SHADOW_TILE(i) as uSurface.sunShadow[i] and

@@ -64,12 +64,12 @@ A volume meets 128 drains and moving bodies a frame. The drains come first; a bo
 - `opacity`: how much the liquid hides what is behind it, per metre.
 - `refraction`.
 - `waveRefraction`: on by default. Only the waves bend what is seen through the liquid, so still liquid shows what is under it where it is. With it off, the whole view through the liquid is shifted, and something that floats leaves an outline of its shape on the surface beside it.
-- `reflection`: 0 by default, up to 1. How much the surface mirrors what stands round it. At 1 it is water: a mirror where it is seen at a low angle, clear where it is looked into from above. What it mirrors is what the picture shows: a wall, a flame or a window that is on the screen. For what is not on the screen (the ceiling over the camera, what is behind it) it takes the light from all round. At 0 it has a pale sheen of that light and mirrors nothing.
+- `reflection`: 0 by default, up to 1. How much the surface mirrors what stands round it. At 1 it is water: a mirror where it is seen at a low angle, clear where it is looked into from above. What it mirrors is what the picture shows: a wall, a flame or a window that is on the screen. For what is not on the screen (the ceiling over the camera, what is behind it) it takes the light from all round; the open sky is the exception, which it shows past the edge of the screen as well (a window that reaches the top of the screen is not taken for open sky). It does not mirror another liquid: a cascade is not seen in the pool it falls into. At 0 it has a pale sheen of that light and mirrors nothing.
 - `surfaceLevel`: a lower value fattens the surface and keeps thin sheets.
 
 The volume does not show detail finer than a cell. A sheet or drops of less than half a cell fade away.
 
-A liquid does not cast or receive shadows. Sand is different; see below.
+A liquid casts no shadow. The sun's light on it and the sun's highlight are kept off by what shades it, through the sun's shadow maps and as dark as the light's shadow strength says: under a roof the liquid is lit by the light from all round alone. With two directional lights, the one that lights a liquid is the one whose shadows the scene draws. The other lights' shadows do not fall on it. Sand is different; see below.
 
 ## Sand (`granular=true`)
 
@@ -134,6 +134,8 @@ A bridge less than two metres above the water counts as shore.
 - `refraction`.
 - `waveRefraction`: on by default. Only the waves bend what is seen through the liquid, so still liquid shows what is under it where it is. With it off, the whole view through the liquid is shifted, and something that floats leaves an outline of its shape on the surface beside it.
 - `reflection`: as a liquid volume's. A still sheet with `reflection` at 1 is a mirror of the room it lies in.
+
+The water stays at its level: a splash and a body that falls in throw rings, and do not leave the water lower, in each basin of the sheet by itself. A splash is at least a cell and a quarter in radius; one asked for smaller is that wide and weaker. Where a collider stands in the water the surface reaches it at the height it has beside it.
 
 ## Buoyancy
 

@@ -2422,6 +2422,7 @@ void OpenGLRenderSystem::drawLiquidPass()
             sunShadow.matrices = m_shadowMatrix[slot * 6].m;
             sunShadow.tiles = m_shadowTile[slot * 6];
             sunShadow.phase = shadowFilterPhase(taaActive(), m_taaFrame);
+            sunShadow.light = sun;
             glActiveTexture(GL_TEXTURE3);
             glBindTexture(GL_TEXTURE_2D, m_targets.shadowAtlasId());
             // The texture's own compare: no sampler object on this unit.

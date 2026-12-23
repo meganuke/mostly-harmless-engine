@@ -417,7 +417,9 @@ bool LiquidSurface::takeHeights(std::vector<float>& out)
     out.resize(static_cast<std::size_t>(m_gpuCells));
     for (std::size_t i = 0; i < out.size(); ++i)
     {
-        out[i] = raw[i * 4 + 3];
+        // A dry cell has no water: what the GPU keeps there is for the picture alone.
+        const bool dry = i < m_heights.size() && m_heights[i] > m_center.y;
+        out[i] = dry ? 0.f : raw[i * 4 + 3];
     }
     return true;
 }

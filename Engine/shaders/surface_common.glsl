@@ -16,8 +16,8 @@ layout(set = 0, binding = 0) uniform SurfaceParams
     vec4 push;
 } uSurfaceSim;
 
-// A cell: x how fast its height changes, w its height over the level (the surface pass
-// reads the w of a grid).
+// A cell: x how fast its height changes, y the mean of its height over the last half second,
+// w its height over the level (the surface pass reads the w of a grid).
 // Something in the water.
 struct SurfaceShape
 {

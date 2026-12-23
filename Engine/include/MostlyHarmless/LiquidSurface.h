@@ -114,7 +114,7 @@ public:
     // the last request has not arrived yet or nothing is simulated.
     bool requestHeights();
     // True once for each request, when it has arrived: a height over the level for each
-    // cell, rows along Z.
+    // cell, rows along Z. A dry cell is 0.
     bool takeHeights(std::vector<float>& out);
 
     // Scene::update, while the scene runs. physics may be null: no shore, nothing moves in it.

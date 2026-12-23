@@ -42,6 +42,8 @@ struct LiquidSunShadow
     const float* matrices = nullptr;
     const float* tiles = nullptr;
     float phase = 0.f;
+    // The light the maps are of: its place among the lights given to fillLiquidSurfaceBlock.
+    int light = -1;
 };
 
 // The styles that draw in flat tones: the liquid is then two tones and a hard highlight,
@@ -64,13 +66,6 @@ inline LiquidSurfaceBlock fillLiquidSurfaceBlock(
     const LiquidSunShadow& shadow = LiquidSunShadow{})
 {
     LiquidSurfaceBlock block{};
-    if (shadow.matrices && shadow.tiles)
-    {
-        std::memcpy(block.sunShadow, shadow.matrices, sizeof(block.sunShadow));
-        std::memcpy(block.sunTile, shadow.tiles, sizeof(block.sunTile));
-        block.shadowInfo[0] = 1.f;
-        block.shadowInfo[1] = shadow.phase;
-    }
     std::memcpy(block.invViewProj, invViewProj.m, sizeof(block.invViewProj));
     std::memcpy(block.viewProj, viewProj.m, sizeof(block.viewProj));
     block.boxMin[0] = draw.boxMin[0];
@@ -93,15 +88,23 @@ inline LiquidSurfaceBlock fillLiquidSurfaceBlock(
     block.camera[1] = camera.y;
     block.camera[2] = camera.z;
     block.camera[3] = draw.solid ? 1.f : 0.f;
-    // The sun: the first directional light that is not the sky's occluder, as for the fog.
-    block.sunDir[1] = 1.f;
-    for (int i = 0; lights && i < lightCount; ++i)
+    // The sun: the directional light the shadow maps are of, so that what lights the liquid
+    // is what shades it; with no maps, the first directional light that is not the sky's
+    // occluder, as for the fog.
+    const bool mapped = shadow.matrices && shadow.tiles && lights && shadow.light >= 0 && shadow.light < lightCount &&
+                        lights[shadow.light].type == LightType::Directional;
+    int sun = mapped ? shadow.light : -1;
+    for (int i = 0; sun < 0 && lights && i < lightCount; ++i)
     {
-        const LightData& light = lights[i];
-        if (light.type != LightType::Directional || light.skyOccluder)
+        if (lights[i].type == LightType::Directional && !lights[i].skyOccluder)
         {
-            continue;
+            sun = i;
         }
+    }
+    block.sunDir[1] = 1.f;
+    if (sun >= 0)
+    {
+        const LightData& light = lights[sun];
         const vector3 toSun = (light.direction * -1.f).normalized();
         block.sunDir[0] = toSun.x;
         block.sunDir[1] = toSun.y;
@@ -110,7 +113,14 @@ inline LiquidSurfaceBlock fillLiquidSurfaceBlock(
         block.sunColor[0] = light.color.x * light.intensity;
         block.sunColor[1] = light.color.y * light.intensity;
         block.sunColor[2] = light.color.z * light.intensity;
-        break;
+        if (mapped)
+        {
+            std::memcpy(block.sunShadow, shadow.matrices, sizeof(block.sunShadow));
+            std::memcpy(block.sunTile, shadow.tiles, sizeof(block.sunTile));
+            block.shadowInfo[0] = 1.f;
+            block.shadowInfo[1] = shadow.phase;
+            block.shadowInfo[2] = light.shadowStrength < 0.f ? 0.f : (light.shadowStrength > 1.f ? 1.f : light.shadowStrength);
+        }
     }
     block.sunColor[3] = draw.reflection < 0.f ? 0.f : (draw.reflection > 1.f ? 1.f : draw.reflection);
     block.sky[0] = ambient.x;

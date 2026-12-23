@@ -133,7 +133,7 @@ const CaseDesc kCases[] = {
     {"T51", "Virtualized geometry casting shadows by the hundred: a grid of balls of one mesh lit in turn by a sun, a spot light and a point light that cast, the draws their shadow maps take, and each picture against the same balls as meshes.", true, true, runT51},
     {"T52", "Virtualized geometry with vertex colours and a material of two sides: a ball painted in stripes and open bowls seen from inside, one with a highlight and an outline, against the same as meshes; and the bowls with a material of one side.", true, true, runT52},
     {"T53", "The copies of a MeshInstances under Toon and under Watercolor comic: boxes under a lamp shot as loose meshes and as copies, one picture against the other, and tiles of fine noise that the painted surface's filter flattens on the copies as on the loose meshes.", true, true, runT53},
-    {"T54", "Water that mirrors and water that runs: a lake before a red wall with its mirror off and on, and a thin slab of liquid on a stone left as it lands and made to run off.", true, true, runT54},
+    {"T54", "Water that mirrors, keeps its level and runs: a lake before a red wall with its mirror off and on, the same lake after a rain of splashes, and a thin slab of liquid on a stone left as it lands and made to run off.", true, true, runT54},
 };
 
 } // namespace
