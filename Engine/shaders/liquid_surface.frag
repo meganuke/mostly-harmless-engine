@@ -58,6 +58,11 @@ vec2 liqUv(vec4 clip)
     return clip.xy / clip.w * 0.5 + 0.5;
 }
 
+vec2 liqPictureSize()
+{
+    return vec2(textureSize(uDepth, 0));
+}
+
 #include "liquid_density.glsl"
 #include "liquid_surface_body.glsl"
 

@@ -1456,6 +1456,7 @@ def set_liquid_volume(
     stiffness: float | None = None,
     restDensity: float | None = None,
     gravityScale: float | None = None,
+    spread: float | None = None,
     granular: bool | None = None,
     frictionAngle: float | None = None,
     cohesion: float | None = None,
@@ -1464,6 +1465,7 @@ def set_liquid_volume(
     opacity: float | None = None,
     refraction: float | None = None,
     waveRefraction: bool | None = None,
+    reflection: float | None = None,
     surfaceLevel: float | None = None,
     drawParticles: bool | None = None,
     buoyancy: bool | None = None,
@@ -1501,8 +1503,13 @@ def set_liquid_volume(
     Look: color [r, g, b], opacity (how fast it hides what is behind it, 1 / metres), refraction (how far it
     bends what is seen through it, 0 none), waveRefraction (true, the default: only the waves bend it, so still liquid
     shows what is under it where it is and what floats leaves no outline of itself; false shifts the whole
-    view through it as well), surfaceLevel (0.05 to 0.9: lower is fatter and keeps thin
+    view through it as well), reflection (0 to 1, 0 by default: how much it mirrors what stands round it; 1 is
+    water, a mirror at a low angle and clear from above; it mirrors what the picture shows and, for the rest,
+    the light from all round), surfaceLevel (0.05 to 0.9: lower is fatter and keeps thin
     sheets). drawParticles shows the particles instead, with the library material `material`.
+    spread (0 to 2, 0 by default) makes thin layers run: liquid less than a cell deep cannot push itself apart,
+    so at 0 what lands on a flat stone stays there in a heap, as honey would; at 1 it runs as a sheet of water
+    does, to the edge and off it. Not read by a granular material.
     buoyancy: dynamic bodies float by the liquid's density (kg/m3, water 1000) against their own, which is
     their collider's mass over its volume; a collider with no mass set is as dense as water. drag is how
     fast a body takes the liquid's velocity, per second.
@@ -1519,6 +1526,7 @@ def set_liquid_volume(
         ("stiffness", stiffness),
         ("restDensity", restDensity),
         ("gravityScale", gravityScale),
+        ("spread", spread),
         ("granular", granular),
         ("frictionAngle", frictionAngle),
         ("cohesion", cohesion),
@@ -1527,6 +1535,7 @@ def set_liquid_volume(
         ("opacity", opacity),
         ("refraction", refraction),
         ("waveRefraction", waveRefraction),
+        ("reflection", reflection),
         ("surfaceLevel", surfaceLevel),
         ("drawParticles", drawParticles),
         ("buoyancy", buoyancy),
@@ -1584,6 +1593,7 @@ def set_liquid_surface(
     opacity: float | None = None,
     refraction: float | None = None,
     waveRefraction: bool | None = None,
+    reflection: float | None = None,
     buoyancy: bool | None = None,
     density: float | None = None,
     drag: float | None = None,
@@ -1600,7 +1610,7 @@ def set_liquid_surface(
     damping how fast the waves die, per second; maxWave how far from the level a wave may reach, metres;
     push how hard what moves through the water pushes it, the size of a wake.
     Look: color [r, g, b], opacity (1 / metres: the shallows stay clear and the deep takes the colour),
-    refraction, waveRefraction, buoyancy, density and drag as set_liquid_volume. A splash and reading the water's height
+    refraction, waveRefraction, reflection, buoyancy, density and drag as set_liquid_volume. A splash and reading the water's height
     are for behaviours (LiquidSurface.h). Returns the state.
     """
     params: dict[str, Any] = {"name": name}
@@ -1616,6 +1626,7 @@ def set_liquid_surface(
         ("opacity", opacity),
         ("refraction", refraction),
         ("waveRefraction", waveRefraction),
+        ("reflection", reflection),
         ("buoyancy", buoyancy),
         ("density", density),
         ("drag", drag),

@@ -19290,6 +19290,28 @@ void testLiquidGround()
         CHECK(read != nullptr && !read->waveRefraction());
     }
     liquid->setWaveRefraction(true);
+    // A mirror and thin layers that run are options, off unless asked for: a file that has
+    // neither says nothing of them, and one that has them keeps them.
+    CHECK(liquid->reflection() == 0.f && liquid->spread() == 0.f);
+    {
+        CHECK(scene.save(file));
+        std::ifstream in(file);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(text.find("\"reflection\"") == std::string::npos && text.find("\"spread\"") == std::string::npos);
+    }
+    liquid->setReflection(3.f);
+    liquid->setSpread(0.75f);
+    CHECK(liquid->reflection() == 1.f);
+    {
+        mh::Scene mirrored;
+        mh::LiquidVolume* read = nullptr;
+        bool hasKey = true;
+        readBack(read, mirrored, hasKey);
+        CHECK(read != nullptr && read->reflection() == 1.f && near(read->spread(), 0.75f, 0.0001f));
+    }
+    liquid->setReflection(0.f);
+    liquid->setSpread(-1.f);
+    CHECK(liquid->spread() == 0.f);
     liquid->setGranular(true);
     liquid->setFrictionAngle(41.f);
     liquid->setCohesion(0.5f);
@@ -24522,6 +24544,28 @@ void testLiquidSurfaceShore()
     water->gridSize(gx, gz);
     CHECK(gx == 512 && gz == 256);
     CHECK(near(water->gridCell(), 400.f / 512.f, 0.001f));
+
+    // A mirror is an option, off unless asked for, and the file keeps it.
+    CHECK(water->reflection() == 0.f);
+    water->setReflection(0.6f);
+    const auto file = std::filesystem::temp_directory_path() / "mh-liquid-surface-mirror.json";
+    CHECK(scene.save(file));
+    {
+        NullRenderSystem nullRenderer;
+        mh::Scene again;
+        CHECK(again.load(file, nullRenderer, 1.6f));
+        mh::LiquidSurface* read = nullptr;
+        if (mh::Node* found = again.root().find("Lake"))
+        {
+            for (const auto& object : found->objects())
+            {
+                read = object && object->asLiquidSurface() ? object->asLiquidSurface() : read;
+            }
+        }
+        CHECK(read != nullptr && near(read->reflection(), 0.6f, 0.0001f));
+    }
+    std::error_code removed;
+    std::filesystem::remove(file, removed);
 }
 
 void testSwarmPartialRebake()

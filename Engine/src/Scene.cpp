@@ -3467,6 +3467,7 @@ MH_SCENE_NOINLINE bool loadLiquidSurfaceObject(
     water->setOpacity(json.value("opacity", water->opacity()));
     water->setRefraction(json.value("refraction", water->refraction()));
     water->setWaveRefraction(json.value("waveRefraction", water->waveRefraction()));
+    water->setReflection(json.value("reflection", 0.f));
     water->setBuoyancy(json.value("buoyancy", water->buoyancy()));
     water->setDensity(json.value("density", water->density()));
     water->setDrag(json.value("drag", water->drag()));
@@ -3492,6 +3493,7 @@ MH_SCENE_NOINLINE bool loadLiquidVolumeObject(
     liquid->setRestDensity(json.value("restDensity", liquid->restDensity()));
     liquid->setViscosity(json.value("viscosity", liquid->viscosity()));
     liquid->setGravityScale(json.value("gravityScale", liquid->gravityScale()));
+    liquid->setSpread(json.value("spread", 0.f));
     liquid->setGranular(json.value("granular", false));
     liquid->setFrictionAngle(json.value("frictionAngle", liquid->frictionAngle()));
     liquid->setCohesion(json.value("cohesion", liquid->cohesion()));
@@ -3504,6 +3506,7 @@ MH_SCENE_NOINLINE bool loadLiquidVolumeObject(
     liquid->setOpacity(json.value("opacity", liquid->opacity()));
     liquid->setRefraction(json.value("refraction", liquid->refraction()));
     liquid->setWaveRefraction(json.value("waveRefraction", liquid->waveRefraction()));
+    liquid->setReflection(json.value("reflection", 0.f));
     liquid->setSurfaceLevel(json.value("surfaceLevel", liquid->surfaceLevel()));
     liquid->setDrawParticles(json.value("drawParticles", liquid->drawParticles()));
     liquid->setBuoyancy(json.value("buoyancy", liquid->buoyancy()));
@@ -6389,6 +6392,10 @@ nlohmann::json writeNodeObject(
         json["opacity"] = jsonNumber(water->opacity());
         json["refraction"] = jsonNumber(water->refraction());
         json["waveRefraction"] = water->waveRefraction();
+        if (water->reflection() > 0.f)
+        {
+            json["reflection"] = jsonNumber(water->reflection());
+        }
         json["buoyancy"] = water->buoyancy();
         json["density"] = jsonNumber(water->density());
         json["drag"] = jsonNumber(water->drag());
@@ -6415,10 +6422,18 @@ nlohmann::json writeNodeObject(
                 json["castShadows"] = true;
             }
         }
+        if (liquid->spread() > 0.f)
+        {
+            json["spread"] = jsonNumber(liquid->spread());
+        }
         json["color"] = jsonVec3(liquid->color());
         json["opacity"] = jsonNumber(liquid->opacity());
         json["refraction"] = jsonNumber(liquid->refraction());
         json["waveRefraction"] = liquid->waveRefraction();
+        if (liquid->reflection() > 0.f)
+        {
+            json["reflection"] = jsonNumber(liquid->reflection());
+        }
         json["surfaceLevel"] = jsonNumber(liquid->surfaceLevel());
         json["buoyancy"] = liquid->buoyancy();
         json["density"] = jsonNumber(liquid->density());

@@ -74,6 +74,13 @@ public:
     // is. Off: the whole of what is seen through it is shifted as well.
     void setWaveRefraction(bool on) { m_waveRefraction = on; }
     bool waveRefraction() const { return m_waveRefraction; }
+    // How much it mirrors what stands round it, 0 to 1: at 1 as water does, a mirror where it
+    // is seen at a low angle and clear where it is looked into from above. What it mirrors
+    // is what the picture shows: a wall, a flame, a window that are on the screen, and for
+    // what is not there the light from all round. At 0, as it starts, it has a sheen of that
+    // light and mirrors nothing.
+    void setReflection(float reflection) { m_reflection = reflection < 0.f ? 0.f : (reflection > 1.f ? 1.f : reflection); }
+    float reflection() const { return m_reflection; }
 
     // Buoyancy, as a LiquidVolume's: see LiquidVolume::setBuoyancy.
     void setBuoyancy(bool buoyancy) { m_buoyancy = buoyancy; }
@@ -152,6 +159,7 @@ private:
     float m_opacity = 0.8f;
     float m_refraction = 1.f;
     bool m_waveRefraction = true;
+    float m_reflection = 0.f;
     bool m_buoyancy = true;
     float m_density = 1000.f;
     float m_drag = 4.f;

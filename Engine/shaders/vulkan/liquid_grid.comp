@@ -30,9 +30,30 @@ layout(std430, set = 0, binding = 4) buffer Shapes
     LiquidShape shapes[];
 } uShapes;
 
+// How deep the liquid that lies on the ground is in each column, in cells of liquid at
+// rest (liquid_column.comp). Only written, and only read, when thin layers are asked to run.
+layout(std430, set = 0, binding = 5) buffer Columns
+{
+    float depths[];
+} uColumns;
+
 float groundAt(int x, int z)
 {
     return uGround.heights[clamp(z, 0, uLiquid.grid.z - 1) * uLiquid.grid.x + clamp(x, 0, uLiquid.grid.x - 1)];
+}
+
+// The height of the liquid's surface in the column beside one whose surface is at top, as a
+// thin layer there sees it: ground that stands over its surface is a wall to it, and so are
+// the sides of the box; anything else is the neighbour's own surface, or its bare ground.
+float surfaceBeside(int x, int z, float top)
+{
+    ivec3 size = uLiquid.grid.xyz;
+    if (x < 2 || z < 2 || x > size.x - 3 || z > size.z - 3)
+    {
+        return top;
+    }
+    float ground = uGround.heights[z * size.x + x];
+    return ground >= top ? top : ground + uColumns.depths[z * size.x + x];
 }
 
 void main()
@@ -53,6 +74,29 @@ void main()
         velocity = vec3(
             liquidDecode(uGrid.cells[index].vx), liquidDecode(uGrid.cells[index].vy), liquidDecode(uGrid.cells[index].vz)) / mass;
         velocity.y += uLiquid.step.y * uLiquid.step.x;
+
+        // A thin layer (LiquidVolume::setSpread). Liquid less than about a cell deep is
+        // nowhere as dense as at rest, so its pressure pushes nothing and the layer would
+        // stay where it landed, in a heap. It is moved as a sheet of water is: down the
+        // slope of its own surface, toward where it is thinner, over an edge and off it.
+        // Past two cells deep the pressure does all of that by itself.
+        float spread = uLiquid.draw.z;
+        if (spread > 0.0 && uLiquid.grain.x <= 0.0 && x >= 2 && z >= 2 && x <= size.x - 3 && z <= size.z - 3)
+        {
+            float ground = uGround.heights[z * size.x + x];
+            float deep = uColumns.depths[z * size.x + x];
+            float over = float(y) + 0.5 - ground;
+            if (deep > 0.0 && deep < 2.0 && over > -1.5 && over < 4.5)
+            {
+                float top = ground + deep;
+                vec2 slope = 0.5 * vec2(
+                    clamp(surfaceBeside(x + 1, z, top) - top, -1.0, 1.0) - clamp(surfaceBeside(x - 1, z, top) - top, -1.0, 1.0),
+                    clamp(surfaceBeside(x, z + 1, top) - top, -1.0, 1.0) - clamp(surfaceBeside(x, z - 1, top) - top, -1.0, 1.0));
+                float thin = 1.0 - smoothstep(1.0, 2.0, deep);
+                // Gravity is negative: down the slope.
+                velocity.xz += slope * (uLiquid.step.y * uLiquid.step.x * spread * thin);
+            }
+        }
 
         // The sides of the box.
         if ((x < 2 && velocity.x < 0.0) || (x > size.x - 3 && velocity.x > 0.0))

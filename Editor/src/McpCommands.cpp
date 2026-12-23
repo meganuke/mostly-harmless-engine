@@ -4555,6 +4555,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             if (number("opacity", value)) { water->setOpacity(value); }
             if (number("refraction", value)) { water->setRefraction(value); }
             if (flag("waveRefraction", on)) { water->setWaveRefraction(on); }
+            if (number("reflection", value)) { water->setReflection(value); }
             if (flag("buoyancy", on)) { water->setBuoyancy(on); }
             if (number("density", value)) { water->setDensity(value); }
             if (number("drag", value)) { water->setDrag(value); }
@@ -4573,6 +4574,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                  {"opacity", water->opacity()},
                  {"refraction", water->refraction()},
                  {"waveRefraction", water->waveRefraction()},
+                 {"reflection", water->reflection()},
                  {"buoyancy", water->buoyancy()},
                  {"density", water->density()},
                  {"drag", water->drag()}});
@@ -4628,6 +4630,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         if (number("restDensity", value)) { liquid->setRestDensity(value); }
         if (number("viscosity", value)) { liquid->setViscosity(value); }
         if (number("gravityScale", value)) { liquid->setGravityScale(value); }
+        if (number("spread", value)) { liquid->setSpread(value); }
         if (flag("granular", on)) { liquid->setGranular(on); }
         if (number("frictionAngle", value)) { liquid->setFrictionAngle(value); }
         if (number("cohesion", value)) { liquid->setCohesion(value); }
@@ -4636,6 +4639,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         if (number("opacity", value)) { liquid->setOpacity(value); }
         if (number("refraction", value)) { liquid->setRefraction(value); }
         if (flag("waveRefraction", on)) { liquid->setWaveRefraction(on); }
+        if (number("reflection", value)) { liquid->setReflection(value); }
         if (number("surfaceLevel", value)) { liquid->setSurfaceLevel(value); }
         if (flag("drawParticles", on)) { liquid->setDrawParticles(on); }
         if (flag("buoyancy", on)) { liquid->setBuoyancy(on); }
@@ -4659,6 +4663,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"restDensity", liquid->restDensity()},
              {"viscosity", liquid->viscosity()},
              {"gravityScale", liquid->gravityScale()},
+             {"spread", liquid->spread()},
              {"granular", liquid->granular()},
              {"frictionAngle", liquid->frictionAngle()},
              {"cohesion", liquid->cohesion()},
@@ -4667,6 +4672,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"opacity", liquid->opacity()},
              {"refraction", liquid->refraction()},
              {"waveRefraction", liquid->waveRefraction()},
+             {"reflection", liquid->reflection()},
              {"surfaceLevel", liquid->surfaceLevel()},
              {"drawParticles", liquid->drawParticles()},
              {"buoyancy", liquid->buoyancy()},

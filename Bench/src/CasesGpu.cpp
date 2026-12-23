@@ -9674,4 +9674,203 @@ CaseResult runT53(Session* session)
     return result;
 }
 
+// T54: water that mirrors and water that runs. A lake before a red wall, shot with its
+// mirror off and on: on, the lake shows the wall's red. Then a slab of liquid a cell and a
+// half deep laid on a stone in a LiquidVolume, with thin layers left as they land and then
+// made to run: left, a layer stays on the stone; made to run, most of it leaves by the edges.
+CaseResult runT54(Session* session)
+{
+    CaseResult result;
+    result.id = "T54";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    if (!renderer.compute())
+    {
+        result.check(true, "compute", "this backend does not compute on the GPU: nothing to measure");
+        return result;
+    }
+    constexpr float kDt = 1.f / 60.f;
+    auto box = makeBox(0.f);
+    const auto addStatic = [](mh::Scene& scene, const char* name, const mh::vector3& at, const mh::vector3& half) {
+        mh::Node* node = scene.createEmptyNode(&scene.root(), name);
+        node->setPosition(at);
+        mh::Collider* collider = scene.addCollider(node);
+        collider->setShape(mh::ColliderShape::Box);
+        collider->setHalfExtents(half);
+    };
+
+    // The mirror.
+    {
+        mh::Scene scene;
+        SceneExit guard{&scene, &renderer};
+        scene.setPhysicsEnabled(true);
+        mh::Material bedMaterial;
+        prepareLit(bedMaterial);
+        bedMaterial.setAlbedoColor({0.25f, 0.25f, 0.25f});
+        bedMaterial.setDoubleSided(true);
+        // Lit by itself, so the wall is as red whatever way the sun is.
+        mh::Material wallMaterial;
+        prepareLit(wallMaterial);
+        wallMaterial.setAlbedoColor({0.9f, 0.05f, 0.05f});
+        wallMaterial.setEmissiveColor({1.f, 0.05f, 0.05f});
+        wallMaterial.setEmissiveIntensity(4.f);
+        wallMaterial.setDoubleSided(true);
+        addSun(scene, false);
+        if (mh::Camera* camera = addCamera(scene, {0.f, 2.f, 9.f}, 60.f, 200.f))
+        {
+            camera->node()->setEulerDegrees({-10.f, 0.f, 0.f});
+        }
+        addStatic(scene, "bed", {0.f, -2.f, 0.f}, {30.f, 0.5f, 30.f});
+        mh::Node* waterNode = scene.createLiquidSurfaceNode(&scene.root(), "lake");
+        mh::LiquidSurface* water = nullptr;
+        for (const auto& object : waterNode->objects())
+        {
+            water = object && object->asLiquidSurface() ? object->asLiquidSurface() : water;
+        }
+        if (!water)
+        {
+            result.check(false, "surface", "could not create the node");
+            return result;
+        }
+        water->setExtents(8.f, 8.f);
+        water->setCellSize(0.25f);
+        water->setColor({0.02f, 0.05f, 0.06f});
+        const mh::Matrix4 bedWorld = mh::Matrix4::translation({0.f, -2.f, 0.f}) * mh::Matrix4::scale({60.f, 1.f, 60.f});
+        const mh::Matrix4 wallWorld = mh::Matrix4::translation({0.f, 3.f, -9.f}) * mh::Matrix4::scale({16.f, 6.f, 0.5f});
+        session->onDraw = [&]() {
+            renderer.drawMesh(*box, bedMaterial, bedWorld, 0, box->indexCount());
+            renderer.drawMesh(*box, wallMaterial, wallWorld, 0, box->indexCount());
+        };
+        const auto shoot = [&](mh::Image& shot, const char* name) {
+            for (int i = 0; i < 30; ++i)
+            {
+                session->frame(scene, kDt, true, nullptr);
+            }
+            const bool wanted = renderer.requestPresentedCapture();
+            session->frame(scene, kDt, true, nullptr);
+            const bool taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+            const char* dump = std::getenv("MH_BENCH_DUMP");
+            if (dump && taken)
+            {
+                const std::filesystem::path file = std::filesystem::path(dump) /
+                    (std::string(session->rendererName()) + "-t54-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+                if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+                {
+                    std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                    std::fclose(out);
+                }
+            }
+            return taken;
+        };
+        // How much redder than green or blue the lake is, over the part of the picture where
+        // the wall's mirror image falls: the middle, from a little under the far shore down.
+        const auto redness = [](const mh::Image& shot) {
+            double sum = 0.0;
+            std::size_t count = 0;
+            for (int y = shot.height * 48 / 100; y < shot.height * 64 / 100; ++y)
+            {
+                for (int x = shot.width * 35 / 100; x < shot.width * 65 / 100; ++x)
+                {
+                    const std::uint8_t* pixel = &shot.pixels[(static_cast<std::size_t>(y) * shot.width + x) * 4];
+                    sum += static_cast<int>(pixel[0]) - std::max(static_cast<int>(pixel[1]), static_cast<int>(pixel[2]));
+                    ++count;
+                }
+            }
+            return count > 0 ? sum / static_cast<double>(count) : 0.0;
+        };
+        mh::Image plainShot;
+        mh::Image mirrorShot;
+        const bool plainTaken = shoot(plainShot, "plain");
+        water->setReflection(1.f);
+        const bool mirrorTaken = shoot(mirrorShot, "mirror");
+        session->onDraw = nullptr;
+        if (!plainTaken || !mirrorTaken)
+        {
+            result.check(false, "pictures", "the lake's pictures were not taken");
+            return result;
+        }
+        const double plain = redness(plainShot);
+        const double mirror = redness(mirrorShot);
+        result.extra["plainRedness"] = static_cast<float>(plain);
+        result.extra["mirrorRedness"] = static_cast<float>(mirror);
+        result.check(
+            mirror > plain + 12.0 && mirror > 4.0,
+            "mirror",
+            "the lake before the red wall is " + num(static_cast<float>(mirror)) + " of 255 redder than green or blue with its mirror, " +
+                num(static_cast<float>(plain)) + " without");
+    }
+
+    // Thin layers.
+    {
+        mh::Scene scene;
+        SceneExit guard{&scene, &renderer};
+        scene.setPhysicsEnabled(true);
+        addSun(scene, false);
+        addCamera(scene, {0.f, 3.f, 6.f}, 60.f, 100.f);
+        addStatic(scene, "ground", {0.f, -0.5f, 0.f}, {10.f, 0.5f, 10.f});
+        // A stone 1.2 m square whose top is a metre up.
+        addStatic(scene, "stone", {0.f, 0.5f, 0.f}, {0.6f, 0.5f, 0.6f});
+        mh::Node* liquidNode = scene.createLiquidVolumeNode(&scene.root(), "liquid");
+        liquidNode->setPosition({0.f, 1.5f, 0.f});
+        mh::LiquidVolume* liquid = nullptr;
+        for (const auto& object : liquidNode->objects())
+        {
+            liquid = object && object->asLiquidVolume() ? object->asLiquidVolume() : liquid;
+        }
+        if (!liquid)
+        {
+            result.check(false, "liquid", "could not create the node");
+            return result;
+        }
+        liquid->setExtents({2.f, 1.5f, 2.f});
+        liquid->setCellSize(0.1f);
+        liquid->setCapacity(30000);
+        liquid->setBuoyancy(false);
+        // A slab a cell and a half deep on the stone, well inside its edges.
+        mh::LiquidFill slab;
+        slab.center = {0.f, 1.08f, 0.f};
+        slab.halfSize = {0.4f, 0.075f, 0.4f};
+        // What is over the stone's top, up to three cells.
+        const mh::vector3 overCenter{0.f, 1.15f, 0.f};
+        const mh::vector3 overHalf{0.6f, 0.15f, 0.6f};
+        const auto settle = [&](float spread, float& kept) {
+            liquid->setSpread(spread);
+            liquid->clear();
+            for (int i = 0; i < 20; ++i)
+            {
+                session->frame(scene, kDt, true, nullptr);
+            }
+            liquid->fill(slab);
+            // Six seconds: what leaves has left.
+            for (int i = 0; i < 360; ++i)
+            {
+                session->frame(scene, kDt, true, nullptr);
+            }
+            // And a report from after them.
+            for (int i = 0; i < 40; ++i)
+            {
+                session->frame(scene, kDt, true, nullptr);
+            }
+            kept = liquid->fillIn(overCenter, overHalf);
+            return liquid->reportReady();
+        };
+        float left = 0.f;
+        float ran = 0.f;
+        const bool leftRead = settle(0.f, left);
+        const bool ranRead = settle(1.f, ran);
+        result.extra["keptAsItLands"] = left;
+        result.extra["keptWhenItRuns"] = ran;
+        result.check(leftRead && ranRead, "report", leftRead && ranRead ? "the reports came back from the GPU" : "a report did not come back");
+        result.check(
+            left > 0.03f && ran < left * 0.4f,
+            "thin layer",
+            num(left * 100.f) + " % of the space over the stone holds liquid when a thin layer is left as it lands, " + num(ran * 100.f) +
+                " % when it runs");
+    }
+    return result;
+}
+
 } // namespace bench

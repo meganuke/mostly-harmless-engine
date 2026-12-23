@@ -54,8 +54,9 @@ A volume meets 128 drains and moving bodies a frame. The drains come first; a bo
 ### Behaviour of the liquid
 
 - `viscosity`: 0 is water, 1 or more is honey. A higher value also calms a pool sooner; a freshly filled pool sways for more than ten seconds.
-- `stiffness`.
+- `stiffness`: how hard it resists being squeezed, 3 by default. A low value (under 1) makes the liquid slow to push itself apart: it heaps up and flows like something thick whatever its viscosity. Too high and it shakes.
 - `gravityScale`.
+- `spread`: 0 by default. Liquid less than about a cell deep cannot push itself apart, so what lands on a flat stone stays there in a heap a cell high, as honey would. With `spread` at 1 a thin layer runs as a sheet of water does: toward where it is thinner, to the edge of the stone and off it. A layer that has spread thinner than `surfaceLevel` shows is still there, still runs, and is not seen. Use it for water that pours over things; leave it at 0 for a puddle that should stay a puddle. Sand does not read it.
 
 ### Look
 
@@ -63,6 +64,7 @@ A volume meets 128 drains and moving bodies a frame. The drains come first; a bo
 - `opacity`: how much the liquid hides what is behind it, per metre.
 - `refraction`.
 - `waveRefraction`: on by default. Only the waves bend what is seen through the liquid, so still liquid shows what is under it where it is. With it off, the whole view through the liquid is shifted, and something that floats leaves an outline of its shape on the surface beside it.
+- `reflection`: 0 by default, up to 1. How much the surface mirrors what stands round it. At 1 it is water: a mirror where it is seen at a low angle, clear where it is looked into from above. What it mirrors is what the picture shows: a wall, a flame or a window that is on the screen. For what is not on the screen (the ceiling over the camera, what is behind it) it takes the light from all round. At 0 it has a pale sheen of that light and mirrors nothing.
 - `surfaceLevel`: a lower value fattens the surface and keeps thin sheets.
 
 The volume does not show detail finer than a cell. A sheet or drops of less than half a cell fade away.
@@ -131,6 +133,7 @@ A bridge less than two metres above the water counts as shore.
 - `opacity`: the shallow shore stays clear and the deep water takes the colour.
 - `refraction`.
 - `waveRefraction`: on by default. Only the waves bend what is seen through the liquid, so still liquid shows what is under it where it is. With it off, the whole view through the liquid is shifted, and something that floats leaves an outline of its shape on the surface beside it.
+- `reflection`: as a liquid volume's. A still sheet with `reflection` at 1 is a mirror of the room it lies in.
 
 ## Buoyancy
 

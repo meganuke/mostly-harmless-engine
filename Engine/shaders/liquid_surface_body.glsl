@@ -314,6 +314,125 @@ vec3 liquidSolid(vec3 world, vec3 normal, vec3 dir)
     return lit;
 }
 
+// What a ray that leaves the surface sees of the lit picture. It is followed through the
+// world by steps that are so many pixels of the picture, two for the first steps and a
+// little more each time after them. Each time it passes behind what the picture shows, the
+// place it passed is found between the last two steps, and what is drawn there is what the
+// ray sees, the more the nearer the ray is to it: one that passes well behind something (a
+// pillar that stands in front) sees little of it and goes on to what is past it. How much
+// falls off slowly with that distance, since the edge of a thing is a stair of pixels in
+// the picture and a sharp limit would show every stair as a tooth in the mirror. What the
+// ray is behind for three pixels or fewer is not taken: a board seen edge on is a broken
+// line in the picture. Each pixel starts a part of a step further than its neighbours, so
+// that what some rays step over has a grainy edge and not a banded one.
+// found is how much of the mirror that gave, 0 to 1: nothing where the ray leaves the
+// picture or meets only the sky, and less toward the edges of the picture and for a ray
+// that comes back at the eye, which would show the side of things the picture does not have.
+vec3 liquidMirrored(vec3 from, vec3 mirrored, vec3 dir, out float found)
+{
+    found = 0.0;
+    vec3 eye = uSurface.camera.xyz;
+    vec2 half_ = 0.5 * liqPictureSize();
+    vec4 c0 = uSurface.viewProj * vec4(from, 1.0);
+    vec4 cd = uSurface.viewProj * vec4(mirrored, 0.0);
+    float pixels = 2.0;
+    float t = 0.0;
+    // A number for the pixel, 0 to 1, that differs evenly from one pixel to the next.
+    vec2 pixel = (c0.xy / c0.w * 0.5 + 0.5) * 2.0 * half_;
+    float offset = fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
+    vec3 seen = vec3(0.0);
+    // The part of the mirror nothing has been seen in yet.
+    float left = 1.0;
+    bool behind = false;
+    for (int i = 0; i < 112; ++i)
+    {
+        vec4 c = c0 + cd * t;
+        if (c.w <= 0.001)
+        {
+            break;
+        }
+        // How far the ray's place in the picture moves for a metre of the ray, in pixels.
+        vec2 move = (cd.xy * c.w - c.xy * cd.w) / (c.w * c.w) * half_;
+        float perPixel = 1.0 / max(length(move), 1.0e-4);
+        float stride = clamp(pixels * perPixel, 0.01, 4.0);
+        float before = t;
+        t += i == 0 ? stride * (0.35 + offset) : stride;
+        pixels *= i < 48 ? 1.0 : 1.05;
+        vec3 p = from + mirrored * t;
+        vec4 clip = c0 + cd * t;
+        if (clip.w <= 0.001)
+        {
+            break;
+        }
+        vec2 uv = liqUv(clip);
+        if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))))
+        {
+            break;
+        }
+        float depth = liqSceneDepth(uv);
+        bool now = depth > 0.0001 && distance(p, eye) > distance(liqWorld(uv, depth), eye);
+        if (now && !behind)
+        {
+            // Behind what is drawn there: where it went behind it.
+            float a = before;
+            float b = t;
+            for (int k = 0; k < 6; ++k)
+            {
+                float mid = 0.5 * (a + b);
+                vec3 q = from + mirrored * mid;
+                vec2 at = liqUv(c0 + cd * mid);
+                float there = liqSceneDepth(at);
+                if (there > 0.0001 && distance(q, eye) > distance(liqWorld(at, there), eye))
+                {
+                    b = mid;
+                }
+                else
+                {
+                    a = mid;
+                }
+            }
+            vec3 q = from + mirrored * b;
+            vec2 at = liqUv(c0 + cd * b);
+            float there = liqSceneDepth(at);
+            float gap = there > 0.0001 ? distance(q, eye) - distance(liqWorld(at, there), eye) : 1.0e9;
+            float share = 1.0 - smoothstep(0.0, 0.4 + 0.06 * b, gap);
+            if (share > 0.0)
+            {
+                // Three pixels on: still behind it, or it was too thin to mirror.
+                float on = b + 3.0 * perPixel;
+                vec4 onClip = c0 + cd * on;
+                vec2 onUv = liqUv(onClip);
+                if (onClip.w > 0.001 && all(greaterThanEqual(onUv, vec2(0.0))) && all(lessThanEqual(onUv, vec2(1.0))))
+                {
+                    float onDepth = liqSceneDepth(onUv);
+                    if (!(onDepth > 0.0001 && distance(from + mirrored * on, eye) > distance(liqWorld(onUv, onDepth), eye)))
+                    {
+                        share = 0.0;
+                    }
+                }
+            }
+            if (share > 0.0)
+            {
+                vec2 edge = min(at, vec2(1.0) - at);
+                share *= smoothstep(0.0, 0.08, min(edge.x, edge.y));
+                seen += left * share * liqScene(at);
+                left *= 1.0 - share;
+                if (left < 0.03)
+                {
+                    break;
+                }
+            }
+        }
+        behind = now;
+    }
+    if (left > 0.999)
+    {
+        return vec3(0.0);
+    }
+    found = (1.0 - left) * (1.0 - smoothstep(0.3, 0.8, dot(mirrored, -dir)));
+    return seen / (1.0 - left);
+}
+
 // False where the ray meets no liquid before the scene. color is what the pixel becomes.
 bool liquidSurface(vec2 uv, out vec3 color)
 {
@@ -388,7 +507,22 @@ bool liquidSurface(vec2 uv, out vec3 color)
         float mirror = inside ? 0.0 : 0.02 + 0.98 * glance * glance * glance * glance * glance;
         // What it mirrors is brighter toward the horizon, so a slope shows.
         vec3 mirrored = reflect(dir, normal);
-        lit = mix(lit, uSurface.sky.rgb * 3.0 * mix(1.7, 0.5, clamp(mirrored.y, 0.0, 1.0)), mirror * 0.6);
+        float skyward = mix(1.7, 0.5, clamp(mirrored.y, 0.0, 1.0));
+        vec3 sheen = uSurface.sky.rgb * 3.0 * skyward;
+        float asked = uSurface.sunColor.w;
+        if (asked > 0.0 && mirror > 0.0)
+        {
+            // A liquid that mirrors: what the picture shows where the mirrored ray goes, and
+            // where it shows nothing, the light from all round as dim as it is.
+            float found = 0.0;
+            vec3 seen = mirror * asked > 0.012 ? liquidMirrored(world + normal * 0.03, mirrored, dir, found) : vec3(0.0);
+            vec3 around = mix(uSurface.sky.rgb * skyward, seen, found);
+            lit = mix(lit, mix(sheen, around, asked), mirror * mix(0.6, 1.0, asked));
+        }
+        else
+        {
+            lit = mix(lit, sheen, mirror * 0.6);
+        }
         vec3 halfway = normalize(toSun - dir);
         float spark = pow(clamp(dot(normal, halfway), 0.0, 1.0), 180.0);
         lit += uSurface.sunColor.rgb * spark * uSurface.sunDir.w * (inside ? 0.0 : 1.0);

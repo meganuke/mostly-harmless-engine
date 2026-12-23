@@ -1494,10 +1494,11 @@ A step is five programs (`liquid_common.glsl` holds what they share):
 | `liquid_clear` | Empties the grid. |
 | `liquid_p2g` | Each particle adds its mass and momentum to the 27 cells around it, with atomic sums of fixed-point integers, which is what WebGPU allows. |
 | `liquid_force` | Reads the density back from the grid and adds the push of the pressure and of the viscosity. The pressure only pushes: a liquid thinner than at rest is not pulled together. |
-| `liquid_grid` | Turns momentum into velocity, adds gravity and meets what is solid. |
+| `liquid_grid` | Turns momentum into velocity, adds gravity, moves the thin layers (below) and meets what is solid. |
 | `liquid_g2p` | Gives each particle its new velocity and moves it, a ten-thousandth of a cell off its own way each step: two particles at one same point would move as one for ever. |
 
 - Positions are in cells and velocities in cells a unit of the simulation's own time. The CPU turns metres and seconds into those.
+- **Thin layers** (`spread`, off at 0). The pressure only pushes where the liquid is denser than at rest, and a layer less than about a cell deep is nowhere that dense: it would stay where it landed. With `spread` a sixth program, `liquid_column`, runs before `liquid_grid` and adds up, for each column, the liquid that lies on its ground (the cells from one under the ground to five over it), in cells of liquid at rest. `liquid_grid` then moves the cells near the ground of a column less than two cells deep down the slope of the liquid's surface, as a sheet of water moves: the surface is the ground plus that depth, a neighbour whose ground stands over it is a wall, a dry neighbour is its bare ground, and each difference is held to a cell so a ledge pushes no harder than a step. It fades out between one and two cells deep, where the pressure takes over. A granular material does not run it.
 - The simulation runs at 120 steps a second whatever the frame rate, four a frame at most.
 - It lives in a box around its node, in world space (the node's rotation and scale are not read), and never leaves it.
 
@@ -1521,9 +1522,10 @@ The liquid is drawn as a surface by `RenderSystem::drawLiquidSurface` (`LiquidSu
 - The grid is the buffer the last step left, a vec4 a cell whose w is the mass the particles gave it, read from the fragment shader as a storage buffer. Nothing else is computed for the picture.
 - The ray steps a cell at a time through empty cells and half a cell near liquid, finds where the density passes a part of the density at rest (`surfaceLevel`), takes the normal from the slope of the density, and goes on to measure how much liquid is behind.
 - What is behind is the lit picture, copied first (the copy the distortion draws use), read where the ray bent by the surface would come out.
-- The liquid's colour hides it by the thickness (`opacity`), the surface mirrors the ambient light at a glancing angle and carries the sun's highlight, and the scene's fog is applied to it.
+- The liquid's colour hides it by the thickness (`opacity`), the surface mirrors the ambient light at a glancing angle (or, with `reflection`, the lit picture: below) and carries the sun's highlight, and the scene's fog is applied to it.
 - The ray ends at the scene's depth, so the liquid is hidden by what stands in front of it.
 - Under the styles of flat tones the look is flat: two tones, a hard highlight and no bending.
+- **Reflection** (`reflection`, off at 0, for a `LiquidVolume` and a `LiquidSurface`). The mirrored ray is followed through the world in the same pass (`liquidMirrored`), by steps that are two pixels of the picture at first and grow after 48 of them, 112 at most. Where it passes behind what the depth buffer shows, the place is found between the last two steps and the lit picture is read there. How much of the mirror that gives falls off with how far behind the ray passes (0.4 m plus 6 % of its length), and the ray goes on with the rest: a sharp limit shows the stair of pixels of an edge as teeth. What the ray is behind for three pixels or fewer is not taken, and each pixel starts a part of a step off its neighbours. Where the ray leaves the picture or meets nothing, the mirror shows the ambient light. The amount mirrored is Fresnel's (2 % head on) times `reflection`.
 - The block of parameters is filled the same way for the three renderers (`Render/LiquidSurfacePass.h`). Vulkan has `VulkanLiquidSurface`, a pipeline inside the transparent pass.
 
 Limits:

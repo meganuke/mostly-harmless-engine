@@ -532,6 +532,7 @@ void LiquidSurface::submit(RenderSystem& renderSystem)
     surface.opacity = m_opacity;
     surface.refraction = m_refraction;
     surface.waveRefraction = m_waveRefraction;
+    surface.reflection = m_reflection;
     renderSystem.drawLiquidSurface(surface);
 }
 

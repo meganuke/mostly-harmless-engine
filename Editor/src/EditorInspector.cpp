@@ -5032,6 +5032,18 @@ void Editor::drawLiquidVolumeInspector(mh::LiquidVolume& liquid)
     {
         liquid.setGravityScale(value);
     }
+    value = liquid.spread();
+    if (ImGui::DragFloat("Thin layers run", &value, 0.01f, 0.f, 2.f, "%.2f"))
+    {
+        liquid.setSpread(value);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip(
+            "Liquid less than a cell deep cannot push itself apart: at 0 what lands on a flat stone stays there\n"
+            "in a heap, as honey would. Above 0 it runs as a sheet of water does, to the edge and off it.\n"
+            "1 is water. Not read by sand.");
+    }
     bool granular = liquid.granular();
     if (ImGui::Checkbox("Granular (sand)", &granular))
     {
@@ -5110,6 +5122,17 @@ void Editor::drawLiquidVolumeInspector(mh::LiquidVolume& liquid)
             "and what floats on it leaves no outline of itself on the surface. Off: the whole view through it\n"
             "is shifted as well.");
         }
+    }
+    value = liquid.reflection();
+    if (ImGui::SliderFloat("Reflection", &value, 0.f, 1.f, "%.2f"))
+    {
+        liquid.setReflection(value);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip(
+            "How much it mirrors what stands round it. 1 is water: a mirror at a low angle, clear from above.\n"
+            "It mirrors what the picture shows; for the rest, the light from all round. 0: a sheen of that light only.");
     }
     value = liquid.surfaceLevel();
     if (ImGui::DragFloat("Surface", &value, 0.005f, 0.05f, 0.9f, "%.2f"))
@@ -5337,6 +5360,17 @@ void Editor::drawLiquidSurfaceInspector(mh::LiquidSurface& water)
             "and what floats on it leaves no outline of itself on the surface. Off: the whole view through it\n"
             "is shifted as well.");
         }
+    }
+    value = water.reflection();
+    if (ImGui::SliderFloat("Reflection", &value, 0.f, 1.f, "%.2f"))
+    {
+        water.setReflection(value);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip(
+            "How much it mirrors what stands round it. 1 is water: a mirror at a low angle, clear from above.\n"
+            "It mirrors what the picture shows; for the rest, the light from all round. 0: a sheen of that light only.");
     }
 
     ImGui::Separator();

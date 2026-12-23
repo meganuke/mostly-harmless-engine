@@ -789,8 +789,8 @@ bool LiquidVolume::ensureGpu(RenderSystem& renderSystem)
         return true;
     }
     releaseGpu();
-    const char* names[8] = {"liquid_clear", "liquid_p2g", "liquid_force", "liquid_grid", "liquid_g2p", "liquid_emit", "liquid_present", "liquid_report"};
-    for (int i = 0; i < 8; ++i)
+    const char* names[9] = {"liquid_clear", "liquid_p2g", "liquid_force", "liquid_grid", "liquid_g2p", "liquid_emit", "liquid_present", "liquid_report", "liquid_column"};
+    for (int i = 0; i < 9; ++i)
     {
         m_programs[i] = compute->program(names[i]);
         if (m_programs[i] == 0)
@@ -813,9 +813,11 @@ bool LiquidVolume::ensureGpu(RenderSystem& renderSystem)
     m_emitBuffer = compute->createBuffer(static_cast<std::size_t>(kMaxEmits) * sizeof(Emit));
     m_tickets = compute->createBuffer(16);
     m_instances = compute->createBuffer((capacity + 1) * sizeof(InstanceMatrices));
+    m_columns = compute->createBuffer(static_cast<std::size_t>(columns) * 4);
     m_reportBuffer = compute->createBuffer(
         static_cast<std::size_t>(m_reportGrid[0]) * static_cast<std::size_t>(m_reportGrid[1]) * static_cast<std::size_t>(m_reportGrid[2]) * 16);
-    if (!m_particles || !m_cells || !m_moved || !m_ground || !m_shapeBuffer || !m_emitBuffer || !m_tickets || !m_instances || !m_reportBuffer)
+    if (!m_particles || !m_cells || !m_moved || !m_ground || !m_shapeBuffer || !m_emitBuffer || !m_tickets || !m_instances || !m_columns ||
+        !m_reportBuffer)
     {
         logError("LiquidVolume: no GPU memory for %d particles in %d cells", m_capacity, cells);
         releaseGpu();
@@ -832,7 +834,8 @@ void LiquidVolume::releaseGpu()
 {
     if (m_compute)
     {
-        const std::uint32_t buffers[] = {m_particles, m_cells, m_moved, m_ground, m_shapeBuffer, m_emitBuffer, m_tickets, m_instances, m_reportBuffer};
+        const std::uint32_t buffers[] = {m_particles, m_cells,    m_moved,     m_ground,  m_shapeBuffer,
+                                         m_emitBuffer, m_tickets, m_instances, m_columns, m_reportBuffer};
         for (std::uint32_t buffer : buffers)
         {
             if (buffer != 0)
@@ -842,7 +845,7 @@ void LiquidVolume::releaseGpu()
         }
     }
     m_compute = nullptr;
-    m_particles = m_cells = m_moved = m_ground = m_shapeBuffer = m_emitBuffer = m_tickets = m_instances = 0;
+    m_particles = m_cells = m_moved = m_ground = m_shapeBuffer = m_emitBuffer = m_tickets = m_instances = m_columns = 0;
     m_reportBuffer = 0;
     m_reportTicket = 0;
     m_gpuCapacity = 0;
@@ -973,6 +976,8 @@ void LiquidVolume::submit(RenderSystem& renderSystem, const Material& material)
     params.fluid[3] = spacing;
     params.draw[0] = spacing * m_gridCell * 0.6f;
     params.draw[1] = static_cast<float>(m_reportSide);
+    // A heap of sand has to stand: only a liquid's thin layers run.
+    params.draw[2] = m_granular ? 0.f : m_spread;
     if (m_granular)
     {
         // What the heap holds for each unit of pressure, from the angle it rests at (the
@@ -1042,12 +1047,27 @@ void LiquidVolume::submit(RenderSystem& renderSystem, const Material& material)
         force.program = m_programs[2];
         compute.dispatch(force);
 
+        if (params.draw[2] > 0.f)
+        {
+            // How deep the layer on the ground is, for the grid's pass to move the thin ones by.
+            ComputeDispatch column;
+            column.program = m_programs[8];
+            column.buffers[0] = m_cells;
+            column.buffers[1] = m_ground;
+            column.buffers[2] = m_columns;
+            column.params = &params;
+            column.paramBytes = sizeof(params);
+            column.groupsX = groupsFor(static_cast<std::uint32_t>(m_gpuColumns));
+            compute.dispatch(column);
+        }
+
         ComputeDispatch grid;
         grid.program = m_programs[3];
         grid.buffers[0] = m_cells;
         grid.buffers[1] = m_moved;
         grid.buffers[2] = m_ground;
         grid.buffers[3] = m_shapeBuffer;
+        grid.buffers[4] = m_columns;
         grid.params = &params;
         grid.paramBytes = sizeof(params);
         grid.groupsX = cellGroups;
@@ -1115,6 +1135,7 @@ void LiquidVolume::submit(RenderSystem& renderSystem, const Material& material)
     surface.opacity = m_opacity;
     surface.refraction = m_refraction;
     surface.waveRefraction = m_waveRefraction;
+    surface.reflection = m_reflection;
     surface.solid = m_granular;
     surface.castShadows = m_granular && m_castShadows;
     renderSystem.drawLiquidSurface(surface);

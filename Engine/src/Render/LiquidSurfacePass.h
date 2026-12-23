@@ -112,6 +112,7 @@ inline LiquidSurfaceBlock fillLiquidSurfaceBlock(
         block.sunColor[2] = light.color.z * light.intensity;
         break;
     }
+    block.sunColor[3] = draw.reflection < 0.f ? 0.f : (draw.reflection > 1.f ? 1.f : draw.reflection);
     block.sky[0] = ambient.x;
     block.sky[1] = ambient.y;
     block.sky[2] = ambient.z;

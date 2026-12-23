@@ -88,6 +88,15 @@ public:
     float viscosity() const { return m_viscosity; }
     void setGravityScale(float scale) { m_gravityScale = scale; }
     float gravityScale() const { return m_gravityScale; }
+    // How a thin layer behaves. Liquid less than about a cell deep cannot push itself
+    // apart, so at 0, as it starts, what lands on a flat stone stays there in a heap a cell
+    // high, as honey would. Above 0 such a layer runs as a sheet of water does: down the
+    // slope of its own surface, toward where it is thinner, to the edge of the stone and
+    // off it. 1 is water; less is slower. A layer that has spread thinner than the surface
+    // is drawn at (surfaceLevel) is still there and still runs, and is not seen. It is not
+    // read by a granular material. It changes while it runs.
+    void setSpread(float spread) { m_spread = spread < 0.f ? 0.f : (spread > 2.f ? 2.f : spread); }
+    float spread() const { return m_spread; }
 
     // A granular material instead of a liquid: sand, gravel, earth. It stands in a heap
     // where a liquid would spread flat, slides when the heap is steeper than frictionAngle
@@ -127,6 +136,13 @@ public:
     // is. Off: the whole of what is seen through it is shifted as well.
     void setWaveRefraction(bool on) { m_waveRefraction = on; }
     bool waveRefraction() const { return m_waveRefraction; }
+    // How much it mirrors what stands round it, 0 to 1: at 1 as water does, a mirror where it
+    // is seen at a low angle and clear where it is looked into from above. What it mirrors
+    // is what the picture shows: a wall, a flame, a window that are on the screen, and for
+    // what is not there the light from all round. At 0, as it starts, it has a sheen of that
+    // light and mirrors nothing.
+    void setReflection(float reflection) { m_reflection = reflection < 0.f ? 0.f : (reflection > 1.f ? 1.f : reflection); }
+    float reflection() const { return m_reflection; }
     void setSurfaceLevel(float level) { m_surfaceLevel = level < 0.05f ? 0.05f : (level > 0.9f ? 0.9f : level); }
     float surfaceLevel() const { return m_surfaceLevel; }
     // Draws each particle as a small solid instead of the surface: to look at the simulation.
@@ -269,6 +285,7 @@ private:
     float m_restDensity = 4.f;
     float m_viscosity = 0.1f;
     float m_gravityScale = 1.f;
+    float m_spread = 0.f;
     bool m_granular = false;
     bool m_castShadows = false;
     float m_frictionAngle = 35.f;
@@ -278,6 +295,7 @@ private:
     float m_opacity = 1.5f;
     float m_refraction = 1.f;
     bool m_waveRefraction = true;
+    float m_reflection = 0.f;
     float m_surfaceLevel = 0.3f;
     bool m_drawParticles = false;
     bool m_buoyancy = true;
@@ -321,7 +339,9 @@ private:
     std::uint32_t m_emitBuffer = 0;
     std::uint32_t m_tickets = 0;
     std::uint32_t m_instances = 0;
-    std::uint32_t m_programs[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    // How deep the layer on the ground is in each column (setSpread).
+    std::uint32_t m_columns = 0;
+    std::uint32_t m_programs[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     std::uint32_t m_readTicket = 0;
     // The report: blocks of m_reportSide cells a side, four floats each (velocity, fill).
     std::uint32_t m_reportBuffer = 0;

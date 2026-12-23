@@ -10,6 +10,7 @@
 //   float liqSceneDepth(vec2 uv)  the depth buffer
 //   vec3 liqWorld(vec2 uv, float depth)  a pixel and a depth into the world
 //   vec2 liqUv(vec4 clip)         a clip position into the picture's uv
+//   vec2 liqPictureSize()         the picture's size, in pixels
 // and MH_FOG(i) as uSurface.fog[i], then includes fog.glsl, liquid_density.glsl and
 // liquid_surface_body.glsl.
 // (Two files because the block needs the fields before the functions can be declared.)
@@ -37,7 +38,8 @@
 //   level, metres), y the part of it where the surface is, z 1 for a
 //   flat look (the styles that draw in flat tones), w how far the picture behind bends.
 // camera: xyz; w 1 for a granular material, which is drawn as a solid and not seen through.
-// sunDir: xyz toward the sun, w 1 when there is one. sunColor: rgb.
+// sunDir: xyz toward the sun, w 1 when there is one. sunColor: rgb; a, how much the
+//   surface mirrors what the picture shows round it, 0 to 1.
 // sky: rgb, what the surface mirrors and what lights it from all round; w, 1 when only the
 // waves bend what is seen through it.
 // sunShadow, sunTile: the sun's three shadow maps, a matrix and a tile of the atlas each

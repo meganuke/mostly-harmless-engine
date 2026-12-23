@@ -1,0 +1,48 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// LiquidVolume, between the particles' passes and the grid's, when thin layers are asked to
+// run (LiquidVolume::setSpread): each column of the box adds up the liquid that lies on
+// its ground, in cells of liquid at rest. That is how deep the layer is there. A stream
+// that falls through the air higher up is not the layer and is not counted.
+
+layout(local_size_x = 64) in;
+
+#include "liquid_common.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Grid
+{
+    LiquidCell cells[];
+} uGrid;
+
+layout(std430, set = 0, binding = 2) buffer Ground
+{
+    float heights[];
+} uGround;
+
+layout(std430, set = 0, binding = 3) buffer Columns
+{
+    float depths[];
+} uColumns;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    ivec3 size = uLiquid.grid.xyz;
+    if (index >= uint(size.x * size.z))
+    {
+        return;
+    }
+    int x = int(index) % size.x;
+    int z = int(index) / size.x;
+    // A particle gives its mass to the cells a cell and a half round it: one that lies on
+    // the ground gives some to the cell under it too.
+    int first = clamp(int(floor(uGround.heights[index])) - 1, 0, size.y - 1);
+    int last = min(first + 6, size.y - 1);
+    float mass = 0.0;
+    for (int y = first; y <= last; ++y)
+    {
+        mass += liquidDecode(uGrid.cells[liquidCellIndex(ivec3(x, y, z))].mass);
+    }
+    uColumns.depths[index] = mass / max(uLiquid.step.w, 1.0e-3);
+}

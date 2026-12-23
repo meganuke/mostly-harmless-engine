@@ -25,7 +25,7 @@ layout(set = 0, binding = 0) uniform LiquidParams
     // in all. z: a number that changes every frame.
     ivec4 emit;
     // x: the radius a particle is drawn with, in metres. y: the side of a block of the
-    // report, in cells.
+    // report, in cells. z: how hard a thin layer is made to run (0: it is not).
     vec4 draw;
     // A granular material (sand) instead of a liquid. x: how stiffly it resists a change of
     // shape before it yields (0: a liquid, and none of this is read). y: how much shear it

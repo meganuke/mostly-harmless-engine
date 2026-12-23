@@ -111,6 +111,9 @@ struct LiquidSurfaceDraw
     float refraction = 1.f;
     // Only the waves bend it: the bend less the one a level surface gives.
     bool waveRefraction = true;
+    // How much it mirrors what the picture shows round it, 0 to 1: 0, the light from all
+    // round and nothing else.
+    float reflection = 0.f;
     // A granular material: drawn as a solid, lit and with a grain, and not seen through.
     bool solid = false;
     // A solid one also casts shadows: it is drawn into the shadow maps of the sun and of the
