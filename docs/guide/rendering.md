@@ -139,15 +139,21 @@ The sun's light shafts belong to the scene. Set them with `set_scene_settings` (
 A wrong type answers `bad_light_shafts` and writes nothing. In the editor the controls are in Scene Settings, Light shafts.
 
 - The shafts come from the sun's shadow maps: between trees, under the edge of a roof or through a window, even when the sun is not on screen.
-- Only the first directional light that casts shadows makes them. Without a shadow there are no shafts.
+- The sun that makes them is the first directional light that casts shadows. Without a shadow it makes none.
 - Height fog shapes the air, and any fog covers the shafts behind it.
 - They show best with a low sun, looking towards it. With a high sun behind the camera they are barely visible.
+
+A point or a spot light lights the air too when its own `shafts` is over 0 (`set_light`, 0 to 16, 0 by default): a torch gets a glow round it, and a spot a cone of light.
+
+- The scene's light shafts have to be on. The light uses their `density`, `distance` and `anisotropy`, and their `intensity` multiplies its `shafts`.
+- A light that casts a shadow lights the air in beams, cut by what stands in its light. One that casts none lights the air all round it.
+- The six nearest such lights of a frame light the air; the rest do not.
 
 ## Fog
 
 A scene can have fog (`globalLighting.fog`, off by default): what is far away fades into a colour.
 
-`set_scene_settings` and `set_environment` set it with `fog`, an object with any of `enabled`, `mode`, `color`, `skyColor`, `density`, `start`, `end`, `height`, `heightFalloff`, `maxOpacity`, `sunGlow` and `sunGlowFocus`. They also read the flat keys `fogEnabled`, `fogColor` and `fogDensity`. A wrong type answers `bad_fog` and writes nothing. The answer holds the whole fog. In the editor, Scene Settings has the Fog section.
+`set_scene_settings` and `set_environment` set it with `fog`, an object with any of `enabled`, `mode`, `color`, `skyColor`, `density`, `start`, `end`, `height`, `heightFalloff`, `maxOpacity`, `sunGlow`, `sunGlowFocus` and `shadow`. They also read the flat keys `fogEnabled`, `fogColor` and `fogDensity`. A wrong type answers `bad_fog` and writes nothing. The answer holds the whole fog. In the editor, Scene Settings has the Fog section.
 
 ### Modes
 
@@ -163,6 +169,15 @@ A scene can have fog (`globalLighting.fog`, off by default): what is far away fa
 - Without a sky, the fog is `color` alone.
 - `sunGlow` brightens the fog towards the first directional light.
 - `maxOpacity` limits how much the fog covers.
+
+### Shadow
+
+`shadow` (0 to 1, 0 by default) takes the fog's light away where that light does not reach, so the fog inside a building is not as bright as the fog outside:
+
+- The sun's glow goes where the sun is hidden. The first directional light has to cast a shadow.
+- The rest of the colour goes where the sky is blocked. The scene's sky has to be on with its `occlusion`.
+- It reaches as far from the camera as the light shafts' `distance` (50 m by default), whether the light shafts are on or off. Past it the fog has its whole colour.
+- Transparent materials, particles and water keep the fog's whole colour.
 
 ### What it covers
 

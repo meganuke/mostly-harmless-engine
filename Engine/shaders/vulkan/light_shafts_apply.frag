@@ -14,6 +14,7 @@ layout(location = 0) out vec4 fragColor;
 layout(set = 1, binding = 2) uniform sampler2D uDepth;
 layout(set = 2, binding = 0) uniform sampler2D uShafts;
 
+#include "fog.glsl"
 #define MH_SHAFTS_TEXTURE uShafts
 #include "light_shafts_upsample.glsl"
 
@@ -22,9 +23,18 @@ void main()
     vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
     float depth = textureLod(uDepth, uv, 0.0).r;
     float dist = kShaftOpenRay;
-    if (depth > 0.0001)
+    bool background = depth <= 0.0001;
+    vec3 worldPos;
+    if (background)
     {
-        dist = min(length(mhWorldFromDepthVk(uv, depth, uFrame.invViewProj) - uFrame.viewPos.xyz), kShaftOpenRay);
+        vec3 ray = mhWorldFromDepthVk(uv, 0.25, uFrame.invViewProj) - mhWorldFromDepthVk(uv, 0.75, uFrame.invViewProj);
+        float len = length(ray);
+        worldPos = uFrame.viewPos.xyz + (len > 0.000001 ? ray / len : vec3(0.0, 0.0, -1.0));
     }
-    fragColor = vec4(mhShaftsUpsample(uv, dist), 0.0);
+    else
+    {
+        worldPos = mhWorldFromDepthVk(uv, depth, uFrame.invViewProj);
+        dist = min(length(worldPos - uFrame.viewPos.xyz), kShaftOpenRay);
+    }
+    fragColor = vec4(mhShaftsOverFog(mhShaftsUpsample(uv, dist), worldPos, background), 0.0);
 }

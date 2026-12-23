@@ -1748,14 +1748,35 @@ bool OpenGLRenderSystem::ensureShaftTargets()
 
 void OpenGLRenderSystem::drawLightShafts()
 {
-    if (!lightShafts().enabled)
+    // The fog's shade is this march's too: off or not, the block says whether there is
+    // anything to walk.
+    if (!lightShafts().enabled && !(fog().enabled && fog().shadow > 0.f))
     {
         return;
     }
     const int sun = m_shadowMaskIndex;
     const int slot = sun >= 0 && sun < kMaxLights ? m_shadowSlot[sun] : -1;
+    // The sky occluder's map, when the atlas gave it a tile (frameSkyBlock).
+    int skyMap = -1;
+    {
+        const int occluder = skyOccluderIndex(m_lights, m_lightCount);
+        const int occluderSlot = occluder >= 0 && occluder < kMaxShadowLights ? m_shadowSlot[occluder] : -1;
+        const int layer = occluderSlot >= 0 ? shadowLayer(occluderSlot, kDirectionalCascades - 1) : -1;
+        if (layer >= 0 && layer < kShadowAtlasMaps && m_shadowTile[layer][2] > 0.f)
+        {
+            skyMap = layer;
+        }
+    }
     const LightShaftBlock block = buildLightShaftBlock(
-        lightShafts(), fog(), m_lights, m_lightCount, sun, slot, m_cameraPos, shadowFilterPhase(taaActive(), m_taaFrame));
+        lightShafts(),
+        fog(),
+        m_lights,
+        m_lightCount,
+        sun,
+        slot,
+        skyMap,
+        m_cameraPos,
+        shadowFilterPhase(taaActive(), m_taaFrame));
     if (!lightShaftsOn(block))
     {
         return;
@@ -1780,7 +1801,9 @@ void OpenGLRenderSystem::drawLightShafts()
     glDepthMask(GL_FALSE);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
-    // The march, at half size. The shadow block is still bound from the light pass.
+    // The march, at half size. The shadow block is still bound from the light pass; the
+    // lights it reads for the point and spot lights are bound here.
+    bindLightBlock();
     glBindFramebuffer(GL_FRAMEBUFFER, m_shaftsFbo);
     glDrawBuffer(GL_COLOR_ATTACHMENT0);
     glViewport(0, 0, m_shafts->width(), m_shafts->height());
@@ -1818,6 +1841,7 @@ void OpenGLRenderSystem::drawLightShafts()
     apply->setUniform("uShafts", 1);
     apply->setUniform("uInvViewProj", m_invViewProj);
     apply->setUniform("uCamera", m_cameraPos);
+    apply->setUniform4fv("uFog", &fogBlock.v[0][0], kFogBlockVectors);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
     recordPassDraw();

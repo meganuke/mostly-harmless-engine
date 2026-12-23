@@ -424,7 +424,8 @@ void readFog(const nlohmann::json& lighting, FogSettings& fog)
         {"heightFalloff", &fog.heightFalloff},
         {"maxOpacity", &fog.maxOpacity},
         {"sunGlow", &fog.sunGlow},
-        {"sunGlowFocus", &fog.sunGlowFocus}};
+        {"sunGlowFocus", &fog.sunGlowFocus},
+        {"shadow", &fog.shadow}};
     for (const auto& entry : numbers)
     {
         if (json.contains(entry.first) && json[entry.first].is_number())
@@ -1340,6 +1341,10 @@ MH_SCENE_NOINLINE bool loadLightObject(
     light->setShadowStrength(json.value("shadowStrength", 1.f));
     light->setShadowQuality(shadowQualityFromName(json.value("shadowQuality", "high")));
     light->setAngularDiameter(json.value("angularDiameter", light->angularDiameter()));
+    if (json.contains("shafts") && json["shafts"].is_number())
+    {
+        light->setShafts(json["shafts"].get<float>());
+    }
     node.attach(std::move(light));
     return true;
 }
@@ -4370,7 +4375,7 @@ void writeFog(nlohmann::json& lighting, const FogSettings& settings)
                            same(fog.start, defaults.start) && same(fog.end, defaults.end) &&
                            same(fog.height, defaults.height) && same(fog.heightFalloff, defaults.heightFalloff) &&
                            same(fog.maxOpacity, defaults.maxOpacity) && same(fog.sunGlow, defaults.sunGlow) &&
-                           same(fog.sunGlowFocus, defaults.sunGlowFocus);
+                           same(fog.sunGlowFocus, defaults.sunGlowFocus) && same(fog.shadow, defaults.shadow);
     if (!fog.enabled && untouched)
     {
         return;
@@ -4388,6 +4393,11 @@ void writeFog(nlohmann::json& lighting, const FogSettings& settings)
     json["maxOpacity"] = jsonNumber(fog.maxOpacity);
     json["sunGlow"] = jsonNumber(fog.sunGlow);
     json["sunGlowFocus"] = jsonNumber(fog.sunGlowFocus);
+    // Written only when asked for: a scene that never set it stays as it was.
+    if (fog.shadow > 0.f)
+    {
+        json["shadow"] = jsonNumber(fog.shadow);
+    }
     lighting["fog"] = json;
 }
 
@@ -4752,6 +4762,11 @@ nlohmann::json writeNodeObject(
         if (light->type() == LightType::Directional)
         {
             json["angularDiameter"] = jsonNumber(light->angularDiameter());
+        }
+        // Written only when asked for.
+        if (light->shafts() > 0.f)
+        {
+            json["shafts"] = jsonNumber(light->shafts());
         }
         return json;
     }

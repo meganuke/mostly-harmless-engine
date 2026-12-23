@@ -2778,6 +2778,14 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             }
             light->setAngularDiameter(params["angularDiameter"].get<float>());
         }
+        if (params.contains("shafts"))
+        {
+            if (!params["shafts"].is_number())
+            {
+                return errResult(request, "bad_shafts");
+            }
+            light->setShafts(params["shafts"].get<float>());
+        }
         return okResult(request, {{"name", node->name()}});
     }
 
@@ -13925,7 +13933,8 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                     {"heightFalloff", &fog.heightFalloff},
                     {"maxOpacity", &fog.maxOpacity},
                     {"sunGlow", &fog.sunGlow},
-                    {"sunGlowFocus", &fog.sunGlowFocus}};
+                    {"sunGlowFocus", &fog.sunGlowFocus},
+                    {"shadow", &fog.shadow}};
                 for (const auto& entry : fogNumbers)
                 {
                     if (!fogJson.contains(entry.first))
@@ -14177,6 +14186,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             fogOut["maxOpacity"] = live.maxOpacity;
             fogOut["sunGlow"] = live.sunGlow;
             fogOut["sunGlowFocus"] = live.sunGlowFocus;
+            fogOut["shadow"] = live.shadow;
             result["fog"] = fogOut;
         }
         result["physicsEnabled"] = scene().physicsEnabled();

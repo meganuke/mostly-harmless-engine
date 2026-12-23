@@ -9466,7 +9466,9 @@ bool WebGpuRenderSystem::ensureShaftTargets()
 
 void WebGpuRenderSystem::lightShaftsPass(wgpu::CommandEncoder& encoder)
 {
-    if (!lightShafts().enabled)
+    // The fog's shade is this march's too: off or not, the block says whether there is
+    // anything to walk.
+    if (!lightShafts().enabled && !(fog().enabled && fog().shadow > 0.f))
     {
         return;
     }
@@ -9480,6 +9482,7 @@ void WebGpuRenderSystem::lightShaftsPass(wgpu::CommandEncoder& encoder)
         lightCount,
         sun,
         slot,
+        m_skyOccluderMap,
         m_cameraPos,
         shadowFilterPhase(taaActive(), m_taaFrame));
     if (!lightShaftsOn(block))

@@ -94,6 +94,12 @@ struct FogSettings
     // colour: this much of the light, in a lobe as narrow as sunGlowFocus makes it. 0: none.
     float sunGlow = 0.5f;
     float sunGlowFocus = 8.f;
+    // 0 to 1: how much of its light the fog loses where that light does not reach. The
+    // sun's glow where the sun is hidden, by the sun's shadow maps, and the rest of the
+    // colour where the sky is blocked, when the scene's sky asks for occlusion. 0, the
+    // default: the fog has its colour everywhere. The light shafts' march takes it away
+    // (LightShafts.h), as far from the camera as the shafts' `distance`.
+    float shadow = 0.f;
 };
 
 // Limits every setter and the scene loader hold the settings to.
@@ -124,6 +130,7 @@ inline FogSettings sanitizeFog(FogSettings settings)
     settings.maxOpacity = held(settings.maxOpacity, 0.f, 1.f, defaults.maxOpacity);
     settings.sunGlow = held(settings.sunGlow, 0.f, 16.f, defaults.sunGlow);
     settings.sunGlowFocus = held(settings.sunGlowFocus, 1.f, 256.f, defaults.sunGlowFocus);
+    settings.shadow = held(settings.shadow, 0.f, 1.f, defaults.shadow);
     return settings;
 }
 

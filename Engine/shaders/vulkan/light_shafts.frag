@@ -3,7 +3,8 @@
 
 // The scene's light shafts, the march (LightShafts.h, light_shafts.glsl): at half size, the
 // light the air scatters along each pixel's ray, and in alpha the ray's length, for the
-// upsample (light_shafts_apply.frag). The frame block has the shadow maps and the fog.
+// upsample (light_shafts_apply.frag). The frame block has the lights, the shadow maps and
+// the fog.
 
 #include "world_from_depth.glsl"
 #include "fog_frame_vulkan.glsl"
@@ -19,12 +20,19 @@ layout(set = 1, binding = 3) uniform sampler2DShadow uShadowAtlas;
 
 layout(push_constant) uniform ShaftPush
 {
-    vec4 v[4];
+    vec4 v[8];
 } uShafts;
 #define MH_SHAFTS(i) uShafts.v[i]
 #define MH_SHAFT_VULKAN_DEPTH true
+#define MH_SHAFT_LIGHT_POS_TYPE(i) uFrame.lightPosType[i]
+#define MH_SHAFT_LIGHT_COLOR(i) uFrame.lightColorIntensity[i]
+#define MH_SHAFT_LIGHT_DIR_RANGE(i) uFrame.lightDirRange[i]
+#define MH_SHAFT_LIGHT_SPOT(i) uFrame.lightSpot[i]
+#define MH_SHAFT_LIGHT_SHADOW(i) uFrame.lightShadow[i]
 
+#include "light_vector.glsl"
 #include "directional_cascade.glsl"
+#include "cube_shadow.glsl"
 #include "fog.glsl"
 #include "light_shafts_upsample.glsl"
 #include "light_shafts.glsl"

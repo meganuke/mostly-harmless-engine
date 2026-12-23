@@ -21,9 +21,18 @@ void main()
     vec2 gUv = vec2(vUv.x, 1.0 - vUv.y);
     float depth = textureLod(MH_SCENE_DEPTH, gUv, 0.0).r;
     float dist = kShaftOpenRay;
-    if (depth > 0.0001)
+    bool background = depth <= 0.0001;
+    vec3 worldPos;
+    if (background)
     {
-        dist = min(length(mhWorldFromDepthVk(gUv, depth, uFrame.invViewProj) - uFrame.viewPos.xyz), kShaftOpenRay);
+        vec3 ray = mhWorldFromDepthVk(gUv, 0.25, uFrame.invViewProj) - mhWorldFromDepthVk(gUv, 0.75, uFrame.invViewProj);
+        float len = length(ray);
+        worldPos = uFrame.viewPos.xyz + (len > 0.000001 ? ray / len : vec3(0.0, 0.0, -1.0));
     }
-    fragColor = vec4(mhShaftsUpsample(gUv, dist), 0.0);
+    else
+    {
+        worldPos = mhWorldFromDepthVk(gUv, depth, uFrame.invViewProj);
+        dist = min(length(worldPos - uFrame.viewPos.xyz), kShaftOpenRay);
+    }
+    fragColor = vec4(mhShaftsOverFog(mhShaftsUpsample(gUv, dist), worldPos, background), 0.0);
 }

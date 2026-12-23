@@ -4165,15 +4165,27 @@ bool VulkanRenderSystem::ensureShaftTargets()
 
 void VulkanRenderSystem::drawLightShafts(VkCommandBuffer commandBuffer)
 {
-    if (!lightShafts().enabled || !commandBuffer)
+    // The fog's shade is this march's too: off or not, the block says whether there is
+    // anything to walk.
+    if ((!lightShafts().enabled && !(fog().enabled && fog().shadow > 0.f)) || !commandBuffer)
     {
         return;
     }
     const int lightCount = static_cast<int>(m_frameUbo.lightCount[0]);
     const int sun = static_cast<int>(m_frameUbo.lightCount[2]);
     const int slot = sun >= 0 && sun < kMaxLights ? m_shadowSlot[sun] : -1;
+    // The sky occluder's map: the frame's sky block holds its index plus one (setSkyOccluder).
+    const int skyMap = static_cast<int>(m_frameUbo.sky[3][3] + 0.5f) - 1;
     const LightShaftBlock block = buildLightShaftBlock(
-        lightShafts(), fog(), m_lights, lightCount, sun, slot, m_cameraPos, shadowFilterPhase(taaActive(), m_taaFrame));
+        lightShafts(),
+        fog(),
+        m_lights,
+        lightCount,
+        sun,
+        slot,
+        skyMap,
+        m_cameraPos,
+        shadowFilterPhase(taaActive(), m_taaFrame));
     if (!lightShaftsOn(block))
     {
         return;

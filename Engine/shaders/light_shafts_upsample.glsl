@@ -45,4 +45,18 @@ vec3 mhShaftsUpsample(vec2 uv, float dist)
     }
     return weight > 0.0001 ? sum / weight : nearest;
 }
+
+// What the pass adds to a pixel. Where the march took light from the fog, the amount is
+// under 0, and at the edge of something near it may be the shade of the far side: it never
+// takes more than the fog gave this pixel. The parent includes fog.glsl first. worldPos is
+// the pixel's surface, or a point a metre along its ray when it is the background.
+vec3 mhShaftsOverFog(vec3 added, vec3 worldPos, bool background)
+{
+    if (min(added.r, min(added.g, added.b)) >= 0.0)
+    {
+        return added;
+    }
+    vec4 fog = mhFog(worldPos, background);
+    return max(added, -fog.rgb * fog.a);
+}
 #endif

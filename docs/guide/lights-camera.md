@@ -18,6 +18,7 @@ This topic covers the MCP tools `set_light` and `set_camera`: the fields of a li
 | `shadowStrength` | 0 to 1 | |
 | `shadowQuality` | `low`, `medium`, `high` | The quality of this light's own shadow filter. Another name answers `bad_shadow_quality`. |
 | `angularDiameter` | degrees, 0 to 20, default 2 | How wide a directional light looks in the sky. Only the sun's shadow at Soft and High reads it. A value that is not a number answers `bad_angular_diameter`. |
+| `shafts` | 0 to 16, default 0 | How much of a point or spot light the air scatters: a glow round it, in beams where the light casts a shadow. It needs the scene's light shafts on (`rendering`). A value that is not a number answers `bad_shafts`. |
 
 A field that is left out does not change.
 

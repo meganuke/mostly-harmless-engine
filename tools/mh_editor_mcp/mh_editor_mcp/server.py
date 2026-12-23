@@ -260,6 +260,7 @@ def set_light(
     shadowStrength: float | None = None,
     shadowQuality: str = "",
     angularDiameter: float | None = None,
+    shafts: float | None = None,
 ) -> str:
     """Set light properties on a node that already has a Light. lightType: point|directional|spot.
 
@@ -272,7 +273,13 @@ def set_light(
     sun is 0.53; not a number is bad_angular_diameter): only the sun's contact-hardening
     shadow at Soft High reads it, whose penumbra widens by the tangent of half that angle
     per metre from the occluder, up to 12.5 cm. Saved in the scene for a directional
-    light. OpenGL, Vulkan and WebGPU.
+    light. shafts is how much of a point or spot light the air scatters, 0 to 16 (0 by
+    default, none; not a number is bad_shafts): a glow round the light, cut into beams by
+    what casts its shadow when the light casts one. It needs the scene's light shafts on
+    (set_scene_settings lightShafts), whose density, distance and anisotropy it shares,
+    and their intensity multiplies it. The six nearest such lights of a frame light the
+    air. A directional light does not read it: the sun's beams are the scene's. OpenGL,
+    Vulkan and WebGPU.
     """
     params: dict[str, Any] = {"name": name}
     if lightType:
@@ -297,6 +304,8 @@ def set_light(
         params["shadowQuality"] = shadowQuality
     if angularDiameter is not None:
         params["angularDiameter"] = angularDiameter
+    if shafts is not None:
+        params["shafts"] = shafts
     return _call("set_light", params)
 
 
@@ -3450,8 +3459,13 @@ def set_scene_settings(
     height has no fog nearer than start), height (the world height where height fog has its
     density) and heightFalloff (per metre, default 0.1, how fast it thins upward; 0 the same
     everywhere), maxOpacity (0 to 1, the most it covers), sunGlow (default 0.5, how much of
-    the first directional light brightens the fog toward it; 0 none) and sunGlowFocus (1 to
-    256, how narrow that glow is). Unity's three modes use Unity's formulas and numbers, so
+    the first directional light brightens the fog toward it; 0 none), sunGlowFocus (1 to
+    256, how narrow that glow is) and shadow (0 to 1, default 0: how much of its light the
+    fog loses where that light does not reach, the sun's glow where the sun is hidden,
+    which needs a sun that casts a shadow, and the rest of its colour where the sky is
+    blocked, which needs the sky's occlusion; it reaches as far from the camera as the
+    light shafts' distance, with the shafts on or off, and transparent draws keep the
+    fog's whole colour). Unity's three modes use Unity's formulas and numbers, so
     a Unity scene's RenderSettings fog comes in as it is (fogColor is gamma in Unity: give
     its linear value); like Unity they measure the depth along the view and leave the
     background clear. Height fog is integrated along each ray and reaches the background,
@@ -3603,7 +3617,9 @@ def set_scene_settings(
     walks each pixel's ray in 24 steps against the sun's shadow cascades, and a full-size
     pass brings it up without crossing edges and adds it after the fog, before transparent
     draws. A height fog shapes the air (thicker below its height, thinner above) and any
-    fog hides beams behind it. A sun with no shadow has none. A wrong type is
+    fog hides beams behind it. A sun with no shadow has none. A point or a spot light
+    lights the air too, by its own shafts (set_light), with these density, distance and
+    anisotropy. A wrong type is
     bad_light_shafts and writes nothing; the reply's lightShafts has all five. Saved in the
     scene as globalLighting.lightShafts. OpenGL, Vulkan and WebGPU (the web build too).
 
@@ -3653,7 +3669,7 @@ def set_environment(
 
     Same paths as set_scene_settings. background is [r, g, b] or [r, g, b, a]. fog is the
     object described there (enabled, mode, color, skyColor, density, start, end, height,
-    heightFalloff, maxOpacity, sunGlow, sunGlowFocus). sky is the
+    heightFalloff, maxOpacity, sunGlow, sunGlowFocus, shadow). sky is the
     object described there: enabled, zenith, horizon, ground, intensity, ambientIntensity,
     sunSize, occlusion, and the picture: panorama, faces (right, left, up, down, front,
     back), rotation. lightShafts is the object described there (enabled, intensity,

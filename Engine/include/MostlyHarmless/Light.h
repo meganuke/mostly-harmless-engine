@@ -64,6 +64,9 @@ struct LightData
     // and the receiver. 2 by default, about four suns; the real sun is 0.53. 0 leaves only
     // the smallest penumbra.
     float angularDiameterDegrees = 2.f;
+    // How much of a point or spot light the air scatters, when the scene's light shafts
+    // are on (LightShafts.h): 0, the default, none. A directional light does not read it.
+    float shafts = 0.f;
     // The hidden light that tells where the sky is blocked (Sky.h). It adds no light: the
     // lighting passes skip it and only its 256 m shadow cascade is drawn.
     bool skyOccluder = false;
@@ -84,6 +87,18 @@ inline float clampLightAngularDiameter(float degrees)
         return 0.f;
     }
     return degrees < kMaxLightAngularDiameter ? degrees : kMaxLightAngularDiameter;
+}
+
+// The most of a light the air may scatter (LightData::shafts).
+constexpr float kMaxLightShafts = 16.f;
+
+inline float clampLightShafts(float amount)
+{
+    if (!(amount > 0.f))
+    {
+        return 0.f;
+    }
+    return amount < kMaxLightShafts ? amount : kMaxLightShafts;
 }
 
 // What the shaders take (lightSpot.w, MH_SHADOW_SUN_SPREAD): the tangent of the angular
@@ -354,6 +369,10 @@ public:
     void setAngularDiameter(float degrees) { m_angularDiameter = clampLightAngularDiameter(degrees); }
     float angularDiameter() const { return m_angularDiameter; }
 
+    // LightData::shafts, held to 0..kMaxLightShafts. A value that is not a number is 0.
+    void setShafts(float amount) { m_shafts = clampLightShafts(amount); }
+    float shafts() const { return m_shafts; }
+
     LightData data() const
     {
         LightData result;
@@ -368,6 +387,7 @@ public:
         result.shadowStrength = m_shadowStrength;
         result.shadowQuality = m_shadowQuality;
         result.angularDiameterDegrees = m_angularDiameter;
+        result.shafts = m_shafts;
         return result;
     }
 
@@ -383,6 +403,7 @@ private:
     float m_shadowStrength = 1.f;
     ShadowQuality m_shadowQuality = ShadowQuality::High;
     float m_angularDiameter = 2.f;
+    float m_shafts = 0.f;
 };
 
 } // namespace mh

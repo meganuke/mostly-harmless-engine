@@ -10087,4 +10087,301 @@ CaseResult runT54(Session* session)
     return result;
 }
 
+// T55: the air a lamp lights, and the fog's shade. A spot that points down in the dark, with
+// its own shafts off and on: on, the air in its cone is lit and the air beside it is not.
+// A box in the cone: under it the air is darker when the spot casts a shadow than when it
+// does not. The same with a point light and a slab beside it. Then a fog with the light
+// shafts off, half the scene under a roof: with the fog's shadow on, the fog under the roof
+// loses the sky's colour (the sky occluder's map) and the sun's glow (the sun's maps), and
+// the fog in the open keeps both.
+CaseResult runT55(Session* session)
+{
+    CaseResult result;
+    result.id = "T55";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+    auto box = makeBox(0.f);
+    const auto lightOf = [](mh::Node* node) {
+        mh::Light* light = nullptr;
+        for (const auto& object : node->objects())
+        {
+            light = object && object->asLight() ? object->asLight() : light;
+        }
+        return light;
+    };
+    // The mean brightness, 0 to 255, of a rectangle given in hundredths of the picture.
+    const auto bright = [](const mh::Image& shot, int x0, int x1, int y0, int y1) {
+        double sum = 0.0;
+        std::size_t count = 0;
+        for (int y = shot.height * y0 / 100; y < shot.height * y1 / 100; ++y)
+        {
+            for (int x = shot.width * x0 / 100; x < shot.width * x1 / 100; ++x)
+            {
+                const std::uint8_t* pixel = &shot.pixels[(static_cast<std::size_t>(y) * shot.width + x) * 4];
+                sum += (static_cast<int>(pixel[0]) + static_cast<int>(pixel[1]) + static_cast<int>(pixel[2])) / 3.0;
+                ++count;
+            }
+        }
+        return count > 0 ? sum / static_cast<double>(count) : 0.0;
+    };
+    const auto shootScene = [&](mh::Scene& scene, mh::Image& shot, const char* name) {
+        for (int i = 0; i < 30; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+        }
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        const bool taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+        const char* dump = std::getenv("MH_BENCH_DUMP");
+        if (dump && taken)
+        {
+            const std::filesystem::path file = std::filesystem::path(dump) /
+                (std::string(session->rendererName()) + "-t55-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+            if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+            {
+                std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                std::fclose(out);
+            }
+        }
+        return taken;
+    };
+    mh::Material floorMaterial;
+    prepareLit(floorMaterial);
+    floorMaterial.setAlbedoColor({0.2f, 0.2f, 0.2f});
+    floorMaterial.setDoubleSided(true);
+
+    // The lamps: a camera at 12 m, level with the middle of the picture, a black background,
+    // a floor that ends before the horizon so the air is seen against black.
+    {
+        mh::Scene scene;
+        SceneExit guard{&scene, &renderer};
+        scene.lighting().ambient = {0.f, 0.f, 0.f};
+        scene.lighting().lightShafts.enabled = true;
+        scene.lighting().lightShafts.density = 0.06f;
+        scene.lighting().lightShafts.intensity = 1.f;
+        scene.lighting().lightShafts.distance = 60.f;
+        scene.lighting().lightShafts.anisotropy = 0.f;
+        mh::Camera* camera = addCamera(scene, {0.f, 3.f, 12.f}, 60.f, 200.f);
+        if (camera)
+        {
+            camera->setBackground({0.f, 0.f, 0.f});
+        }
+        mh::Node* lampNode = scene.createLightNode(&scene.root(), "lamp");
+        mh::Light* lamp = lightOf(lampNode);
+        if (!lamp || !camera)
+        {
+            result.check(false, "lamp", "could not create the light or the camera");
+            return result;
+        }
+        // A spot 6 m up that points straight down.
+        lampNode->setPosition({0.f, 6.f, 0.f});
+        lampNode->setEulerDegrees({-90.f, 0.f, 0.f});
+        lamp->setType(mh::LightType::Spot);
+        lamp->setColor({1.f, 1.f, 1.f});
+        lamp->setIntensity(6.f);
+        lamp->setRange(14.f);
+        lamp->setInnerCone(18.f);
+        lamp->setOuterCone(24.f);
+        lamp->setCastShadows(true);
+        const mh::Matrix4 floorWorld = mh::Matrix4::translation({0.f, -0.5f, 0.f}) * mh::Matrix4::scale({24.f, 1.f, 24.f});
+        // In the spot's cone, 2 m under it; and beside the point light, a metre from it.
+        const mh::Matrix4 underWorld = mh::Matrix4::translation({0.f, 4.f, 0.f}) * mh::Matrix4::scale({1.f, 0.2f, 1.f});
+        const mh::Matrix4 besideWorld = mh::Matrix4::translation({1.f, 3.f, 0.f}) * mh::Matrix4::scale({0.1f, 2.f, 2.f});
+        int blocker = 0;
+        session->onDraw = [&]() {
+            renderer.drawMesh(*box, floorMaterial, floorWorld, 0, box->indexCount());
+            if (blocker == 1)
+            {
+                renderer.drawMesh(*box, floorMaterial, underWorld, 0, box->indexCount());
+            }
+            if (blocker == 2)
+            {
+                renderer.drawMesh(*box, floorMaterial, besideWorld, 0, box->indexCount());
+            }
+        };
+        mh::Image dark;
+        mh::Image beam;
+        mh::Image cut;
+        mh::Image uncut;
+        bool taken = shootScene(scene, dark, "spot-off");
+        lamp->setShafts(1.f);
+        taken = shootScene(scene, beam, "spot-on") && taken;
+        blocker = 1;
+        taken = shootScene(scene, cut, "spot-shadow") && taken;
+        lamp->setCastShadows(false);
+        taken = shootScene(scene, uncut, "spot-no-shadow") && taken;
+        if (taken)
+        {
+            // The cone between the lamp and where the box goes; the air well to one side;
+            // the air under the box.
+            const double coneOff = bright(dark, 47, 53, 32, 38);
+            const double coneOn = bright(beam, 47, 53, 32, 38);
+            const double asideOff = bright(dark, 72, 82, 32, 38);
+            const double asideOn = bright(beam, 72, 82, 32, 38);
+            const double underCut = bright(cut, 49, 51, 47, 54);
+            const double underUncut = bright(uncut, 49, 51, 47, 54);
+            result.extra["spotConeOff"] = static_cast<float>(coneOff);
+            result.extra["spotConeOn"] = static_cast<float>(coneOn);
+            result.extra["spotUnderShadow"] = static_cast<float>(underCut);
+            result.extra["spotUnderNoShadow"] = static_cast<float>(underUncut);
+            result.check(
+                coneOn > coneOff + 6.0 && std::fabs(asideOn - asideOff) < 2.0,
+                "spot beam",
+                "the air in the spot's cone is " + num(static_cast<float>(coneOff)) + " of 255 bright with its shafts at 0 and " +
+                    num(static_cast<float>(coneOn)) + " at 1; the air beside the cone " + num(static_cast<float>(asideOff)) + " and " +
+                    num(static_cast<float>(asideOn)));
+            result.check(
+                underUncut > 4.0 && underCut < underUncut * 0.7,
+                "spot shadow",
+                "under a box in the cone the air is " + num(static_cast<float>(underCut)) + " of 255 bright when the spot casts a shadow and " +
+                    num(static_cast<float>(underUncut)) + " when it does not");
+        }
+        else
+        {
+            result.check(false, "spot beam", "the pictures of the spot were not taken");
+        }
+
+        // The point light, 3 m up, level with the camera.
+        blocker = 0;
+        lampNode->setPosition({0.f, 3.f, 0.f});
+        lamp->setType(mh::LightType::Point);
+        lamp->setRange(6.f);
+        lamp->setCastShadows(true);
+        lamp->setShafts(0.f);
+        mh::Image pointDark;
+        mh::Image pointGlow;
+        mh::Image pointCut;
+        mh::Image pointUncut;
+        taken = shootScene(scene, pointDark, "point-off");
+        lamp->setShafts(1.f);
+        taken = shootScene(scene, pointGlow, "point-on") && taken;
+        blocker = 2;
+        taken = shootScene(scene, pointCut, "point-shadow") && taken;
+        lamp->setCastShadows(false);
+        taken = shootScene(scene, pointUncut, "point-no-shadow") && taken;
+        if (taken)
+        {
+            // Round the light; out of its reach; and past the slab, on the side away from the light.
+            const double nearOff = bright(pointDark, 47, 53, 44, 52);
+            const double nearOn = bright(pointGlow, 47, 53, 44, 52);
+            const double farOn = bright(pointGlow, 88, 96, 20, 30);
+            const double farOff = bright(pointDark, 88, 96, 20, 30);
+            const double pastCut = bright(pointCut, 57, 60, 46, 54);
+            const double pastUncut = bright(pointUncut, 57, 60, 46, 54);
+            result.extra["pointNearOff"] = static_cast<float>(nearOff);
+            result.extra["pointNearOn"] = static_cast<float>(nearOn);
+            result.extra["pointPastShadow"] = static_cast<float>(pastCut);
+            result.extra["pointPastNoShadow"] = static_cast<float>(pastUncut);
+            result.check(
+                nearOn > nearOff + 6.0 && std::fabs(farOn - farOff) < 2.0,
+                "point glow",
+                "the air round the point light is " + num(static_cast<float>(nearOff)) + " of 255 bright with its shafts at 0 and " +
+                    num(static_cast<float>(nearOn)) + " at 1; the air out of its reach " + num(static_cast<float>(farOff)) + " and " +
+                    num(static_cast<float>(farOn)));
+            result.check(
+                pastUncut > 4.0 && pastCut < pastUncut * 0.7,
+                "point shadow",
+                "past a slab beside the light the air is " + num(static_cast<float>(pastCut)) + " of 255 bright when the light casts a shadow and " +
+                    num(static_cast<float>(pastUncut)) + " when it does not");
+        }
+        else
+        {
+            result.check(false, "point glow", "the pictures of the point light were not taken");
+        }
+        session->onDraw = nullptr;
+    }
+
+    // The fog's shade, with the light shafts off: a roof over the left half of the view, a
+    // wall 42 m ahead, a sun nearly overhead and a little ahead.
+    {
+        mh::Scene scene;
+        SceneExit guard{&scene, &renderer};
+        scene.lighting().sky.enabled = true;
+        addSun(scene, true);
+        if (mh::Node* sunNode = scene.root().find("Sun"))
+        {
+            sunNode->setEulerDegrees({-73.f, 180.f, 0.f});
+        }
+        mh::Camera* camera = addCamera(scene, {0.f, 2.f, 12.f}, 60.f, 300.f);
+        if (!camera)
+        {
+            result.check(false, "fog shade", "could not create the camera");
+            return result;
+        }
+        const mh::Matrix4 floorWorld = mh::Matrix4::translation({0.f, -0.5f, -10.f}) * mh::Matrix4::scale({80.f, 1.f, 80.f});
+        const mh::Matrix4 wallWorld = mh::Matrix4::translation({0.f, 8.f, -30.5f}) * mh::Matrix4::scale({80.f, 16.f, 1.f});
+        const mh::Matrix4 roofWorld = mh::Matrix4::translation({-20.f, 5.f, -10.f}) * mh::Matrix4::scale({40.f, 0.4f, 60.f});
+        session->onDraw = [&]() {
+            renderer.drawMesh(*box, floorMaterial, floorWorld, 0, box->indexCount());
+            renderer.drawMesh(*box, floorMaterial, wallWorld, 0, box->indexCount());
+            renderer.drawMesh(*box, floorMaterial, roofWorld, 0, box->indexCount());
+        };
+        mh::FogSettings& fog = scene.lighting().fog;
+        fog.enabled = true;
+        fog.mode = mh::FogMode::Height;
+        fog.density = 0.04f;
+        fog.heightFalloff = 0.f;
+        fog.maxOpacity = 1.f;
+        // The sky's colour alone.
+        fog.skyColor = true;
+        fog.color = {1.f, 1.f, 1.f};
+        fog.sunGlow = 0.f;
+        fog.shadow = 0.f;
+        mh::Image skyPlain;
+        mh::Image skyShaded;
+        mh::Image glowPlain;
+        mh::Image glowShaded;
+        bool taken = shootScene(scene, skyPlain, "fog-sky");
+        fog.shadow = 1.f;
+        taken = shootScene(scene, skyShaded, "fog-sky-shadow") && taken;
+        // The sun's glow alone, wide enough to show level with the camera.
+        fog.skyColor = false;
+        fog.color = {0.f, 0.f, 0.f};
+        fog.sunGlow = 4.f;
+        fog.sunGlowFocus = 1.f;
+        fog.shadow = 0.f;
+        taken = shootScene(scene, glowPlain, "fog-glow") && taken;
+        fog.shadow = 1.f;
+        taken = shootScene(scene, glowShaded, "fog-glow-shadow") && taken;
+        session->onDraw = nullptr;
+        if (taken)
+        {
+            // The wall through the air under the roof, and through the open air.
+            const double skyUnder = bright(skyPlain, 30, 42, 46, 52);
+            const double skyUnderShaded = bright(skyShaded, 30, 42, 46, 52);
+            const double skyOpen = bright(skyPlain, 58, 70, 46, 52);
+            const double skyOpenShaded = bright(skyShaded, 58, 70, 46, 52);
+            const double glowUnder = bright(glowPlain, 30, 42, 46, 52);
+            const double glowUnderShaded = bright(glowShaded, 30, 42, 46, 52);
+            const double glowOpen = bright(glowPlain, 58, 70, 46, 52);
+            const double glowOpenShaded = bright(glowShaded, 58, 70, 46, 52);
+            result.extra["fogSkyUnder"] = static_cast<float>(skyUnder);
+            result.extra["fogSkyUnderShaded"] = static_cast<float>(skyUnderShaded);
+            result.extra["fogGlowUnder"] = static_cast<float>(glowUnder);
+            result.extra["fogGlowUnderShaded"] = static_cast<float>(glowUnderShaded);
+            result.check(
+                skyUnderShaded < skyUnder - 8.0 && std::fabs(skyOpenShaded - skyOpen) < 3.0,
+                "fog sky shade",
+                "under the roof the fog of the sky's colour is " + num(static_cast<float>(skyUnder)) + " of 255 bright, and " +
+                    num(static_cast<float>(skyUnderShaded)) + " with its shadow; in the open " + num(static_cast<float>(skyOpen)) + " and " +
+                    num(static_cast<float>(skyOpenShaded)));
+            result.check(
+                glowUnderShaded < glowUnder - 8.0 && std::fabs(glowOpenShaded - glowOpen) < 3.0,
+                "fog glow shade",
+                "under the roof the fog's sun glow is " + num(static_cast<float>(glowUnder)) + " of 255 bright, and " +
+                    num(static_cast<float>(glowUnderShaded)) + " with its shadow; in the open " + num(static_cast<float>(glowOpen)) + " and " +
+                    num(static_cast<float>(glowOpenShaded)));
+        }
+        else
+        {
+            result.check(false, "fog sky shade", "the pictures of the fog were not taken");
+        }
+    }
+    return result;
+}
+
 } // namespace bench

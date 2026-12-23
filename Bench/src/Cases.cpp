@@ -67,6 +67,7 @@ CaseResult runT51(Session* session);
 CaseResult runT52(Session* session);
 CaseResult runT53(Session* session);
 CaseResult runT54(Session* session);
+CaseResult runT55(Session* session);
 
 namespace
 {
@@ -134,6 +135,7 @@ const CaseDesc kCases[] = {
     {"T52", "Virtualized geometry with vertex colours and a material of two sides: a ball painted in stripes and open bowls seen from inside, one with a highlight and an outline, against the same as meshes; and the bowls with a material of one side.", true, true, runT52},
     {"T53", "The copies of a MeshInstances under Toon and under Watercolor comic: boxes under a lamp shot as loose meshes and as copies, one picture against the other, and tiles of fine noise that the painted surface's filter flattens on the copies as on the loose meshes.", true, true, runT53},
     {"T54", "Water that mirrors, keeps its level and runs: a lake before a red wall with its mirror off and on, the same lake after a rain of splashes, and a thin slab of liquid on a stone left as it lands and made to run off.", true, true, runT54},
+    {"T55", "The air a lamp lights and the fog's shade: a spot and a point light with their own light shafts off and on, each with something in its light casting a shadow through the air or not, and a fog under a roof that keeps or loses the sky's colour and the sun's glow.", true, true, runT55},
 };
 
 } // namespace

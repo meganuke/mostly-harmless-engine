@@ -9485,7 +9485,7 @@ void testFog()
         "name": "fog", "kind": "world3d", "nodes": [],
         "globalLighting": {
             "fog": { "mode": "exponentialSquared", "color": [0.5, 0.6, 0.7], "density": 0.03,
-                     "skyColor": false, "maxOpacity": 0.9, "sunGlow": 0, "height": 4 }
+                     "skyColor": false, "maxOpacity": 0.9, "sunGlow": 0, "height": 4, "shadow": 0.6 }
         } })");
     NullRenderSystem renderer;
     mh::Scene scene;
@@ -9493,7 +9493,7 @@ void testFog()
     const mh::FogSettings loaded = scene.lighting().fog;
     CHECK(loaded.enabled && loaded.mode == mh::FogMode::ExponentialSquared && !loaded.skyColor);
     CHECK(near(loaded.color.y, 0.6f) && near(loaded.density, 0.03f) && near(loaded.maxOpacity, 0.9f));
-    CHECK(near(loaded.sunGlow, 0.f) && near(loaded.height, 4.f));
+    CHECK(near(loaded.sunGlow, 0.f) && near(loaded.height, 4.f) && near(loaded.shadow, 0.6f));
     CHECK(near(loaded.end, mh::FogSettings{}.end));
     scene.draw(renderer);
     CHECK(renderer.fog().enabled && renderer.fog().mode == mh::FogMode::ExponentialSquared);
@@ -9513,6 +9513,7 @@ void testFog()
     const mh::FogSettings again = reloaded.lighting().fog;
     CHECK(again.enabled && again.mode == loaded.mode && again.skyColor == loaded.skyColor);
     CHECK(near(again.density, loaded.density) && near(again.color.z, 0.7f) && near(again.height, 4.f));
+    CHECK(near(again.shadow, 0.6f));
     std::filesystem::remove(fogPath, ec);
 
     mh::Scene plain;
@@ -9554,18 +9555,18 @@ void testLightShafts()
     mh::LightShaftSettings shafts;
     mh::FogSettings fog;
     // Off, no sun, or a sun with no shadow slot: all zeros, and the passes are skipped.
-    CHECK(!mh::lightShaftsOn(mh::buildLightShaftBlock(shafts, fog, lights, 2, 1, 3, camera, 0.f)));
+    CHECK(!mh::lightShaftsOn(mh::buildLightShaftBlock(shafts, fog, lights, 2, 1, 3, -1, camera, 0.f)));
     shafts.enabled = true;
-    CHECK(!mh::lightShaftsOn(mh::buildLightShaftBlock(shafts, fog, lights, 2, -1, 3, camera, 0.f)));
-    CHECK(!mh::lightShaftsOn(mh::buildLightShaftBlock(shafts, fog, lights, 2, 1, -1, camera, 0.f)));
+    CHECK(!mh::lightShaftsOn(mh::buildLightShaftBlock(shafts, fog, lights, 2, -1, 3, -1, camera, 0.f)));
+    CHECK(!mh::lightShaftsOn(mh::buildLightShaftBlock(shafts, fog, lights, 2, 1, -1, -1, camera, 0.f)));
     shafts.density = 0.f;
-    CHECK(!mh::lightShaftsOn(mh::buildLightShaftBlock(shafts, fog, lights, 2, 1, 3, camera, 0.f)));
+    CHECK(!mh::lightShaftsOn(mh::buildLightShaftBlock(shafts, fog, lights, 2, 1, 3, -1, camera, 0.f)));
     shafts.density = 0.02f;
     shafts.intensity = 0.5f;
     shafts.distance = 80.f;
     shafts.anisotropy = 0.3f;
     {
-        const mh::LightShaftBlock block = mh::buildLightShaftBlock(shafts, fog, lights, 2, 1, 3, camera, 7.f);
+        const mh::LightShaftBlock block = mh::buildLightShaftBlock(shafts, fog, lights, 2, 1, 3, -1, camera, 7.f);
         CHECK(mh::lightShaftsOn(block));
         // Toward the sun, its maps at slot * 6.
         CHECK(near(block.v[0][1], 1.f) && near(block.v[0][0], 0.f) && near(block.v[0][3], 18.f));
@@ -9578,9 +9579,71 @@ void testLightShafts()
     // A height fog shapes the air; the others do not.
     fog.enabled = true;
     fog.mode = mh::FogMode::Height;
-    CHECK(near(mh::buildLightShaftBlock(shafts, fog, lights, 2, 1, 3, camera, 0.f).v[2][3], 1.f));
+    CHECK(near(mh::buildLightShaftBlock(shafts, fog, lights, 2, 1, 3, -1, camera, 0.f).v[2][3], 1.f));
     fog.mode = mh::FogMode::Exponential;
-    CHECK(near(mh::buildLightShaftBlock(shafts, fog, lights, 2, 1, 3, camera, 0.f).v[2][3], 0.f));
+    CHECK(near(mh::buildLightShaftBlock(shafts, fog, lights, 2, 1, 3, -1, camera, 0.f).v[2][3], 0.f));
+
+    // A point or a spot light lights the air by its own amount: the nearest six, in the
+    // frame's order, each times the shafts' intensity. No sun is needed.
+    {
+        CHECK(near(mh::clampLightShafts(-1.f), 0.f) && near(mh::clampLightShafts(std::nanf("")), 0.f));
+        CHECK(near(mh::clampLightShafts(100.f), mh::kMaxLightShafts));
+        mh::LightData many[9];
+        many[0].type = mh::LightType::Directional;
+        many[0].direction = {0.f, -1.f, 0.f};
+        many[0].shafts = 4.f;
+        for (int i = 1; i < 9; ++i)
+        {
+            many[i].type = i % 2 ? mh::LightType::Point : mh::LightType::Spot;
+            many[i].shafts = i == 3 ? 0.f : static_cast<float>(i);
+        }
+        mh::FogSettings clear;
+        const mh::LightShaftBlock block = mh::buildLightShaftBlock(shafts, clear, many, 9, -1, -1, -1, camera, 0.f);
+        CHECK(mh::lightShaftsOn(block) && near(block.v[0][3], -1.f) && near(block.v[1][0], 0.f));
+        CHECK(near(block.v[1][3], 0.02f) && near(block.v[7][3], static_cast<float>(mh::kLightShaftLocalSteps)));
+        // Lights 1, 2, 4, 5, 6 and 7: the directional and the one at 0 are left out, and the eighth has no room.
+        CHECK(near(block.v[4][0], 1.f) && near(block.v[4][1], 2.f) && near(block.v[4][2], 4.f) && near(block.v[4][3], 5.f));
+        CHECK(near(block.v[5][0], 6.f) && near(block.v[5][1], 7.f));
+        CHECK(near(block.v[6][0], 0.5f) && near(block.v[6][2], 2.f) && near(block.v[7][1], 3.5f));
+        CHECK(near(block.v[5][2], 0.f) && near(block.v[5][3], 0.f) && near(block.v[7][2], 0.f));
+        // With the scene's shafts off no light lights the air.
+        mh::LightShaftSettings off = shafts;
+        off.enabled = false;
+        CHECK(!mh::lightShaftsOn(mh::buildLightShaftBlock(off, clear, many, 9, -1, -1, -1, camera, 0.f)));
+        // Fewer than six: the rest of the list is -1.
+        const mh::LightShaftBlock few = mh::buildLightShaftBlock(shafts, clear, many, 3, -1, -1, -1, camera, 0.f);
+        CHECK(near(few.v[4][0], 1.f) && near(few.v[4][1], 2.f) && near(few.v[4][2], -1.f) && near(few.v[6][2], 0.f));
+    }
+    // The fog's shade (FogSettings::shadow) asks for the march with the shafts off: the glow
+    // by the sun's maps when the glow is that sun's, the rest by the sky occluder's map.
+    {
+        mh::LightShaftSettings off;
+        mh::FogSettings mist;
+        mist.enabled = true;
+        mist.shadow = 0.75f;
+        const mh::LightShaftBlock glow = mh::buildLightShaftBlock(off, mist, lights, 2, 1, 3, -1, camera, 0.f);
+        CHECK(mh::lightShaftsOn(glow) && near(glow.v[5][3], 0.75f) && near(glow.v[7][2], 1.f) && near(glow.v[5][2], 0.f));
+        // No beams: the shafts are off.
+        CHECK(near(glow.v[1][0], 0.f) && near(glow.v[1][3], 0.f) && near(glow.v[0][3], 18.f));
+        const mh::LightShaftBlock sky = mh::buildLightShaftBlock(off, mist, lights, 2, -1, -1, 14, camera, 0.f);
+        CHECK(mh::lightShaftsOn(sky) && near(sky.v[5][2], 15.f) && near(sky.v[7][2], 0.f) && near(sky.v[0][3], -1.f));
+        // Nothing can shade it: no sun that casts and no sky occluder.
+        CHECK(!mh::lightShaftsOn(mh::buildLightShaftBlock(off, mist, lights, 2, -1, -1, -1, camera, 0.f)));
+        // A glow that is another light's is not shaded by the sun's maps.
+        mh::LightData two[2];
+        two[0].type = mh::LightType::Directional;
+        two[0].direction = {1.f, -1.f, 0.f};
+        two[1].type = mh::LightType::Directional;
+        two[1].direction = {0.f, -1.f, 0.f};
+        CHECK(!mh::lightShaftsOn(mh::buildLightShaftBlock(off, mist, two, 2, 1, 3, -1, camera, 0.f)));
+        mist.shadow = 0.f;
+        CHECK(!mh::lightShaftsOn(mh::buildLightShaftBlock(off, mist, lights, 2, 1, 3, 14, camera, 0.f)));
+        mh::FogSettings wild;
+        wild.shadow = 4.f;
+        CHECK(near(mh::sanitizeFog(wild).shadow, 1.f));
+        wild.shadow = std::nanf("");
+        CHECK(near(mh::sanitizeFog(wild).shadow, 0.f));
+    }
 
     // The scene file: an object without "enabled" is on, and a scene that never had shafts
     // saves without one. The scene hands them to the renderer each frame.
@@ -9608,6 +9671,56 @@ void testLightShafts()
     CHECK(reloaded.load(nlohmann::json::parse(readText(path)), "shafts-scene.json", renderer, 1.6f));
     CHECK(reloaded.lighting().lightShafts.enabled && near(reloaded.lighting().lightShafts.anisotropy, 0.7f));
     std::filesystem::remove(path, ec);
+
+    // A light's own amount: read, held to its limits, saved only when it is over 0.
+    {
+        const nlohmann::json lit = nlohmann::json::parse(R"({
+            "name": "lamps", "kind": "world3d", "nodes": [
+                { "name": "Lamp", "objects": [{ "type": "light", "lightType": "spot", "shafts": 2.5 }] },
+                { "name": "Plain", "objects": [{ "type": "light", "lightType": "point" }] },
+                { "name": "Wild", "objects": [{ "type": "light", "lightType": "point", "shafts": 400 }] } ] })");
+        mh::Scene lamps;
+        CHECK(lamps.load(lit, "lamps-scene.json", renderer, 1.6f));
+        const auto lightOf = [](mh::Scene& from, const char* name) -> mh::Light* {
+            mh::Node* node = from.root().find(name);
+            if (!node)
+            {
+                return nullptr;
+            }
+            mh::Light* light = nullptr;
+            for (const auto& object : node->objects())
+            {
+                light = object && object->asLight() ? object->asLight() : light;
+            }
+            return light;
+        };
+        mh::Light* lamp = lightOf(lamps, "Lamp");
+        mh::Light* plainLight = lightOf(lamps, "Plain");
+        mh::Light* wildLight = lightOf(lamps, "Wild");
+        CHECK(lamp && plainLight && wildLight);
+        if (lamp && plainLight && wildLight)
+        {
+            CHECK(near(lamp->shafts(), 2.5f) && near(lamp->data().shafts, 2.5f));
+            CHECK(near(plainLight->shafts(), 0.f) && near(wildLight->shafts(), mh::kMaxLightShafts));
+        }
+        const auto lampsPath = dir / "lamps.json";
+        CHECK(lamps.save(lampsPath));
+        const nlohmann::json saved = nlohmann::json::parse(readText(lampsPath));
+        int withShafts = 0;
+        for (const auto& node : saved["nodes"])
+        {
+            for (const auto& object : node.value("objects", nlohmann::json::array()))
+            {
+                withShafts += object.contains("shafts") ? 1 : 0;
+            }
+        }
+        CHECK(withShafts == 2);
+        mh::Scene again;
+        CHECK(again.load(saved, "lamps-scene.json", renderer, 1.6f));
+        mh::Light* lampAgain = lightOf(again, "Lamp");
+        CHECK(lampAgain && near(lampAgain->shafts(), 2.5f));
+        std::filesystem::remove(lampsPath, ec);
+    }
     mh::Scene plain;
     CHECK(plain.load(
         nlohmann::json::parse(R"({ "name": "plain", "kind": "world3d", "nodes": [] })"), "plain-shafts.json", renderer, 1.6f));

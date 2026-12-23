@@ -227,6 +227,19 @@ void Editor::drawLightInspector(mh::Light& light)
         {
             light.setRange(range);
         }
+        // How much of this light the air scatters (the scene's light shafts).
+        float shafts = light.shafts();
+        if (ImGui::SliderFloat("Light shafts", &shafts, 0.f, mh::kMaxLightShafts, "%.2f"))
+        {
+            light.setShafts(shafts);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip(
+                "How much of this light the air scatters: a glow round it, cut into beams\n"
+                "by what casts its shadow. The scene's light shafts have to be on\n"
+                "(Environment). The six nearest lights of a frame do. 0: none.");
+        }
     }
 
     if (light.type() == mh::LightType::Spot)

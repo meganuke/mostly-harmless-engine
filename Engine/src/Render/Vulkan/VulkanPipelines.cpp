@@ -2674,8 +2674,9 @@ bool VulkanPipelines::createLightShafts(
         return true;
     }
 
-    // The march: the frame block (shadow maps, fog), the G-buffer's depth and the atlas, and
-    // the shafts block as push constants (LightShaftBlock, 64 bytes).
+    // The march: the frame block (lights, shadow maps, fog), the G-buffer's depth and the
+    // atlas, and the shafts block as push constants (LightShaftBlock, 128 bytes, the most
+    // every device takes).
     VkPushConstantRange marchPush{};
     marchPush.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     marchPush.size = sizeof(float) * 4 * kLightShaftBlockVectors;

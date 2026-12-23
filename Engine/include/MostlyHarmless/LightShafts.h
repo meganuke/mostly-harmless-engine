@@ -24,8 +24,18 @@ namespace mh
 // much as `anisotropy` makes it (a Henyey-Greenstein lobe, 0 the same every way). The shafts
 // add light and do not darken what is behind them.
 //
-// Only the sun casts them: the first directional light with shadow maps, the one the screen
-// mask is drawn for. A sun with no shadow has none.
+// The sun that casts them is the first directional light with shadow maps, the one the
+// screen mask is drawn for. A sun with no shadow has none.
+//
+// A point or a spot light lights the air too when its own `shafts` is over 0
+// (LightData::shafts): the part of each ray inside the light's reach is walked in
+// kLightShaftLocalSteps steps, each taking the light as a surface there would (its fall with
+// the distance and its cone) and, when the light casts a shadow, asking its map. A light with
+// no shadow lights the air all round it. The kLightShaftLights nearest of a frame do.
+//
+// The same march takes the light of the scene's fog away where that light does not reach
+// (FogSettings::shadow): the fog's pass has already added the fog in full, so the march
+// subtracts, and the pass that adds the shafts never takes more than the fog gave.
 struct LightShaftSettings
 {
     bool enabled = false;
@@ -40,6 +50,9 @@ struct LightShaftSettings
 };
 
 constexpr int kLightShaftSteps = 24;
+// The point and spot lights that light the air in one frame, and the steps of each.
+constexpr int kLightShaftLights = 6;
+constexpr int kLightShaftLocalSteps = 12;
 
 inline LightShaftSettings sanitizeLightShafts(LightShaftSettings settings)
 {
@@ -59,23 +72,36 @@ inline LightShaftSettings sanitizeLightShafts(LightShaftSettings settings)
     return settings;
 }
 
-constexpr int kLightShaftBlockVectors = 4;
+constexpr int kLightShaftBlockVectors = 8;
 
-// What the shaders read (light_shafts.glsl), four vec4:
-//   0  xyz = unit vector toward the sun, w = the first map of its cascades (slot * 6)
-//   1  rgb = the sun's colour times its intensity and the shafts' intensity, w = density
+// What the shaders read (light_shafts.glsl), eight vec4:
+//   0  xyz = unit vector toward the sun, w = the first map of its cascades (slot * 6), or
+//      -1 with no sun that casts
+//   1  rgb = the sun's colour times its intensity and the shafts' intensity (zeros when the
+//      shafts are off), w = density (0 when the shafts are off)
 //   2  x = distance, y = anisotropy, z = steps, w = 1 when the air follows the fog's height
 //   3  xyz = the camera's position, w = the number of the frame that turns the step noise
 //      (shadowFilterPhase: 0 while nothing averages frames)
-// Shafts that are off, or a scene with no sun that casts, are all zeros: the renderer skips
-// the passes (lightShaftsOn).
+//   4  the indices, in the frame's lights, of the first four point and spot lights that
+//      light the air, -1 where there is none
+//   5  xy = the indices of the fifth and sixth, z = 1 + the index of the sky occluder's map
+//      (0 with none, or when the fog takes no shade), w = FogSettings::shadow when the fog
+//      is on and something can shade it, else 0
+//   6  how much of each of the first four the air scatters: LightData::shafts times the
+//      shafts' intensity
+//   7  xy = the same for the fifth and sixth, z = 1 when the sun's maps shade the fog's
+//      glow (the glow's light is that sun), w = the steps of a point or spot light
+// With nothing to march the block is all zeros: the renderer skips the passes
+// (lightShaftsOn).
 struct LightShaftBlock
 {
     float v[kLightShaftBlockVectors][4]{};
 };
 
-// sun is the index of the sun in lights (firstDirectionalShadowIndex), slot its shadow slot.
-// fog is the scene's fog: a height fog shapes the air.
+// sun is the index of the sun in lights (firstDirectionalShadowIndex) and slot its shadow
+// slot, both -1 with no sun that casts. skyMap is the index of the sky occluder's shadow
+// map, or -1 (the sky block's 3 a, less one). fog is the scene's fog: a height fog shapes the
+// air, and its `shadow` asks for the fog's shade.
 inline LightShaftBlock buildLightShaftBlock(
     const LightShaftSettings& settings,
     const FogSettings& fog,
@@ -83,31 +109,77 @@ inline LightShaftBlock buildLightShaftBlock(
     int count,
     int sun,
     int slot,
+    int skyMap,
     const vector3& camera,
     float phase)
 {
     LightShaftBlock block;
-    if (!settings.enabled || !lights || sun < 0 || sun >= count || slot < 0)
+    if (!lights || count <= 0)
     {
         return block;
     }
     const LightShaftSettings shafts = sanitizeLightShafts(settings);
-    const LightData& light = lights[sun];
-    if (light.direction.lengthSquared() < 0.0001f || shafts.intensity <= 0.f || shafts.density <= 0.f)
+    const bool air = settings.enabled && shafts.intensity > 0.f && shafts.density > 0.f;
+    const bool sunCasts = sun >= 0 && sun < count && slot >= 0 && lights[sun].direction.lengthSquared() >= 0.0001f;
+
+    // The fog's shade: its glow by the sun's maps, when the glow is that sun's (the fog
+    // takes the first directional light that is not the sky occluder, buildFogBlock), and
+    // the rest of its colour by the sky occluder's map.
+    const FogSettings mist = sanitizeFog(fog);
+    bool glowShade = false;
+    if (fog.enabled && mist.shadow > 0.f && mist.sunGlow > 0.f && sunCasts)
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            const LightData& light = lights[i];
+            if (light.type != LightType::Directional || light.skyOccluder || light.direction.lengthSquared() < 0.0001f)
+            {
+                continue;
+            }
+            glowShade = i == sun;
+            break;
+        }
+    }
+    const bool skyShade = fog.enabled && mist.shadow > 0.f && skyMap >= 0;
+    const bool shade = glowShade || skyShade;
+
+    int local[kLightShaftLights];
+    int locals = 0;
+    for (int i = 0; air && i < count && locals < kLightShaftLights; ++i)
+    {
+        const LightData& light = lights[i];
+        if (light.type == LightType::Directional || light.skyOccluder || !(clampLightShafts(light.shafts) > 0.f) ||
+            !(light.intensity > 0.f) || !(light.range > 0.f))
+        {
+            continue;
+        }
+        local[locals++] = i;
+    }
+
+    const bool sunShafts = air && sunCasts;
+    if (!sunShafts && !shade && locals == 0)
     {
         return block;
     }
-    const vector3 toward = (light.direction * -1.f).normalized();
-    block.v[0][0] = toward.x;
-    block.v[0][1] = toward.y;
-    block.v[0][2] = toward.z;
-    // The shaders find a light's maps at slot * 6 + face (Render/ShadowMaps.h, kShadowFaces).
-    block.v[0][3] = static_cast<float>(slot * 6);
-    const float strength = light.intensity * shafts.intensity;
-    block.v[1][0] = light.color.x * strength;
-    block.v[1][1] = light.color.y * strength;
-    block.v[1][2] = light.color.z * strength;
-    block.v[1][3] = shafts.density;
+    block.v[0][3] = -1.f;
+    if (sunCasts)
+    {
+        const LightData& light = lights[sun];
+        const vector3 toward = (light.direction * -1.f).normalized();
+        block.v[0][0] = toward.x;
+        block.v[0][1] = toward.y;
+        block.v[0][2] = toward.z;
+        // The shaders find a light's maps at slot * 6 + face (Render/ShadowMaps.h, kShadowFaces).
+        block.v[0][3] = static_cast<float>(slot * 6);
+        if (sunShafts)
+        {
+            const float strength = light.intensity * shafts.intensity;
+            block.v[1][0] = light.color.x * strength;
+            block.v[1][1] = light.color.y * strength;
+            block.v[1][2] = light.color.z * strength;
+        }
+    }
+    block.v[1][3] = air ? shafts.density : 0.f;
     block.v[2][0] = shafts.distance;
     block.v[2][1] = shafts.anisotropy;
     block.v[2][2] = static_cast<float>(kLightShaftSteps);
@@ -116,13 +188,24 @@ inline LightShaftBlock buildLightShaftBlock(
     block.v[3][1] = camera.y;
     block.v[3][2] = camera.z;
     block.v[3][3] = phase;
+    for (int n = 0; n < kLightShaftLights; ++n)
+    {
+        const int row = n < 4 ? 0 : 1;
+        const int column = n < 4 ? n : n - 4;
+        block.v[4 + row][column] = n < locals ? static_cast<float>(local[n]) : -1.f;
+        block.v[6 + row][column] = n < locals ? clampLightShafts(lights[local[n]].shafts) * shafts.intensity : 0.f;
+    }
+    block.v[5][2] = skyShade ? static_cast<float>(skyMap + 1) : 0.f;
+    block.v[5][3] = shade ? mist.shadow : 0.f;
+    block.v[7][2] = glowShade ? 1.f : 0.f;
+    block.v[7][3] = static_cast<float>(kLightShaftLocalSteps);
     return block;
 }
 
 // True when the block asks for the passes.
 inline bool lightShaftsOn(const LightShaftBlock& block)
 {
-    return block.v[1][3] > 0.f && block.v[2][2] > 0.f;
+    return block.v[2][2] > 0.f;
 }
 
 } // namespace mh

@@ -10,15 +10,23 @@ uniform sampler2D uDepth;
 uniform mat4 uInvViewProj;
 uniform vec4 uFog[19];
 #define MH_FOG(i) uFog[i]
-uniform vec4 uShafts[4];
+uniform vec4 uShafts[8];
 #define MH_SHAFTS(i) uShafts[i]
 #define MH_SHAFT_VULKAN_DEPTH false
+#define MH_SHAFT_LIGHT_POS_TYPE(i) uLightPosType[i]
+#define MH_SHAFT_LIGHT_COLOR(i) uLightColorIntensity[i]
+#define MH_SHAFT_LIGHT_DIR_RANGE(i) uLightDirRange[i]
+#define MH_SHAFT_LIGHT_SPOT(i) uLightSpot[i]
+#define MH_SHAFT_LIGHT_SHADOW(i) uLightShadow[i]
 
 out vec4 fragColor;
 
 #include "world_from_depth.glsl"
+#include "light_block.glsl"
+#include "light_vector.glsl"
 #include "shadow_atlas_gl.glsl"
 #include "directional_cascade.glsl"
+#include "cube_shadow.glsl"
 #include "fog.glsl"
 #include "light_shafts_upsample.glsl"
 #include "light_shafts.glsl"

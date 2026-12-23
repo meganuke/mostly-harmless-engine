@@ -934,8 +934,9 @@ Sets the properties of a light on a node that already has one.
 | `shadowStrength` | number, 0 to 1 | How dark the shadow is. |
 | `shadowQuality` | string | `low`, `medium` or `high`: the light's own filter. |
 | `angularDiameter` | number, 0 to 20 | How wide a directional light looks in the sky, in degrees across. Default 2; the real sun is 0.53. Saved in the scene for a directional light. |
+| `shafts` | number, 0 to 16, default 0 | How much of a point or spot light the air scatters: a glow round the light, cut into beams by what casts its shadow. It needs the scene's `lightShafts` on. Saved in the scene when over 0. |
 
-Errors: `bad_shadow_type`, `bad_shadow_quality`, and `bad_angular_diameter` when it is not a number.
+Errors: `bad_shadow_type`, `bad_shadow_quality`, `bad_angular_diameter` when it is not a number, and `bad_shafts` when it is not a number.
 
 #### Shadows
 
@@ -1076,7 +1077,9 @@ The scene's fog, saved as `globalLighting.fog`.
 | `maxOpacity` | number, 0 to 1 | The most the fog covers. |
 | `sunGlow` | number, default 0.5 | How much the first directional light brightens the fog toward it. 0 is none. |
 | `sunGlowFocus` | number, 1 to 256 | How narrow that glow is. |
+| `shadow` | number, 0 to 1, default 0 | How much of its light the fog loses where that light does not reach: the sun's glow where the sun is hidden, and the rest of its colour where the sky is blocked. Saved in the scene when over 0. |
 
+- `shadow` works through the light shafts' march, with the shafts on or off, as far from the camera as their `distance`. The glow is shaded by the shadow maps of the sun, when the glow's light is the one that casts them; the rest of the colour by the scene sky's `occlusion`. Transparent draws keep the fog's whole colour.
 - Unity's three modes use Unity's formulas and numbers, so the fog of a Unity scene's RenderSettings comes in as it is. `fogColor` is gamma in Unity: give its linear value. Like Unity they measure the depth along the view and leave the background clear.
 - Height fog is integrated along each ray and reaches the background, so the horizon goes into it while the sky overhead stays clear.
 - The fog covers the lit surfaces, the background, transparent surfaces, particles, water and sprites, on OpenGL, Vulkan and WebGPU.
@@ -1123,7 +1126,8 @@ The sun's beams through the air, saved as `globalLighting.lightShafts`. The repl
 | `distance` | number, metres, 1 to 500, default 50 | The farthest from the camera the air is lit. |
 | `anisotropy` | number, 0 to 0.95, default 0.5 | How much brighter the air is looking toward the sun than across it. |
 
-- Only the sun casts them: the first directional light that casts a shadow, with shadow maps. A sun with no shadow has none.
+- The sun that casts them is the first directional light that casts a shadow, with shadow maps. A sun with no shadow has none.
+- A point or a spot light lights the air too when its own `shafts` is over 0 (`set_light`): a glow round the light, in beams where the light casts a shadow. It uses this `density`, `distance` and `anisotropy`, and `intensity` multiplies it. The six nearest such lights of a frame do.
 - The beams show where the light passes between what casts shadows, also with the sun off screen or behind the camera.
 - A height fog shapes the air (thicker below its height, thinner above), and any fog hides beams behind it.
 - They are added after the fog and before transparent draws.

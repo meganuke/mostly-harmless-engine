@@ -777,7 +777,7 @@ Each backend binds a 1 x 1 blank cube when there is no picture, since the shader
 
 ### Light shafts
 
-A scene can have the sun light the air in beams (`LightShafts.h`; `globalLighting.lightShafts`, off by default: `intensity`, `density` per metre, `distance` in metres, `anisotropy`). They come from the shadow maps, not from the sun on screen, so they fall between trees and through windows with the sun behind the camera too.
+A scene can have the sun light the air in beams (`LightShafts.h`; `globalLighting.lightShafts`, off by default: `intensity`, `density` per metre, `distance` in metres, `anisotropy`). They come from the shadow maps, not from the sun on screen, so they fall between trees and through windows with the sun behind the camera too. A point or a spot light can light the air as well.
 
 The half-size pass (`light_shafts.glsl`):
 
@@ -789,18 +789,31 @@ The half-size pass (`light_shafts.glsl`):
 
 The full-size pass (`light_shafts_upsample.glsl`) brings it up with a tent over the 4 x 4 texels around each pixel, each weighed by how near its ray's length is to the pixel's, so the light of the open air does not run over the edge of what stands in front. It adds the result to the lit picture after the scene's fog and before the transparent draws.
 
+Point and spot lights (`mhLocalShafts`):
+
+- A light lights the air when its own `shafts` is over 0 (`LightData::shafts`, 0 by default), with the scene's shafts on: their density, distance and anisotropy are the air's, and their intensity multiplies the light's amount.
+- `buildLightShaftBlock` lists the first six such lights of the frame, which are the nearest, by their index in the frame's lights. The march reads each light where the lighting shaders do (the parents' `MH_SHAFT_LIGHT_*`).
+- Each is walked in 12 steps over the part of the ray inside its reach alone: its sphere, and for a spot the smallest sphere that holds its cone as well. A step takes the light as a surface there would (`mhLightVector`: its fall with the distance and its cone) and asks its shadow map with one compare, a spot's tile or the face of a point light's cube. A light with no shadow lights the air all round it.
+
+The fog's shade (`FogSettings::shadow`, 0 by default) is the same march's:
+
+- The fog pass has given every pixel the fog's whole colour. Each step of the sun's march takes back the share of the fog it stands for (the rise of `mhFogOpacity` since the step before) whose light does not reach it: the sun's glow by the sun's maps, when the glow's light is the sun that casts them, and the rest of the colour by the sky occluder's map (`mhShaftSkyOpen`). `mhFogColorParts` gives the two parts.
+- So the march's picture can be under 0. The pass that adds it holds what it takes to what the fog gave that pixel (`mhShaftsOverFog`), since at the edge of something near the upsample may bring the shade of what is far.
+- It runs with the light shafts off too, to the shafts' `distance`. A background the fog leaves clear (Unity's three modes) takes no shade.
+
 Limits:
 
 - The shafts add light and do not darken what is behind them.
-- Only the sun casts them: the first directional light with shadow maps. A sun with no shadow has none.
+- The sun that casts them is the first directional light with shadow maps. A sun with no shadow has none.
 - Past the sun's cascades (256 m; 64 m at the global shadow quality Low) the air is evenly lit.
+- The transparent draws fog themselves and keep the fog's whole colour.
 
-`RenderSystem::setLightShafts` takes the settings each frame, and each backend builds a `LightShaftBlock` of four vectors with its sun, the sun's slot and the camera (`buildLightShaftBlock`).
+`RenderSystem::setLightShafts` takes the settings each frame, and each backend builds a `LightShaftBlock` of eight vectors with its sun, the sun's slot, the sky occluder's map and the camera (`buildLightShaftBlock`). All zeros, it skips the passes.
 
 | Backend | Shaders | Block |
 | --- | --- | --- |
 | OpenGL | `light_shafts.frag`, `light_shafts_apply.frag` | A uniform array. |
-| Vulkan | The same names under `shaders/vulkan` | Push constants. The half-size target goes through the half pass, as the indirect light's does. |
+| Vulkan | The same names under `shaders/vulkan` | Push constants, 128 bytes. The half-size target goes through the half pass, as the indirect light's does. |
 | WebGPU | `light_shafts_view.frag`, `light_shafts_apply_view.frag`, over the separate scene frame | A uniform of its own. |
 
 ### Scene fog
@@ -818,6 +831,7 @@ Colour:
 - Below the horizon it is the sky at the horizon of that heading, because the sky lights the fog and the ground does not.
 - `sunGlow` adds the first directional light's colour in a lobe toward it.
 - `maxOpacity` caps the fog.
+- `shadow` takes that light away where it does not reach; the light shafts' march does it (Light shafts).
 
 `RenderSystem::setFog` takes the settings each frame, and each backend makes a `FogBlock` of 19 vectors once it has the frame's sky, lights and camera (`buildFogBlock`). `fog.glsl` reads it. `fogOpacity` in `Fog.h` is the same arithmetic for the tests.
 

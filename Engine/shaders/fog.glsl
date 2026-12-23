@@ -91,8 +91,10 @@ float mhFogOpacity(vec3 worldPos, bool background)
     return min(1.0 - exp(-optical), maxOpacity);
 }
 
-// The fog's colour seen along dir, a unit vector from the camera.
-vec3 mhFogColor(vec3 dir)
+// The fog's colour seen along dir, a unit vector from the camera, in its two parts: what
+// the sky gives it, or its own colour, and the sun's glow. The light shafts' march shades
+// each by its own light (light_shafts.glsl).
+void mhFogColorParts(vec3 dir, out vec3 ambient, out vec3 glow)
 {
     vec3 color = MH_FOG(1).rgb;
     float source = MH_FOG(1).a;
@@ -118,12 +120,22 @@ vec3 mhFogColor(vec3 dir)
         // The sky's colours over the vertical, as sky.glsl draws them above the horizon.
         color *= mix(MH_FOG(8).rgb, MH_FOG(7).rgb, sqrt(up.y));
     }
+    ambient = color;
+    glow = vec3(0.0);
     vec3 sun = MH_FOG(5).xyz;
     if (dot(sun, sun) > 0.5)
     {
-        color += MH_FOG(6).rgb * pow(max(dot(dir, sun), 0.0), MH_FOG(5).w);
+        glow = MH_FOG(6).rgb * pow(max(dot(dir, sun), 0.0), MH_FOG(5).w);
     }
-    return color;
+}
+
+// The fog's colour seen along dir, a unit vector from the camera.
+vec3 mhFogColor(vec3 dir)
+{
+    vec3 ambient;
+    vec3 glow;
+    mhFogColorParts(dir, ambient, glow);
+    return ambient + glow;
 }
 
 // The fog over a point: rgb its colour, a how much of the point it covers.

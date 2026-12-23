@@ -3,7 +3,8 @@
 // WebGPU's light shafts, the march (lightShaftsPass), as light_shafts.frag: at half size, the
 // light the air scatters along each pixel's ray, and in alpha the ray's length. It writes its
 // rows top first, as the G-buffer runs, and reads the G-buffer at its own uv, as the indirect
-// trace does. The scene frame (separate) has the shadow maps, their atlas and the fog.
+// trace does. The scene frame (separate) has the lights, the shadow maps, their atlas and
+// the fog.
 #include "world_from_depth.glsl"
 #define MH_SCENE_FRAME_SEPARATE
 #include "scene_light_frame.glsl"
@@ -14,10 +15,16 @@ layout(location = 0) out vec4 fragColor;
 // The shafts block (LightShafts.h).
 layout(std140, set = 0, binding = 4) uniform ShaftBlock
 {
-    vec4 v[4];
+    vec4 v[8];
 } uShafts;
 #define MH_SHAFTS(i) uShafts.v[i]
 #define MH_SHAFT_VULKAN_DEPTH true
+#define MH_SHAFT_LIGHT_POS_TYPE(i) uFrame.lightPosType[i]
+#define MH_SHAFT_LIGHT_COLOR(i) uFrame.lightColorIntensity[i]
+#define MH_SHAFT_LIGHT_DIR_RANGE(i) uFrame.lightDirRange[i]
+#define MH_SHAFT_LIGHT_SPOT(i) uFrame.lightSpot[i]
+#define MH_SHAFT_LIGHT_SHADOW(i) uFrame.lightShadow[i]
+#include "light_vector.glsl"
 #include "light_shafts_upsample.glsl"
 #include "light_shafts.glsl"
 
