@@ -48,6 +48,9 @@ struct LibraryAsset
     // Mesh assets: a virtualized form is cooked beside the mesh (<file>.mhvmesh, VirtualMesh.h)
     // and cooked again with it.
     bool virtualGeometry = false;
+    // Mesh assets: false cooks the mesh without the vertex colours of its source file
+    // (ModelImportRequest::vertexColors), on the import and on every reimport.
+    bool vertexColors = true;
     // Hierarchy piece: Assimp path under the file root. "." is the file root.
     // Empty cooks the file flattened.
     std::string sourceNode;

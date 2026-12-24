@@ -379,13 +379,16 @@ private:
     // scale is baked into positions. fitOversized replaces it when the mesh exceeds 1000 units.
     // reuseMaterialId, when set, must already be a library material. The mesh records
     // that id and the cook does not extract maps or create a material.
+    // vertexColors false leaves the file's vertex colours out, and every mesh the import
+    // adds keeps that for its reimports.
     bool importModelFromPath(
         const std::filesystem::path& modelPath,
         nlohmann::json& out,
         std::string& error,
         float scale = 1.f,
         bool fitOversized = true,
-        const std::string* reuseMaterialId = nullptr);
+        const std::string* reuseMaterialId = nullptr,
+        bool vertexColors = true);
     bool importTextureFromPath(
         const std::filesystem::path& imagePath,
         mh::ColorSpace colorSpace,
@@ -415,12 +418,15 @@ private:
     void reimportSelectedLibraryAsset();
     // scale null keeps the stored import scale. Textures and audio reject a scale.
     // restoreMaterials writes cooked shading back onto materials that already exist.
+    // vertexColors null keeps what the mesh has stored; otherwise it is stored, and the
+    // mesh is cooked with or without its file's vertex colours. Only a mesh takes it.
     bool reimportLibraryAsset(
         const std::string& id,
         const float* scale,
         nlohmann::json& out,
         std::string& error,
-        bool restoreMaterials = false);
+        bool restoreMaterials = false,
+        const bool* vertexColors = nullptr);
     // Removes mesh, texture, audio, or prefab from the library. Files stay on disk.
     // A mesh that is in the open scene is unassigned first.
     bool deleteLibraryAssetById(const std::string& id, nlohmann::json& out, std::string& error);

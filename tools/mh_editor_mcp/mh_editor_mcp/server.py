@@ -3668,7 +3668,11 @@ def list_assets(type: str = "") -> str:
 
 @mcp.tool()
 def import_asset(
-    path: str, scale: float | None = None, materialId: str | None = None, virtual: bool | None = None
+    path: str,
+    scale: float | None = None,
+    materialId: str | None = None,
+    virtual: bool | None = None,
+    vertexColors: bool | None = None,
 ) -> str:
     """Import a model into the open project, same as File → Import Asset. No file dialog.
 
@@ -3695,10 +3699,16 @@ def import_asset(
     use that factor and skip the automatic fit. A centimeter FBX usually wants 0.01.
 
     Vertex colours in the file are kept: the first colour set of a glTF, FBX or OBJ.
-    The toon and soft_toon styles multiply the albedo by their rgb (painted occlusion or
-    a tint) and the width of the ink line by their alpha (1 the whole line, 0 none).
-    Other styles ignore them. An OBJ holds no alpha, and a .blend imported directly
-    brings no colours: export glTF from Blender with vertex colours on.
+    Every style multiplies the albedo by their rgb (painted occlusion or a tint), and
+    the toon and soft_toon styles also the width of the ink line by their alpha (1 the
+    whole line, 0 none). An OBJ holds no alpha, and a .blend imported directly brings
+    no colours: export glTF from Blender with vertex colours on.
+
+    vertexColors false leaves them out: every mesh of the file is cooked white, and
+    stays so when it is reimported. Use it for a model that comes out dark or black
+    because it keeps something else in its vertex colours, as a kit made for another
+    engine does with its masks. Default true. A value that is not a bool is
+    vertex_colors_invalid.
 
     The file's normals are kept, so a faceted low-poly model stays faceted. A mesh
     without normals, and a .blend imported directly, is smoothed up to 80 degrees.
@@ -3721,6 +3731,8 @@ def import_asset(
         params["materialId"] = materialId
     if virtual is not None:
         params["virtual"] = virtual
+    if vertexColors is not None:
+        params["vertexColors"] = vertexColors
     return _call("import_asset", params, timeout=IMPORT_CALL_TIMEOUT_S)
 
 
@@ -4477,7 +4489,10 @@ def delete_asset(id: str) -> str:
 
 @mcp.tool()
 def reimport_asset(
-    id: str, scale: float | None = None, restoreMaterials: bool | float | None = None
+    id: str,
+    scale: float | None = None,
+    restoreMaterials: bool | float | None = None,
+    vertexColors: bool | None = None,
 ) -> str:
     """Recook a mesh or texture from its archived source. No dialog.
 
@@ -4490,6 +4505,11 @@ def reimport_asset(
     the cooked shading back onto those materials. A material that does not exist
     yet is created from the file. Refuses while prefab edit is open.
 
+    vertexColors applies only to a mesh: false cooks it without the vertex colours of
+    its file, true with them, and the choice is stored for later reimports. Omit it to
+    keep what the mesh has stored. The reply of a mesh has vertexColors. A value that
+    is not a bool, and any value for a texture or audio, is vertex_colors_invalid.
+
     A mesh with a virtualized form (set_mesh_virtual) has it cooked again from the
     reimported mesh. The reply of a mesh has virtual: whether it has one after. When
     that cook fails (the new mesh has a skin, or the file cannot be written) the
@@ -4501,6 +4521,8 @@ def reimport_asset(
         params["scale"] = scale
     if restoreMaterials is not None:
         params["restoreMaterials"] = restoreMaterials
+    if vertexColors is not None:
+        params["vertexColors"] = vertexColors
     return _call("reimport_asset", params, timeout=IMPORT_CALL_TIMEOUT_S)
 
 

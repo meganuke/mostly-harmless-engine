@@ -497,6 +497,7 @@ Returns one library asset with the fields `list_assets` leaves out.
 Returns `importScale`, `materialId`, `source`, `shader`, the textures and the other library fields. In addition:
 
 - A mesh returns `virtual`: `true` when it has a virtualized form (`set_mesh_virtual`).
+- A mesh returns `vertexColors`: `false` when it is cooked without the vertex colours of its file.
 
 - A mesh with several submesh materials returns `materialIds` in submesh order.
 - A material returns `transparent`, `opacity`, `cutout`, `alphaCutoff`, `doubleSided` and `lineWidth` (its share of the Soft toon ink line, 1 being the scene's). `alphaCutoff` is the discard threshold, 0.5 by default. Cutout shaders and the projected shadow discard below it.
@@ -531,6 +532,9 @@ Cooks a mesh or texture again from its archived source, as Asset Library → Rei
 | `id` | string | The library id. |
 | `scale` | number, 1e-6 to 1000 | Meshes only. It is stored and baked, and the automatic fit of meshes larger than 1000 units is not used. Left out, the stored import scale is baked again. Textures and audio reject it. |
 | `restoreMaterials` | bool or number | `true` writes the cooked shading back onto the materials that already exist. |
+| `vertexColors` | bool | Meshes only. `false` cooks the mesh without the vertex colours of its file, `true` with them, as the Vertex colours box of the mesh in the Asset Library does. The choice is stored for later reimports. Left out, the mesh keeps what it has stored. |
+
+The answer of a mesh has `vertexColors`. A `vertexColors` that is not a bool, and any `vertexColors` for a texture or an audio clip, is `vertex_colors_invalid`.
 
 A material that already exists keeps its shader, colour, metallic, roughness, cutout and double-sided, and gets its albedo and normal refreshed. A material that does not exist yet is created from the file.
 
@@ -572,8 +576,9 @@ Cooks a model into the open project, as File → Import Asset does, with no file
 | `scale` | number, 1e-6 to 1000 | Baked into the vertex positions. Left out, the scale is 1, except for a mesh larger than 1000 units, which shrinks by powers of ten. A passed scale is used and that automatic fit is skipped. An FBX in centimetres usually wants `0.01`. |
 | `materialId` | string | A library material to put on every piece. The mesh records that id, no new material is added and albedo and normal are not cooked. Left out, each piece gets the material from the file. |
 | `virtual` | bool | `true` also cooks the virtualized form of every mesh of the file that has no skin, as `set_mesh_virtual` does. The reply then holds `virtual`, one entry a mesh: what `set_mesh_virtual` returns, or the id with `virtual` false and an `error`. `false` by default. |
+| `vertexColors` | bool | `false` leaves the file's vertex colours out: every mesh of the file is cooked white, and stays so when it is reimported. `true` by default. |
 
-Errors: an unknown `materialId` is `material_not_found` and nothing is cooked. An empty `materialId` is `material_required`. A `virtual` that is not a bool is `virtual_invalid`. Refuses while a prefab is open for editing.
+Errors: an unknown `materialId` is `material_not_found` and nothing is cooked. An empty `materialId` is `material_required`. A `virtual` that is not a bool is `virtual_invalid`, and a `vertexColors` that is not a bool is `vertex_colors_invalid`. Refuses while a prefab is open for editing.
 
 #### What the reply holds
 
@@ -608,7 +613,7 @@ Errors: an unknown `materialId` is `material_not_found` and nothing is cooked. A
 - A `.blend` file uses the Blender axis. Other files stay Y-up.
 - An FBX that Assimp cannot read ("expected L(ong)") goes through Blender.
 - The file's normals are kept, so a faceted model stays faceted. A mesh without normals, and a `.blend` read directly, is smoothed up to 80 degrees.
-- Vertex colours in a glTF, FBX or OBJ file are kept (the first colour set). Every style multiplies the albedo by their rgb (painted occlusion or a tint), so a model that keeps something else there, as a kit made for another engine does with its masks, comes out darkened or black: export it without vertex colours. The `toon` and `soft_toon` styles also multiply the width of the ink line by their alpha (1 the whole line, 0 none).
+- Vertex colours in a glTF, FBX or OBJ file are kept (the first colour set). Every style multiplies the albedo by their rgb (painted occlusion or a tint), so a model that keeps something else there, as a kit made for another engine does with its masks, comes out darkened or black: import it with `vertexColors` false. The `toon` and `soft_toon` styles also multiply the width of the ink line by their alpha (1 the whole line, 0 none).
 - An OBJ holds no alpha, and a `.blend` imported directly brings no colours: export glTF from Blender with vertex colours on.
 
 #### Materials made by the import

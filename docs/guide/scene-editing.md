@@ -65,7 +65,7 @@ Bones and animation files:
 
 If the file has vertex colours (the first colour set of a glTF, an FBX or an OBJ), the mesh keeps them:
 
-- The rgb multiplies the albedo in every style, for painted occlusion or a tint. A model that keeps something else there is darkened by it: a kit made for another engine often has masks in its vertex colours and comes out black. Export such a model without vertex colours.
+- The rgb multiplies the albedo in every style, for painted occlusion or a tint. A model that keeps something else there is darkened by it: a kit made for another engine often has masks in its vertex colours and comes out black. Import such a model with `import_asset(path, vertexColors=false)`: its meshes are cooked white and stay so when they are reimported. For a mesh that is already in the library, `reimport_asset(id, vertexColors=false)` cooks it again without them, and `true` brings them back. `get_asset` answers `vertexColors`.
 - The alpha is the share of the ink outline that the vertex has in the styles `toon` and `soft_toon`: 1 is the whole line and 0 none. Paint the alpha to thin a line.
 
 In Blender, paint them in a colour attribute and export glTF with vertex colours on. An OBJ does not store alpha. A `.blend` imported directly brings no colours, and a `.blend` saved with Blender 5.2 does not open.

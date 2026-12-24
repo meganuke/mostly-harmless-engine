@@ -9805,6 +9805,29 @@ void Editor::drawLibraryAssetInspector()
                 m_importScaleEdit = live->importScale > 0.f ? live->importScale : 1.f;
             }
         }
+        // The vertex colours of the source file, which every style multiplies the albedo by.
+        // Off cooks the mesh without them: a model made for another engine may keep masks
+        // there, and comes out dark with them.
+        bool keepColours = true;
+        if (const LibraryAsset* live = m_library.findOfType(id, "mesh"))
+        {
+            keepColours = live->vertexColors;
+        }
+        ImGui::BeginDisabled(!canBake);
+        if (ImGui::Checkbox("Vertex colours", &keepColours))
+        {
+            if (LibraryAsset* live = m_library.findOfType(id, "mesh"))
+            {
+                live->vertexColors = keepColours;
+            }
+            m_library.save();
+            refreshImportedMesh(id);
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        {
+            ImGui::SetTooltip("Off cooks the mesh without the vertex colours of its file.\nEvery style multiplies the albedo by them.");
+        }
         // A virtualized form beside the mesh, cut into clusters with levels of detail.
         bool virtualized = false;
         if (const LibraryAsset* live = m_library.findOfType(id, "mesh"))
@@ -10757,7 +10780,8 @@ bool Editor::importModelFromPath(
     std::string& error,
     float scale,
     bool fitOversized,
-    const std::string* reuseMaterialId)
+    const std::string* reuseMaterialId,
+    bool vertexColors)
 {
     out = nlohmann::json::object();
     m_importedMeshIds.clear();
@@ -10815,6 +10839,7 @@ bool Editor::importModelFromPath(
     request.scale = scale > 0.f ? scale : 1.f;
     request.fitOversized = fitOversized;
     request.extractMaps = !reuseMaterial;
+    request.vertexColors = vertexColors;
 
     const ModelImportResult imported = importModelFile(request);
     if (!imported.ok)
@@ -10862,6 +10887,7 @@ bool Editor::importModelFromPath(
             mesh.source = imported.sourceFile;
             mesh.axis = axisId;
             mesh.importScale = bakedScale;
+            mesh.vertexColors = vertexColors;
             mesh.parts = modelParts;
             if (reuseMaterial)
             {
@@ -10909,6 +10935,7 @@ bool Editor::importModelFromPath(
                 mesh.source = imported.sourceFile;
                 mesh.axis = axisId;
                 mesh.importScale = bakedScale;
+                mesh.vertexColors = vertexColors;
                 mesh.sourceNode = part.sourceNode;
                 if (part.sourceMaterial >= 0)
                 {
@@ -11125,6 +11152,7 @@ bool Editor::importModelFromPath(
     mesh.source = imported.sourceFile;
     mesh.axis = blender ? "blender" : "yup";
     mesh.importScale = imported.importScale > 0.f ? imported.importScale : 1.f;
+    mesh.vertexColors = vertexColors;
     if (reuseMaterial)
     {
         mesh.materialId = reusedId;
@@ -11711,7 +11739,8 @@ bool Editor::reimportLibraryAsset(
     const float* scale,
     nlohmann::json& out,
     std::string& error,
-    bool restoreMaterials)
+    bool restoreMaterials,
+    const bool* vertexColors)
 {
     out = nlohmann::json::object();
     error.clear();
@@ -11732,14 +11761,26 @@ bool Editor::reimportLibraryAsset(
         error = "asset_not_found";
         return false;
     }
+    if (vertexColors && asset->type != "mesh")
+    {
+        error = "vertex_colors_invalid";
+        return false;
+    }
     if (asset->type == "mesh")
     {
-        if (scale)
+        if (scale || vertexColors)
         {
-            asset->importScale = *scale;
-            if (m_importScaleEditId == id)
+            if (scale)
             {
-                m_importScaleEdit = *scale;
+                asset->importScale = *scale;
+                if (m_importScaleEditId == id)
+                {
+                    m_importScaleEdit = *scale;
+                }
+            }
+            if (vertexColors)
+            {
+                asset->vertexColors = *vertexColors;
             }
             if (!m_library.save())
             {
@@ -11763,6 +11804,7 @@ bool Editor::reimportLibraryAsset(
             {"file", asset ? asset->file : ""},
             {"source", asset ? asset->source : ""},
             {"importScale", asset && asset->importScale > 0.f ? asset->importScale : 1.f},
+            {"vertexColors", asset ? asset->vertexColors : true},
             {"materialId", asset ? asset->materialId : ""},
         };
         return true;
@@ -12317,6 +12359,7 @@ bool Editor::reimportMeshFiles(const std::string& meshId, std::string* error, bo
     request.fitOversized = false;
     request.scale = asset->importScale > 0.f ? asset->importScale : 1.f;
     request.extractMaps = !asset->sharedMaterial;
+    request.vertexColors = asset->vertexColors;
     if (modelAsset)
     {
         // A set mesh output flattens the character back into that one file.

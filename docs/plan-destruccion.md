@@ -116,7 +116,7 @@ effect.
     logged its long frames, none of more than 50 ms came with a blast.
   - Found on the way: the kit's models came out black, because they keep masks in their
     vertex colours and every style multiplies the albedo by them (the project's cooked
-    meshes were made white; `README.md`, Roadmap); and a sound in an effect prefab was heard
+    meshes were made white; the importer's `vertexColors` came after it); and a sound in an effect prefab was heard
     only the first time its copy left the pool, which `Destructible` now starts each time.
   - Not checked: the project was made with the editor's own code for a new project and for
     importing a model, from outside the editor, and was not opened in the editor; no

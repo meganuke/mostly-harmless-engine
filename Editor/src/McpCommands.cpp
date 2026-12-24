@@ -13810,7 +13810,12 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             {
                 return errResult(request, "virtual_invalid");
             }
-            if (!importModelFromPath(source, imported, error, scale, fitOversized, reuseMaterial))
+            if (params.contains("vertexColors") && !params["vertexColors"].is_boolean())
+            {
+                return errResult(request, "vertex_colors_invalid");
+            }
+            const bool vertexColors = params.value("vertexColors", true);
+            if (!importModelFromPath(source, imported, error, scale, fitOversized, reuseMaterial, vertexColors))
             {
                 return errResult(request, error.empty() ? "import_failed" : error);
             }
@@ -13945,8 +13950,19 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 return errResult(request, "restore_materials_invalid");
             }
         }
+        const bool* coloursPtr = nullptr;
+        bool colours = true;
+        if (params.contains("vertexColors"))
+        {
+            if (!params["vertexColors"].is_boolean())
+            {
+                return errResult(request, "vertex_colors_invalid");
+            }
+            colours = params["vertexColors"].get<bool>();
+            coloursPtr = &colours;
+        }
         m_virtualRecookError.clear();
-        if (!reimportLibraryAsset(id, scalePtr, imported, error, restoreMaterials))
+        if (!reimportLibraryAsset(id, scalePtr, imported, error, restoreMaterials, coloursPtr))
         {
             return errResult(request, error.empty() ? "reimport_failed" : error);
         }
@@ -15316,6 +15332,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             {"source", asset->source},
             {"importScale", asset->importScale},
             {"virtual", asset->virtualGeometry},
+            {"vertexColors", asset->vertexColors},
             {"materialId", asset->materialId},
             {"axis", asset->axis},
             {"shader", asset->shader},

@@ -125,6 +125,10 @@ struct ModelImportRequest
     // With sourceNode, cook only triangles that use this Assimp material index.
     // -1 cooks every triangle on that node.
     int sourceMaterial = -1;
+    // False leaves the file's vertex colours out: every vertex is cooked white, with alpha
+    // 1. Every style multiplies the albedo by a mesh's vertex colours, and a model made for
+    // another engine may keep something else there, such as masks.
+    bool vertexColors = true;
 };
 
 ModelImportResult importModelFile(const ModelImportRequest& request);

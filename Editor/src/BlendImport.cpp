@@ -275,14 +275,18 @@ std::filesystem::path pathFromAssimp(const std::string& raw)
     return std::filesystem::path(raw);
 }
 
-// The first colour set of a mesh, when the file has one. In the Toon and Soft toon
-// styles rgb tints the albedo and alpha is the width of the ink line, from 0 to 1. The
-// numbers are taken as they are, linear, which is how glTF stores them. A mesh with any
-// colour other than white is written with the vertex layout that keeps it
-// (writeMeshBinary). A file with no colours leaves the vertex white with alpha 1.
+// False while a model is imported with ModelImportRequest::vertexColors off.
+bool g_keepVertexColors = true;
+
+// The first colour set of a mesh, when the file has one. In every style rgb tints the
+// albedo, and in the Toon and Soft toon styles alpha is the width of the ink line, from 0
+// to 1. The numbers are taken as they are, linear, which is how glTF stores them. A mesh
+// with any colour other than white is written with the vertex layout that keeps it
+// (writeMeshBinary). A file with no colours, and an import that leaves them out
+// (ModelImportRequest::vertexColors), leaves the vertex white with alpha 1.
 void readVertexColor(const aiMesh* mesh, unsigned int index, mh::Vertex& vertex)
 {
-    if (!mesh || !mesh->HasVertexColors(0) || index >= mesh->mNumVertices)
+    if (!g_keepVertexColors || !mesh || !mesh->HasVertexColors(0) || index >= mesh->mNumVertices)
     {
         return;
     }
@@ -3190,6 +3194,14 @@ ModelImportResult importModelFile(const ModelImportRequest& request)
     {
         return importBlendFile(request);
     }
+
+    // Every cook below reads its colours through readVertexColor.
+    struct KeepColours
+    {
+        bool was;
+        ~KeepColours() { g_keepVertexColors = was; }
+    } keepColours{g_keepVertexColors};
+    g_keepVertexColors = request.vertexColors;
 
     ModelImportResult result;
     AssimpDll api;
