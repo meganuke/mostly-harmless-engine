@@ -1,6 +1,6 @@
 # Destruction
 
-A `Destructible` is something that can be broken: a building, a wall, a bridge. It is made of blocks that hold each other up. Damage breaks blocks, what is left without support comes down, and the destructible tells what happened and who did it.
+A `Destructible` is something that can be broken: a building, a wall, a bridge. It is made of blocks that hold each other up. Damage breaks blocks, what is left without support is warned of and then falls, what falls hits what is under it, and the destructible tells what happened and who did it.
 
 This page covers the `Destructible` node object and what the physics world has for it. The contact reports and the compounds it stands on are in [Physics](physics.md).
 
@@ -59,9 +59,24 @@ destructible->breakBlock(index, shooterNode);
 
 - Every standing block within `radius` of the point takes `amount`, less the farther its box is from the point, down to nothing at the radius. A block inside which the point is takes all of it.
 - A block starts with `blockHealth` and breaks when it has none left.
-- A block that breaks, and every block that comes down because of it, is taken out at once: out of the picture and out of the body. What rested on them in the physics world is woken.
+- A block that breaks is taken out at once: out of the picture and out of the body. What rested on it in the physics world is woken. What it held may come down: see Collapse.
 - The last argument is who did it, a node, and is given back in the events.
 - `blockAt(worldPoint, reach)` gives the standing block a point is in, or the nearest within `reach`. A ray that hits the destructible's body gives the block too: `PhysicsHit::part` is the block's index plus one.
+
+## Collapse
+
+Blocks that lose their supports, and touch each other, come down together.
+
+1. **The warning.** They are condemned: a `CollapseWarning` says so, and for `warning` seconds (half a second unless set) they stand where they are, still solid, holding nothing. A block broken in that time does not come off with the others. With `warning` at 0 they come off at once.
+2. **The fall.** They come off (`Collapse`) as chunks: the blocks whose middle is in the same cube of `chunkSize` are one chunk, a body of the physics world that weighs what its blocks weigh. The blocks go on being drawn, where their chunk is.
+3. **What they hit.** Each thing a falling chunk hits is an `Impact`: the node behind it (`other`: a collider's, a character's), where, how fast they met and with what impulse. What a chunk hits of its own destructible is not told.
+4. **Lying.** A chunk that has been at rest for half a second stops being a body of its own. The heavy ones lie as parts of one static body for the destructible; the light ones lie as nothing that anybody can stand or be stuck on. Both are still drawn.
+
+- At most `Destructible::setMaxMovingChunks` chunks fall at once, of all the destructibles there are: 64 unless set. A chunk that would be one too many crumbles where it is: its blocks go, and the `Collapse` counts fewer `chunks`.
+- A chunk lighter than `smallChunkMass` kilograms is a light one: it falls on `smallChunkLayer` in place of `chunkLayer`. Give that layer no collision with the player's and small pieces neither push the player nor block the way. With `smallChunkMass` at 0, as it starts, no chunk is light.
+- A chunk that falls 500 m under the destructible's base is let go, with its blocks.
+- In a scene with physics off there is nothing to fall in: what comes off crumbles.
+- `chunkCount()`, `chunkMoving(index)` and `chunkPlace(index, world)` tell how many chunks there are, falling or lying, and where one is.
 
 ## Events
 
@@ -70,9 +85,13 @@ What happened is in `events()` for one frame, the frame after it happened, whene
 | Event | Bus name | When | Fields |
 | --- | --- | --- | --- |
 | `BlockBroken` | `blockBroken` | A block took all the damage it could. | `block`, `floor`, `mass`, `point` (its middle), `by` |
-| `Collapse` | `collapse` | Blocks that touch each other lost their supports and came down together. | `blocks` (how many), `mass`, `floor` (the lowest among them), `point` (their middle), `by` |
+| `CollapseWarning` | `collapseWarning` | Blocks lost their supports and will come off. | `blocks` (how many), `mass`, `floor` (the lowest among them), `point` (their middle), `seconds`, `by` |
+| `Collapse` | `collapse` | They came off. | `blocks`, `mass`, `floor`, `point`, `chunks` (how many fall as bodies), `by` |
+| `Impact` | `impact` | A falling chunk hit something. | `other` (the node hit), `point`, `speed` (m/s), `impulse` (N s), `mass` (the chunk's), `blocks`, `block` (the one that touched), `by` |
 | `FloorFell` | `floorFell` | Half the blocks a storey had no longer stand. Once for each storey. | `floor`, `blocks`, `by` |
 | `Destroyed` | `destroyed` | What stands weighs no more than `destroyedShare` of the building. Once. | `blocks`, `mass`, `by` |
+
+A chunk of 360 kg that falls 3 m lands at 7.7 m/s: an impulse of up to 2800 N s. A game that crushes what is under a fall compares `impulse` with what its enemies stand.
 
 ```cpp
 node->local().subscribe("collapse", [](const mh::EventArgs& args) {
@@ -81,7 +100,7 @@ node->local().subscribe("collapse", [](const mh::EventArgs& args) {
 });
 ```
 
-A storey is `floorHeight` tall, counted from 0 at the base. `by` is the node given with the damage that broke the block, or that took away the supports of what came down.
+A storey is `floorHeight` tall, counted from 0 at the base. `by` is the node given with the damage that broke the block, or that took away the supports of what came down; an `Impact` has the `by` of the collapse its chunk came off in.
 
 ## Settings
 
@@ -100,6 +119,11 @@ The object in a scene file is `"type": "destructible"`.
 | `maxSpan` | int | `3` | The most steps from its supports a block stands at. 0: any number. |
 | `destroyedShare` | number, 0 to 1 | `0.25` | The share of its weight under which the building counts as destroyed. |
 | `layer` | number | Environment | The layer bit of its body. |
+| `warning` | number | `0.5` | Seconds what has lost its supports still stands. 0: none. |
+| `chunkSize` | number | `4` | How large a part of the building falls as one chunk. |
+| `chunkLayer` | number | Environment | The layer bit of a falling chunk and of the chunks that lie. |
+| `smallChunkMass` | number | `0` | Kilograms under which a chunk is a light one. 0: none is. |
+| `smallChunkLayer` | number | Environment | The layer bit of a light chunk while it falls. |
 
 The lengths are in the destructible's own space: under a node that is scaled they grow with it. What has broken is not in the scene file.
 

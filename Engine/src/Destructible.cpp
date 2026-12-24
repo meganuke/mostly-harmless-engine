@@ -23,6 +23,15 @@ namespace
 
 constexpr int kNoWay = std::numeric_limits<int>::max();
 
+// The chunks that fall, of every destructible, and the most there may be.
+int g_movingChunks = 0;
+int g_maxMovingChunks = 64;
+
+Matrix4 placeOf(const vector3& position, const quaternion& rotation)
+{
+    return Matrix4::translation(position) * Matrix4::rotation(rotation.normalized());
+}
+
 vector3 transformed(const Matrix4& m, const vector3& p)
 {
     return {
@@ -82,6 +91,10 @@ const char* eventName(DestructibleEventType type)
         return "collapse";
     case DestructibleEventType::FloorFell:
         return "floorFell";
+    case DestructibleEventType::CollapseWarning:
+        return "collapseWarning";
+    case DestructibleEventType::Impact:
+        return "impact";
     default:
         return "destroyed";
     }
@@ -96,7 +109,48 @@ Destructible::Destructible()
 
 Destructible::~Destructible()
 {
+    dropChunks();
     dropBody();
+}
+
+void Destructible::setWarning(float seconds)
+{
+    m_warning = seconds > 0.f ? std::min(seconds, 60.f) : 0.f;
+}
+
+void Destructible::setChunkSize(float size)
+{
+    m_chunkSize = size >= 0.1f ? std::min(size, 1000.f) : 0.1f;
+}
+
+void Destructible::setChunkLayer(std::uint32_t layer)
+{
+    m_chunkLayer = layer != 0 ? layer : kLayerEnvironment;
+}
+
+void Destructible::setSmallChunkMass(float mass)
+{
+    m_smallChunkMass = mass > 0.f ? mass : 0.f;
+}
+
+void Destructible::setSmallChunkLayer(std::uint32_t layer)
+{
+    m_smallChunkLayer = layer != 0 ? layer : kLayerEnvironment;
+}
+
+void Destructible::setMaxMovingChunks(int count)
+{
+    g_maxMovingChunks = std::clamp(count, 0, 4096);
+}
+
+int Destructible::maxMovingChunks()
+{
+    return g_maxMovingChunks;
+}
+
+int Destructible::movingChunks()
+{
+    return g_movingChunks;
 }
 
 void Destructible::setSource(DestructibleSource source)
@@ -167,7 +221,10 @@ const DestructibleBlock& Destructible::block(int index) const
 
 void Destructible::setBlocks(std::vector<DestructibleBlock> blocks)
 {
+    dropChunks();
     dropBody();
+    m_doomed.clear();
+    m_placed.clear();
     for (Kind& kind : m_kinds)
     {
         if (kind.copies)
@@ -202,6 +259,11 @@ void Destructible::finishBlocks()
     m_edgeStart.assign(count + 1, 0);
     m_edges.clear();
     m_span.assign(count, 0);
+    m_state.assign(count, kStanding);
+    if (m_placed.size() != count)
+    {
+        m_placed.assign(count, Matrix4::identity());
+    }
     m_standing = static_cast<int>(count);
     m_mass = 0.f;
     m_floors = 0;
@@ -367,9 +429,11 @@ void Destructible::solveSupport()
     const std::size_t count = m_blocks.size();
     m_span.assign(count, kNoWay);
     std::deque<int> open;
+    // What is condemned holds nothing: it is on its way down.
+    const auto holds = [this](std::size_t i) { return m_blocks[i].standing && m_state[i] == kStanding; };
     for (std::size_t i = 0; i < count; ++i)
     {
-        if (m_blocks[i].standing && m_blocks[i].anchor)
+        if (holds(i) && m_blocks[i].anchor)
         {
             m_span[i] = 0;
             open.push_back(static_cast<int>(i));
@@ -384,7 +448,7 @@ void Destructible::solveSupport()
         for (int e = m_edgeStart[static_cast<std::size_t>(at)]; e < m_edgeStart[static_cast<std::size_t>(at) + 1]; ++e)
         {
             const Edge& edge = m_edges[static_cast<std::size_t>(e)];
-            if (!m_blocks[static_cast<std::size_t>(edge.other)].standing)
+            if (!holds(static_cast<std::size_t>(edge.other)))
             {
                 continue;
             }
@@ -406,7 +470,7 @@ void Destructible::solveSupport()
     }
     for (std::size_t i = 0; i < count; ++i)
     {
-        if (!m_blocks[i].standing)
+        if (!holds(i))
         {
             m_span[i] = kNoWay;
         }
@@ -471,7 +535,7 @@ void Destructible::raise(DestructibleEvent event)
     m_pending.push_back(event);
 }
 
-void Destructible::removeBlock(int index)
+void Destructible::removeBlock(int index, bool keepDrawn)
 {
     DestructibleBlock& block = m_blocks[static_cast<std::size_t>(index)];
     if (!block.standing)
@@ -479,6 +543,8 @@ void Destructible::removeBlock(int index)
         return;
     }
     block.standing = false;
+    m_state[static_cast<std::size_t>(index)] = keepDrawn ? kInChunk : kGone;
+    m_cutStale = m_cutBuilt;
     --m_standing;
     m_standingMass = std::max(m_standingMass - block.mass, 0.f);
     --m_floorStanding[static_cast<std::size_t>(block.floor)];
@@ -498,6 +564,10 @@ void Destructible::removeBlock(int index)
         }
         const vector3 margin{0.5f, 0.5f, 0.5f};
         m_world->wakeBodiesInBox(low - margin, high + margin);
+    }
+    if (keepDrawn)
+    {
+        return;
     }
     // Its copy: the last of its kind takes its place.
     Drawn& drawn = m_drawn[static_cast<std::size_t>(index)];
@@ -519,7 +589,6 @@ void Destructible::removeBlock(int index)
         }
     }
     drawn = Drawn{};
-    m_cutStale = m_cutBuilt;
 }
 
 void Destructible::settle(Node* by)
@@ -537,7 +606,7 @@ void Destructible::settle(Node* by)
         for (std::size_t start = 0; start < count; ++start)
         {
             const auto loose = [&](std::size_t i) {
-                return m_blocks[i].standing && (m_span[i] == kNoWay || (m_maxSpan > 0 && m_span[i] > m_limit[i]));
+                return m_blocks[i].standing && m_state[i] == kStanding && (m_span[i] == kNoWay || (m_maxSpan > 0 && m_span[i] > m_limit[i]));
             };
             if (seen[start] || !loose(start))
             {
@@ -560,26 +629,37 @@ void Destructible::settle(Node* by)
                     }
                 }
             }
-            DestructibleEvent event;
-            event.type = DestructibleEventType::Collapse;
-            event.blocks = static_cast<int>(group.size());
-            event.floor = m_floors;
-            event.by = by;
-            vector3 middle;
-            for (const int index : group)
+            if (m_warning > 0.f)
             {
-                const DestructibleBlock& block = m_blocks[static_cast<std::size_t>(index)];
-                event.mass += block.mass;
-                event.floor = std::min(event.floor, block.floor);
-                middle = middle + block.position;
+                // It stands for the time of the warning, holding nothing.
+                DestructibleEvent event;
+                event.type = DestructibleEventType::CollapseWarning;
+                event.blocks = static_cast<int>(group.size());
+                event.floor = m_floors;
+                event.by = by;
+                event.seconds = m_warning;
+                vector3 middle;
+                for (const int index : group)
+                {
+                    const DestructibleBlock& block = m_blocks[static_cast<std::size_t>(index)];
+                    m_state[static_cast<std::size_t>(index)] = kCondemned;
+                    event.mass += block.mass;
+                    event.floor = std::min(event.floor, block.floor);
+                    middle = middle + block.position;
+                }
+                event.point = worldPoint(middle * (1.f / static_cast<float>(group.size())));
+                event.block = group.front();
+                raise(event);
+                Doomed doomed;
+                doomed.blocks = group;
+                doomed.left = m_warning;
+                doomed.by = by;
+                m_doomed.push_back(std::move(doomed));
             }
-            event.point = worldPoint(middle * (1.f / static_cast<float>(group.size())));
-            event.block = group.front();
-            for (const int index : group)
+            else
             {
-                removeBlock(index);
+                comeOff(group, by);
             }
-            raise(event);
             fell = true;
         }
         if (!fell)
@@ -587,6 +667,142 @@ void Destructible::settle(Node* by)
             break;
         }
     }
+    storeysAndEnd(by);
+}
+
+void Destructible::comeOff(const std::vector<int>& group, Node* by)
+{
+    // Those of the group that still stand: some may have been broken during the warning.
+    std::vector<int> left;
+    for (const int index : group)
+    {
+        if (m_blocks[static_cast<std::size_t>(index)].standing)
+        {
+            left.push_back(index);
+        }
+    }
+    if (left.empty())
+    {
+        return;
+    }
+    DestructibleEvent event;
+    event.type = DestructibleEventType::Collapse;
+    event.blocks = static_cast<int>(left.size());
+    event.floor = m_floors;
+    event.by = by;
+    vector3 middle;
+    for (const int index : left)
+    {
+        const DestructibleBlock& block = m_blocks[static_cast<std::size_t>(index)];
+        event.mass += block.mass;
+        event.floor = std::min(event.floor, block.floor);
+        middle = middle + block.position;
+    }
+    event.point = worldPoint(middle * (1.f / static_cast<float>(left.size())));
+    event.block = left.front();
+
+    Node* owner = node();
+    const bool bodies = owner && m_world && !m_worldAlive.expired();
+    // A chunk for each part of the building the group is in: the blocks whose middle is in
+    // the same cube of chunkSize.
+    std::vector<std::pair<std::int64_t, int>> keyed;
+    keyed.reserve(left.size());
+    for (const int index : left)
+    {
+        const vector3& at = m_blocks[static_cast<std::size_t>(index)].position;
+        const auto cell = [this](float value) { return static_cast<std::int64_t>(std::floor(value / m_chunkSize)) & 0xfffff; };
+        keyed.emplace_back((cell(at.x) << 40) | (cell(at.y) << 20) | cell(at.z), index);
+    }
+    std::sort(keyed.begin(), keyed.end());
+    const Matrix4 placed = owner ? owner->worldMatrix() : Matrix4::identity();
+    const MeshInstance pose = meshInstanceFrom(placed);
+    const vector3 size{std::fabs(pose.scale.x), std::fabs(pose.scale.y), std::fabs(pose.scale.z)};
+    std::vector<CompoundPart> parts;
+    for (std::size_t first = 0; first < keyed.size();)
+    {
+        std::size_t end = first;
+        while (end < keyed.size() && keyed[end].first == keyed[first].first)
+        {
+            ++end;
+        }
+        Chunk chunk;
+        vector3 centre;
+        for (std::size_t i = first; i < end; ++i)
+        {
+            const DestructibleBlock& block = m_blocks[static_cast<std::size_t>(keyed[i].second)];
+            chunk.blocks.push_back(keyed[i].second);
+            chunk.mass += block.mass;
+            centre = centre + block.position;
+        }
+        centre = centre * (1.f / static_cast<float>(end - first));
+        first = end;
+        chunk.by = by;
+        chunk.small = m_smallChunkMass > 0.f && chunk.mass < m_smallChunkMass;
+        std::uint32_t body = 0;
+        if (bodies && g_movingChunks < g_maxMovingChunks)
+        {
+            // Its body: the blocks' boxes about their middle, a little smaller so that it
+            // does not start wedged between what still stands, and no thinner than 10 cm.
+            parts.clear();
+            float volume = 0.f;
+            for (const int index : chunk.blocks)
+            {
+                const DestructibleBlock& block = m_blocks[static_cast<std::size_t>(index)];
+                CompoundPart part;
+                const vector3 offset = block.position - centre;
+                part.position = {offset.x * size.x, offset.y * size.y, offset.z * size.z};
+                part.rotation = block.rotation;
+                part.halfExtents = {
+                    std::max(block.halfExtents.x * size.x * 0.97f, 0.05f), std::max(block.halfExtents.y * size.y * 0.97f, 0.05f),
+                    std::max(block.halfExtents.z * size.z * 0.97f, 0.05f)};
+                part.tag = static_cast<std::uint32_t>(index) + 1u;
+                volume += 8.f * part.halfExtents.x * part.halfExtents.y * part.halfExtents.z;
+                parts.push_back(part);
+            }
+            CompoundDesc desc;
+            desc.parts = parts.data();
+            desc.partCount = static_cast<int>(parts.size());
+            desc.position = transformed(placed, centre);
+            desc.rotation = pose.rotation;
+            desc.dynamic = true;
+            // It weighs what its blocks weigh.
+            desc.density = volume > 1.0e-6f ? std::max(chunk.mass / volume, 1.f) : m_density;
+            desc.layer = chunk.small ? m_smallChunkLayer : m_chunkLayer;
+            desc.owner = owner;
+            desc.contactReports = true;
+            body = m_world->createCompound(desc);
+            if (body != 0)
+            {
+                chunk.cameOff = placeOf(desc.position, desc.rotation).inverse();
+            }
+        }
+        if (body == 0)
+        {
+            // No world to fall in, or one chunk too many: it crumbles where it is.
+            for (const int index : chunk.blocks)
+            {
+                removeBlock(index);
+            }
+            continue;
+        }
+        for (const int index : chunk.blocks)
+        {
+            removeBlock(index, true);
+        }
+        chunk.body = body;
+        chunk.moving = true;
+        ++g_movingChunks;
+        ++event.chunks;
+        m_chunks.push_back(std::move(chunk));
+    }
+    raise(event);
+    m_cutStale = m_cutBuilt;
+    storeysAndEnd(by);
+}
+
+void Destructible::storeysAndEnd(Node* by)
+{
+    const std::size_t count = m_blocks.size();
     for (int floor = 0; floor < m_floors; ++floor)
     {
         const std::size_t at = static_cast<std::size_t>(floor);
@@ -721,6 +937,7 @@ void Destructible::buildFromPieces(Scene& scene)
     const Matrix4 toOwn = owner->worldMatrix().inverse();
     std::vector<DestructibleBlock> blocks;
     std::vector<Drawn> drawn;
+    std::vector<Matrix4> placedAt;
     std::vector<Node*> taken;
     int unnamed = 0;
     std::vector<Node*> stack;
@@ -800,6 +1017,7 @@ void Destructible::buildFromPieces(Scene& scene)
         into.blocks.push_back(static_cast<int>(blocks.size()));
         blocks.push_back(block);
         drawn.push_back(where);
+        placedAt.push_back(place);
         taken.push_back(at);
     }
     if (unnamed > 0)
@@ -821,6 +1039,7 @@ void Destructible::buildFromPieces(Scene& scene)
     }
     m_blocks = std::move(blocks);
     m_drawn = std::move(drawn);
+    m_placed = std::move(placedAt);
     finishBlocks();
 }
 
@@ -1074,6 +1293,7 @@ void Destructible::buildFromCut(Scene& scene)
     m_cutMesh.clear();
     m_cutMesh.setVertices(std::move(all));
     m_cutRanges.assign(parts.size(), CutRange{});
+    m_cutParts = static_cast<int>(parts.size());
     m_cutBuilt = true;
     m_cutStale = true;
     m_blocks = std::move(blocks);
@@ -1089,19 +1309,40 @@ const Mesh* Destructible::cutMesh()
     }
     if (m_cutStale)
     {
-        // The triangles of the blocks that stand, part after part.
+        // The triangles of the blocks that stand, part after part; then each chunk's.
         std::vector<std::uint32_t> indices;
-        for (std::size_t p = 0; p < m_cutRanges.size(); ++p)
+        const std::size_t partCount = static_cast<std::size_t>(m_cutParts);
+        const auto add = [&](std::size_t block, std::size_t part) {
+            if (block < m_cutIndices.size() && part < m_cutIndices[block].size())
+            {
+                indices.insert(indices.end(), m_cutIndices[block][part].begin(), m_cutIndices[block][part].end());
+            }
+        };
+        for (std::size_t p = 0; p < partCount; ++p)
         {
             m_cutRanges[p].offset = static_cast<std::uint32_t>(indices.size());
-            for (std::size_t b = 0; b < m_cutIndices.size() && b < m_blocks.size(); ++b)
+            for (std::size_t b = 0; b < m_blocks.size(); ++b)
             {
-                if (m_blocks[b].standing && p < m_cutIndices[b].size())
+                if (m_blocks[b].standing)
                 {
-                    indices.insert(indices.end(), m_cutIndices[b][p].begin(), m_cutIndices[b][p].end());
+                    add(b, p);
                 }
             }
             m_cutRanges[p].count = static_cast<std::uint32_t>(indices.size()) - m_cutRanges[p].offset;
+        }
+        for (Chunk& chunk : m_chunks)
+        {
+            chunk.offsets.assign(partCount, 0);
+            chunk.counts.assign(partCount, 0);
+            for (std::size_t p = 0; p < partCount; ++p)
+            {
+                chunk.offsets[p] = static_cast<std::uint32_t>(indices.size());
+                for (const int block : chunk.blocks)
+                {
+                    add(static_cast<std::size_t>(block), p);
+                }
+                chunk.counts[p] = static_cast<std::uint32_t>(indices.size()) - chunk.offsets[p];
+            }
         }
         m_cutMesh.setIndices(std::move(indices));
         m_cutStale = false;
@@ -1109,15 +1350,240 @@ const Mesh* Destructible::cutMesh()
     return &m_cutMesh;
 }
 
-bool Destructible::cutPart(int index, std::uint32_t& indexOffset, std::uint32_t& indexCount) const
+bool Destructible::cutRun(int run, int part, Matrix4& world, std::uint32_t& indexOffset, std::uint32_t& indexCount) const
 {
-    if (index < 0 || index >= static_cast<int>(m_cutRanges.size()))
+    const Node* owner = node();
+    if (!m_cutBuilt || m_cutStale || !owner || part < 0 || part >= m_cutParts || run < 0 || run > static_cast<int>(m_chunks.size()))
     {
         return false;
     }
-    indexOffset = m_cutRanges[static_cast<std::size_t>(index)].offset;
-    indexCount = m_cutRanges[static_cast<std::size_t>(index)].count;
+    if (run == 0)
+    {
+        world = owner->worldMatrix();
+        indexOffset = m_cutRanges[static_cast<std::size_t>(part)].offset;
+        indexCount = m_cutRanges[static_cast<std::size_t>(part)].count;
+        return indexCount > 0;
+    }
+    const Chunk& chunk = m_chunks[static_cast<std::size_t>(run) - 1];
+    if (static_cast<std::size_t>(part) >= chunk.counts.size())
+    {
+        return false;
+    }
+    world = chunk.moved * owner->worldMatrix();
+    indexOffset = chunk.offsets[static_cast<std::size_t>(part)];
+    indexCount = chunk.counts[static_cast<std::size_t>(part)];
     return indexCount > 0;
+}
+
+bool Destructible::chunkMoving(int index) const
+{
+    return index >= 0 && index < chunkCount() && m_chunks[static_cast<std::size_t>(index)].moving;
+}
+
+bool Destructible::chunkPlace(int index, Matrix4& world) const
+{
+    const Node* owner = node();
+    if (index < 0 || index >= chunkCount() || !owner || m_chunks[static_cast<std::size_t>(index)].blocks.empty())
+    {
+        return false;
+    }
+    // Where the middle of its first block is now, turned as the chunk is.
+    const Chunk& chunk = m_chunks[static_cast<std::size_t>(index)];
+    const DestructibleBlock& block = m_blocks[static_cast<std::size_t>(chunk.blocks.front())];
+    world = chunk.moved * owner->worldMatrix() * placeOf(block.position, block.rotation);
+    return true;
+}
+
+void Destructible::layDown(Chunk& chunk, bool gone)
+{
+    if (chunk.moving)
+    {
+        g_movingChunks = std::max(g_movingChunks - 1, 0);
+    }
+    if (chunk.body != 0 && m_world && !m_worldAlive.expired())
+    {
+        m_world->destroyCompound(chunk.body);
+    }
+    chunk.body = 0;
+    chunk.moving = false;
+    if (!gone)
+    {
+        // The heavy ones lie as a part of one static body; the light ones as nothing.
+        m_rubbleStale = m_rubbleStale || !chunk.small;
+        return;
+    }
+    // Fallen out of the world: its blocks are no longer drawn.
+    for (const int index : chunk.blocks)
+    {
+        m_state[static_cast<std::size_t>(index)] = kGone;
+        Drawn& drawn = m_drawn[static_cast<std::size_t>(index)];
+        if (drawn.kind >= 0 && drawn.kind < static_cast<int>(m_kinds.size()) && drawn.copy >= 0)
+        {
+            Kind& kind = m_kinds[static_cast<std::size_t>(drawn.kind)];
+            const int last = static_cast<int>(kind.blocks.size()) - 1;
+            if (kind.copies && drawn.copy <= last)
+            {
+                if (drawn.copy != last)
+                {
+                    kind.copies->set(drawn.copy, kind.copies->instance(last));
+                    const int moved = kind.blocks[static_cast<std::size_t>(last)];
+                    kind.blocks[static_cast<std::size_t>(drawn.copy)] = moved;
+                    m_drawn[static_cast<std::size_t>(moved)].copy = drawn.copy;
+                }
+                kind.copies->remove(last);
+                kind.blocks.pop_back();
+            }
+        }
+        drawn = Drawn{};
+    }
+    chunk.blocks.clear();
+    m_cutStale = m_cutBuilt;
+}
+
+void Destructible::dropChunks()
+{
+    for (Chunk& chunk : m_chunks)
+    {
+        if (chunk.moving)
+        {
+            g_movingChunks = std::max(g_movingChunks - 1, 0);
+        }
+        if (chunk.body != 0 && m_world && !m_worldAlive.expired())
+        {
+            m_world->destroyCompound(chunk.body);
+        }
+    }
+    m_chunks.clear();
+    if (m_rubble != 0 && m_world && !m_worldAlive.expired())
+    {
+        m_world->destroyCompound(m_rubble);
+    }
+    m_rubble = 0;
+    m_rubbleStale = false;
+}
+
+void Destructible::updateChunks()
+{
+    Node* owner = node();
+    if (!owner || m_chunks.empty())
+    {
+        return;
+    }
+    const bool world = m_world && !m_worldAlive.expired();
+    const Matrix4 placed = owner->worldMatrix();
+    // What the falling chunks hit in the last step. What they hit of their own building is
+    // not told.
+    if (world)
+    {
+        for (const PhysicsContact& contact : m_world->contacts())
+        {
+            if (contact.compound == 0 || contact.other == owner)
+            {
+                continue;
+            }
+            for (const Chunk& chunk : m_chunks)
+            {
+                if (chunk.body != contact.compound)
+                {
+                    continue;
+                }
+                DestructibleEvent event;
+                event.type = DestructibleEventType::Impact;
+                event.block = contact.part > 0 ? static_cast<int>(contact.part) - 1 : (chunk.blocks.empty() ? -1 : chunk.blocks.front());
+                event.floor = event.block >= 0 && event.block < blockCount() ? m_blocks[static_cast<std::size_t>(event.block)].floor : -1;
+                event.blocks = static_cast<int>(chunk.blocks.size());
+                event.mass = chunk.mass;
+                event.point = contact.point;
+                event.by = chunk.by;
+                event.other = contact.other;
+                event.speed = contact.speed;
+                event.impulse = contact.impulse;
+                raise(event);
+                break;
+            }
+        }
+    }
+    const Matrix4 toOwn = placed.inverse();
+    const float floorY = worldPoint({0.f, m_baseY, 0.f}).y;
+    for (Chunk& chunk : m_chunks)
+    {
+        if (!chunk.moving)
+        {
+            continue;
+        }
+        if (!world || !m_world->compoundAlive(chunk.body))
+        {
+            chunk.body = 0;
+            layDown(chunk, false);
+            continue;
+        }
+        vector3 at;
+        quaternion turned;
+        m_world->compoundPose(chunk.body, at, turned);
+        chunk.moved = placeOf(at, turned) * chunk.cameOff;
+        // Its copies follow it.
+        const Matrix4 inOwn = toOwn * chunk.moved * placed;
+        for (const int index : chunk.blocks)
+        {
+            const Drawn& drawn = m_drawn[static_cast<std::size_t>(index)];
+            if (drawn.kind >= 0 && drawn.kind < static_cast<int>(m_kinds.size()) && drawn.copy >= 0 && m_kinds[static_cast<std::size_t>(drawn.kind)].copies)
+            {
+                m_kinds[static_cast<std::size_t>(drawn.kind)].copies->set(drawn.copy, meshInstanceFrom(inOwn * m_placed[static_cast<std::size_t>(index)]));
+            }
+        }
+        if (at.y < floorY - 500.f)
+        {
+            // Nothing under it: it is let go.
+            layDown(chunk, true);
+            continue;
+        }
+        chunk.still = m_world->compoundSleeping(chunk.body) ? chunk.still + 1 : 0;
+        if (chunk.still >= 30)
+        {
+            layDown(chunk, false);
+        }
+    }
+    if (m_rubbleStale && world)
+    {
+        // Every heavy chunk that lies, as it lies, in one static body.
+        if (m_rubble != 0)
+        {
+            m_world->destroyCompound(m_rubble);
+            m_rubble = 0;
+        }
+        std::vector<CompoundPart> parts;
+        for (const Chunk& chunk : m_chunks)
+        {
+            if (chunk.moving || chunk.small)
+            {
+                continue;
+            }
+            const Matrix4 lies = chunk.moved * placed;
+            for (const int index : chunk.blocks)
+            {
+                const DestructibleBlock& block = m_blocks[static_cast<std::size_t>(index)];
+                const MeshInstance where = meshInstanceFrom(lies * placeOf(block.position, block.rotation));
+                CompoundPart part;
+                part.position = where.position;
+                part.rotation = where.rotation;
+                part.halfExtents = {
+                    std::max(block.halfExtents.x * std::fabs(where.scale.x), 0.05f), std::max(block.halfExtents.y * std::fabs(where.scale.y), 0.05f),
+                    std::max(block.halfExtents.z * std::fabs(where.scale.z), 0.05f)};
+                part.tag = static_cast<std::uint32_t>(index) + 1u;
+                parts.push_back(part);
+            }
+        }
+        if (!parts.empty())
+        {
+            CompoundDesc desc;
+            desc.parts = parts.data();
+            desc.partCount = static_cast<int>(parts.size());
+            desc.layer = m_chunkLayer;
+            desc.owner = owner;
+            m_rubble = m_world->createCompound(desc);
+        }
+        m_rubbleStale = false;
+    }
 }
 
 void Destructible::dropBody()
@@ -1195,7 +1661,18 @@ void Destructible::update(Scene& scene, float dt, bool stepping)
         {
             owner->local().publish(
                 eventName(event.type),
-                EventArgs().set("block", event.block).set("floor", event.floor).set("blocks", event.blocks).set("mass", event.mass).set("point", event.point).set("by", event.by));
+                EventArgs()
+                    .set("block", event.block)
+                    .set("floor", event.floor)
+                    .set("blocks", event.blocks)
+                    .set("mass", event.mass)
+                    .set("point", event.point)
+                    .set("by", event.by)
+                    .set("chunks", event.chunks)
+                    .set("seconds", event.seconds)
+                    .set("other", event.other)
+                    .set("speed", event.speed)
+                    .set("impulse", event.impulse));
         }
     }
     if (!stepping)
@@ -1214,6 +1691,20 @@ void Destructible::update(Scene& scene, float dt, bool stepping)
         }
     }
     syncBody(scene, stepping);
+    // What was condemned comes off when its warning has run out.
+    for (std::size_t i = 0; i < m_doomed.size();)
+    {
+        m_doomed[i].left -= dt;
+        if (m_doomed[i].left > 0.f)
+        {
+            ++i;
+            continue;
+        }
+        const Doomed doomed = std::move(m_doomed[i]);
+        m_doomed.erase(m_doomed.begin() + static_cast<std::ptrdiff_t>(i));
+        comeOff(doomed.blocks, doomed.by);
+    }
+    updateChunks();
 }
 
 MeshInstances* Destructible::drawKind(int index)
@@ -1235,6 +1726,7 @@ void Destructible::releaseGpu()
 void Destructible::onDetached()
 {
     releaseGpu();
+    dropChunks();
     dropBody();
 }
 

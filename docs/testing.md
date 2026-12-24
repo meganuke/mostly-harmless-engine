@@ -18,7 +18,7 @@ This file covers the two automatic test programs of the engine: `EngineTests`, w
 | --- | --- |
 | Math and nodes | Matrices, quaternions, look-at, world transforms of nodes, the event bus. |
 | Physics reports and compounds | Contacts told with their speed and impulse, to a collider and to a compound, and a character as the other side; compounds made of boxes and hulls, found by a ray part by part, parts taken away; the world's capacity and the project's `maxBodies`. |
-| Destructibles | What holds what and how many steps from the ground, damage by distance, what comes down, the events and who is blamed, the one body and its parts, blocks from the pieces of a kit drawn as copies, a mesh cut into blocks with its surface kept, the scene file. |
+| Destructibles | What holds what and how many steps from the ground, damage by distance, what comes down, the events and who is blamed, the one body and its parts, blocks from the pieces of a kit drawn as copies, a mesh cut into blocks with its surface kept, the scene file; the warning before a collapse, chunks that fall and tell what they hit with what impulse, a character under one, the limit of moving chunks, light chunks on their own layer, chunks that lie as one static body, copies and runs of the cut mesh that follow their chunk. |
 | Camera and culling | Frustum, reverse-Z, a camera that draws to its far plane, orthographic cameras and sprite order, temporal jitter, depth prepass, occlusion, stencil. |
 | Lights and shadows | Selection of the lights of a frame, shadow slots, directional cascades, the shadow atlas, light shafts. |
 | Sky, fog and post-process | Sky and sky images, fog, reactive fog and its fluid, lens passes, colour grade, half-resolution pass, decals. |

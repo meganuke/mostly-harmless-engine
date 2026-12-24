@@ -9893,9 +9893,17 @@ void testPhysicsContactsAndCompounds()
 }
 
 // Stage 2 of the destruction plan: a Destructible's blocks, what holds what, damage, what
-// comes down and what is told of it, and its one body.
+// comes down and what is told of it, and its one body. With no warning and no chunk
+// allowed, what comes down goes at once: the collapse itself is testDestructibleCollapse.
 void testDestructible()
 {
+    const int chunksAllowed = mh::Destructible::maxMovingChunks();
+    mh::Destructible::setMaxMovingChunks(0);
+    struct Restore
+    {
+        int allowed;
+        ~Restore() { mh::Destructible::setMaxMovingChunks(allowed); }
+    } restore{chunksAllowed};
     const auto objectOf = [](mh::Node* node) {
         mh::Destructible* found = nullptr;
         if (node)
@@ -9940,7 +9948,9 @@ void testDestructible()
         {
             return;
         }
-        CHECK(frameObject->maxSpan() == 3 && near(frameObject->blockHealth(), 100.f) && near(frameObject->density(), 600.f));
+        CHECK(frameObject->maxSpan() == 3 && near(frameObject->blockHealth(), 100.f) && near(frameObject->density(), 600.f) &&
+              near(frameObject->warning(), 0.5f) && near(frameObject->chunkSize(), 4.f));
+        frameObject->setWarning(0.f);
         frameObject->setBlocks(frame());
         CHECK(frameObject->built() && frameObject->blockCount() == 9 && frameObject->standingCount() == 9 && frameObject->floorCount() == 2);
         // A column is 0.75 cubic metres and a slab 0.2, at 600 kg each.
@@ -9999,7 +10009,7 @@ void testDestructible()
             CHECK(told[0].type == mh::DestructibleEventType::BlockBroken && told[0].block == 1 && told[0].floor == 0 && told[0].by == shooter &&
                   near3(told[0].point, {6.f, 1.5f, 0.f}));
             CHECK(told[1].type == mh::DestructibleEventType::Collapse && told[1].blocks == 3 && near(told[1].mass, 360.f, 1.f) && told[1].floor == 1 &&
-                  told[1].by == shooter && near3(told[1].point, {5.f, 3.1f, 0.f}));
+                  told[1].by == shooter && near3(told[1].point, {5.f, 3.1f, 0.f}) && told[1].chunks == 0);
             // One of the two blocks of the ground storey is gone: half of it.
             CHECK(told[2].type == mh::DestructibleEventType::FloorFell && told[2].floor == 0 && told[2].by == shooter);
         }
@@ -10038,6 +10048,7 @@ void testDestructible()
         mh::Scene scene;
         mh::Destructible* any = objectOf(scene.createDestructibleNode(&scene.root(), "Any"));
         any->setMaxSpan(0);
+        any->setWarning(0.f);
         any->setBlocks(frame());
         CHECK(any->breakBlock(1) && any->standingCount() == 8 && any->span(8) == 6);
         CHECK(any->breakBlock(5) && any->standingCount() == 4 && !any->block(6).standing && any->block(4).standing);
@@ -10046,6 +10057,7 @@ void testDestructible()
         // row stands, each slab allowed what it had. Shortened by one that breaks, the rest
         // of what is past the break comes down.
         mh::Destructible* arm = objectOf(scene.createDestructibleNode(&scene.root(), "Arm"));
+        arm->setWarning(0.f);
         std::vector<mh::DestructibleBlock> blocks = frame();
         blocks.erase(blocks.begin() + 1);
         arm->setBlocks(blocks);
@@ -10054,6 +10066,7 @@ void testDestructible()
 
         // Slabs that touch nothing hold by themselves, and do not come down with what is beside.
         mh::Destructible* apart = objectOf(scene.createDestructibleNode(&scene.root(), "Apart"));
+        apart->setWarning(0.f);
         apart->setBlocks(frame(1.f));
         CHECK(apart->standingCount() == 9 && apart->block(5).anchor && apart->span(5) == 0);
         CHECK(apart->breakBlock(0) && apart->standingCount() == 8);
@@ -10068,6 +10081,7 @@ void testDestructible()
         node->setRotation(mh::quaternion::fromAxisAngle({0.f, 1.f, 0.f}, 90.f));
         node->setScale({2.f, 2.f, 2.f});
         mh::Destructible* turned = objectOf(node);
+        turned->setWarning(0.f);
         turned->setBlocks(frame());
         // Its second column: 6 along its own x, which is 12 m along the world's -z.
         const mh::vector3 column{100.f, 13.f, -62.f};
@@ -10110,7 +10124,7 @@ void testDestructible()
                 "assets": [{"id": "Wall", "type": "mesh", "file": "wall.mhmesh"}, {"id": "Slab", "type": "mesh", "file": "slab.mhmesh"},
                            {"id": "Stone", "type": "material", "shader": "gbuffer"}],
                 "nodes": [{"name": "House", "position": [20, 0, 0],
-                    "objects": [{"type": "destructible", "blockHealth": 40, "maxSpan": 2, "density": 1000, "floorHeight": 3.05}],
+                    "objects": [{"type": "destructible", "blockHealth": 40, "maxSpan": 2, "density": 1000, "floorHeight": 3.05, "warning": 0}],
                     "children": [
                         {"name": "Wall A", "position": [0, 1.5, 0], "objects": [{"type": "mesh", "id": "Wall", "materials": ["Stone"]}]},
                         {"name": "Wall B", "position": [2, 1.5, 0], "objects": [{"type": "mesh", "id": "Wall", "materials": ["Stone"]}]},
@@ -10161,8 +10175,33 @@ void testDestructible()
         CHECK(walls == 1);
         scene.update(1.f / 60.f);
         scene.draw(renderer);
-        // Its middle slab goes: the far one is cut off, and comes down.
-        CHECK(built->breakBlock(middle) && built->standingCount() == 2);
+        // Its middle slab goes: the far one is cut off, and comes off as a chunk, which is
+        // still one of the slab's copies and takes it down with it.
+        mh::Destructible::setMaxMovingChunks(8);
+        CHECK(built->breakBlock(middle) && built->standingCount() == 2 && built->chunkCount() == 1 && built->chunkMoving(0));
+        const auto lowestSlab = [&]() {
+            float lowest = 1.0e9f;
+            int count = 0;
+            for (int k = 0; k < built->drawKindCount(); ++k)
+            {
+                mh::MeshInstances* copies = built->drawKind(k);
+                for (int i = 0; copies && copies->meshId() == "Slab" && i < copies->count(); ++i)
+                {
+                    lowest = std::min(lowest, copies->instance(i).position.y);
+                    ++count;
+                }
+            }
+            return count == 2 ? lowest : -1.0e9f;
+        };
+        CHECK(near(lowestSlab(), 3.1f, 0.01f));
+        for (int i = 0; i < 40; ++i)
+        {
+            scene.update(1.f / 60.f);
+        }
+        // Two thirds of a second of fall: 2 m, with nothing under it.
+        CHECK(lowestSlab() < 1.6f && lowestSlab() > -2.f);
+        scene.draw(renderer);
+        mh::Destructible::setMaxMovingChunks(0);
         // The file keeps how it is made and how it holds, and nothing of what broke.
         const fs::path saved = dir / "house-saved.json";
         CHECK(scene.save(saved));
@@ -10231,7 +10270,7 @@ void testDestructible()
                 "assets": [{"id": "Tower", "type": "mesh", "file": "tower.mhmesh"}, {"id": "Stone", "type": "material", "shader": "gbuffer"},
                            {"id": "Roof", "type": "material", "shader": "gbuffer"}],
                 "nodes": [{"name": "Tower", "position": [0, 0, 30],
-                    "objects": [{"type": "destructible", "source": "cut", "mesh": "Tower", "materials": ["Stone", "Roof"], "cell": [2, 3, 2]}]}]})";
+                    "objects": [{"type": "destructible", "source": "cut", "mesh": "Tower", "materials": ["Stone", "Roof"], "cell": [2, 3, 2], "warning": 0}]}]})";
         }
         NullRenderSystem renderer;
         mh::Scene scene;
@@ -10251,9 +10290,10 @@ void testDestructible()
         // The surface of all the blocks' triangles, by part.
         const auto surface = [&](int part) {
             const mh::Mesh* mesh = tower->cutMesh();
+            mh::Matrix4 placed;
             std::uint32_t offset = 0;
             std::uint32_t count = 0;
-            if (!mesh || !tower->cutPart(part, offset, count))
+            if (!mesh || !tower->cutRun(0, part, placed, offset, count))
             {
                 return 0.f;
             }
@@ -10289,7 +10329,324 @@ void testDestructible()
         // The top one after it: its part of the roof goes too.
         CHECK(tower->breakBlock(high) && near(surface(1), 12.f, 0.01f));
         scene.draw(renderer);
+        // The three other lower blocks go: the three upper ones have nothing under them and
+        // come off as chunks, each a run of the mesh's own indices drawn where the chunk is.
+        mh::Destructible::setMaxMovingChunks(8);
+        int lowerLeft = 0;
+        for (int i = 0; i < tower->blockCount(); ++i)
+        {
+            if (tower->block(i).standing && tower->block(i).floor == 0)
+            {
+                tower->breakBlock(i);
+                ++lowerLeft;
+            }
+        }
+        CHECK(lowerLeft == 3 && tower->standingCount() == 0 && tower->chunkCount() >= 1 && tower->cutRunCount() == 1 + tower->chunkCount());
+        CHECK(near(surface(0), 0.f, 0.001f) && near(surface(1), 0.f, 0.001f));
+        float inChunks = 0.f;
+        {
+            const mh::Mesh* mesh = tower->cutMesh();
+            for (int run = 1; mesh && run < tower->cutRunCount(); ++run)
+            {
+                for (int part = 0; part < tower->cutPartCount(); ++part)
+                {
+                    mh::Matrix4 placed;
+                    std::uint32_t offset = 0;
+                    std::uint32_t count = 0;
+                    if (!tower->cutRun(run, part, placed, offset, count))
+                    {
+                        continue;
+                    }
+                    for (std::uint32_t i = offset; i + 2 < offset + count; i += 3)
+                    {
+                        const mh::vector3& a = mesh->vertices()[mesh->indices()[i]].position;
+                        const mh::vector3& b = mesh->vertices()[mesh->indices()[i + 1]].position;
+                        const mh::vector3& c = mesh->vertices()[mesh->indices()[i + 2]].position;
+                        inChunks += mh::cross(b - a, c - a).length() * 0.5f;
+                    }
+                }
+            }
+        }
+        // Three upper corners of the box: two sides of 2 by 3 and 2 by 2 of the roof each.
+        CHECK(near(inChunks, 3.f * (12.f + 4.f), 0.01f));
+        for (int i = 0; i < 40; ++i)
+        {
+            scene.update(1.f / 60.f);
+        }
+        (void)tower->cutMesh();
+        mh::Matrix4 fallen;
+        std::uint32_t offset = 0;
+        std::uint32_t count = 0;
+        bool found = false;
+        for (int part = 0; part < tower->cutPartCount() && !found; ++part)
+        {
+            found = tower->cutRun(1, part, fallen, offset, count);
+        }
+        // The node is at height 0: the chunk's run has gone down with it.
+        CHECK(found && fallen.m[13] < -1.f && near(fallen.m[14], 30.f, 3.f));
+        scene.draw(renderer);
+        mh::Destructible::setMaxMovingChunks(0);
         fs::remove_all(dir, ec);
+    }
+}
+
+// Stage 3 of the destruction plan: what loses its supports is warned of, comes off as
+// chunks that fall, hit and say what they hit, within a limit, and lies down.
+void testDestructibleCollapse()
+{
+    const auto objectOf = [](mh::Node* node) {
+        mh::Destructible* found = nullptr;
+        if (node)
+        {
+            for (const auto& object : node->objects())
+            {
+                found = object && object->asDestructible() ? object->asDestructible() : found;
+            }
+        }
+        return found;
+    };
+    // The frame of testDestructible: two columns 6 m apart and seven slabs across their tops.
+    const auto frame = []() {
+        std::vector<mh::DestructibleBlock> blocks;
+        for (const float x : {0.f, 6.f})
+        {
+            mh::DestructibleBlock column;
+            column.position = {x, 1.5f, 0.f};
+            column.halfExtents = {0.25f, 1.5f, 0.25f};
+            blocks.push_back(column);
+        }
+        for (int i = 0; i < 7; ++i)
+        {
+            mh::DestructibleBlock slab;
+            slab.position = {static_cast<float>(i), 3.1f, 0.f};
+            slab.halfExtents = {0.5f, 0.1f, 0.5f};
+            blocks.push_back(slab);
+        }
+        return blocks;
+    };
+    struct World
+    {
+        mh::Scene scene;
+        mh::Node* ground = nullptr;
+        mh::Node* node = nullptr;
+        mh::Destructible* frame = nullptr;
+        mh::Node* shooter = nullptr;
+    };
+    const auto make = [&](World& world) {
+        world.scene.physics().setSingleThreaded(true);
+        world.ground = world.scene.createEmptyNode(&world.scene.root(), "Ground");
+        world.ground->setPosition({0.f, -0.5f, 0.f});
+        world.scene.addCollider(world.ground)->setHalfExtents({30.f, 0.5f, 30.f});
+        world.node = world.scene.createDestructibleNode(&world.scene.root(), "Frame");
+        world.frame = objectOf(world.node);
+        world.shooter = world.scene.createEmptyNode(&world.scene.root(), "Shooter");
+        world.frame->setBlocks(frame());
+        world.scene.update(1.f / 60.f);
+    };
+    const int allowed = mh::Destructible::maxMovingChunks();
+    CHECK(allowed == 64 && mh::Destructible::movingChunks() == 0);
+
+    // ---- The warning, the fall, what it hits, and how it lies.
+    {
+        World world;
+        make(world);
+        mh::Destructible* built = world.frame;
+        mh::PhysicsWorld& physics = world.scene.physics();
+        CHECK(built->breakBlock(1, world.shooter) && built->standingCount() == 8);
+        // Condemned: they stand, hold nothing, and are still there to walk under and to hit.
+        CHECK(built->block(6).standing && built->span(6) == -1 && built->span(5) == 3);
+        mh::PhysicsHit hit;
+        CHECK(physics.raycast({5.f, 9.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && hit.part == 8 && near(hit.t, 9.f - 3.2f, 0.01f));
+        world.scene.update(1.f / 60.f);
+        bool warned = false;
+        for (const mh::DestructibleEvent& event : built->events())
+        {
+            warned = warned || (event.type == mh::DestructibleEventType::CollapseWarning && event.blocks == 3 && near(event.seconds, 0.5f) &&
+                                event.by == world.shooter && near(event.mass, 360.f, 1.f) && event.floor == 1);
+        }
+        CHECK(warned && mh::Destructible::movingChunks() == 0 && built->chunkCount() == 0);
+        // Half a second later they come off, as one chunk: the three are in one part of the
+        // building, 4 m across.
+        int cameOffAt = -1;
+        int chunks = 0;
+        for (int frameIndex = 0; frameIndex < 45 && cameOffAt < 0; ++frameIndex)
+        {
+            world.scene.update(1.f / 60.f);
+            for (const mh::DestructibleEvent& event : built->events())
+            {
+                if (event.type == mh::DestructibleEventType::Collapse)
+                {
+                    cameOffAt = frameIndex;
+                    chunks = event.chunks;
+                    CHECK(event.blocks == 3 && event.by == world.shooter && near(event.mass, 360.f, 1.f));
+                }
+            }
+        }
+        // 30 frames of warning, and the frame after for the telling.
+        CHECK(cameOffAt >= 27 && cameOffAt <= 33 && chunks == 1 && built->standingCount() == 5 && built->chunkCount() == 1);
+        CHECK(mh::Destructible::movingChunks() == 1 && built->chunkMoving(0) && physics.compoundCount() == 2 && !built->block(6).standing);
+        mh::Matrix4 place;
+        CHECK(built->chunkPlace(0, place));
+        const float startY = place.m[13];
+        // It falls 3 m onto the ground and says so, with who is to blame.
+        bool hitGround = false;
+        float hardest = 0.f;
+        float fastest = 0.f;
+        for (int frameIndex = 0; frameIndex < 240; ++frameIndex)
+        {
+            world.scene.update(1.f / 60.f);
+            for (const mh::DestructibleEvent& event : built->events())
+            {
+                if (event.type == mh::DestructibleEventType::Impact && event.other == world.ground)
+                {
+                    hitGround = true;
+                    hardest = std::max(hardest, event.impulse);
+                    fastest = std::max(fastest, event.speed);
+                    CHECK(event.by == world.shooter && near(event.mass, 360.f, 1.f) && event.blocks == 3 && event.point.y < 0.3f);
+                }
+            }
+        }
+        // 3 m of fall is 7.7 m/s, and 360 kg at that speed 2760 newton seconds, if it lands flat.
+        CHECK(hitGround && fastest > 5.f && fastest < 8.5f && hardest > 800.f && hardest < 3300.f);
+        // It lies: no chunk moves, and what lies is one more static body, found by a ray.
+        CHECK(mh::Destructible::movingChunks() == 0 && !built->chunkMoving(0) && built->chunkCount() == 1 && physics.compoundCount() == 2);
+        CHECK(built->chunkPlace(0, place) && place.m[13] < startY - 2.5f && place.m[13] < 0.6f);
+        CHECK(physics.raycast({place.m[12], 2.f, place.m[14]}, {0.f, -1.f, 0.f}, 5.f, hit) && hit.node == world.node && hit.t > 1.3f);
+        // What still stands is as it was.
+        CHECK(physics.raycast({3.f, 9.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && hit.part == 6);
+    }
+    CHECK(mh::Destructible::movingChunks() == 0);
+
+    // ---- A block broken while it is condemned does not come off with the others.
+    {
+        World world;
+        make(world);
+        CHECK(world.frame->breakBlock(1) && world.frame->standingCount() == 8);
+        for (int i = 0; i < 10; ++i)
+        {
+            world.scene.update(1.f / 60.f);
+        }
+        CHECK(world.frame->breakBlock(7) && world.frame->standingCount() == 7);
+        int blocks = 0;
+        for (int i = 0; i < 40; ++i)
+        {
+            world.scene.update(1.f / 60.f);
+            for (const mh::DestructibleEvent& event : world.frame->events())
+            {
+                blocks += event.type == mh::DestructibleEventType::Collapse ? event.blocks : 0;
+            }
+        }
+        CHECK(blocks == 2 && world.frame->standingCount() == 5);
+    }
+    CHECK(mh::Destructible::movingChunks() == 0);
+
+    // ---- The limit: with parts of a metre the three slabs are three chunks, and with one
+    // chunk allowed the other two crumble where they are.
+    {
+        mh::Destructible::setMaxMovingChunks(1);
+        World world;
+        make(world);
+        world.frame->setWarning(0.f);
+        world.frame->setChunkSize(1.f);
+        CHECK(world.frame->breakBlock(1) && world.frame->standingCount() == 5);
+        CHECK(world.frame->chunkCount() == 1 && mh::Destructible::movingChunks() == 1 && world.scene.physics().compoundCount() == 2);
+        world.scene.update(1.f / 60.f);
+        int chunks = -1;
+        for (const mh::DestructibleEvent& event : world.frame->events())
+        {
+            chunks = event.type == mh::DestructibleEventType::Collapse ? event.chunks : chunks;
+        }
+        CHECK(chunks == 1);
+        // The destructible gone, its chunk is no longer counted.
+        world.scene.removeObject(world.frame);
+        CHECK(mh::Destructible::movingChunks() == 0 && world.scene.physics().compoundCount() == 0);
+        mh::Destructible::setMaxMovingChunks(allowed);
+    }
+
+    // ---- Light chunks: on a layer of their own while they fall, and no body once they lie.
+    {
+        // A layer of the project's for them: the sixth, which meets the ground as a new
+        // layer does.
+        mh::CollisionLayerTable layers = mh::defaultCollisionLayers();
+        std::string layerError;
+        CHECK(mh::collisionLayersAdd(layers, "Debris", layerError));
+        mh::setCollisionLayers(layers);
+        const int layerIndex = mh::findCollisionLayer("Debris");
+        CHECK(layerIndex >= 5);
+        const std::uint32_t debris = 1u << static_cast<std::uint32_t>(std::max(layerIndex, 0));
+        World world;
+        make(world);
+        world.frame->setWarning(0.f);
+        world.frame->setSmallChunkMass(1000.f);
+        world.frame->setSmallChunkLayer(debris);
+        CHECK(world.frame->breakBlock(1) && world.frame->chunkCount() == 1 && world.frame->chunkMoving(0));
+        world.scene.update(1.f / 60.f);
+        mh::PhysicsHit hit;
+        CHECK(world.scene.physics().raycast({5.f, 9.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit, debris) && hit.node == world.node);
+        CHECK(!world.scene.physics().raycast({3.f, 9.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit, debris));
+        for (int i = 0; i < 300; ++i)
+        {
+            world.scene.update(1.f / 60.f);
+        }
+        // Lying: still a chunk to draw, and nothing to be stuck on.
+        CHECK(!world.frame->chunkMoving(0) && world.frame->chunkCount() == 1 && world.scene.physics().compoundCount() == 1);
+        mh::Matrix4 place;
+        CHECK(world.frame->chunkPlace(0, place) && place.m[13] < 0.6f);
+        CHECK(!world.scene.physics().raycast({place.m[12], 2.f, place.m[14]}, {0.f, -1.f, 0.f}, 1.9f, hit, debris));
+        mh::setCollisionLayers(mh::defaultCollisionLayers());
+    }
+    CHECK(mh::Destructible::movingChunks() == 0);
+
+    // ---- Somebody under it: the chunk says whom it landed on.
+    {
+        World world;
+        make(world);
+        world.frame->setWarning(0.f);
+        mh::Node* walker = world.scene.createCharacterNode(&world.scene.root(), "Walker");
+        walker->setPosition({5.f, 0.f, 0.f});
+        for (int i = 0; i < 30; ++i)
+        {
+            world.scene.update(1.f / 60.f);
+        }
+        CHECK(world.frame->breakBlock(1, world.shooter));
+        bool crushed = false;
+        float impulse = 0.f;
+        for (int i = 0; i < 180; ++i)
+        {
+            world.scene.update(1.f / 60.f);
+            for (const mh::DestructibleEvent& event : world.frame->events())
+            {
+                if (event.type == mh::DestructibleEventType::Impact && event.other == walker)
+                {
+                    crushed = true;
+                    impulse = std::max(impulse, event.impulse);
+                    CHECK(event.by == world.shooter);
+                }
+            }
+        }
+        CHECK(crushed && impulse > 50.f);
+    }
+    CHECK(mh::Destructible::movingChunks() == 0);
+
+    // ---- The settings are in the scene file.
+    {
+        mh::Scene scene;
+        mh::Destructible* made = objectOf(scene.createDestructibleNode(&scene.root(), "Kept"));
+        made->setWarning(1.25f);
+        made->setChunkSize(2.5f);
+        made->setChunkLayer(1u << 7);
+        made->setSmallChunkMass(300.f);
+        made->setSmallChunkLayer(1u << 6);
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "mh-destructible-collapse.json";
+        CHECK(scene.save(path));
+        NullRenderSystem renderer;
+        mh::Scene loaded;
+        CHECK(loaded.load(path, renderer, 1.f));
+        mh::Destructible* read = objectOf(loaded.root().find("Kept"));
+        CHECK(read && near(read->warning(), 1.25f) && near(read->chunkSize(), 2.5f) && read->chunkLayer() == (1u << 7) &&
+              near(read->smallChunkMass(), 300.f) && read->smallChunkLayer() == (1u << 6));
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
     }
 }
 
@@ -38130,6 +38487,7 @@ int main()
     testSkyImage();
     testFog();
     testDestructible();
+    testDestructibleCollapse();
     testDrawToFarPlane();
     testLightShafts();
     testGamepadInput();

@@ -2948,10 +2948,15 @@ MH_SCENE_NOINLINE bool loadDestructibleObject(
     made->setAnchorHeight(number("anchorHeight", made->anchorHeight()));
     made->setMaxSpan(static_cast<int>(number("maxSpan", static_cast<float>(made->maxSpan()))));
     made->setDestroyedShare(number("destroyedShare", made->destroyedShare()));
-    if (json.contains("layer") && json["layer"].is_number_unsigned())
-    {
-        made->setLayer(json["layer"].get<std::uint32_t>());
-    }
+    made->setWarning(number("warning", made->warning()));
+    made->setChunkSize(number("chunkSize", made->chunkSize()));
+    made->setSmallChunkMass(number("smallChunkMass", made->smallChunkMass()));
+    const auto layerOf = [&json](const char* key, std::uint32_t fallback) {
+        return json.contains(key) && json[key].is_number_unsigned() ? json[key].get<std::uint32_t>() : fallback;
+    };
+    made->setLayer(layerOf("layer", made->layer()));
+    made->setChunkLayer(layerOf("chunkLayer", made->chunkLayer()));
+    made->setSmallChunkLayer(layerOf("smallChunkLayer", made->smallChunkLayer()));
     node.attach(std::move(made));
     return true;
 }
@@ -6129,6 +6134,14 @@ nlohmann::json writeNodeObject(
         json["maxSpan"] = destructible->maxSpan();
         json["destroyedShare"] = jsonNumber(destructible->destroyedShare());
         json["layer"] = destructible->layer();
+        json["warning"] = jsonNumber(destructible->warning());
+        json["chunkSize"] = jsonNumber(destructible->chunkSize());
+        json["chunkLayer"] = destructible->chunkLayer();
+        if (destructible->smallChunkMass() > 0.f)
+        {
+            json["smallChunkMass"] = jsonNumber(destructible->smallChunkMass());
+            json["smallChunkLayer"] = destructible->smallChunkLayer();
+        }
         return json;
     }
 
@@ -12516,13 +12529,18 @@ void Scene::submitEffects(RenderSystem& renderSystem)
               };
               if (standing)
               {
-                  for (int part = 0; part < destructible->cutPartCount(); ++part)
+                  // What stands, and each chunk where it is.
+                  for (int run = 0; run < destructible->cutRunCount(); ++run)
                   {
-                      std::uint32_t offset = 0;
-                      std::uint32_t count = 0;
-                      if (destructible->cutPart(part, offset, count))
+                      for (int part = 0; part < destructible->cutPartCount(); ++part)
                       {
-                          renderSystem.drawMesh(*shown, materialOf(static_cast<std::size_t>(part)), node->worldMatrix(), offset, count);
+                          Matrix4 placed;
+                          std::uint32_t offset = 0;
+                          std::uint32_t count = 0;
+                          if (destructible->cutRun(run, part, placed, offset, count))
+                          {
+                              renderSystem.drawMesh(*shown, materialOf(static_cast<std::size_t>(part)), placed, offset, count);
+                          }
                       }
                   }
               }

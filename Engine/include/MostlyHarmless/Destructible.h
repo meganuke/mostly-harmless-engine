@@ -46,7 +46,8 @@ struct DestructibleBlock
     // being told (setAnchorHeight).
     bool anchor = false;
     // Set by the destructible: the storey it is in, counted from 0 at the base, and false
-    // once it has broken or fallen.
+    // once it has broken or come off. A block that has lost its supports stands until its
+    // warning runs out.
     int floor = 0;
     bool standing = true;
 };
@@ -55,13 +56,21 @@ enum class DestructibleEventType
 {
     // A block took all the damage it could: `block`, its `floor`, where it was.
     BlockBroken = 0,
-    // Blocks lost their supports and came down together: how many (`blocks`), their `mass`,
-    // the lowest `floor` among them, the middle of them.
+    // Blocks that lost their supports came off together: how many (`blocks`), their `mass`,
+    // the lowest `floor` among them, the middle of them, and into how many chunks that
+    // fall as bodies (`chunks`; 0 when they crumbled where they were).
     Collapse = 1,
     // Half the blocks a storey had are no longer standing: `floor`. Once for each storey.
     FloorFell = 2,
     // What still stands is no more than destroyedShare of what the building weighed. Once.
-    Destroyed = 3
+    Destroyed = 3,
+    // Blocks have lost their supports and will come off in `seconds`: the same `blocks`,
+    // `mass`, `floor` and middle the Collapse that follows has.
+    CollapseWarning = 4,
+    // A falling chunk hit something: what (`other`, the node behind it, or null), where,
+    // how fast (`speed`, metres a second) and how hard (`impulse`, newton seconds), the
+    // chunk's `mass`, and one of its blocks.
+    Impact = 5
 };
 
 struct DestructibleEvent
@@ -76,6 +85,13 @@ struct DestructibleEvent
     // Who did it: the node given with the damage that broke the block, or that took away
     // the supports of what came down. Null when nobody was named.
     Node* by = nullptr;
+    // Collapse: how many chunks. CollapseWarning: how long until it comes off.
+    int chunks = 0;
+    float seconds = 0.f;
+    // Impact.
+    Node* other = nullptr;
+    float speed = 0.f;
+    float impulse = 0.f;
 };
 
 // Something that can be broken: a building, a wall, a bridge. It is made of blocks that
@@ -91,6 +107,14 @@ struct DestructibleEvent
 // ground. A block stands while some way leads from it to an anchor in no more than maxSpan
 // such steps: a slab on its columns stands, and one that hangs from a far wall by a long
 // row of slabs does not. How believable that is for a given model is for the game to see.
+//
+// What loses its supports is condemned: it stands for the time of the warning, so that
+// whoever is under it can get out, and then comes off. It falls as chunks, each a body of
+// the physics world made of the blocks of one part of the building (chunkSize), which hit
+// what is under them and say so. The moving chunks of all destructibles are limited
+// (setMaxMovingChunks): what would be one too many crumbles where it is. A chunk that has
+// come to rest stops being a body of its own: the heavy ones lie as one more static
+// body, and the light ones (smallChunkMass) as nothing anybody can be stuck on.
 //
 // It is built when the scene first runs, not in the editor: there the nodes under it are
 // what they are.
@@ -136,6 +160,28 @@ public:
     // The layer of its body, one bit (Layer.h): Environment unless set.
     void setLayer(std::uint32_t layer);
     std::uint32_t layer() const { return m_layer; }
+    // How long what has lost its supports still stands, in seconds: 0.5 unless set. 0: it
+    // comes off at once.
+    void setWarning(float seconds);
+    float warning() const { return m_warning; }
+    // How large a part of the building falls as one chunk, in the destructible's own space:
+    // 4 unless set.
+    void setChunkSize(float size);
+    float chunkSize() const { return m_chunkSize; }
+    // The layer of a falling chunk and of the chunks that lie: Environment unless set. A
+    // chunk lighter than smallChunkMass (kilograms; 0, as it starts: none is) takes
+    // smallChunkLayer while it falls, and is no body once it lies, so a game can keep the
+    // small ones out of the player's way.
+    void setChunkLayer(std::uint32_t layer);
+    std::uint32_t chunkLayer() const { return m_chunkLayer; }
+    void setSmallChunkMass(float mass);
+    float smallChunkMass() const { return m_smallChunkMass; }
+    void setSmallChunkLayer(std::uint32_t layer);
+    std::uint32_t smallChunkLayer() const { return m_smallChunkLayer; }
+    // The most chunks that fall at once, of all the destructibles there are: 64 unless set.
+    static void setMaxMovingChunks(int count);
+    static int maxMovingChunks();
+    static int movingChunks();
 
     // The blocks given by code, in place of a source: what they touch and what holds them
     // is worked out from their boxes. It is built from then on.
@@ -179,11 +225,18 @@ public:
     // What the scene draws for it. From pieces: a list of copies for each kind of piece.
     int drawKindCount() const { return static_cast<int>(m_kinds.size()); }
     MeshInstances* drawKind(int index);
-    // Cut from a mesh: one mesh of the blocks that stand, and for each part of the mesh that
-    // was cut the range of its indices and its place in materialIds. Null until it is built.
+    // Cut from a mesh: one mesh of all its blocks, drawn in runs: run 0 is what stands, at
+    // the node's place, and each run after it a chunk, where the chunk is. A part is a part
+    // of the mesh that was cut, with its place in materialIds. Null until it is built.
     const Mesh* cutMesh();
-    int cutPartCount() const { return static_cast<int>(m_cutRanges.size()); }
-    bool cutPart(int index, std::uint32_t& indexOffset, std::uint32_t& indexCount) const;
+    int cutPartCount() const { return m_cutParts; }
+    int cutRunCount() const { return m_cutBuilt ? 1 + static_cast<int>(m_chunks.size()) : 0; }
+    // False when the run has nothing of that part to draw.
+    bool cutRun(int run, int part, Matrix4& world, std::uint32_t& indexOffset, std::uint32_t& indexCount) const;
+    // The chunks there are, falling or lying, and where one is in the world.
+    int chunkCount() const { return static_cast<int>(m_chunks.size()); }
+    bool chunkMoving(int index) const;
+    bool chunkPlace(int index, Matrix4& world) const;
     // Gives the renderer its buffers back; the next draw makes them again.
     void releaseGpu();
 
@@ -212,14 +265,57 @@ private:
         int copy = -1;
     };
 
+    // What a block is doing.
+    enum : std::uint8_t
+    {
+        kStanding = 0,
+        // Without support, standing until its warning runs out.
+        kCondemned = 1,
+        // In a chunk, falling or lying.
+        kInChunk = 2,
+        kGone = 3
+    };
+    // Blocks that will come off together.
+    struct Doomed
+    {
+        std::vector<int> blocks;
+        float left = 0.f;
+        Node* by = nullptr;
+    };
+    struct Chunk
+    {
+        std::vector<int> blocks;
+        // Its body while it falls, 0 once it lies.
+        std::uint32_t body = 0;
+        bool moving = false;
+        bool small = false;
+        float mass = 0.f;
+        Node* by = nullptr;
+        // Frames it has been at rest.
+        int still = 0;
+        // What takes the blocks from where they stood to where the chunk has them, in the
+        // world; and the inverse of the body's pose as it came off.
+        Matrix4 moved = Matrix4::identity();
+        Matrix4 cameOff = Matrix4::identity();
+        // Cut: its indices in the mesh, for each part.
+        std::vector<std::uint32_t> offsets;
+        std::vector<std::uint32_t> counts;
+    };
+
     void finishBlocks();
     void buildFromPieces(Scene& scene);
     void buildFromCut(Scene& scene);
     void solveSupport();
-    // Takes a block out of what stands: its part of the body, its copy, its weight.
-    void removeBlock(int index);
-    // What no longer stands after a change comes down, in groups, with an event each.
+    // Takes a block out of what stands: its part of the body, its weight, and its copy
+    // unless a chunk goes on drawing it.
+    void removeBlock(int index, bool keepDrawn = false);
+    // What no longer stands after a change is condemned, in groups, or comes off at once.
     void settle(Node* by);
+    void comeOff(const std::vector<int>& group, Node* by);
+    void storeysAndEnd(Node* by);
+    void updateChunks();
+    void layDown(Chunk& chunk, bool gone);
+    void dropChunks();
     void raise(DestructibleEvent event);
     void syncBody(Scene& scene, bool stepping);
     void dropBody();
@@ -236,6 +332,11 @@ private:
     int m_maxSpan = 3;
     float m_destroyedShare = 0.25f;
     std::uint32_t m_layer = kLayerEnvironment;
+    float m_warning = 0.5f;
+    float m_chunkSize = 4.f;
+    std::uint32_t m_chunkLayer = kLayerEnvironment;
+    float m_smallChunkMass = 0.f;
+    std::uint32_t m_smallChunkLayer = kLayerEnvironment;
 
     bool m_built = false;
     bool m_buildFailed = false;
@@ -265,6 +366,14 @@ private:
 
     std::vector<Kind> m_kinds;
     std::vector<Drawn> m_drawn;
+    // From pieces: where each block's copy was put, in the destructible's own space.
+    std::vector<Matrix4> m_placed;
+    std::vector<std::uint8_t> m_state;
+    std::vector<Doomed> m_doomed;
+    std::vector<Chunk> m_chunks;
+    // The heavy chunks that lie: one static body, made again when one more lies down.
+    std::uint32_t m_rubble = 0;
+    bool m_rubbleStale = false;
 
     // Cut: every block's triangles in one mesh. The indices of each block for each part of
     // the source mesh, and the mesh's own indices, which are those of the blocks that stand,
@@ -277,6 +386,7 @@ private:
     Mesh m_cutMesh;
     std::vector<std::vector<std::vector<std::uint32_t>>> m_cutIndices;
     std::vector<CutRange> m_cutRanges;
+    int m_cutParts = 0;
     bool m_cutBuilt = false;
     bool m_cutStale = false;
 
