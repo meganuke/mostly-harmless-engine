@@ -26,6 +26,7 @@
 #include "MostlyHarmless/LiquidSurface.h"
 #include "MostlyHarmless/Puppet.h"
 #include "MostlyHarmless/VideoPlayer.h"
+#include "MostlyHarmless/Destructible.h"
 #include "MostlyHarmless/MeshInstances.h"
 #include "MostlyHarmless/VirtualGeometry.h"
 #include "VirtualGeometryPass.h"
@@ -2915,6 +2916,46 @@ MH_SCENE_NOINLINE bool loadVirtualGeometryObject(
     return true;
 }
 
+MH_SCENE_NOINLINE bool loadDestructibleObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto made = std::make_unique<Destructible>();
+    made->setSource(json.value("source", "pieces") == "cut" ? DestructibleSource::Cut : DestructibleSource::Pieces);
+    made->setMeshId(json.value("mesh", ""));
+    std::vector<std::string> materials;
+    if (json.contains("materials") && json["materials"].is_array())
+    {
+        for (const auto& entry : json["materials"])
+        {
+            materials.push_back(entry.is_string() ? entry.get<std::string>() : std::string());
+        }
+    }
+    made->setMaterialIds(std::move(materials));
+    vector3 cell = made->cell();
+    if (readVec3(json, "cell", cell))
+    {
+        made->setCell(cell);
+    }
+    const auto number = [&json](const char* key, float fallback) {
+        return json.contains(key) && json[key].is_number() ? json[key].get<float>() : fallback;
+    };
+    made->setBlockHealth(number("blockHealth", made->blockHealth()));
+    made->setDensity(number("density", made->density()));
+    made->setFloorHeight(number("floorHeight", made->floorHeight()));
+    made->setAnchorHeight(number("anchorHeight", made->anchorHeight()));
+    made->setMaxSpan(static_cast<int>(number("maxSpan", static_cast<float>(made->maxSpan()))));
+    made->setDestroyedShare(number("destroyedShare", made->destroyedShare()));
+    if (json.contains("layer") && json["layer"].is_number_unsigned())
+    {
+        made->setLayer(json["layer"].get<std::uint32_t>());
+    }
+    node.attach(std::move(made));
+    return true;
+}
+
 MH_SCENE_NOINLINE bool loadMeshInstancesObject(
     const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
 {
@@ -4220,6 +4261,7 @@ const NodeObjectLoader kNodeObjectLoaders[] = {
     {"swarm", loadSwarmObject},
     {"virtualgeometry", loadVirtualGeometryObject},
     {"meshinstances", loadMeshInstancesObject},
+    {"destructible", loadDestructibleObject},
     {"navigation", loadNavigationObject},
     {"navagent", loadNavAgentObject},
     {"citybuilder", loadCityBuilderObject},
@@ -6060,6 +6102,33 @@ nlohmann::json writeNodeObject(
         {
             json["outlineColor"] = jsonVec3(virtualGeometry->outlineColor());
         }
+        return json;
+    }
+
+    if (const Destructible* destructible = object.asDestructible())
+    {
+        // What it is made of and how it holds. What has broken is the game's, not the file's.
+        json["type"] = "destructible";
+        json["source"] = destructible->source() == DestructibleSource::Cut ? "cut" : "pieces";
+        if (!destructible->meshId().empty())
+        {
+            json["mesh"] = destructible->meshId();
+        }
+        if (!destructible->materialIds().empty())
+        {
+            json["materials"] = destructible->materialIds();
+        }
+        if (destructible->source() == DestructibleSource::Cut)
+        {
+            json["cell"] = jsonVec3(destructible->cell());
+        }
+        json["blockHealth"] = jsonNumber(destructible->blockHealth());
+        json["density"] = jsonNumber(destructible->density());
+        json["floorHeight"] = jsonNumber(destructible->floorHeight());
+        json["anchorHeight"] = jsonNumber(destructible->anchorHeight());
+        json["maxSpan"] = destructible->maxSpan();
+        json["destroyedShare"] = jsonNumber(destructible->destroyedShare());
+        json["layer"] = destructible->layer();
         return json;
     }
 
@@ -10844,6 +10913,37 @@ void Scene::ensureVirtualData(VirtualGeometry& object, const char* nodeName)
     }
 }
 
+Node* Scene::createDestructibleNode(Node* parent, std::string name)
+{
+    Node* node = createEmptyNode(parent, name.empty() ? "Destructible" : std::move(name));
+    if (!node)
+    {
+        return nullptr;
+    }
+    node->attach(std::make_unique<Destructible>());
+    return node;
+}
+
+int Scene::damage(const vector3& point, float radius, float amount, Node* by)
+{
+    ensureFrameLists();
+    // The list is copied: what breaks may tell a handler that changes the scene.
+    std::vector<Destructible*> all;
+    for (NodeObject* object : m_lists.effects)
+    {
+        if (Destructible* destructible = object ? object->asDestructible() : nullptr)
+        {
+            all.push_back(destructible);
+        }
+    }
+    int broken = 0;
+    for (Destructible* destructible : all)
+    {
+        broken += destructible->damage(point, radius, amount, by);
+    }
+    return broken;
+}
+
 Node* Scene::createMeshInstancesNode(Node* parent, std::string name)
 {
     Node* node = createEmptyNode(parent, name.empty() ? "Mesh Instances" : std::move(name));
@@ -11401,7 +11501,7 @@ bool isEffect(NodeObject& object)
            object.asSwarm() || object.asSwarmSpawner() || object.asLiquidVolume() || object.asLiquidEmitter() ||
            object.asLiquidSurface() || object.asExpressionRig() || object.asPuppet() || object.asVideoPlayer() ||
            object.asMeshInstances() || object.asVirtualGeometry() || object.asNavigation() || object.asNavAgent() || object.asDungeonBuilder() ||
-           object.asCityBuilder();
+           object.asCityBuilder() || object.asDestructible();
 }
 
 // One depth-first walk fills every list. A camera is kept under an inactive node too
@@ -11954,6 +12054,10 @@ void Scene::updateEffects(float dt)
             {
                 sound->update(node->worldMatrix());
             }
+            else if (Destructible* destructible = object.asDestructible())
+            {
+                destructible->update(*this, dt, m_physicsStepping);
+            }
             else if (VideoPlayer* player = object.asVideoPlayer())
             {
                 // Only while the scene runs: the editor shows the first picture.
@@ -12394,9 +12498,52 @@ void Scene::submitEffects(RenderSystem& renderSystem)
         {
             submitVirtualGeometry(renderSystem, *virtualGeometry, *node, virtualDrawn);
         }
-        else if (MeshInstances* copies = object.asMeshInstances())
+        else if (object.asMeshInstances() || object.asDestructible())
         {
-            const Mesh* drawn = copies->meshId().empty() ? nullptr : mesh(copies->meshId());
+          // A list of copies, or one for each kind of piece of a destructible.
+          Destructible* destructible = object.asDestructible();
+          if (destructible && destructible->source() == DestructibleSource::Cut)
+          {
+              // Cut from a mesh: the blocks that stand, in one mesh; and until it is built
+              // (in the editor, which does not run it) the mesh it will be cut from, whole.
+              const Mesh* standing = destructible->cutMesh();
+              const Mesh* whole = standing || destructible->meshId().empty() ? nullptr : mesh(destructible->meshId());
+              const Mesh* shown = standing ? standing : whole;
+              const auto& ids = destructible->materialIds();
+              const std::string none;
+              const auto materialOf = [&](std::size_t slot) -> const Material& {
+                  return softBodyMaterial(*this, slot < ids.size() && !ids[slot].empty() ? ids[slot] : (ids.empty() ? none : ids[0]));
+              };
+              if (standing)
+              {
+                  for (int part = 0; part < destructible->cutPartCount(); ++part)
+                  {
+                      std::uint32_t offset = 0;
+                      std::uint32_t count = 0;
+                      if (destructible->cutPart(part, offset, count))
+                      {
+                          renderSystem.drawMesh(*shown, materialOf(static_cast<std::size_t>(part)), node->worldMatrix(), offset, count);
+                      }
+                  }
+              }
+              else if (whole && !destructible->built())
+              {
+                  if (whole->subMeshes().empty())
+                  {
+                      renderSystem.drawMesh(*whole, materialOf(0), node->worldMatrix(), 0, whole->indexCount());
+                  }
+                  for (std::size_t slot = 0; slot < whole->subMeshes().size(); ++slot)
+                  {
+                      const SubMesh& part = whole->subMeshes()[slot];
+                      renderSystem.drawMesh(*whole, materialOf(slot), node->worldMatrix(), part.indexOffset, part.indexCount);
+                  }
+              }
+          }
+          const int lists = destructible ? destructible->drawKindCount() : 1;
+          for (int list = 0; list < lists; ++list)
+          {
+            MeshInstances* copies = destructible ? destructible->drawKind(list) : object.asMeshInstances();
+            const Mesh* drawn = !copies || copies->meshId().empty() ? nullptr : mesh(copies->meshId());
             if (drawn && copies->count() > 0)
             {
                 // A part for each sub-mesh, with the material listed for it or the first.
@@ -12424,6 +12571,7 @@ void Scene::submitEffects(RenderSystem& renderSystem)
                     node->worldMatrix(),
                     node->worldRevision());
             }
+          }
         }
         else if (Rope* rope = object.asRope())
         {
@@ -13981,6 +14129,10 @@ void Scene::destroyGpu(RenderSystem& renderSystem)
                 if (MeshInstances* copies = object ? object->asMeshInstances() : nullptr)
                 {
                     copies->releaseGpu();
+                }
+                if (Destructible* destructible = object ? object->asDestructible() : nullptr)
+                {
+                    destructible->releaseGpu();
                 }
             }
             for (const auto& child : node->children())

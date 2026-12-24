@@ -28,6 +28,7 @@ class Navigation;
 class NavAgent;
 class DungeonBuilder;
 class CityBuilder;
+class Destructible;
 class Joint;
 class Vehicle;
 class SoftBody;
@@ -76,7 +77,8 @@ enum class NodeObjectKind
     CityBuilder,
     Vehicle,
     SoftBody,
-    VirtualGeometry
+    VirtualGeometry,
+    Destructible
 };
 
 class MH_API NodeObject
@@ -145,6 +147,8 @@ public:
     const DungeonBuilder* asDungeonBuilder() const;
     CityBuilder* asCityBuilder();
     const CityBuilder* asCityBuilder() const;
+    Destructible* asDestructible();
+    const Destructible* asDestructible() const;
     Joint* asJoint();
     const Joint* asJoint() const;
     Vehicle* asVehicle();

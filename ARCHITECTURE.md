@@ -1491,6 +1491,18 @@ The builder instantiates each result under `Generated`.
 
 **Compounds.** `createCompound` makes a body with no `Collider` behind it, as `createRagdoll` does: its user data is the address of its record, which `m_compoundOwners` maps to the owner node, the layer and the id, and every query that names a node (`acceptQueryBody`) looks there after the colliders and the characters. A static compound is a `MutableCompoundShape`, so `removeCompoundPart` takes a sub-shape out and tells the body its shape changed; a dynamic one is a `StaticCompoundShape`, made once. Each part's shape carries its tag as user data, which a ray hit and a contact read back through the sub-shape id. A hull that cannot be made (points in one plane) is the box round its points.
 
+## Destructibles
+
+A `Destructible` (`Destructible.cpp`) holds its blocks in its node's own space, each a box turned any way, and what it works out of them. It is an effect of the scene: `Scene::updateEffects` calls its `update`, which builds it the first time the scene simulates and keeps its body.
+
+**Blocks.** From pieces (`buildFromPieces`) every active node under it with a mesh is a block, the box round the mesh under the node's matrix seen from the destructible's node, and a copy in a `MeshInstances` the destructible owns for that mesh and those materials (`Scene::meshObjectIds`); the nodes are then put to sleep. Cut from a mesh (`buildFromCut`) the triangles are shared out among the cells of a grid over the mesh's bounds: one whole in a cell goes as it is, with its corners shared in that cell, and one that crosses cells is cut by each cell's sides (`keepSide`, the attributes carried to the cut). All the cells' vertices are one mesh, each block keeps its indices for each part of the source, and the mesh's own indices are those of the standing blocks, made again when one goes (`cutMesh`).
+
+**The graph.** `finishBlocks` takes the boxes with their sides along the destructible's axes, sorts them along x and tries each against those that begin before it ends. A pair that overlaps, with a little slack, is an edge: resting when they share a fifth of the smaller footprint and overlap little in height, by the sides otherwise. Blocks near the base are anchors. `solveSupport` is a search from the anchors in which a step onto a block that rests on the one left costs nothing and any other costs one (a deque, the free steps to the front); the cost is the block's span. A block stands while its span is within its limit, which is `maxSpan`, or its span as built when that was more; a block no way reaches as built is made an anchor.
+
+**What comes down.** `damage` takes the point into the destructible's space, skips at once when it is out of reach of a sphere round all the blocks, and takes from each standing block by its distance to the block's box. A block with no health left is taken out (`removeBlock`: its part of the body by its tag, which is its index plus one, its copy by putting the last of its kind in its place, and the cut mesh marked stale). `settle` then solves the support again and takes out, in groups of blocks that touch, what no longer stands, until nothing more does. Events are kept and handed over at the next `update`: the list a game reads is the one of the frame before, and the node's bus gets them then.
+
+**The body.** `syncBody` makes one static compound (`PhysicsWorld::createCompound`) with a box for each standing block, at the node's place and turn with its size folded into the parts, and makes it again when the node moves. The destructible keeps the world's own life token (`softBodyOwner`) to know whether there is still a world to give the body back to.
+
 ## Cloth, rope and spring bones
 
 ### Cloth and rope

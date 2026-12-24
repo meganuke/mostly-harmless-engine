@@ -19,6 +19,7 @@
 #include "MostlyHarmless/Joint.h"
 #include "MostlyHarmless/Vehicle.h"
 #include "MostlyHarmless/Ragdoll.h"
+#include "MostlyHarmless/Destructible.h"
 #include "MostlyHarmless/MeshInstances.h"
 #include "MostlyHarmless/VirtualGeometry.h"
 #include "MostlyHarmless/Navigation.h"
@@ -357,6 +358,16 @@ CityBuilder* NodeObject::asCityBuilder()
 const CityBuilder* NodeObject::asCityBuilder() const
 {
     return m_kind == NodeObjectKind::CityBuilder ? static_cast<const CityBuilder*>(this) : nullptr;
+}
+
+Destructible* NodeObject::asDestructible()
+{
+    return m_kind == NodeObjectKind::Destructible ? static_cast<Destructible*>(this) : nullptr;
+}
+
+const Destructible* NodeObject::asDestructible() const
+{
+    return m_kind == NodeObjectKind::Destructible ? static_cast<const Destructible*>(this) : nullptr;
 }
 
 Joint* NodeObject::asJoint()

@@ -46,6 +46,7 @@ Paths are relative to the engine's folder. An agent making a game works through 
 - [Scene management](scene-management.md): scene kinds, several worlds, loading and unloading
 - [Messaging](messaging.md): the node mailbox, the scene bus, animation keys
 - [Physics](physics.md): stepping, colliders, the character controller, queries, joints, vehicles, soft bodies, cloth, rope
+- [Destruction](destruction.md): destructibles, their blocks and supports, damage, the events
 - [UI](ui.md): the UI document format, widgets, atlases, fonts, tweens
 - [Audio](audio.md): the audio API, buses, 3D sound, music, reverb, the Sound node
 - [Video](video.md): the video format, players, cutscenes

@@ -151,6 +151,7 @@ set(MH_SOURCES
     src/NavMesh.cpp
     src/DungeonBuilder.cpp
     src/CityBuilder.cpp
+    src/Destructible.cpp
     src/Cutscene.cpp
     src/Log.cpp
     src/Layer.cpp

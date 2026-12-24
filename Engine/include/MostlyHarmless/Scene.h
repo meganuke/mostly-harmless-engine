@@ -320,6 +320,11 @@ public:
     const nlohmann::json* prefabJson(const std::string& prefabId);
     // A node with a MeshInstances (MeshInstances.h): no mesh and no copies yet.
     Node* createMeshInstancesNode(Node* parent, std::string name);
+    // A node with a Destructible (Destructible.h), made of the meshes put under it.
+    Node* createDestructibleNode(Node* parent, std::string name);
+    // Damage at a point of the world to every Destructible of the scene it reaches
+    // (Destructible::damage). Returns how many blocks it broke.
+    int damage(const vector3& point, float radius, float amount, Node* by = nullptr);
     // A node with a VirtualGeometry (VirtualGeometry.h): no mesh yet.
     Node* createVirtualGeometryNode(Node* parent, std::string name);
     // What the virtualized geometry of the last frames came to (VirtualGeometry.h).

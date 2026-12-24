@@ -13,6 +13,7 @@
 #include "MostlyHarmless/Layer.h"
 #include "MostlyHarmless/EventBus.h"
 #include "MostlyHarmless/Decal.h"
+#include "MostlyHarmless/Destructible.h"
 #include "MostlyHarmless/DepthPrepass.h"
 #include "MostlyHarmless/Occlusion.h"
 #include "MostlyHarmless/Frustum.h"
@@ -9888,6 +9889,407 @@ void testPhysicsContactsAndCompounds()
             }
         }
         CHECK(crushed && crushSpeed > 3.f && crushImpulse > 100.f);
+    }
+}
+
+// Stage 2 of the destruction plan: a Destructible's blocks, what holds what, damage, what
+// comes down and what is told of it, and its one body.
+void testDestructible()
+{
+    const auto objectOf = [](mh::Node* node) {
+        mh::Destructible* found = nullptr;
+        if (node)
+        {
+            for (const auto& object : node->objects())
+            {
+                found = object && object->asDestructible() ? object->asDestructible() : found;
+            }
+        }
+        return found;
+    };
+    // Two columns 6 m apart, 3 m tall, and seven slabs of a metre in a row across their tops.
+    // Blocks 0 and 1 are the columns; 2 to 8 the slabs, from the first column to the second.
+    const auto frame = [](float gap = 0.f) {
+        std::vector<mh::DestructibleBlock> blocks;
+        for (const float x : {0.f, 6.f})
+        {
+            mh::DestructibleBlock column;
+            column.position = {x, 1.5f, 0.f};
+            column.halfExtents = {0.25f, 1.5f, 0.25f};
+            blocks.push_back(column);
+        }
+        for (int i = 0; i < 7; ++i)
+        {
+            mh::DestructibleBlock slab;
+            slab.position = {static_cast<float>(i), 3.1f + gap, 0.f};
+            slab.halfExtents = {0.5f, 0.1f, 0.5f};
+            blocks.push_back(slab);
+        }
+        return blocks;
+    };
+
+    // ---- What holds what, and what a building costs while it stands.
+    {
+        mh::Scene scene;
+        scene.physics().setSingleThreaded(true);
+        mh::Node* node = scene.createDestructibleNode(&scene.root(), "Frame");
+        mh::Destructible* frameObject = objectOf(node);
+        mh::Node* shooter = scene.createEmptyNode(&scene.root(), "Shooter");
+        CHECK(frameObject != nullptr && !frameObject->built() && frameObject->blockCount() == 0);
+        if (!frameObject)
+        {
+            return;
+        }
+        CHECK(frameObject->maxSpan() == 3 && near(frameObject->blockHealth(), 100.f) && near(frameObject->density(), 600.f));
+        frameObject->setBlocks(frame());
+        CHECK(frameObject->built() && frameObject->blockCount() == 9 && frameObject->standingCount() == 9 && frameObject->floorCount() == 2);
+        // A column is 0.75 cubic metres and a slab 0.2, at 600 kg each.
+        CHECK(near(frameObject->mass(), 2.f * 450.f + 7.f * 120.f, 1.f) && near(frameObject->standingMass(), frameObject->mass(), 0.01f));
+        CHECK(frameObject->block(0).anchor && frameObject->block(1).anchor && !frameObject->block(2).anchor);
+        CHECK(frameObject->block(0).floor == 0 && frameObject->block(5).floor == 1 && near(frameObject->block(5).health, 100.f));
+        // The slab on a column is held for nothing, and each slab farther along is a step more.
+        const int spans[9] = {0, 0, 0, 1, 2, 3, 2, 1, 0};
+        bool asExpected = true;
+        for (int i = 0; i < 9; ++i)
+        {
+            asExpected = asExpected && frameObject->span(i) == spans[i];
+        }
+        CHECK(asExpected);
+        std::vector<int> beside;
+        frameObject->neighbours(5, beside);
+        std::sort(beside.begin(), beside.end());
+        CHECK(beside.size() == 2 && beside[0] == 4 && beside[1] == 6);
+        frameObject->neighbours(0, beside);
+        CHECK(beside.size() == 1 && beside[0] == 2);
+        CHECK(frameObject->blockAt({3.f, 3.1f, 0.f}) == 5 && frameObject->blockAt({3.f, 2.f, 0.f}) == -1 && frameObject->blockAt({3.f, 2.6f, 0.f}, 0.5f) == 5);
+
+        // One body for all of it, and no collider's.
+        scene.update(1.f / 60.f);
+        mh::PhysicsWorld& world = scene.physics();
+        CHECK(world.compoundCount() == 1 && world.bodyCount() == 0);
+        mh::PhysicsHit hit;
+        CHECK(world.raycast({3.f, 9.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 9.f - 3.2f, 0.01f) && hit.node == node && hit.part == 6);
+        CHECK(world.raycast({6.f, 1.5f, 5.f}, {0.f, 0.f, -1.f}, 20.f, hit) && hit.part == 2 && near(hit.t, 4.75f, 0.01f));
+
+        // What it tells, on the node's own bus.
+        int collapses = 0;
+        int collapsedBlocks = 0;
+        mh::Node* blamed = nullptr;
+        node->local().subscribe("collapse", [&](const mh::EventArgs& args) {
+            ++collapses;
+            collapsedBlocks += args.getInt("blocks");
+            blamed = args.getNode("by");
+        });
+
+        // Half the damage a metre from the middle of a blast of two: the column is hurt and stands.
+        CHECK(scene.damage({7.25f, 1.5f, 0.f}, 2.f, 100.f, shooter) == 0);
+        CHECK(near(frameObject->block(1).health, 50.f, 0.5f) && near(frameObject->block(0).health, 100.f) && frameObject->standingCount() == 9);
+        // Again: it breaks. Its slab now hangs from the other column, six slabs away, and the
+        // three farthest are more than three steps from what holds them.
+        CHECK(scene.damage({7.25f, 1.5f, 0.f}, 2.f, 100.f, shooter) == 1);
+        CHECK(!frameObject->block(1).standing && frameObject->standingCount() == 5 && frameObject->span(5) == 3 && frameObject->span(6) == -1);
+        CHECK(near(frameObject->standingMass(), 450.f + 4.f * 120.f, 1.f) && !frameObject->destroyed());
+        // Told the frame after.
+        CHECK(frameObject->events().empty() && collapses == 0);
+        scene.update(1.f / 60.f);
+        const std::vector<mh::DestructibleEvent> told = frameObject->events();
+        CHECK(told.size() == 3 && collapses == 1 && collapsedBlocks == 3 && blamed == shooter);
+        if (told.size() == 3)
+        {
+            CHECK(told[0].type == mh::DestructibleEventType::BlockBroken && told[0].block == 1 && told[0].floor == 0 && told[0].by == shooter &&
+                  near3(told[0].point, {6.f, 1.5f, 0.f}));
+            CHECK(told[1].type == mh::DestructibleEventType::Collapse && told[1].blocks == 3 && near(told[1].mass, 360.f, 1.f) && told[1].floor == 1 &&
+                  told[1].by == shooter && near3(told[1].point, {5.f, 3.1f, 0.f}));
+            // One of the two blocks of the ground storey is gone: half of it.
+            CHECK(told[2].type == mh::DestructibleEventType::FloorFell && told[2].floor == 0 && told[2].by == shooter);
+        }
+        // For one frame.
+        scene.update(1.f / 60.f);
+        CHECK(frameObject->events().empty() && collapses == 1);
+        // The body lost those parts and kept the rest.
+        CHECK(world.compoundCount() == 1 && !world.raycast({5.f, 9.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit));
+        CHECK(world.raycast({3.f, 9.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && hit.part == 6);
+
+        // The other column: nothing is left to hold anything.
+        CHECK(frameObject->breakBlock(0, nullptr) && !frameObject->breakBlock(0, nullptr) && !frameObject->damageBlock(0, 5.f));
+        CHECK(frameObject->standingCount() == 0 && frameObject->destroyed() && near(frameObject->standingMass(), 0.f, 0.01f));
+        scene.update(1.f / 60.f);
+        int broken = 0;
+        int fell = 0;
+        int floors = 0;
+        int gone = 0;
+        for (const mh::DestructibleEvent& event : frameObject->events())
+        {
+            broken += event.type == mh::DestructibleEventType::BlockBroken ? 1 : 0;
+            fell += event.type == mh::DestructibleEventType::Collapse ? event.blocks : 0;
+            floors += event.type == mh::DestructibleEventType::FloorFell && event.floor == 1 ? 1 : 0;
+            gone += event.type == mh::DestructibleEventType::Destroyed ? 1 : 0;
+        }
+        CHECK(broken == 1 && fell == 4 && floors == 1 && gone == 1 && collapses == 2);
+        CHECK(!world.raycast({3.f, 9.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit));
+        // Taken off its node, its body goes with it.
+        scene.removeObject(frameObject);
+        CHECK(world.compoundCount() == 0);
+    }
+
+    // ---- With no limit to the steps, only what is cut off from the ground comes down; and
+    // a building stands as it is built, however far from its supports a part of it is.
+    {
+        mh::Scene scene;
+        mh::Destructible* any = objectOf(scene.createDestructibleNode(&scene.root(), "Any"));
+        any->setMaxSpan(0);
+        any->setBlocks(frame());
+        CHECK(any->breakBlock(1) && any->standingCount() == 8 && any->span(8) == 6);
+        CHECK(any->breakBlock(5) && any->standingCount() == 4 && !any->block(6).standing && any->block(4).standing);
+
+        // One column and a row of seven slabs from it: built with a limit of three, the
+        // row stands, each slab allowed what it had. Shortened by one that breaks, the rest
+        // of what is past the break comes down.
+        mh::Destructible* arm = objectOf(scene.createDestructibleNode(&scene.root(), "Arm"));
+        std::vector<mh::DestructibleBlock> blocks = frame();
+        blocks.erase(blocks.begin() + 1);
+        arm->setBlocks(blocks);
+        CHECK(arm->standingCount() == 8 && arm->span(7) == 6);
+        CHECK(arm->breakBlock(4) && arm->standingCount() == 4 && arm->block(3).standing && !arm->block(5).standing);
+
+        // Slabs that touch nothing hold by themselves, and do not come down with what is beside.
+        mh::Destructible* apart = objectOf(scene.createDestructibleNode(&scene.root(), "Apart"));
+        apart->setBlocks(frame(1.f));
+        CHECK(apart->standingCount() == 9 && apart->block(5).anchor && apart->span(5) == 0);
+        CHECK(apart->breakBlock(0) && apart->standingCount() == 8);
+    }
+
+    // ---- The destructible anywhere in the world, turned and larger: damage is given in the
+    // world, and what is told is where it happened there.
+    {
+        mh::Scene scene;
+        mh::Node* node = scene.createDestructibleNode(&scene.root(), "Turned");
+        node->setPosition({100.f, 10.f, -50.f});
+        node->setRotation(mh::quaternion::fromAxisAngle({0.f, 1.f, 0.f}, 90.f));
+        node->setScale({2.f, 2.f, 2.f});
+        mh::Destructible* turned = objectOf(node);
+        turned->setBlocks(frame());
+        // Its second column: 6 along its own x, which is 12 m along the world's -z.
+        const mh::vector3 column{100.f, 13.f, -62.f};
+        CHECK(turned->blockAt(column) == 1 && turned->blockAt({100.f, 13.f, -50.f}) == 0);
+        // A blast of a metre (half a metre of its own) a little outside the column's side.
+        CHECK(scene.damage({100.9f, 13.f, -62.f}, 1.f, 1000.f) == 1 && !turned->block(1).standing && turned->block(0).standing);
+        scene.update(1.f / 60.f);
+        CHECK(!turned->events().empty() && near3(turned->events()[0].point, column, 0.01f));
+        // Out of reach of everything.
+        CHECK(scene.damage({0.f, 0.f, 0.f}, 5.f, 1000.f) == 0);
+    }
+
+    // ---- From the pieces of a kit: each mesh under the node is a block, the nodes go to
+    // sleep, and the blocks are drawn as copies of each kind of piece.
+    {
+        namespace fs = std::filesystem;
+        const fs::path dir = fs::temp_directory_path() / "mh-engine-tests" / "destructible";
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        const auto boxFile = [&dir](const char* name, const mh::vector3& half) {
+            std::vector<mh::Vertex> corners(8);
+            for (int i = 0; i < 8; ++i)
+            {
+                corners[static_cast<std::size_t>(i)].position = {(i & 1) ? half.x : -half.x, (i & 2) ? half.y : -half.y, (i & 4) ? half.z : -half.z};
+            }
+            mh::Mesh mesh;
+            mesh.setVertices(corners);
+            mesh.setIndices({0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5});
+            return mh::writeMeshBinary(mesh, dir / name);
+        };
+        CHECK(boxFile("wall.mhmesh", {0.25f, 1.5f, 0.25f}) && boxFile("slab.mhmesh", {0.5f, 0.1f, 0.5f}));
+        // Two walls 2 m apart, three slabs across them (the one in the middle held by its
+        // neighbours), a slab's mesh used once as a wall by turning it on its side, and a
+        // lamp that is no piece.
+        const fs::path scenePath = dir / "house.json";
+        {
+            std::ofstream out(scenePath, std::ios::binary | std::ios::trunc);
+            out << R"({"name": "house", "kind": "world3d",
+                "assets": [{"id": "Wall", "type": "mesh", "file": "wall.mhmesh"}, {"id": "Slab", "type": "mesh", "file": "slab.mhmesh"},
+                           {"id": "Stone", "type": "material", "shader": "gbuffer"}],
+                "nodes": [{"name": "House", "position": [20, 0, 0],
+                    "objects": [{"type": "destructible", "blockHealth": 40, "maxSpan": 2, "density": 1000, "floorHeight": 3.05}],
+                    "children": [
+                        {"name": "Wall A", "position": [0, 1.5, 0], "objects": [{"type": "mesh", "id": "Wall", "materials": ["Stone"]}]},
+                        {"name": "Wall B", "position": [2, 1.5, 0], "objects": [{"type": "mesh", "id": "Wall", "materials": ["Stone"]}]},
+                        {"name": "Slab 0", "position": [0, 3.1, 0], "objects": [{"type": "mesh", "id": "Slab", "materials": ["Stone"]}]},
+                        {"name": "Slab 1", "position": [1, 3.1, 0], "objects": [{"type": "mesh", "id": "Slab", "materials": ["Stone"]}]},
+                        {"name": "Slab 2", "position": [2, 3.1, 0], "objects": [{"type": "mesh", "id": "Slab", "materials": ["Stone"]}]},
+                        {"name": "Lamp", "position": [1, 2.5, 0], "objects": [{"type": "light", "range": 4}]}]}]})";
+        }
+        NullRenderSystem renderer;
+        mh::Scene scene;
+        scene.physics().setSingleThreaded(true);
+        CHECK(scene.load(scenePath, renderer, 1.f));
+        mh::Node* house = scene.root().find("House");
+        mh::Destructible* built = objectOf(house);
+        CHECK(house && built && near(built->blockHealth(), 40.f) && built->maxSpan() == 2 && near(built->density(), 1000.f) && !built->built());
+        if (!house || !built)
+        {
+            return;
+        }
+        scene.update(1.f / 60.f);
+        CHECK(built->built() && built->blockCount() == 5 && built->standingCount() == 5 && built->floorCount() == 2);
+        // The pieces sleep; what is no piece is as it was.
+        CHECK(!house->find("Wall A")->active() && !house->find("Slab 1")->active() && house->find("Lamp")->active());
+        // Two kinds of piece: the two walls, the three slabs.
+        CHECK(built->drawKindCount() == 2);
+        int walls = 0;
+        int slabs = 0;
+        for (int k = 0; k < built->drawKindCount(); ++k)
+        {
+            mh::MeshInstances* copies = built->drawKind(k);
+            walls += copies && copies->meshId() == "Wall" ? copies->count() : 0;
+            slabs += copies && copies->meshId() == "Slab" ? copies->count() : 0;
+        }
+        CHECK(walls == 2 && slabs == 3);
+        // One body, no collider's; a wall weighs its box: 0.75 cubic metres at 1000.
+        CHECK(scene.physics().compoundCount() == 1 && scene.physics().bodyCount() == 0);
+        const int wallB = built->blockAt({22.f, 1.5f, 0.f});
+        const int middle = built->blockAt({21.f, 3.1f, 0.f});
+        CHECK(wallB >= 0 && middle >= 0 && near(built->block(wallB).mass, 750.f, 1.f) && built->span(middle) == 1 && built->block(wallB).anchor);
+        scene.draw(renderer);
+        // A wall goes: its slab hangs two steps from the other wall, and holds; the copies are one fewer.
+        CHECK(scene.damage({22.f, 1.5f, 0.f}, 0.2f, 60.f) == 1 && built->standingCount() == 4);
+        walls = 0;
+        for (int k = 0; k < built->drawKindCount(); ++k)
+        {
+            walls += built->drawKind(k)->meshId() == "Wall" ? built->drawKind(k)->count() : 0;
+        }
+        CHECK(walls == 1);
+        scene.update(1.f / 60.f);
+        scene.draw(renderer);
+        // Its middle slab goes: the far one is cut off, and comes down.
+        CHECK(built->breakBlock(middle) && built->standingCount() == 2);
+        // The file keeps how it is made and how it holds, and nothing of what broke.
+        const fs::path saved = dir / "house-saved.json";
+        CHECK(scene.save(saved));
+        mh::Scene again;
+        CHECK(again.load(saved, renderer, 1.f));
+        mh::Destructible* reread = objectOf(again.root().find("House"));
+        CHECK(reread && near(reread->blockHealth(), 40.f) && reread->maxSpan() == 2 && near(reread->floorHeight(), 3.05f, 1.0e-4f) &&
+              reread->source() == mh::DestructibleSource::Pieces && reread->layer() == mh::kLayerEnvironment);
+        fs::remove_all(dir, ec);
+    }
+
+    // ---- Cut from one model: a box 4 by 6 by 4, its top a part of its own, cut in cells
+    // of 2 by 3 by 2. Eight blocks, each with its share of the faces; nothing of the surface
+    // is lost or made, and a block that goes takes its share with it.
+    {
+        namespace fs = std::filesystem;
+        const fs::path dir = fs::temp_directory_path() / "mh-engine-tests" / "destructible-cut";
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        {
+            // Four corners a face, so each face has its own normal.
+            std::vector<mh::Vertex> corners;
+            std::vector<std::uint32_t> triangles;
+            const auto face = [&](const mh::vector3& a, const mh::vector3& b, const mh::vector3& c, const mh::vector3& d) {
+                const std::uint32_t first = static_cast<std::uint32_t>(corners.size());
+                const mh::vector3 normal = mh::cross(b - a, c - a).normalized();
+                for (const mh::vector3& at : {a, b, c, d})
+                {
+                    mh::Vertex vertex;
+                    vertex.position = at;
+                    vertex.normal = normal;
+                    corners.push_back(vertex);
+                }
+                for (const std::uint32_t index : {0u, 1u, 2u, 0u, 2u, 3u})
+                {
+                    triangles.push_back(first + index);
+                }
+            };
+            const float x = 2.f;
+            const float y = 6.f;
+            const float z = 2.f;
+            face({-x, 0.f, z}, {x, 0.f, z}, {x, y, z}, {-x, y, z});
+            face({x, 0.f, -z}, {-x, 0.f, -z}, {-x, y, -z}, {x, y, -z});
+            face({x, 0.f, z}, {x, 0.f, -z}, {x, y, -z}, {x, y, z});
+            face({-x, 0.f, -z}, {-x, 0.f, z}, {-x, y, z}, {-x, y, -z});
+            face({-x, 0.f, -z}, {x, 0.f, -z}, {x, 0.f, z}, {-x, 0.f, z});
+            face({-x, y, z}, {x, y, z}, {x, y, -z}, {-x, y, -z});
+            mh::Mesh tower;
+            tower.setVertices(corners);
+            tower.setIndices(triangles);
+            mh::SubMesh sides;
+            sides.indexOffset = 0;
+            sides.indexCount = 30;
+            mh::SubMesh top;
+            top.indexOffset = 30;
+            top.indexCount = 6;
+            tower.addSubMesh(sides);
+            tower.addSubMesh(top);
+            CHECK(mh::writeMeshBinary(tower, dir / "tower.mhmesh"));
+        }
+        const fs::path scenePath = dir / "tower.json";
+        {
+            std::ofstream out(scenePath, std::ios::binary | std::ios::trunc);
+            out << R"({"name": "tower", "kind": "world3d",
+                "assets": [{"id": "Tower", "type": "mesh", "file": "tower.mhmesh"}, {"id": "Stone", "type": "material", "shader": "gbuffer"},
+                           {"id": "Roof", "type": "material", "shader": "gbuffer"}],
+                "nodes": [{"name": "Tower", "position": [0, 0, 30],
+                    "objects": [{"type": "destructible", "source": "cut", "mesh": "Tower", "materials": ["Stone", "Roof"], "cell": [2, 3, 2]}]}]})";
+        }
+        NullRenderSystem renderer;
+        mh::Scene scene;
+        scene.physics().setSingleThreaded(true);
+        CHECK(scene.load(scenePath, renderer, 1.f));
+        mh::Destructible* tower = objectOf(scene.root().find("Tower"));
+        CHECK(tower && tower->source() == mh::DestructibleSource::Cut && tower->meshId() == "Tower" && near3(tower->cell(), {2.f, 3.f, 2.f}) &&
+              tower->cutMesh() == nullptr);
+        if (!tower)
+        {
+            return;
+        }
+        // Not yet built, as in the editor: it is drawn as the mesh it will be cut from.
+        scene.draw(renderer);
+        scene.update(1.f / 60.f);
+        CHECK(tower->built() && tower->blockCount() == 8 && tower->standingCount() == 8 && tower->floorCount() == 2);
+        // The surface of all the blocks' triangles, by part.
+        const auto surface = [&](int part) {
+            const mh::Mesh* mesh = tower->cutMesh();
+            std::uint32_t offset = 0;
+            std::uint32_t count = 0;
+            if (!mesh || !tower->cutPart(part, offset, count))
+            {
+                return 0.f;
+            }
+            float area = 0.f;
+            for (std::uint32_t i = offset; i + 2 < offset + count; i += 3)
+            {
+                const mh::vector3& a = mesh->vertices()[mesh->indices()[i]].position;
+                const mh::vector3& b = mesh->vertices()[mesh->indices()[i + 1]].position;
+                const mh::vector3& c = mesh->vertices()[mesh->indices()[i + 2]].position;
+                area += mh::cross(b - a, c - a).length() * 0.5f;
+            }
+            return area;
+        };
+        // Four sides of 4 by 6 and the underside of 4 by 4; the top of 4 by 4.
+        CHECK(tower->cutPartCount() == 2 && near(surface(0), 4.f * 24.f + 16.f, 0.01f) && near(surface(1), 16.f, 0.01f));
+        // Each block is its cell: a corner of the box, 2 by 3 by 2.
+        const int low = tower->blockAt({1.f, 1.5f, 31.f});
+        const int high = tower->blockAt({1.f, 4.5f, 31.f});
+        CHECK(low >= 0 && high >= 0 && low != high && near3(tower->block(low).halfExtents, {1.f, 1.5f, 1.f}) &&
+              near3(tower->block(low).position, {1.f, 1.5f, 1.f}));
+        CHECK(tower->block(low).anchor && tower->block(low).floor == 0 && tower->block(high).floor == 1 && tower->span(high) == 0);
+        // One body of eight parts.
+        mh::PhysicsHit hit;
+        CHECK(scene.physics().compoundCount() == 1 &&
+              scene.physics().raycast({9.f, 1.5f, 31.f}, {-1.f, 0.f, 0.f}, 20.f, hit) && near(hit.t, 7.f, 0.01f) &&
+              hit.part == static_cast<std::uint32_t>(low) + 1u);
+        scene.draw(renderer);
+        // A lower block goes: its two side faces of 2 by 3 and its 2 by 2 of the underside go
+        // with it. The block over it hangs from those beside it, a step from what holds them.
+        CHECK(tower->breakBlock(low) && tower->standingCount() == 7 && tower->span(high) == 1);
+        CHECK(near(surface(0), 4.f * 24.f + 16.f - 16.f, 0.01f) && near(surface(1), 16.f, 0.01f));
+        CHECK(!scene.physics().raycast({9.f, 1.5f, 31.f}, {-1.f, 0.f, 0.f}, 4.f, hit));
+        // The top one after it: its part of the roof goes too.
+        CHECK(tower->breakBlock(high) && near(surface(1), 12.f, 0.01f));
+        scene.draw(renderer);
+        fs::remove_all(dir, ec);
     }
 }
 
@@ -37727,6 +38129,7 @@ int main()
     testSky();
     testSkyImage();
     testFog();
+    testDestructible();
     testDrawToFarPlane();
     testLightShafts();
     testGamepadInput();

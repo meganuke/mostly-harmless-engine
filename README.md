@@ -133,6 +133,9 @@ with WebGPU at 120 fps on an RTX 3070.*
 - Physics with Jolt: colliders, a character controller, collision layers, queries, joints, rag
   dolls, cloth, rope and spring bones.
 - Vehicles: wheels with suspension, an engine, a gear box, differentials and steering.
+- Destructibles: a building made of the pieces of a kit, or cut from one model, whose blocks
+  break under damage and come down when they lose their supports, with events that say what
+  fell and who did it. One body and a few draws while it stands.
 - Soft bodies: a mesh that falls, squashes and comes back to its shape, and holds up and pushes
   rigid bodies.
 - Navigation: a grid or a navigation mesh (Recast), agents that avoid each other, links, areas
@@ -220,6 +223,11 @@ What is not built yet. Nothing here is scheduled.
   - things that must not be placed near a door.
 - Terrain: paint, sculpt, level of detail by chunks, holes, streaming, erosion, normals per layer.
 - Tile maps: slopes that are one-way platforms.
+- Destructibles:
+  - what comes down falls as bodies, after a warning (today it is taken out at once);
+  - blocks that break into rubble simulated on the GPU, and faces on the cuts of a mesh;
+  - the Inspector, MCP and the guide;
+  - what has broken kept in a saved scene.
 - Networking: multiplayer between players, with reliable and unreliable messages, on the native
   players and in the browser.
 - Messages: ids authored in the editor, and payloads that return a value.

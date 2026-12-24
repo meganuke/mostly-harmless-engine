@@ -1,0 +1,106 @@
+# Destruction
+
+A `Destructible` is something that can be broken: a building, a wall, a bridge. It is made of blocks that hold each other up. Damage breaks blocks, what is left without support comes down, and the destructible tells what happened and who did it.
+
+This page covers the `Destructible` node object and what the physics world has for it. The contact reports and the compounds it stands on are in [Physics](physics.md).
+
+## What it costs while it stands
+
+- Its blocks are one body of the physics world, a compound with a box for each block, however many blocks it has.
+- From pieces, its blocks are drawn as copies, one draw for each kind of piece and material. Cut from a mesh, the blocks that stand are one mesh.
+- No block is a node, a collider or a body.
+
+## Where the blocks come from
+
+| `source` | The blocks |
+| --- | --- |
+| `pieces` (the default) | The meshes of the nodes under the destructible's node, each a block. A building put together from the pieces of a modular kit is used as it is. |
+| `cut` | One mesh (`mesh`) cut along a grid of cells (`cell`), each cell's share of the triangles a block. |
+
+A destructible is built when the scene first runs. The editor does not run it: there the nodes under it are what they are, and a destructible that is cut from a mesh is drawn as that mesh, whole.
+
+From pieces:
+
+- Every active node under the destructible that has a mesh becomes a block, at any depth. The node is put to sleep (`setActive(false)`), with whatever is under it: the destructible draws the piece and holds it from then on.
+- A block is the box round the piece's mesh, turned and sized as the piece's node is.
+- A piece whose mesh or material is not in the scene's library (a mesh made in code, a material instance) is left as it is, and the log says how many.
+- A node with no mesh (a light, a sound) stays as it is.
+
+Cut from a mesh:
+
+- The grid starts at the lowest corner of the mesh's bounds. A cell is `cell` across, up and deep; an axis has 64 cells at most, and a cell grows before the grid does.
+- A triangle that crosses cells is cut at their sides, with its texture coordinates, normals and colours carried to the cuts. Nothing is put on the cut: seen from where a block was, the mesh is open.
+- A block is the box round what its cell got, so a cell that holds one face of a wall is a sheet.
+- `materials` lists the library material of each part of the mesh, as a mesh instance does.
+
+## Support
+
+Two blocks touch when their boxes do, with a few centimetres of slack. One rests on the other when they share a fifth of the smaller one's footprint and overlap little in height; otherwise they touch by their sides.
+
+- A block whose underside is within `anchorHeight` of the lowest underside stands on the ground: an anchor.
+- A block that rests on another is held by it for nothing. A block held from the side, or from above, is one step farther from the ground.
+- A block stands while some way leads from it to an anchor in no more than `maxSpan` steps. A slab on its columns stands; one that hangs from a far wall by a long row of slabs does not.
+- With `maxSpan` at 0 the steps are not counted: only what is cut off from the ground comes down.
+- As it is built, a destructible stands: a block that touches nothing that reaches the ground holds by itself (the log says how many), and a block that is farther than `maxSpan` from its supports may stay as far as it is.
+
+How believable that is for a given model is for the game to see. `span(index)` and `neighbours(index, out)` show what the destructible worked out.
+
+## Damage
+
+```cpp
+// Every destructible of the scene the blast reaches. Returns how many blocks broke.
+scene.damage(point, 2.5f, 120.f, shooterNode);
+
+// One destructible, or one block of it.
+destructible->damage(point, 2.5f, 120.f, shooterNode);
+destructible->damageBlock(index, 40.f, shooterNode);
+destructible->breakBlock(index, shooterNode);
+```
+
+- Every standing block within `radius` of the point takes `amount`, less the farther its box is from the point, down to nothing at the radius. A block inside which the point is takes all of it.
+- A block starts with `blockHealth` and breaks when it has none left.
+- A block that breaks, and every block that comes down because of it, is taken out at once: out of the picture and out of the body. What rested on them in the physics world is woken.
+- The last argument is who did it, a node, and is given back in the events.
+- `blockAt(worldPoint, reach)` gives the standing block a point is in, or the nearest within `reach`. A ray that hits the destructible's body gives the block too: `PhysicsHit::part` is the block's index plus one.
+
+## Events
+
+What happened is in `events()` for one frame, the frame after it happened, whenever in that frame it is read. The same events are published on the node's own bus.
+
+| Event | Bus name | When | Fields |
+| --- | --- | --- | --- |
+| `BlockBroken` | `blockBroken` | A block took all the damage it could. | `block`, `floor`, `mass`, `point` (its middle), `by` |
+| `Collapse` | `collapse` | Blocks that touch each other lost their supports and came down together. | `blocks` (how many), `mass`, `floor` (the lowest among them), `point` (their middle), `by` |
+| `FloorFell` | `floorFell` | Half the blocks a storey had no longer stand. Once for each storey. | `floor`, `blocks`, `by` |
+| `Destroyed` | `destroyed` | What stands weighs no more than `destroyedShare` of the building. Once. | `blocks`, `mass`, `by` |
+
+```cpp
+node->local().subscribe("collapse", [](const mh::EventArgs& args) {
+    const int blocks = args.getInt("blocks");
+    mh::Node* by = args.getNode("by");
+});
+```
+
+A storey is `floorHeight` tall, counted from 0 at the base. `by` is the node given with the damage that broke the block, or that took away the supports of what came down.
+
+## Settings
+
+The object in a scene file is `"type": "destructible"`.
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `source` | `"pieces"` or `"cut"` | `"pieces"` | Where the blocks come from. |
+| `mesh` | string | absent | Cut: the mesh, as the scene names it. |
+| `materials` | array of strings | absent | Cut: the library material of each part of the mesh. |
+| `cell` | `[x, y, z]` | `[2, 3, 2]` | Cut: the size of a cell, 0.05 or more each way. |
+| `blockHealth` | number | `100` | What a block takes before it breaks, 1 or more. |
+| `density` | number | `600` | Kilograms a cubic metre of a block's box. A sheet weighs as a wall 0.2 thick. |
+| `floorHeight` | number | `3` | How tall a storey is. |
+| `anchorHeight` | number | `0.25` | How far over the lowest underside a block still stands on the ground. |
+| `maxSpan` | int | `3` | The most steps from its supports a block stands at. 0: any number. |
+| `destroyedShare` | number, 0 to 1 | `0.25` | The share of its weight under which the building counts as destroyed. |
+| `layer` | number | Environment | The layer bit of its body. |
+
+The lengths are in the destructible's own space: under a node that is scaled they grow with it. What has broken is not in the scene file.
+
+`Scene::createDestructibleNode(parent, name)` makes a node with one. `setBlocks(blocks)` gives the blocks from code in place of a source, each a `DestructibleBlock` (a position, a rotation, half sizes, and optionally a mass, a health and `anchor`); `rebuild()` forgets them, and they are made again from the source the next time the scene runs.
