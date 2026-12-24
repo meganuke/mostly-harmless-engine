@@ -72,6 +72,8 @@ All of them are arguments of `set_destructible`. Lengths are in the node's own s
 | `rubble` | `true` | A block that goes leaves its pieces as rubble, thrown and left lying by the GPU. It is for the eye only: it stops nobody. |
 | `rubbleSpeed` | `3` | About how fast, in metres a second, the pieces of a block that breaks are thrown from where the damage was. |
 | `shatterSpeed` | `0` | How fast a falling chunk has to hit something to break up into rubble. 0: it stays whole. |
+| `breakEffect`, `collapseEffect`, `impactEffect` | none | A prefab id each: what is put where a block breaks, where a group comes off, and where a falling chunk hits something. |
+| `effectSeconds` | `3` | How long an effect is out before it goes back to its pool. |
 | `warning` | `0.5` | Seconds what has lost its supports still stands before it comes off. 0: at once. |
 | `chunkSize` | `4` | How large a part falls as one body. |
 | `chunkLayer` | `"Environment"` | The layer of a falling chunk and of the chunks that lie. |
@@ -87,6 +89,18 @@ How the settings shape a fall:
 - **Small chunks out of the player's way.** Make a layer for them with `set_physics_layers`, give it no collision with the player's layer, and set `smallChunkMass` and `smallChunkLayer`: light chunks then fall through the player and block nobody once they lie.
 
 What comes off needs the scene's physics on and something under it to fall on, a collider for the ground. With physics off it crumbles where it is, with no body.
+
+## Dust and sound
+
+A destructible makes no dust and no sound by itself. Make a prefab with a particle emitter that puffs once (`guide(topic="particles")`), a sound that plays when it starts (`guide(topic="sound")`), or both, and name it in `breakEffect`, `collapseEffect` or `impactEffect`. The prefab is taken from the scene's pool where the thing happens and goes back `effectSeconds` later.
+
+```
+save_as_prefab(name="DustPuff")
+set_scene_pool(prefabId="DustPuff", warm=16, limit=32)
+set_destructible(name="Tower", breakEffect="DustPuff", impactEffect="DustPuff", effectSeconds=2)
+```
+
+`save_as_prefab` answers the id the prefab got: use that id in the other two calls. `set_scene_pool` makes the copies while the scene loads, so the first blast does not, and keeps no more than `limit` out over the whole scene.
 
 ## Game code
 
@@ -127,6 +141,6 @@ Each event has `by`, the node given with the damage that caused it. `docs/destru
 
 - What has broken is not written to the scene file: a scene that is loaded again stands whole.
 - A chunk is drawn where the physics step left it, not between steps.
-- Rubble is for the eye: nothing collides with it, and it knows only the ground, not the floors of a building. It needs a renderer that computes on the GPU. A block that breaks leaves no dust.
+- Rubble is for the eye: nothing collides with it, and it knows only the ground, not the floors of a building. It needs a renderer that computes on the GPU.
 - The rubble of a block cut from one model is plain pieces of the inside material, not pieces of the model's own surface.
 - Nothing of a destructible shows in the editor's viewport as blocks: the pieces are plain nodes there.

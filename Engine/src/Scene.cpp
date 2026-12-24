@@ -2959,6 +2959,10 @@ MH_SCENE_NOINLINE bool loadDestructibleObject(
     made->setRubble(!(json.contains("rubble") && json["rubble"].is_boolean() && !json["rubble"].get<bool>()));
     made->setRubbleSpeed(number("rubbleSpeed", made->rubbleSpeed()));
     made->setShatterSpeed(number("shatterSpeed", made->shatterSpeed()));
+    made->setBreakEffect(json.value("breakEffect", ""));
+    made->setCollapseEffect(json.value("collapseEffect", ""));
+    made->setImpactEffect(json.value("impactEffect", ""));
+    made->setEffectSeconds(number("effectSeconds", made->effectSeconds()));
     const auto layerOf = [&json](const char* key, std::uint32_t fallback) {
         return json.contains(key) && json[key].is_number_unsigned() ? json[key].get<std::uint32_t>() : fallback;
     };
@@ -6157,6 +6161,22 @@ nlohmann::json writeNodeObject(
         if (destructible->shatterSpeed() > 0.f)
         {
             json["shatterSpeed"] = jsonNumber(destructible->shatterSpeed());
+        }
+        if (!destructible->breakEffect().empty())
+        {
+            json["breakEffect"] = destructible->breakEffect();
+        }
+        if (!destructible->collapseEffect().empty())
+        {
+            json["collapseEffect"] = destructible->collapseEffect();
+        }
+        if (!destructible->impactEffect().empty())
+        {
+            json["impactEffect"] = destructible->impactEffect();
+        }
+        if (destructible->effectSeconds() != 3.f)
+        {
+            json["effectSeconds"] = jsonNumber(destructible->effectSeconds());
         }
         if (!destructible->insideMaterialId().empty())
         {
@@ -11932,6 +11952,14 @@ void Scene::updateEffects(float dt)
         std::uint32_t generation = 0;
     };
     std::vector<StaleMap> tileMaps;
+    // The destructibles with an effect to begin or to give back, each with its node.
+    struct Effects
+    {
+        Destructible* of = nullptr;
+        Node* node = nullptr;
+        std::uint32_t generation = 0;
+    };
+    std::vector<Effects> effects;
     ensureFrameLists();
     // Every agent as the others see it, where it stood before any of them moved.
     m_navAgents.clear();
@@ -11963,7 +11991,7 @@ void Scene::updateEffects(float dt)
             ensureFrameLists();
             return m_lists.effects;
         },
-        [this, dt, &tileMaps](NodeObject& object) {
+        [this, dt, &tileMaps, &effects](NodeObject& object) {
             Node* node = object.node();
             if (!node)
             {
@@ -12127,6 +12155,10 @@ void Scene::updateEffects(float dt)
             else if (Destructible* destructible = object.asDestructible())
             {
                 destructible->update(*this, dt, m_physicsStepping);
+                if (m_physicsStepping && destructible->effectsPending())
+                {
+                    effects.push_back({destructible, node, node->generation()});
+                }
             }
             else if (VideoPlayer* player = object.asVideoPlayer())
             {
@@ -12154,6 +12186,23 @@ void Scene::updateEffects(float dt)
         if (held)
         {
             syncTilemapCollision(*this, *stale.map);
+        }
+    }
+    for (const Effects& entry : effects)
+    {
+        // An effect is a node of a pool: it comes and goes here, with the walk done.
+        if (!isLive(entry.node, entry.generation))
+        {
+            continue;
+        }
+        bool held = false;
+        for (const auto& object : entry.node->objects())
+        {
+            held = held || object.get() == entry.of;
+        }
+        if (held)
+        {
+            entry.of->runEffects(*this, dt);
         }
     }
 }

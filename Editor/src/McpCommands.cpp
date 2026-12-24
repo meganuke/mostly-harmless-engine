@@ -8102,6 +8102,14 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             return errResult(request, "bad_rubble");
         }
+        const float effectSeconds = number("effectSeconds", 0.05f, 600.f, destructible->effectSeconds());
+        for (const char* key : {"breakEffect", "collapseEffect", "impactEffect"})
+        {
+            if (params.contains(key) && !params[key].is_string())
+            {
+                return errResult(request, std::string("bad_") + key);
+            }
+        }
         std::string insideMaterial = destructible->insideMaterialId();
         if (params.contains("insideMaterial"))
         {
@@ -8175,6 +8183,19 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         }
         destructible->setRubbleSpeed(rubbleSpeed);
         destructible->setShatterSpeed(shatterSpeed);
+        destructible->setEffectSeconds(effectSeconds);
+        if (params.contains("breakEffect"))
+        {
+            destructible->setBreakEffect(params["breakEffect"].get<std::string>());
+        }
+        if (params.contains("collapseEffect"))
+        {
+            destructible->setCollapseEffect(params["collapseEffect"].get<std::string>());
+        }
+        if (params.contains("impactEffect"))
+        {
+            destructible->setImpactEffect(params["impactEffect"].get<std::string>());
+        }
         destructible->setSource(source);
         destructible->setMeshId(meshId);
         destructible->setMaterialIds(materials);
@@ -8264,6 +8285,10 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"rubble", destructible->rubble()},
              {"rubbleSpeed", destructible->rubbleSpeed()},
              {"shatterSpeed", destructible->shatterSpeed()},
+             {"breakEffect", destructible->breakEffect()},
+             {"collapseEffect", destructible->collapseEffect()},
+             {"impactEffect", destructible->impactEffect()},
+             {"effectSeconds", destructible->effectSeconds()},
              {"warning", destructible->warning()},
              {"chunkSize", destructible->chunkSize()},
              {"chunkLayer", layerMaskName(destructible->chunkLayer())},

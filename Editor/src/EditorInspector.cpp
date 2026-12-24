@@ -7436,6 +7436,42 @@ void Editor::drawDestructibleInspector(mh::Destructible& destructible)
             destructible.setSmallChunkLayer(smallLayer);
         }
     }
+    ImGui::Separator();
+    {
+        // What is seen and heard: a prefab for each thing that happens.
+        std::string broke = destructible.breakEffect();
+        if (drawPrefabIdCombo("Break effect", broke))
+        {
+            destructible.setBreakEffect(broke);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("A prefab (dust, a sound) put where a block breaks, taken from the scene's pool and given back after the effect's time.");
+        }
+        std::string collapsed = destructible.collapseEffect();
+        if (drawPrefabIdCombo("Collapse effect", collapsed))
+        {
+            destructible.setCollapseEffect(collapsed);
+        }
+        std::string hit = destructible.impactEffect();
+        if (drawPrefabIdCombo("Impact effect", hit))
+        {
+            destructible.setImpactEffect(hit);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Where a falling chunk hits something at 1.5 m/s or more.");
+        }
+        float effectSeconds = destructible.effectSeconds();
+        if (ImGui::DragFloat("Effect time", &effectSeconds, 0.05f, 0.05f, 600.f, "%.2f s"))
+        {
+            destructible.setEffectSeconds(effectSeconds);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("How long an effect is out before it goes back to its pool.");
+        }
+    }
     float shatter = destructible.shatterSpeed();
     if (ImGui::DragFloat("Shatter speed", &shatter, 0.1f, 0.f, 1000.f, "%.1f m/s"))
     {

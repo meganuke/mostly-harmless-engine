@@ -11133,6 +11133,155 @@ void testRubble()
     }
 }
 
+// What is seen and heard when a destructible breaks: prefabs taken from the scene's pools
+// where things happen, and given back when their time is up.
+void testDestructibleEffects()
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mh-engine-tests" / "destructible-effects";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "prefabs", ec);
+    const auto write = [&dir](const char* relative, const std::string& text) {
+        std::ofstream out(dir / relative, std::ios::binary | std::ios::trunc);
+        out << text;
+    };
+    for (const char* name : {"Dust", "Thud"})
+    {
+        mh::Scene maker;
+        mh::Node* node = maker.createEmptyNode(&maker.root(), name);
+        write((std::string("prefabs/") + name + ".json").c_str(), maker.exportNodeWhole(*node).dump());
+    }
+    write(
+        "project.json",
+        R"({"assets": [{"id": "Dust", "type": "prefab", "file": "prefabs/Dust.json"}, {"id": "Thud", "type": "prefab", "file": "prefabs/Thud.json"}]})");
+    const bool hadContent = mh::contentDirOverridden();
+    const fs::path previousContent = mh::contentDir();
+    mh::setContentDir(dir);
+    const int limit = mh::Destructible::maxMovingChunks();
+    mh::Destructible::setMaxMovingChunks(8);
+    {
+        NullRenderSystem renderer;
+        mh::Scene scene;
+        CHECK(scene.load(
+            nlohmann::json::parse(R"({"name": "effects", "kind": "world3d", "nodes": [{"name": "Post", "objects": [{"type": "destructible",
+                "warning": 0, "breakEffect": "Dust", "impactEffect": "Thud", "collapseEffect": "", "effectSeconds": 0.5}]}]})"),
+            "effects.json", renderer, 1.f));
+        scene.physics().setSingleThreaded(true);
+        mh::Node* ground = scene.createEmptyNode(&scene.root(), "Ground");
+        ground->setPosition({0.f, -0.5f, 0.f});
+        scene.addCollider(ground)->setHalfExtents({20.f, 0.5f, 20.f});
+        mh::Destructible* post = nullptr;
+        if (mh::Node* node = scene.root().find("Post"))
+        {
+            for (const auto& object : node->objects())
+            {
+                post = object && object->asDestructible() ? object->asDestructible() : post;
+            }
+        }
+        CHECK(post && post->breakEffect() == "Dust" && post->impactEffect() == "Thud" && post->collapseEffect().empty() && near(post->effectSeconds(), 0.5f));
+        if (post)
+        {
+            // A block over another: the lower one is broken, the upper one falls 3 m.
+            std::vector<mh::DestructibleBlock> blocks(2);
+            blocks[0].position = {0.f, 1.5f, 0.f};
+            blocks[0].halfExtents = {0.5f, 1.5f, 0.5f};
+            blocks[1].position = {0.f, 4.f, 0.f};
+            blocks[1].halfExtents = {0.5f, 1.f, 0.5f};
+            post->setBlocks(blocks);
+            for (int i = 0; i < 3; ++i)
+            {
+                scene.update(1.f / 60.f);
+            }
+            CHECK(post->effectCount() == 0 && scene.poolLive("Dust") == 0);
+            CHECK(post->breakBlock(0));
+            // The frame after, the break is told, and its dust is where the block was.
+            scene.update(1.f / 60.f);
+            CHECK(post->effectCount() == 1 && scene.poolLive("Dust") == 1 && scene.poolLive("Thud") == 0);
+            bool placed = false;
+            std::vector<mh::Node*> stack{&scene.root()};
+            while (!stack.empty())
+            {
+                mh::Node* at = stack.back();
+                stack.pop_back();
+                placed = placed || (at->name() == "Dust" && at->active() && near(at->worldMatrix().m[13], 1.5f, 0.01f));
+                for (const auto& child : at->children())
+                {
+                    stack.push_back(child.get());
+                }
+            }
+            CHECK(placed);
+            // Half a second later the dust has gone back to its pool; about then the upper
+            // block lands, and its thud is out for half a second too.
+            int thuds = 0;
+            bool dustBack = false;
+            for (int i = 0; i < 150; ++i)
+            {
+                scene.update(1.f / 60.f);
+                thuds = std::max(thuds, scene.poolLive("Thud"));
+                dustBack = dustBack || (i == 40 && scene.poolLive("Dust") == 0 && scene.poolFree("Dust") == 1);
+            }
+            CHECK(dustBack && thuds >= 1 && post->effectCount() == 0 && scene.poolLive("Thud") == 0 && scene.poolFree("Thud") >= 1);
+            // The file keeps them.
+            const fs::path saved = dir / "effects-saved.json";
+            CHECK(scene.save(saved));
+            std::ifstream file(saved);
+            const nlohmann::json json = nlohmann::json::parse(file, nullptr, false);
+            bool kept = false;
+            if (json.is_object() && json.contains("nodes"))
+            {
+                for (const auto& node : json["nodes"])
+                {
+                    if (node.value("name", "") == "Post" && node.contains("objects") && !node["objects"].empty())
+                    {
+                        const auto& object = node["objects"][0];
+                        kept = object.value("breakEffect", "") == "Dust" && object.value("impactEffect", "") == "Thud" && !object.contains("collapseEffect") &&
+                               near(object.value("effectSeconds", 0.f), 0.5f);
+                    }
+                }
+            }
+            CHECK(kept);
+        }
+    }
+    {
+        // A prefab the project does not have: nothing comes of it, each time.
+        NullRenderSystem renderer;
+        mh::Scene scene;
+        scene.physics().setSingleThreaded(true);
+        mh::Node* node = scene.createDestructibleNode(&scene.root(), "Post");
+        mh::Destructible* post = nullptr;
+        for (const auto& object : node->objects())
+        {
+            post = object && object->asDestructible() ? object->asDestructible() : post;
+        }
+        if (post)
+        {
+            std::vector<mh::DestructibleBlock> blocks(1);
+            blocks[0].position = {0.f, 1.5f, 0.f};
+            blocks[0].halfExtents = {0.5f, 1.5f, 0.5f};
+            post->setBlocks(blocks);
+            post->setBreakEffect("Nothing");
+            post->setEffectSeconds(-1.f);
+            CHECK(near(post->effectSeconds(), 0.05f));
+            scene.update(1.f / 60.f);
+            CHECK(post->breakBlock(0));
+            scene.update(1.f / 60.f);
+            scene.update(1.f / 60.f);
+            CHECK(post->effectCount() == 0 && !post->effectsPending());
+        }
+    }
+    mh::Destructible::setMaxMovingChunks(limit);
+    if (hadContent)
+    {
+        mh::setContentDir(previousContent);
+    }
+    else
+    {
+        mh::clearContentDirOverride();
+    }
+    fs::remove_all(dir, ec);
+}
+
 // Cutting meshes: the face a plane leaves in a solid, and a mesh broken into pieces that
 // fit together.
 void testFracture()
@@ -39721,6 +39870,7 @@ int main()
     testDestructibleBatches();
     testFracture();
     testRubble();
+    testDestructibleEffects();
     testDrawToFarPlane();
     testLightShafts();
     testGamepadInput();

@@ -138,7 +138,7 @@ with WebGPU at 120 fps on an RTX 3070.*
   say what they hit, how hard and who is to blame. While they stand: one body each, and one draw
   for each kind of piece in the whole scene. A solid model cut into blocks shows its inside where
   it is cut, and what breaks turns into rubble: tens of thousands of pieces thrown, dropped and
-  left lying by the GPU.
+  left lying by the GPU. A prefab of dust or sound where a block breaks and where a chunk lands.
 - Soft bodies: a mesh that falls, squashes and comes back to its shape, and holds up and pushes
   rigid bodies.
 - Navigation: a grid or a navigation mesh (Recast), agents that avoid each other, links, areas
@@ -228,7 +228,7 @@ What is not built yet. Nothing here is scheduled.
 - Tile maps: slopes that are one-way platforms.
 - Destructibles:
   - a chunk's pose drawn between physics steps;
-  - rubble that knows the floors of a building, and dust;
+  - rubble that knows the floors of a building;
   - what has broken kept in a saved scene.
 - Networking: multiplayer between players, with reliable and unreliable messages, on the native
   players and in the browser.

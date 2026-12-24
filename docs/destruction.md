@@ -133,6 +133,23 @@ rubble.setCapacity(131072);
 rubble.clear(); // lets go of every piece
 ```
 
+## Effects
+
+What is seen and heard when something happens is a prefab of the project: a puff of dust (a particle emitter), a sound, or both in one prefab.
+
+| Setting | Where the prefab is put |
+| --- | --- |
+| `breakEffect` | Where a block broke. |
+| `collapseEffect` | In the middle of a group that came off. |
+| `impactEffect` | Where a falling chunk hit something at 1.5 m/s or more. |
+
+- The prefab is taken from the scene's pool of that prefab (`Scene::acquire`) and given back `effectSeconds` later: 3 unless set. Give the prefab's emitter and its sound less time than that.
+- No more than six begin in a frame and no more than 24 are out at once, for each destructible. A pool with a limit (`set_scene_pool`, `Scene::setPoolLimit`) holds them to it over the whole scene, and a pool that is warmed has them ready before the first blast.
+- They begin the frame after the event, with the events themselves.
+- A prefab the project does not have gives nothing.
+
+Game code that wants something else listens to the events.
+
 ## Events
 
 What happened is in `events()` for one frame, the frame after it happened, whenever in that frame it is read. The same events are published on the node's own bus.
@@ -179,6 +196,8 @@ The object in a scene file is `"type": "destructible"`.
 | `rubble` | bool | `true` | A block that goes leaves its pieces as rubble. Written when it is false. |
 | `rubbleSpeed` | number | `3` | About how fast, in metres a second, the pieces of a block that breaks are thrown. Written when it is not 3. |
 | `shatterSpeed` | number | `0` | How fast a falling chunk has to hit something to break up. 0: it stays whole. Written when it is not 0. |
+| `breakEffect`, `collapseEffect`, `impactEffect` | string | absent | The prefab put where a block breaks, where a group comes off, and where a chunk hits. |
+| `effectSeconds` | number | `3` | How long an effect is out before it goes back to its pool. Written when it is not 3. |
 | `layer` | number | Environment | The layer bit of its body. |
 | `warning` | number | `0.5` | Seconds what has lost its supports still stands. 0: none. |
 | `chunkSize` | number | `4` | How large a part of the building falls as one chunk. |

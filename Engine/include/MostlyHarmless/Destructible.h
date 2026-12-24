@@ -168,6 +168,26 @@ public:
     float shatterSpeed() const { return m_shatterSpeed; }
     // A sphere round all its blocks as built, in the world. False until it is built.
     bool worldBounds(vector3& centre, float& radius) const;
+    // What is seen and heard when something happens: a prefab of the project (a puff of
+    // dust, a sound, both) put where a block broke, where a group came off, and where a
+    // falling chunk hit something at 1.5 m/s or more. It is taken from the scene's pool of
+    // that prefab (Scene::acquire) and given back effectSeconds later: 3 unless set. No
+    // more than six begin in a frame and no more than 24 are out at once, for each
+    // destructible; a pool with a limit holds them to it. None unless set.
+    void setBreakEffect(std::string prefabId) { m_effectIds[0] = std::move(prefabId); }
+    const std::string& breakEffect() const { return m_effectIds[0]; }
+    void setCollapseEffect(std::string prefabId) { m_effectIds[1] = std::move(prefabId); }
+    const std::string& collapseEffect() const { return m_effectIds[1]; }
+    void setImpactEffect(std::string prefabId) { m_effectIds[2] = std::move(prefabId); }
+    const std::string& impactEffect() const { return m_effectIds[2]; }
+    void setEffectSeconds(float seconds);
+    float effectSeconds() const { return m_effectSeconds; }
+    // How many effects are out now.
+    int effectCount() const { return static_cast<int>(m_effects.size()); }
+    // Called by the scene once its objects are updated, when effectsPending: an effect is a
+    // node, and nodes do not come and go while the scene walks its objects.
+    bool effectsPending() const { return !m_effectRequests.empty() || !m_effects.empty(); }
+    void runEffects(Scene& scene, float dt);
 
     // What a block takes before it breaks, 1 or more: 100 unless set.
     void setBlockHealth(float health);
@@ -467,6 +487,23 @@ private:
     // While damage is being done: where, in the world.
     vector3 m_blastPoint;
     bool m_blasting = false;
+    // Effects: the prefab for a block broken, a collapse and an impact; those asked for by
+    // this frame's events; and those out, each until its time is up.
+    std::string m_effectIds[3];
+    float m_effectSeconds = 3.f;
+    struct EffectRequest
+    {
+        int kind = 0;
+        vector3 point;
+    };
+    struct LiveEffect
+    {
+        Node* node = nullptr;
+        std::uint32_t generation = 0;
+        float left = 0.f;
+    };
+    std::vector<EffectRequest> m_effectRequests;
+    std::vector<LiveEffect> m_effects;
     std::uint32_t m_scatterSeed = 0x2545F491u;
     // The kind of piece each block was built as, kept when the block has gone.
     std::vector<int> m_kindOf;

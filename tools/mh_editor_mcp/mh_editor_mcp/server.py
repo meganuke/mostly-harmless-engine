@@ -2450,6 +2450,10 @@ def set_destructible(
     rubble: bool | None = None,
     rubbleSpeed: float | None = None,
     shatterSpeed: float | None = None,
+    breakEffect: str | None = None,
+    collapseEffect: str | None = None,
+    impactEffect: str | None = None,
+    effectSeconds: float | None = None,
     warning: float | None = None,
     chunkSize: float | None = None,
     chunkLayer: str | None = None,
@@ -2477,14 +2481,17 @@ def set_destructible(
     many times a unit of length its texture repeats. rubble (true by default): a block that goes leaves
     its pieces as rubble, moved and drawn by the GPU, for the eye only; rubbleSpeed is about how fast,
     in metres a second, they are thrown from where the damage was. shatterSpeed is how fast a falling
-    chunk has to hit something to break up into rubble (0, the default: it stays whole). warning is the seconds what has lost its supports still stands (0: none)
+    chunk has to hit something to break up into rubble (0, the default: it stays whole). breakEffect,
+    collapseEffect and impactEffect are prefab ids ("" for none): a prefab with dust or a sound, put where a
+    block breaks, where a group comes off and where a falling chunk hits something, taken from the scene's
+    pool of that prefab and given back effectSeconds later (3 by default). warning is the seconds what has lost its supports still stands (0: none)
     and chunkSize how large a part falls as one body. layer, chunkLayer and smallChunkLayer are
     collision layers by name; a chunk lighter than smallChunkMass kilograms falls on smallChunkLayer
     and is no body once it lies (0: no chunk is light).
     Returns every setting, pieces (the meshes under the node that will be blocks) and cells (the cells
     of the grid over the mesh's box, the most blocks a cut can make).
     Errors: no_destructible_on_node, bad_source, like_not_found, like_has_no_mesh, bad_mesh,
-    bad_materials, bad_cell, bad_<a number's name>, bad_maxSpan, bad_fragments, bad_insideMaterial, bad_rubble,
+    bad_materials, bad_cell, bad_<a number's name>, bad_maxSpan, bad_fragments, bad_insideMaterial, bad_rubble, bad_breakEffect, bad_collapseEffect, bad_impactEffect,
     bad_layer, bad_chunkLayer, bad_smallChunkLayer, mesh_not_found, material_not_found; nothing
     changes on an error.
     """
@@ -2507,6 +2514,10 @@ def set_destructible(
         ("rubble", rubble),
         ("rubbleSpeed", rubbleSpeed),
         ("shatterSpeed", shatterSpeed),
+        ("breakEffect", breakEffect),
+        ("collapseEffect", collapseEffect),
+        ("impactEffect", impactEffect),
+        ("effectSeconds", effectSeconds),
         ("warning", warning),
         ("chunkSize", chunkSize),
         ("chunkLayer", chunkLayer),

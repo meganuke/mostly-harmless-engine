@@ -191,6 +191,45 @@ void Destructible::setFragments(int count)
     m_cutPieces.clear();
 }
 
+void Destructible::setEffectSeconds(float seconds)
+{
+    m_effectSeconds = seconds >= 0.05f ? std::min(seconds, 600.f) : 0.05f;
+}
+
+void Destructible::runEffects(Scene& scene, float dt)
+{
+    // Those whose time is up go back to their pool.
+    for (std::size_t i = 0; i < m_effects.size();)
+    {
+        LiveEffect& effect = m_effects[i];
+        effect.left -= dt;
+        if (effect.left > 0.f)
+        {
+            ++i;
+            continue;
+        }
+        if (scene.isLive(effect.node, effect.generation))
+        {
+            scene.release(effect.node);
+        }
+        m_effects.erase(m_effects.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+    constexpr std::size_t kOut = 24;
+    for (const EffectRequest& request : m_effectRequests)
+    {
+        if (m_effects.size() >= kOut || request.kind < 0 || request.kind > 2 || m_effectIds[request.kind].empty())
+        {
+            continue;
+        }
+        Node* made = scene.acquire(m_effectIds[request.kind], nullptr, request.point);
+        if (made)
+        {
+            m_effects.push_back({made, made->generation(), m_effectSeconds});
+        }
+    }
+    m_effectRequests.clear();
+}
+
 void Destructible::setRubbleSpeed(float speed)
 {
     m_rubbleSpeed = speed >= 0.f ? std::min(speed, 200.f) : 0.f;
@@ -2080,6 +2119,31 @@ void Destructible::update(Scene& scene, float dt, bool stepping)
     if (!stepping)
     {
         return;
+    }
+    // What this frame's events are seen and heard as: asked for here, begun by the scene
+    // once it has walked its objects (runEffects).
+    constexpr std::size_t kBegun = 6;
+    for (const DestructibleEvent& event : m_events)
+    {
+        int kind = -1;
+        switch (event.type)
+        {
+        case DestructibleEventType::BlockBroken:
+            kind = 0;
+            break;
+        case DestructibleEventType::Collapse:
+            kind = 1;
+            break;
+        case DestructibleEventType::Impact:
+            kind = event.speed >= 1.5f ? 2 : -1;
+            break;
+        default:
+            break;
+        }
+        if (kind >= 0 && !m_effectIds[kind].empty() && m_effectRequests.size() < kBegun)
+        {
+            m_effectRequests.push_back({kind, event.point});
+        }
     }
     if (!m_built && !m_buildFailed)
     {
