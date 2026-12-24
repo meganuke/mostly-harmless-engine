@@ -281,7 +281,9 @@ struct DungeonLearnSettings
     // How many seeds to try, one after another: a try that runs into a tile nothing fits is
     // given up.
     int attempts = 20;
-    // The tiles of the sheet one can walk on. The rest that are not empty are walls.
+    // The tiles of the sheet one can walk on. The rest that are not empty are walls. A cell
+    // whose tile is laid another way (Tilemap::kFlipX and the others) counts as its tile,
+    // and so does a number listed here with those bits.
     std::vector<int> walkable;
 };
 

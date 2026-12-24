@@ -121,20 +121,16 @@ void Tilemap::onDetached()
     Node* owner = m_owner;
     m_owner = nullptr;
     m_boundVersion = 0;
-    releaseColliders(owner, true);
+    releaseColliders(owner, Release::Gone);
 }
 
-void Tilemap::releaseColliders(Node* owner, bool wholeToo)
+void Tilemap::releaseColliders(Node* owner, Release release)
 {
     if (!owner)
     {
         return;
     }
-    const auto mine = [this, wholeToo](const Mesh* mesh) {
-        if (mesh == &m_solidMesh || mesh == &m_oneWayMesh)
-        {
-            return wholeToo;
-        }
+    const auto mine = [this](const Mesh* mesh) {
         for (const auto& part : m_parts)
         {
             if (mesh == &part->solid || mesh == &part->oneWay)
@@ -144,7 +140,7 @@ void Tilemap::releaseColliders(Node* owner, bool wholeToo)
         }
         return false;
     };
-    const auto release = [&](Node& node) {
+    const auto let = [&](Node& node) {
         for (const auto& object : node.objects())
         {
             Collider* collider = object ? object->asCollider() : nullptr;
@@ -152,9 +148,19 @@ void Tilemap::releaseColliders(Node* owner, bool wholeToo)
             {
                 continue;
             }
-            if (collider->collisionMesh() && mine(collider->collisionMesh()))
+            const Mesh* whole = collider->collisionMesh();
+            if (whole && (whole == &m_solidMesh || whole == &m_oneWayMesh))
             {
-                collider->setCollisionMesh(collider->collisionMeshId(), nullptr);
+                if (release == Release::Gone)
+                {
+                    collider->setCollisionMesh(collider->collisionMeshId(), nullptr);
+                }
+                else if (release == Release::ToPieces)
+                {
+                    // The map gives pieces from now on: the collider waits for them as one
+                    // that had pieces does, with no body and nothing amiss.
+                    collider->setCollisionMeshParts({nullptr});
+                }
             }
             bool pieces = false;
             for (const Mesh* piece : collider->collisionMeshParts())
@@ -168,12 +174,12 @@ void Tilemap::releaseColliders(Node* owner, bool wholeToo)
             }
         }
     };
-    release(*owner);
+    let(*owner);
     for (const auto& child : owner->children())
     {
         if (child)
         {
-            release(*child);
+            let(*child);
         }
     }
 }
@@ -265,10 +271,13 @@ void Tilemap::setMapSize(int width, int height)
 void Tilemap::layoutParts()
 {
     // The parts' boxes go with them: whoever holds them lets go first. The whole map's
-    // boxes stay where they are, and a collider made of those keeps them.
-    releaseColliders(m_owner, false);
-    m_parts.clear();
+    // boxes stay where they are, and a collider made of those keeps them while the map is
+    // still one part; a map that is to be in several gives pieces, so it lets go as well.
     const bool whole = m_width * m_height <= kWholeCells;
+    releaseColliders(m_owner, whole ? Release::Pieces : Release::ToPieces);
+    m_parts.clear();
+    m_solidPartsStale = true;
+    m_oneWayPartsStale = true;
     const int stepX = whole ? m_width : kPartEdge;
     const int stepY = whole ? m_height : kPartEdge;
     for (int y = 0; y < m_height; y += stepY)
@@ -312,6 +321,8 @@ void Tilemap::noteCollisionChanged()
 {
     m_solidMeshDirty = true;
     m_oneWayMeshDirty = true;
+    m_solidPartsStale = true;
+    m_oneWayPartsStale = true;
     for (const auto& part : m_parts)
     {
         part->solidDirty = true;
@@ -329,16 +340,9 @@ void Tilemap::noteCollisionChanged(int x, int y)
 {
     m_solidMeshDirty = true;
     m_oneWayMeshDirty = true;
-    {
-        // Only the piece the cell is in.
-        const int across = (m_width + kPartEdge - 1) / kPartEdge;
-        const std::size_t index = m_parts.size() == 1 ? 0 : static_cast<std::size_t>((y / kPartEdge) * across + x / kPartEdge);
-        if (index < m_parts.size())
-        {
-            m_parts[index]->solidDirty = true;
-            m_parts[index]->oneWayDirty = true;
-        }
-    }
+    // The boxes are shared out again, and a piece is made again only when its own changed.
+    m_solidPartsStale = true;
+    m_oneWayPartsStale = true;
     ++m_collisionVersion;
     if (m_changeX1 < m_changeX0)
     {
@@ -860,37 +864,29 @@ bool Tilemap::oneWayAt(int x, int y) const
     return oneWay;
 }
 
-void Tilemap::buildBoxes(bool oneWay, int fromX, int fromY, int width, int height, Mesh& out) const
+void Tilemap::collectBoxes(bool oneWay, std::vector<CollisionBox>& boxes) const
 {
     // As few boxes as cover the tiles: each row cut into runs, and a run that the row
     // above repeats exactly is the same box, taller.
-    struct Box
-    {
-        int x;
-        int y;
-        int width;
-        int height;
-    };
-    std::vector<Box> boxes;
+    boxes.clear();
     // The boxes that end on the row below, from left to right: the only ones a run of this
     // row can make taller. Both lists are in order of x, so they are walked together.
     std::vector<std::size_t> below;
     std::vector<std::size_t> row;
     const auto counts = [this, oneWay](int x, int y) { return oneWay ? oneWayAt(x, y) : solidAt(x, y); };
-    const int endX = std::min(fromX + width, m_width);
-    const int endY = std::min(fromY + height, m_height);
-    for (int y = std::max(fromY, 0); y < endY && m_collision != TilemapCollision::None; ++y)
+    const int endX = m_width;
+    for (int y = 0; y < m_height && m_collision != TilemapCollision::None; ++y)
     {
         row.clear();
         std::size_t at = 0;
-        for (int x = std::max(fromX, 0); x < endX;)
+        for (int x = 0; x < endX;)
         {
             if (!counts(x, y))
             {
                 ++x;
                 continue;
             }
-            int end = x;
+            int end = x + 1;
             while (end < endX && counts(end, y))
             {
                 ++end;
@@ -913,13 +909,17 @@ void Tilemap::buildBoxes(bool oneWay, int fromX, int fromY, int width, int heigh
         }
         below.swap(row);
     }
+}
+
+void Tilemap::buildBoxMesh(const std::vector<CollisionBox>& boxes, Mesh& out) const
+{
     const float size = m_tileSize;
     const float half = (m_collisionDepth > 0.f ? m_collisionDepth : m_tileSize) * 0.5f;
     std::vector<Vertex> vertices;
     std::vector<std::uint32_t> indices;
     vertices.reserve(boxes.size() * 8);
     indices.reserve(boxes.size() * 36);
-    for (const Box& box : boxes)
+    for (const CollisionBox& box : boxes)
     {
         const float x0 = static_cast<float>(box.x) * size;
         const float x1 = static_cast<float>(box.x + box.width) * size;
@@ -947,11 +947,49 @@ void Tilemap::buildBoxes(bool oneWay, int fromX, int fromY, int width, int heigh
     out.setIndices(std::move(indices));
 }
 
+void Tilemap::refreshPartBoxes(bool oneWay)
+{
+    std::vector<CollisionBox> all;
+    collectBoxes(oneWay, all);
+    // A box goes whole to the part its first cell is in: cut at the parts' edges, a floor
+    // would be a row of boxes side by side, and what slides along it catches on each edge.
+    std::vector<std::vector<CollisionBox>> shared(m_parts.size());
+    const int across = (m_width + kPartEdge - 1) / kPartEdge;
+    for (const CollisionBox& box : all)
+    {
+        const std::size_t index =
+            m_parts.size() == 1 ? 0 : static_cast<std::size_t>((box.y / kPartEdge) * across + box.x / kPartEdge);
+        if (index < shared.size())
+        {
+            shared[index].push_back(box);
+        }
+    }
+    for (std::size_t i = 0; i < m_parts.size(); ++i)
+    {
+        Part& part = *m_parts[i];
+        std::vector<CollisionBox>& made = oneWay ? part.oneWayBoxes : part.solidBoxes;
+        Mesh& mesh = oneWay ? part.oneWay : part.solid;
+        bool& dirty = oneWay ? part.oneWayDirty : part.solidDirty;
+        // As it was: the mesh stays, and whoever holds it sees no change.
+        const bool same = made == shared[i] && (!dirty || (shared[i].empty() && mesh.indexCount() == 0));
+        dirty = false;
+        if (same)
+        {
+            continue;
+        }
+        buildBoxMesh(shared[i], mesh);
+        made = std::move(shared[i]);
+    }
+    (oneWay ? m_oneWayPartsStale : m_solidPartsStale) = false;
+}
+
 const Mesh& Tilemap::collisionMesh()
 {
     if (m_solidMeshDirty)
     {
-        buildBoxes(false, 0, 0, m_width, m_height, m_solidMesh);
+        std::vector<CollisionBox> boxes;
+        collectBoxes(false, boxes);
+        buildBoxMesh(boxes, m_solidMesh);
         m_solidMeshDirty = false;
     }
     return m_solidMesh;
@@ -961,7 +999,9 @@ const Mesh& Tilemap::oneWayMesh()
 {
     if (m_oneWayMeshDirty)
     {
-        buildBoxes(true, 0, 0, m_width, m_height, m_oneWayMesh);
+        std::vector<CollisionBox> boxes;
+        collectBoxes(true, boxes);
+        buildBoxMesh(boxes, m_oneWayMesh);
         m_oneWayMeshDirty = false;
     }
     return m_oneWayMesh;
@@ -969,24 +1009,20 @@ const Mesh& Tilemap::oneWayMesh()
 
 const Mesh& Tilemap::collisionPartMesh(int part)
 {
-    Part& piece = *m_parts[static_cast<std::size_t>(std::clamp(part, 0, static_cast<int>(m_parts.size()) - 1))];
-    if (piece.solidDirty)
+    if (m_solidPartsStale)
     {
-        buildBoxes(false, piece.x, piece.y, piece.width, piece.height, piece.solid);
-        piece.solidDirty = false;
+        refreshPartBoxes(false);
     }
-    return piece.solid;
+    return m_parts[static_cast<std::size_t>(std::clamp(part, 0, static_cast<int>(m_parts.size()) - 1))]->solid;
 }
 
 const Mesh& Tilemap::oneWayPartMesh(int part)
 {
-    Part& piece = *m_parts[static_cast<std::size_t>(std::clamp(part, 0, static_cast<int>(m_parts.size()) - 1))];
-    if (piece.oneWayDirty)
+    if (m_oneWayPartsStale)
     {
-        buildBoxes(true, piece.x, piece.y, piece.width, piece.height, piece.oneWay);
-        piece.oneWayDirty = false;
+        refreshPartBoxes(true);
     }
-    return piece.oneWay;
+    return m_parts[static_cast<std::size_t>(std::clamp(part, 0, static_cast<int>(m_parts.size()) - 1))]->oneWay;
 }
 
 // ---- Where things are on the map.
@@ -1176,10 +1212,26 @@ void Tilemap::rebuildPart(Part& part)
     const float tw = 1.f / static_cast<float>(cols);
     const float th = 1.f / static_cast<float>(rows);
 
+    // Room for the cells that show a tile and no more: the mesh keeps what is set aside
+    // here, and the upper layers of a map are mostly empty.
+    std::size_t shown = 0;
+    for (int layer = 0; layer < layerCount(); ++layer)
+    {
+        const std::vector<int>& cells = grid(layer);
+        for (int y = part.y; y < part.y + part.height; ++y)
+        {
+            const int* row = cells.data() + static_cast<std::size_t>(y * m_width + part.x);
+            for (int x = 0; x < part.width; ++x)
+            {
+                const int tile = tileOf(row[x]);
+                shown += tile >= 0 && tile < sheet ? 1u : 0u;
+            }
+        }
+    }
     std::vector<Vertex> vertices;
     std::vector<std::uint32_t> indices;
-    vertices.reserve(static_cast<std::size_t>(part.width * part.height * 4 * layerCount()));
-    indices.reserve(static_cast<std::size_t>(part.width * part.height * 6 * layerCount()));
+    vertices.reserve(shown * 4);
+    indices.reserve(shown * 6);
     part.animated = false;
 
     // A layer after another, so the triangles of an upper one are drawn over the lower's.

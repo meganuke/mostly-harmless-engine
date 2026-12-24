@@ -317,9 +317,7 @@ void Collider::rebuildBody()
     {
         return;
     }
-    PhysicsWorld* world = m_world;
-    world->unbind(*this);
-    world->bind(*this);
+    m_world->rebind(*this);
 }
 
 } // namespace mh

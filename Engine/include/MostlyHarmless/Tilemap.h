@@ -198,10 +198,12 @@ public:
     // is the one-way tiles'. collisionVersion grows whenever either would change.
     const Mesh& collisionMesh();
     const Mesh& oneWayMesh();
-    // The same boxes cut as the map is drawn, for a Collider that takes its mesh in pieces
-    // (Collider::setCollisionMeshParts): a map of kWholeCells cells or fewer is one piece,
-    // a larger one has a piece for each square of kPartEdge cells, and a tile that changes
-    // makes only its own piece again. A piece with no solid tile is an empty mesh.
+    // The same boxes shared out among the parts the map is drawn in, for a Collider that
+    // takes its mesh in pieces (Collider::setCollisionMeshParts): a map of kWholeCells cells
+    // or fewer is one piece, a larger one has a piece for each square of kPartEdge cells.
+    // A box is whole in the piece its bottom left cell is in, however far it goes on, so a
+    // floor is one box across the pieces. A tile that changes makes again only the pieces
+    // whose boxes changed. A piece where no box begins is an empty mesh.
     int collisionPartCount() const { return static_cast<int>(m_parts.size()); }
     const Mesh& collisionPartMesh(int part);
     const Mesh& oneWayPartMesh(int part);
@@ -242,6 +244,18 @@ protected:
     void onDetached() override;
 
 private:
+    // A run of tiles, and the rows over it that repeat it, as one box: in cells.
+    struct CollisionBox
+    {
+        int x = 0;
+        int y = 0;
+        int width = 0;
+        int height = 0;
+        bool operator==(const CollisionBox& other) const
+        {
+            return x == other.x && y == other.y && width == other.width && height == other.height;
+        }
+    };
     struct Part
     {
         Mesh mesh;
@@ -252,9 +266,13 @@ private:
         bool dirty = true;
         // One of its cells shows a tile that changes by itself.
         bool animated = false;
-        // The boxes of its solid tiles and of its one-way ones (collisionPartMesh).
+        // The boxes that begin in it, of the solid tiles and of the one-way ones
+        // (collisionPartMesh), and the boxes each mesh was made of.
         Mesh solid;
         Mesh oneWay;
+        std::vector<CollisionBox> solidBoxes;
+        std::vector<CollisionBox> oneWayBoxes;
+        // Made again whatever its boxes are: the tiles' size or the boxes' depth changed.
         bool solidDirty = true;
         bool oneWayDirty = true;
     };
@@ -269,13 +287,24 @@ private:
     int terrainTile(int layer, int x, int y, int terrain) const;
     bool sameTerrain(int layer, int x, int y, int terrain) const;
     void fixTerrainAt(int layer, int x, int y);
-    // The boxes of the solid tiles, or of the one-way ones, of a rectangle of cells.
-    void buildBoxes(bool oneWay, int x, int y, int width, int height, Mesh& out) const;
+    // The boxes of the map's solid tiles, or of its one-way ones, from the bottom row up.
+    void collectBoxes(bool oneWay, std::vector<CollisionBox>& out) const;
+    void buildBoxMesh(const std::vector<CollisionBox>& boxes, Mesh& out) const;
+    // Shares the map's boxes out among the parts and makes again the meshes of those whose
+    // boxes are not the ones they were made of.
+    void refreshPartBoxes(bool oneWay);
     std::vector<int>& grid(int layer) { return layer <= 0 ? m_cells : m_upper[static_cast<std::size_t>(layer - 1)]; }
     const std::vector<int>& grid(int layer) const { return layer <= 0 ? m_cells : m_upper[static_cast<std::size_t>(layer - 1)]; }
-    // The colliders the scene gave this map's boxes let go of them, before the boxes go:
-    // the pieces', and with wholeToo the whole map's as well.
-    void releaseColliders(Node* owner, bool wholeToo);
+    // The colliders the scene gave this map's boxes let go of them. Gone: the map is taken
+    // off its node, and every one lets go. Pieces: the parts are laid out again, the
+    // pieces' let go, and the whole map's too when the map is to give pieces from now on.
+    enum class Release
+    {
+        Gone,
+        Pieces,
+        ToPieces,
+    };
+    void releaseColliders(Node* owner, Release release);
     vector3 toLocal(const vector3& world) const;
     vector3 toWorld(const vector3& local) const;
 
@@ -307,6 +336,9 @@ private:
     Mesh m_oneWayMesh;
     bool m_solidMeshDirty = true;
     bool m_oneWayMeshDirty = true;
+    // The parts' boxes are to be shared out again (refreshPartBoxes).
+    bool m_solidPartsStale = true;
+    bool m_oneWayPartsStale = true;
     std::uint32_t m_collisionVersion = 1;
     std::uint32_t m_boundVersion = 0;
     // The cells whose solid tiles changed (takeCollisionChange). None when x1 < x0.

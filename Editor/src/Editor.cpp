@@ -1278,6 +1278,16 @@ struct LibraryThumbView
 };
 
 std::unordered_map<std::string, LibraryThumb> g_libraryThumbs;
+
+// When each tile sheet's file was last written, as it was when its picture was made, and
+// when that was last looked at (ImGui's clock). No file: not there.
+struct TileSheetSeen
+{
+    std::filesystem::file_time_type written{};
+    bool there = false;
+    double looked = -1.0;
+};
+std::unordered_map<std::string, TileSheetSeen> g_tileSheetSeen;
 std::string g_libraryPreviewLoadedId;
 std::vector<std::unique_ptr<mh::Asset>> g_libraryPreviewAssets;
 
@@ -1291,9 +1301,17 @@ void destroyLibraryThumbs()
         }
     }
     g_libraryThumbs.clear();
+    g_tileSheetSeen.clear();
 }
 
-void forgetLibraryThumb(const std::string& key)
+// The name the picture of a tile map's sheet is kept under (Editor::tileSheetPicture): the
+// file's, marked, since the library keeps a smaller picture of the same file.
+std::string tileSheetThumbKey(const std::string& file)
+{
+    return "tilesheet:" + file;
+}
+
+void forgetLibraryThumbEntry(const std::string& key)
 {
     const auto it = g_libraryThumbs.find(key);
     if (it == g_libraryThumbs.end())
@@ -1306,6 +1324,14 @@ void forgetLibraryThumb(const std::string& key)
     }
     g_libraryThumbs.erase(it);
 }
+
+// Forgets the pictures made of a file: the library's and the tile palette's.
+void forgetLibraryThumb(const std::string& key)
+{
+    forgetLibraryThumbEntry(key);
+    forgetLibraryThumbEntry(tileSheetThumbKey(key));
+}
+
 
 void clearLibraryMeshPreviewCache()
 {
@@ -7988,8 +8014,35 @@ bool Editor::tileSheetPicture(const std::string& file, std::uint64_t& texture, i
         return false;
     }
     // Kept with the library's pictures, under a name of its own: larger than a thumbnail.
-    const LibraryThumbView picture =
-        libraryTextureThumb("tilesheet:" + file, scene().sourcePath().parent_path() / file, mh::ColorSpace::sRGB, 1024);
+    const std::string key = tileSheetThumbKey(file);
+    std::filesystem::path path = pathFromUtf8(file);
+    if (path.is_relative())
+    {
+        path = scene().sourcePath().parent_path() / path;
+    }
+    // A file written again, or one that was not there and now is, is read again: the
+    // picture is of the file as it is. Looked at once a second, not every frame.
+    {
+        TileSheetSeen& seen = g_tileSheetSeen[key];
+        const double now = ImGui::GetTime();
+        if (seen.looked < 0.0 || now - seen.looked >= 1.0)
+        {
+            std::error_code ec;
+            const std::filesystem::file_time_type written = std::filesystem::last_write_time(path, ec);
+            const bool there = !ec;
+            if (seen.looked >= 0.0 && (there != seen.there || (there && written != seen.written)))
+            {
+                // The map in the viewport draws with the scene's texture of the same file:
+                // it is read again too, or the palette would show one sheet and the map another.
+                forgetLibraryThumbEntry(key);
+                rebindFileTexture(file);
+            }
+            seen.written = there ? written : std::filesystem::file_time_type{};
+            seen.there = there;
+            seen.looked = now;
+        }
+    }
+    const LibraryThumbView picture = libraryTextureThumb(key, path, mh::ColorSpace::sRGB, 1024);
     if (picture.texture == 0 || picture.width <= 0 || picture.height <= 0)
     {
         return false;
@@ -13594,7 +13647,7 @@ bool Editor::historyDocumentSame(const EditorHistoryState& a, const EditorHistor
         && sameFog(a.fog, b.fog) && sameLightShafts(a.lightShafts, b.lightShafts)
         && sameGrade(a.grade, b.grade) && sameGradeBlend(a.gradeBlend, b.gradeBlend)
         && a.visualStyle == b.visualStyle && a.indirectBounces == b.indirectBounces
-        && a.virtualMemoryMb == b.virtualMemoryMb
+        && a.virtualMemoryMb == b.virtualMemoryMb && a.virtualMeshOcclusion == b.virtualMeshOcclusion
         && a.levelScript == b.levelScript
         && a.levelScriptFields == b.levelScriptFields && a.scenePools == b.scenePools
         && a.uiOpen == b.uiOpen && a.uiPath == b.uiPath
@@ -13884,7 +13937,7 @@ void Editor::applyEditorState(const EditorHistoryState& state)
         || !sameComic(live.comic, state.comic) || !sameToon(live.toon, state.toon)
         || !sameFog(live.fog, state.fog) || !sameLightShafts(live.lightShafts, state.lightShafts)
         || live.visualStyle != state.visualStyle || live.indirectBounces != state.indirectBounces
-        || live.virtualMemoryMb != state.virtualMemoryMb
+        || live.virtualMemoryMb != state.virtualMemoryMb || live.virtualMeshOcclusion != state.virtualMeshOcclusion
         || live.levelScript != state.levelScript
         || live.levelScriptFields != state.levelScriptFields || live.scenePools != state.scenePools)
     {

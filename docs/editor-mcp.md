@@ -1660,7 +1660,7 @@ The edits of a part of the map come after the size and `cells`, in the order `fi
 
 A tile may be laid another way in its cell: add 268435456 to its number to turn it over from left to right, 536870912 from top to bottom, and 1073741824 across its diagonal (the diagonal first, as Tiled has them). A quarter turn clockwise is the tile + 1342177280, a half turn + 805306368, and a quarter turn the other way + 1610612736. `solid`, `oneWay`, `terrains` and `animations` name a tile by its number alone. A cell is solid when the tile of any of its layers is.
 
-With `collision` `solid` the scene keeps a Collider on the tilemap's node for the solid tiles and one on a child node `One way` for the platforms, each the tiles joined into boxes. A map of more than 4096 cells gives them in pieces of 64 by 64 cells, and a tile that changes makes its own piece again alone. They follow the map, and `set_collider` sets their layer and friction. Another collider or a character on the tilemap's node leaves the map's tiles with no collider.
+With `collision` `solid` the scene keeps a Collider on the tilemap's node for the solid tiles and one on a child node `One way` for the platforms, each the tiles joined into boxes. A map of more than 4096 cells gives them in pieces, one for each 64 by 64 cells; a box is whole in the piece it begins in, so a floor is one box however long, and a tile that changes makes again only the pieces whose boxes changed. They follow the map, and `set_collider` sets their layer and friction. Another collider or a character on the tilemap's node leaves the map's tiles with no collider.
 
 The reply carries the map's settings, `cellCount` and `layers`, without the cells, and `painted` when the call edited a part of the map. A tilemap has no sprite effects. `guide(topic="terrain-sprites-lines")` has the tile each neighbourhood of a terrain takes and the calls a behaviour makes on the map.
 
@@ -2544,7 +2544,7 @@ The level is drawn onto a Tilemap as in `tiles` (`grid`, `wallColliders`, `wallT
 | Argument | Type | Meaning |
 | --- | --- | --- |
 | `sample` | string, default `Sample` | The name of the child of the node that holds the example, another Tilemap. |
-| `walkable` | list of int | The sheet indices one can walk on. `[]` is `floorTile`. The other tiles are walls. |
+| `walkable` | list of int | The sheet indices one can walk on. `[]` is `floorTile`. The other tiles are walls. A tile flipped or turned in its cell counts as the tile it is. |
 
 - Every three by three block of tiles of the example is a pattern, and every three by three of the level is one of them, so walls stay closed and corridors as wide as painted.
 - A pattern is as likely as it is common in the example. The level's rim holds what the example's rim holds, so paint the example with a rim of empty tiles, or of wall.

@@ -2261,8 +2261,13 @@ bool planLearnedDungeon(
     const int across = width - kPattern + 1;
     const int up = height - kPattern + 1;
     const std::size_t total = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    // A cell's number says how its tile is laid as well (Tilemap::kFlipX and the others): a
+    // floor tile turned round is floor all the same, and so is one listed with those bits.
     const auto walkable = [&](int value) {
-        return value >= 0 && std::find(settings.walkable.begin(), settings.walkable.end(), value) != settings.walkable.end();
+        const int tile = Tilemap::tileOf(value);
+        return tile >= 0 && std::any_of(settings.walkable.begin(), settings.walkable.end(), [tile](int listed) {
+                   return Tilemap::tileOf(listed) == tile;
+               });
     };
     bool any = false;
     for (int i = 0; i < attempts; ++i)

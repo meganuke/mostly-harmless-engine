@@ -1015,8 +1015,16 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
     MeshShapeBuild makeCollisionParts(const Collider& collider)
     {
         MeshShapeBuild built;
-        std::vector<MeshPartShape>& kept = m_meshPartShapes[&collider];
-        std::vector<MeshPartShape> next;
+        // What was made of the pieces the last time: the collider's own list, or the one a
+        // rebind carries over. Whichever it is, it is spent here: what is kept from now on
+        // is of the pieces the collider has now, however this ends.
+        std::vector<MeshPartShape> kept = std::move(m_meshPartShapes[&collider]);
+        if (kept.empty() && m_carriedPartsOf == &collider)
+        {
+            kept = std::move(m_carriedParts);
+        }
+        std::vector<MeshPartShape>& next = m_meshPartShapes[&collider];
+        next.clear();
         next.reserve(collider.collisionMeshParts().size());
         JPH::StaticCompoundShapeSettings together;
         JPH::RefConst<JPH::Shape> only;
@@ -1045,6 +1053,7 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
                         return built;
                     }
                     piece.shape = cooked.shape;
+                    ++m_meshPiecesCooked;
                 }
                 together.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), piece.shape);
                 only = piece.shape;
@@ -1052,7 +1061,6 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
             }
             next.push_back(std::move(piece));
         }
-        kept = std::move(next);
         if (pieces == 0)
         {
             return built;
@@ -3705,6 +3713,11 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
         JPH::RefConst<JPH::Shape> shape;
     };
     std::unordered_map<const Collider*, std::vector<MeshPartShape>> m_meshPartShapes;
+    // The list of a collider whose body is being made again (PhysicsWorld::rebind), for
+    // makeCollisionParts to take. It is nobody's once that rebind ends.
+    std::vector<MeshPartShape> m_carriedParts;
+    const Collider* m_carriedPartsOf = nullptr;
+    std::uint64_t m_meshPiecesCooked = 0;
     std::mutex m_triggerMutex;
     std::unordered_map<std::uint64_t, TriggerContact> m_triggers;
     bool m_broadPhaseDirty = false;
@@ -4695,6 +4708,11 @@ bool PhysicsWorld::vehicleWheelState(const Vehicle& vehicle, int index, VehicleW
     return true;
 }
 
+std::uint64_t PhysicsWorld::meshPiecesCooked() const
+{
+    return m_impl ? m_impl->m_meshPiecesCooked : 0;
+}
+
 int PhysicsWorld::vehicleCount() const
 {
     if (!m_impl)
@@ -4753,6 +4771,33 @@ void PhysicsWorld::unbind(Collider& collider)
         m_impl->m_meshPartShapes.erase(&collider);
     }
     collider.m_world = nullptr;
+}
+
+void PhysicsWorld::rebind(Collider& collider)
+{
+    if (!m_impl)
+    {
+        unbind(collider);
+        bind(collider);
+        return;
+    }
+    // Everything a setter of the collider changes makes the body again, and so does a tile
+    // of a large map: the shapes of the pieces that are as they were go over to the new body.
+    // They are held aside while it is made and dropped after: a body that is not made (no
+    // scale, a character on the node) leaves nothing kept, since the pieces those shapes
+    // were made of may be gone by the next time.
+    std::vector<Impl::MeshPartShape> kept;
+    const auto found = m_impl->m_meshPartShapes.find(&collider);
+    if (found != m_impl->m_meshPartShapes.end())
+    {
+        kept = std::move(found->second);
+    }
+    unbind(collider);
+    m_impl->m_carriedParts = std::move(kept);
+    m_impl->m_carriedPartsOf = &collider;
+    bind(collider);
+    m_impl->m_carriedParts.clear();
+    m_impl->m_carriedPartsOf = nullptr;
 }
 
 void PhysicsWorld::bind(CharacterController& character)

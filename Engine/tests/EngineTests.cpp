@@ -21458,6 +21458,232 @@ void testTilemapLayersAndFlips()
         CHECK(floor->collisionMesh() == nullptr && !scene.physics().raycast({-2.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) &&
               scene.physics().raycast({10.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit));
     }
+
+    // ---- A piece that goes while the collider can have no body (a node with no scale), and
+    // another made where it was, with as many changes behind it: the shape made of the first
+    // is not taken for the second's.
+    {
+        mh::Scene scene;
+        scene.setPhysicsEnabled(true);
+        const auto slab = [](mh::Mesh& mesh, float x0, float x1) {
+            std::vector<mh::Vertex> vertices(4);
+            vertices[0].position = {x0, 0.f, -2.f};
+            vertices[1].position = {x1, 0.f, -2.f};
+            vertices[2].position = {x1, 0.f, 2.f};
+            vertices[3].position = {x0, 0.f, 2.f};
+            mesh.setVertices(std::move(vertices));
+            mesh.setIndices({0, 2, 1, 0, 3, 2});
+        };
+        alignas(mh::Mesh) unsigned char room[sizeof(mh::Mesh)];
+        mh::Mesh* piece = new (room) mh::Mesh();
+        slab(*piece, -4.f, 0.f);
+        const std::uint32_t version = piece->contentVersion();
+        mh::Node* ground = scene.createEmptyNode(&scene.root(), "Ground");
+        mh::Collider* floor = scene.addCollider(ground);
+        floor->setCollisionMeshParts({piece});
+        mh::PhysicsHit hit;
+        CHECK(scene.physics().raycast({-2.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 5.f, 0.01f));
+        // No scale: no body can be made. The collider lets go of the piece, as a tile map
+        // makes it do before its pieces go.
+        ground->setScale({0.f, 0.f, 0.f});
+        floor->setCollisionMeshParts({nullptr});
+        CHECK(!scene.physics().raycast({-2.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit));
+        piece->~Mesh();
+        piece = new (room) mh::Mesh();
+        slab(*piece, 8.f, 12.f);
+        CHECK(piece->contentVersion() == version);
+        ground->setScale({1.f, 1.f, 1.f});
+        floor->setCollisionMeshParts({piece});
+        CHECK(scene.physics().raycast({10.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 5.f, 0.01f));
+        CHECK(!scene.physics().raycast({-2.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit));
+        floor->setCollisionMeshParts({});
+        piece->~Mesh();
+    }
+}
+
+// A large map's boxes are in pieces, and a floor is still one box from end to end: a body
+// that slides along it keeps its speed over the pieces' edges.
+void testTilemapCollisionPieces()
+{
+    const auto mapOf = [](mh::Node* node) {
+        mh::Tilemap* map = nullptr;
+        for (const auto& object : node->objects())
+        {
+            map = object && object->asTilemap() ? object->asTilemap() : map;
+        }
+        return map;
+    };
+    const auto bodyOf = [](mh::Node* node) {
+        mh::Collider* found = nullptr;
+        for (const auto& object : node->objects())
+        {
+            found = object && object->asCollider() ? object->asCollider() : found;
+        }
+        return found;
+    };
+    // ---- A floor of 200 tiles, in a map of four pieces across: a box that slides from
+    // the first piece to the second goes on as fast and as level as it came.
+    for (const float speed : {1.f, 2.f, 3.f, 6.f, 14.f})
+    {
+        mh::Scene scene;
+        mh::Node* node = scene.createTilemapNode(&scene.root(), "Long");
+        mh::Tilemap* map = mapOf(node);
+        CHECK(map != nullptr);
+        if (!map)
+        {
+            return;
+        }
+        map->setMapSize(200, 30);
+        map->fillTiles(0, 0, 200, 2, 1);
+        map->setCollision(mh::TilemapCollision::Solid);
+        CHECK(map->collisionPartCount() == 4);
+        mh::Node* slider = scene.createEmptyNode(&scene.root(), "Slider");
+        slider->setPosition({60.5f, 2.31f, 0.f});
+        mh::Collider* body = scene.addCollider(slider);
+        body->setHalfExtents({0.3f, 0.3f, 0.3f});
+        body->setMotionType(mh::MotionType::Dynamic);
+        body->setPlanar(true);
+        body->setRestitution(0.f);
+        body->setFriction(0.f);
+        // Nothing slows it but what it meets.
+        body->setLinearDamping(0.f);
+        for (int frame = 0; frame < 30; ++frame)
+        {
+            scene.update(1.f / 60.f);
+        }
+        mh::Collider* ground = bodyOf(node);
+        CHECK(ground != nullptr);
+        if (ground)
+        {
+            ground->setFriction(0.f);
+        }
+        scene.update(1.f / 60.f);
+        scene.physics().setBodyVelocity(*body, {speed, 0.f, 0.f}, {});
+        float slowest = speed;
+        float highest = slider->position().y;
+        float lowest = slider->position().y;
+        const int frames = static_cast<int>(10.f / speed * 60.f);
+        for (int frame = 0; frame < frames; ++frame)
+        {
+            scene.update(1.f / 60.f);
+            mh::vector3 linear;
+            mh::vector3 angular;
+            if (scene.physics().tryGetBodyVelocity(*body, linear, angular))
+            {
+                slowest = std::min(slowest, linear.x);
+            }
+            highest = std::max(highest, slider->position().y);
+            lowest = std::min(lowest, slider->position().y);
+        }
+        CHECK(slider->position().x > 69.5f && slowest > speed * 0.999f);
+        CHECK(highest - lowest < 0.002f);
+    }
+
+    // ---- The floor is one box, whole in the piece it begins in, and a tile taken out of
+    // it makes again the pieces whose boxes changed and cooks no other.
+    {
+        mh::Scene scene;
+        mh::Node* node = scene.createTilemapNode(&scene.root(), "Floor");
+        mh::Tilemap* map = mapOf(node);
+        CHECK(map != nullptr);
+        if (!map)
+        {
+            return;
+        }
+        map->setMapSize(200, 30);
+        map->fillTiles(0, 0, 200, 2, 1);
+        map->setCollision(mh::TilemapCollision::Solid);
+        CHECK(map->collisionMesh().indexCount() == 36u);
+        CHECK(map->collisionPartMesh(0).indexCount() == 36u && map->collisionPartMesh(1).indexCount() == 0u &&
+              map->collisionPartMesh(2).indexCount() == 0u && map->collisionPartMesh(3).indexCount() == 0u);
+        // From x 0 to x 200: past the 64 cells of the piece it is in.
+        float right = 0.f;
+        for (std::uint32_t i = 0; i < map->collisionPartMesh(0).vertexCount(); ++i)
+        {
+            right = std::max(right, map->collisionPartMesh(0).vertices()[i].position.x);
+        }
+        CHECK(near(right, 200.f, 0.001f));
+        const std::uint64_t before = scene.physics().meshPiecesCooked();
+        scene.update(1.f / 60.f);
+        mh::Collider* ground = bodyOf(node);
+        CHECK(ground && ground->collisionMeshParts().size() == 4);
+        // One piece has triangles: one is cooked.
+        CHECK(scene.physics().meshPiecesCooked() == before + 1);
+        mh::PhysicsHit hit;
+        CHECK(scene.physics().raycast({150.5f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 3.f, 0.01f));
+        // Nothing changed: nothing is made again, whatever is asked.
+        std::vector<std::uint32_t> versions;
+        for (int i = 0; i < 4; ++i)
+        {
+            versions.push_back(map->collisionPartMesh(i).contentVersion());
+        }
+        scene.update(1.f / 60.f);
+        CHECK(scene.physics().meshPiecesCooked() == before + 1);
+        // A tile of the top row, the last one of the second piece. The bottom row is still
+        // one box and the top row is two, the second beginning at x 128, in the third piece.
+        // So the first piece and the third change, and the second, where the tile was, does not.
+        CHECK(map->setTile(127, 1, -1));
+        scene.update(1.f / 60.f);
+        CHECK(map->collisionPartMesh(0).indexCount() == 72u && map->collisionPartMesh(1).indexCount() == 0u &&
+              map->collisionPartMesh(2).indexCount() == 36u && map->collisionPartMesh(3).indexCount() == 0u);
+        CHECK(map->collisionPartMesh(1).contentVersion() == versions[1] && map->collisionPartMesh(3).contentVersion() == versions[3]);
+        CHECK(scene.physics().meshPiecesCooked() == before + 3);
+        CHECK(scene.physics().raycast({127.5f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 4.f, 0.01f));
+        CHECK(scene.physics().raycast({150.5f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 3.f, 0.01f));
+        // Something else of the collider changes: its body is made again, and no piece is cooked.
+        ground->setFriction(0.25f);
+        CHECK(scene.physics().meshPiecesCooked() == before + 3);
+        CHECK(scene.physics().raycast({10.5f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 3.f, 0.01f));
+        // A larger tile: every piece is made again, and those with boxes are cooked.
+        map->setTileSize(2.f);
+        scene.update(1.f / 60.f);
+        CHECK(scene.physics().meshPiecesCooked() == before + 5);
+        CHECK(scene.physics().raycast({301.f, 9.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 5.f, 0.01f));
+    }
+
+    // ---- A map of one part that grows into several: its collider goes from the whole
+    // mesh to the pieces, and follows the tiles from then on.
+    {
+        mh::Scene scene;
+        mh::Node* node = scene.createTilemapNode(&scene.root(), "Growing");
+        mh::Tilemap* map = mapOf(node);
+        CHECK(map != nullptr);
+        if (!map)
+        {
+            return;
+        }
+        map->setMapSize(40, 40);
+        map->fillTiles(0, 0, 40, 1, 1);
+        map->setTile(3, 4, 7);
+        map->setOneWayTiles({7});
+        map->setCollision(mh::TilemapCollision::Solid);
+        scene.update(1.f / 60.f);
+        mh::Collider* ground = bodyOf(node);
+        mh::Node* platforms = node->find("One way");
+        mh::Collider* oneWay = platforms ? bodyOf(platforms) : nullptr;
+        CHECK(ground && oneWay && ground->collisionMesh() == &map->collisionMesh() && oneWay->collisionMesh() == &map->oneWayMesh());
+        if (!ground || !oneWay)
+        {
+            return;
+        }
+        mh::PhysicsHit hit;
+        CHECK(scene.physics().raycast({20.5f, 3.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 2.f, 0.01f));
+        // 8000 cells: four pieces. The colliders let go of the whole meshes at once.
+        map->setMapSize(200, 40);
+        CHECK(ground->collisionMesh() == nullptr && ground->collisionMeshParts().size() == 1 && ground->collisionMeshParts()[0] == nullptr);
+        CHECK(oneWay->collisionMesh() == nullptr && oneWay->collisionMeshParts().size() == 1);
+        CHECK(map->fillTiles(40, 0, 160, 1, 1) == 160);
+        scene.update(1.f / 60.f);
+        CHECK(map->collisionPartCount() == 4 && ground->collisionMeshParts().size() == 4 && oneWay->collisionMeshParts().size() == 4);
+        CHECK(bodyOf(node) == ground && bodyOf(platforms) == oneWay);
+        CHECK(scene.physics().raycast({150.5f, 3.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 2.f, 0.01f));
+        CHECK(scene.physics().raycast({3.5f, 9.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 4.f, 0.01f));
+        // And a tile dug out after that is gone from the body.
+        CHECK(map->fillTiles(150, 0, 1, 1, -1) == 1);
+        scene.update(1.f / 60.f);
+        CHECK(!scene.physics().raycast({150.5f, 3.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit));
+        CHECK(scene.physics().raycast({149.5f, 3.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 2.f, 0.01f));
+    }
 }
 
 // Anchors against a parent, the stretch anchors and their margins, and the layouts.
@@ -32723,6 +32949,83 @@ void testDungeonLearned()
     const std::vector<int> flat(9, 0);
     CHECK(mh::planLearnedDungeon(flat, 3, 3, settings, plan, tiles, cells));
     CHECK(std::count(cells.begin(), cells.end(), 0) == 24 * 16 && !plan.rooms.empty());
+
+    // An example whose floor tiles are laid another way in their cells (flipped, turned):
+    // they are floor all the same, the level is the one the plain example gives, and it
+    // keeps each tile as the example lays it.
+    {
+        const int turnedFloor = 0 | mh::Tilemap::kFlipDiagonal | mh::Tilemap::kFlipX;
+        std::vector<int> turned = sample;
+        for (int& cell : turned)
+        {
+            cell = cell == 0 ? turnedFloor : cell;
+        }
+        int levels = 0;
+        for (std::uint32_t seed = 1; seed <= 6; ++seed)
+        {
+            mh::DungeonLearnSettings learn;
+            learn.seed = seed;
+            learn.width = 40;
+            learn.height = 30;
+            learn.roomCount = 4;
+            learn.walkable = {0};
+            mh::DungeonPlan plain;
+            mh::DungeonTiles plainTiles;
+            std::vector<int> plainCells;
+            mh::DungeonPlan laid;
+            mh::DungeonTiles laidTiles;
+            std::vector<int> laidCells;
+            const bool madePlain = mh::planLearnedDungeon(sample, sampleWidth, sampleHeight, learn, plain, plainTiles, plainCells);
+            const bool madeLaid = mh::planLearnedDungeon(turned, sampleWidth, sampleHeight, learn, laid, laidTiles, laidCells);
+            CHECK(madePlain == madeLaid);
+            if (!madePlain || !madeLaid)
+            {
+                continue;
+            }
+            ++levels;
+            CHECK(laid.rooms.size() == plain.rooms.size() && !laid.rooms.empty() && laidTiles.cells == plainTiles.cells);
+            bool kept = laidCells.size() == plainCells.size();
+            for (std::size_t i = 0; kept && i < laidCells.size(); ++i)
+            {
+                kept = laidCells[i] == (plainCells[i] == 0 ? turnedFloor : plainCells[i]);
+            }
+            CHECK(kept);
+        }
+        CHECK(levels >= 3);
+
+        // A walkable tile listed with those bits is the tile all the same: the level of the
+        // plain list, from the plain example and from the one laid another way.
+        const std::vector<int>* const examples[2] = {&sample, &turned};
+        for (const std::vector<int>* example : examples)
+        {
+            int same = 0;
+            for (std::uint32_t seed = 1; seed <= 6; ++seed)
+            {
+                mh::DungeonLearnSettings learn;
+                learn.seed = seed;
+                learn.width = 40;
+                learn.height = 30;
+                learn.roomCount = 4;
+                learn.walkable = {0};
+                mh::DungeonPlan plain;
+                mh::DungeonTiles plainTiles;
+                std::vector<int> plainCells;
+                const bool madePlain = mh::planLearnedDungeon(*example, sampleWidth, sampleHeight, learn, plain, plainTiles, plainCells);
+                learn.walkable = {turnedFloor};
+                mh::DungeonPlan listed;
+                mh::DungeonTiles listedTiles;
+                std::vector<int> listedCells;
+                const bool madeListed = mh::planLearnedDungeon(*example, sampleWidth, sampleHeight, learn, listed, listedTiles, listedCells);
+                CHECK(madePlain == madeListed);
+                if (madePlain && madeListed)
+                {
+                    CHECK(listedCells == plainCells && listedTiles.cells == plainTiles.cells && listed.rooms.size() == plain.rooms.size());
+                    ++same;
+                }
+            }
+            CHECK(same >= 3);
+        }
+    }
 }
 
 // The Free model: rooms set door to door on no grid, at the angles their doors give.
@@ -35770,6 +36073,7 @@ int main()
     testSpriteAnimation();
     testTilemapFeatures();
     testTilemapLayersAndFlips();
+    testTilemapCollisionPieces();
     testSaveData();
     testUiLayout();
     testLinkedPrefabs();

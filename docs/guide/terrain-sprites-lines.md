@@ -313,7 +313,7 @@ Other values answer `bad_collision`, `bad_solid`, `bad_one_way` and `bad_collisi
 - Do not put another collider or a character on the tilemap's node: the map's tiles then get no collider, and the log says so.
 - The tiles are boxes in 3D, centred on the map's plane. Bodies and characters with `planar` on stay on that plane.
 - The collider is as large as the map calls for, whatever its size: twelve triangles a box, past the 100 000 triangles of a mesh collider with a library mesh.
-- A map of more than 4096 cells gives its boxes to the collider in pieces of 64 by 64 cells, as it is drawn. A tile set or emptied makes again the piece it is in and no other, so digging in a large map costs the same wherever it is. A smaller map is one piece.
+- A map of more than 4096 cells gives its boxes to the collider in pieces, one for each 64 by 64 cells it is drawn in. A box is not cut where two pieces meet: a floor is one box from end to end, and a body slides along it with nothing to catch on. A tile set or emptied makes again only the pieces whose boxes changed, so digging in a large map costs about the same wherever it is. A smaller map is one piece.
 
 A behaviour that moves things without the physics world asks the map itself. Points are in the world, on the map's plane:
 

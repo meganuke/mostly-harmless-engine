@@ -79,6 +79,9 @@ public:
 
     void bind(Collider& collider);
     void unbind(Collider& collider);
+    // Builds the collider's body again as the collider is now. The shapes made of the pieces
+    // of its mesh are kept, so a piece that did not change is not cooked again.
+    void rebind(Collider& collider);
     // Takes the body out of the world and keeps the shape. The next bind puts it back.
     void suspend(Collider& collider);
     void bind(CharacterController& character);
@@ -189,6 +192,9 @@ public:
 
     int bodyCount() const;
     int characterCount() const;
+    // How many pieces of colliders' meshes (Collider::setCollisionMeshParts) were made into
+    // shapes since the world began. A piece kept from the last time is not counted.
+    std::uint64_t meshPiecesCooked() const;
 
     void setGravity(const vector3& gravity);
     const vector3& gravity() const;

@@ -180,7 +180,7 @@ The level is drawn on a Tilemap, as in `tiles`, with the tiles of an example pai
 - The example is another Tilemap, on a child of the node named by `sample` (`Sample` by default). Paint it with `set_tilemap`: at least 3 tiles per side, and the larger and more varied the better.
 - Each block of 3 x 3 tiles of the example is a pattern, and each 3 x 3 of the level is one of them. For that reason walls stay closed and corridors keep the width you painted. A pattern appears as often as it appears in the example.
 - The rim of the level holds what the rim of the example holds. Paint the example with a rim of empty tiles or of wall.
-- `walkable` lists the sheet indices that can be walked on (`[]`: `floorTile`). The other tiles are walls and get `wallColliders`.
+- `walkable` lists the sheet indices that can be walked on (`[]`: `floorTile`). The other tiles are walls and get `wallColliders`. A tile flipped or turned in its cell counts as the tile it is, and the level lays it as the example does.
 - The rooms of the plan are chambers, as in `caves`.
 - If there is no Tilemap to draw on, a child `Tiles` is created with the sheet of the example.
 - Turn the example's node off (`set_active`) so that the game does not draw it.
