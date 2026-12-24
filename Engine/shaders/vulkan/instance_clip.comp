@@ -1,0 +1,38 @@
+#version 450
+
+// Copies drawn by instances (RenderSystem::drawMeshInstances) whose places in the world the
+// CPU wrote: each record's place in clip space for this frame's camera, worked out here so
+// that a camera that moves does not make the CPU write every record again. The pieces of
+// the scene's destructibles are drawn this way (InstanceBatch.h).
+
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 0) uniform Params
+{
+    // RenderSystem::instanceViewProjection.
+    mat4 viewProj;
+    // x: the first record. y: how many records.
+    vec4 range;
+} uParams;
+
+struct Instance
+{
+    mat4 world;
+    mat4 clip;
+};
+
+layout(std430, set = 0, binding = 1) buffer Instances
+{
+    Instance instances[];
+} uInstances;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= uint(uParams.range.y))
+    {
+        return;
+    }
+    uint record = uint(uParams.range.x) + index;
+    uInstances.instances[record].clip = uParams.viewProj * uInstances.instances[record].world;
+}

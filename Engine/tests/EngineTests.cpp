@@ -10649,6 +10649,402 @@ void testDestructibleCollapse()
         std::filesystem::remove(path, ec);
     }
 }
+// The pieces of every destructible of a scene are drawn together, a list for each kind of
+// piece: how many lists reach the renderer, what is written to the GPU when, and who works
+// out where a piece is in clip space.
+void testDestructibleBatches()
+{
+    // A copy and its matrix; a list's revision.
+    {
+        mh::MeshInstance copy;
+        copy.position = {3.f, -2.f, 5.f};
+        copy.rotation = mh::quaternion::fromEulerYXZ({20.f, 70.f, -35.f});
+        copy.scale = {2.f, 0.5f, 3.f};
+        const mh::Matrix4 matrix = mh::meshInstanceMatrix(copy);
+        const mh::MeshInstance back = mh::meshInstanceFrom(matrix);
+        const mh::Matrix4 again = mh::meshInstanceMatrix(back);
+        bool same = true;
+        for (int i = 0; i < 16; ++i)
+        {
+            same = same && near(matrix.m[i], again.m[i], 1.0e-4f);
+        }
+        CHECK(same && near(matrix.m[12], 3.f) && near(matrix.m[14], 5.f));
+        mh::MeshInstances one;
+        mh::MeshInstances two;
+        CHECK(one.revision() != 0 && one.revision() != two.revision());
+        std::uint64_t last = one.revision();
+        const auto changed = [&]() {
+            const bool moved = one.revision() != last && one.revision() != two.revision();
+            last = one.revision();
+            return moved;
+        };
+        CHECK(one.add(copy) == 0 && changed());
+        one.set(0, copy);
+        CHECK(changed());
+        one.setInstances({copy, copy});
+        CHECK(changed());
+        one.remove(1);
+        CHECK(changed());
+        one.clear();
+        CHECK(changed());
+        // Asking changes nothing.
+        CHECK(one.count() == 0 && !changed());
+    }
+
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mh-engine-tests" / "destructible-batches";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const auto boxFile = [&dir](const char* name, const mh::vector3& half) {
+        std::vector<mh::Vertex> corners(8);
+        for (int i = 0; i < 8; ++i)
+        {
+            corners[static_cast<std::size_t>(i)].position = {(i & 1) ? half.x : -half.x, (i & 2) ? half.y : -half.y, (i & 4) ? half.z : -half.z};
+        }
+        mh::Mesh mesh;
+        mesh.setVertices(corners);
+        mesh.setIndices({0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5});
+        return mh::writeMeshBinary(mesh, dir / name);
+    };
+    CHECK(boxFile("wall.mhmesh", {0.25f, 1.5f, 0.25f}) && boxFile("slab.mhmesh", {0.5f, 0.1f, 0.5f}));
+    // Two houses of the same pieces, 20 m apart: two walls 2 m apart and three slabs across.
+    const fs::path scenePath = dir / "houses.json";
+    {
+        std::ofstream out(scenePath, std::ios::binary | std::ios::trunc);
+        out << R"({"name": "houses", "kind": "world3d",
+            "assets": [{"id": "Wall", "type": "mesh", "file": "wall.mhmesh"}, {"id": "Slab", "type": "mesh", "file": "slab.mhmesh"},
+                       {"id": "Stone", "type": "material", "shader": "gbuffer"}],
+            "nodes": [)";
+        for (int house = 0; house < 2; ++house)
+        {
+            out << (house ? "," : "") << R"({"name": "House )" << (house ? "B" : "A") << R"(", "position": [)" << (20 + 20 * house) << R"(, 0, 0],
+                "objects": [{"type": "destructible", "blockHealth": 40, "maxSpan": 2, "density": 1000, "floorHeight": 3.05, "warning": 0}],
+                "children": [
+                    {"position": [0, 1.5, 0], "objects": [{"type": "mesh", "id": "Wall", "materials": ["Stone"]}]},
+                    {"position": [2, 1.5, 0], "objects": [{"type": "mesh", "id": "Wall", "materials": ["Stone"]}]},
+                    {"position": [0, 3.1, 0], "objects": [{"type": "mesh", "id": "Slab", "materials": ["Stone"]}]},
+                    {"position": [1, 3.1, 0], "objects": [{"type": "mesh", "id": "Slab", "materials": ["Stone"]}]},
+                    {"position": [2, 3.1, 0], "objects": [{"type": "mesh", "id": "Slab", "materials": ["Stone"]}]}]})";
+        }
+        out << "]}";
+    }
+
+    struct Write
+    {
+        std::uint32_t buffer = 0;
+        std::size_t offset = 0;
+        std::vector<mh::InstanceMatrices> records;
+    };
+    struct Dispatch
+    {
+        std::uint32_t program = 0;
+        std::uint32_t buffer = 0;
+        std::uint32_t groups = 0;
+        float params[20] = {};
+    };
+    class Records : public mh::GpuCompute
+    {
+    public:
+        // What program() answers for instance_clip: 0 is a renderer that has no such program.
+        std::uint32_t clipProgram = 7;
+        int made = 0;
+        int destroyed = 0;
+        std::vector<Write> writes;
+        std::vector<Dispatch> dispatches;
+        std::uint32_t createBuffer(std::size_t) override { return static_cast<std::uint32_t>(++made); }
+        void destroyBuffer(std::uint32_t) override { ++destroyed; }
+        std::size_t bufferBytes(std::uint32_t) const override { return 0; }
+        void writeBuffer(std::uint32_t buffer, std::size_t at, const void* data, std::size_t bytes) override
+        {
+            Write write;
+            write.buffer = buffer;
+            write.offset = at;
+            write.records.resize(bytes / sizeof(mh::InstanceMatrices));
+            std::memcpy(write.records.data(), data, write.records.size() * sizeof(mh::InstanceMatrices));
+            writes.push_back(std::move(write));
+        }
+        std::uint32_t program(const char* name) override { return name && std::string(name) == "instance_clip" ? clipProgram : 0; }
+        void dispatch(const mh::ComputeDispatch& run) override
+        {
+            Dispatch done;
+            done.program = run.program;
+            done.buffer = run.buffers[0];
+            done.groups = run.groupsX;
+            if (run.params && run.paramBytes == sizeof(done.params))
+            {
+                std::memcpy(done.params, run.params, sizeof(done.params));
+            }
+            dispatches.push_back(done);
+        }
+        std::uint32_t requestReadback(std::uint32_t, std::size_t, std::size_t) override { return 0; }
+        bool takeReadback(std::uint32_t, void*, std::size_t) override { return false; }
+    };
+    class Loose : public NullRenderSystem
+    {
+    public:
+        std::vector<mh::Matrix4> worlds;
+        void drawMesh(
+            const mh::Mesh&,
+            const mh::Material&,
+            const mh::Matrix4& world,
+            std::uint32_t,
+            std::uint32_t,
+            const mh::Matrix4*,
+            std::uint32_t,
+            const void*,
+            std::uint32_t,
+            float,
+            float,
+            const mh::vector3*,
+            float,
+            const mh::vector3*,
+            bool,
+            const mh::vector3*,
+            bool,
+            const mh::vector3*) override
+        {
+            worlds.push_back(world);
+        }
+    };
+    class Instanced : public Loose
+    {
+    public:
+        Records records;
+        bool computes = true;
+        mh::Matrix4 viewProj = mh::Matrix4::translation({0.f, 100.f, 0.f});
+        std::vector<mh::InstancedMeshDraw> runs;
+        mh::GpuCompute* compute() override { return computes ? &records : nullptr; }
+        mh::Matrix4 instanceViewProjection() const override { return viewProj; }
+        void drawMeshInstances(const mh::Mesh&, const mh::Material&, const mh::InstancedMeshDraw& run) override { runs.push_back(run); }
+    };
+    const auto objectOf = [](mh::Node* node) {
+        mh::Destructible* found = nullptr;
+        if (node)
+        {
+            for (const auto& object : node->objects())
+            {
+                found = object && object->asDestructible() ? object->asDestructible() : found;
+            }
+        }
+        return found;
+    };
+    const std::size_t kRecord = sizeof(mh::InstanceMatrices);
+    const int movingBefore = mh::Destructible::maxMovingChunks();
+    mh::Destructible::setMaxMovingChunks(8);
+
+    Instanced renderer;
+    {
+        mh::Scene scene;
+        scene.physics().setSingleThreaded(true);
+        CHECK(scene.load(scenePath, renderer, 1.f));
+        scene.setMainCamera(nullptr);
+        if (mh::Node* eye = scene.createCameraNode(&scene.root(), "Eye"))
+        {
+            for (const auto& object : eye->objects())
+            {
+                if (object && object->asCamera())
+                {
+                    scene.setMainCamera(object->asCamera());
+                }
+            }
+        }
+        mh::Node* houseA = scene.root().find("House A");
+        mh::Node* houseB = scene.root().find("House B");
+        mh::Destructible* a = objectOf(houseA);
+        mh::Destructible* b = objectOf(houseB);
+        CHECK(a && b);
+        if (!a || !b)
+        {
+            mh::Destructible::setMaxMovingChunks(movingBefore);
+            return;
+        }
+        scene.update(1.f / 60.f);
+        CHECK(a->built() && b->built() && a->drawKindCount() == 2 && b->drawKindCount() == 2);
+        Records& gpu = renderer.records;
+        // The run and the buffer of a kind of piece, by how many copies it has.
+        const auto runOf = [&](std::uint32_t count) {
+            for (const mh::InstancedMeshDraw& run : renderer.runs)
+            {
+                if (run.count == count)
+                {
+                    return &run;
+                }
+            }
+            return static_cast<const mh::InstancedMeshDraw*>(nullptr);
+        };
+
+        // Four lists of copies, two draws: the four walls and the six slabs, each written
+        // once, whole, after the record that is no copy; and the GPU asked to put each in
+        // clip space.
+        scene.draw(renderer);
+        CHECK(renderer.worlds.empty() && renderer.runs.size() == 2 && gpu.made == 2);
+        const mh::InstancedMeshDraw* walls = runOf(4);
+        const mh::InstancedMeshDraw* slabs = runOf(6);
+        CHECK(walls && slabs);
+        if (!walls || !slabs)
+        {
+            mh::Destructible::setMaxMovingChunks(movingBefore);
+            return;
+        }
+        const std::uint32_t wallBuffer = walls->instances;
+        const std::uint32_t slabBuffer = slabs->instances;
+        const std::uint64_t wallStill = walls->stillKey;
+        const std::uint64_t slabStill = slabs->stillKey;
+        CHECK(wallBuffer != slabBuffer && walls->firstRecord == 1 && walls->castShadows && wallStill != 0 && wallStill != slabStill);
+        CHECK(gpu.writes.size() == 2 && gpu.dispatches.size() == 2);
+        if (gpu.writes.size() == 2 && gpu.dispatches.size() == 2)
+        {
+            for (const Write& write : gpu.writes)
+            {
+                CHECK(write.offset == kRecord && write.records.size() == (write.buffer == wallBuffer ? 4u : 6u));
+            }
+            // The walls stand at 20, 22, 40 and 42, their middles 1.5 m up.
+            float sum = 0.f;
+            for (const Write& write : gpu.writes)
+            {
+                for (const mh::InstanceMatrices& record : write.records)
+                {
+                    sum += write.buffer == wallBuffer ? record.world[12] : 0.f;
+                    CHECK(near(record.world[13], write.buffer == wallBuffer ? 1.5f : 3.1f));
+                }
+            }
+            CHECK(near(sum, 124.f));
+            for (const Dispatch& done : gpu.dispatches)
+            {
+                CHECK(done.program == 7 && done.groups == 1 && near(done.params[13], 100.f) && near(done.params[16], 1.f));
+                CHECK(near(done.params[17], done.buffer == wallBuffer ? 4.f : 6.f));
+            }
+            // Every write before any dispatch.
+            CHECK(gpu.dispatches[0].buffer != gpu.dispatches[1].buffer);
+        }
+
+        // Nothing moved: nothing is written and nothing asked of the GPU, and a shadow map
+        // may keep the pieces.
+        renderer.runs.clear();
+        scene.draw(renderer);
+        CHECK(renderer.runs.size() == 2 && gpu.writes.size() == 2 && gpu.dispatches.size() == 2);
+        CHECK(runOf(4) && runOf(4)->stillKey == wallStill && runOf(6) && runOf(6)->stillKey == slabStill);
+
+        // The camera moved: the GPU works the clip space out again, the CPU writes nothing,
+        // and the pieces stand where they stood.
+        renderer.runs.clear();
+        renderer.viewProj = mh::Matrix4::translation({0.f, 50.f, 0.f});
+        scene.draw(renderer);
+        CHECK(gpu.writes.size() == 2 && gpu.dispatches.size() == 4);
+        CHECK(gpu.dispatches.size() == 4 && near(gpu.dispatches[3].params[13], 50.f));
+        CHECK(runOf(4) && runOf(4)->stillKey == wallStill && runOf(6) && runOf(6)->stillKey == slabStill);
+
+        // A wall of the second house goes: the walls are written again, three of them, and
+        // are no longer still; the slabs are left alone.
+        renderer.runs.clear();
+        CHECK(scene.damage({42.f, 1.5f, 0.f}, 0.2f, 60.f) == 1 && b->standingCount() == 4);
+        scene.update(1.f / 60.f);
+        scene.draw(renderer);
+        CHECK(gpu.writes.size() == 3 && gpu.dispatches.size() == 5 && gpu.made == 2);
+        CHECK(gpu.writes.size() == 3 && gpu.writes[2].buffer == wallBuffer && gpu.writes[2].offset == kRecord && gpu.writes[2].records.size() == 3);
+        CHECK(runOf(3) && runOf(3)->stillKey != wallStill && runOf(6) && runOf(6)->stillKey == slabStill);
+
+        // The first house is moved: its two walls and its three slabs are written, each at
+        // its place in its list, and no other.
+        renderer.runs.clear();
+        houseA->setPosition({21.f, 0.f, 0.f});
+        scene.update(1.f / 60.f);
+        scene.draw(renderer);
+        CHECK(gpu.writes.size() == 5 && gpu.dispatches.size() == 7);
+        if (gpu.writes.size() == 5)
+        {
+            for (std::size_t i = 3; i < 5; ++i)
+            {
+                const Write& write = gpu.writes[i];
+                const bool isWalls = write.buffer == wallBuffer;
+                CHECK(write.offset == kRecord && write.records.size() == (isWalls ? 2u : 3u));
+                for (const mh::InstanceMatrices& record : write.records)
+                {
+                    CHECK(record.world[12] > 20.9f && record.world[12] < 23.1f);
+                }
+            }
+        }
+
+        // A slab of the second house comes off as a chunk and falls: every frame its list is
+        // written, two slabs after the first house's three, and nothing else.
+        const int middle = b->blockAt({41.f, 3.1f, 0.f});
+        CHECK(middle >= 0 && b->breakBlock(middle) && b->chunkCount() == 1 && b->chunkMoving(0));
+        scene.update(1.f / 60.f);
+        scene.draw(renderer);
+        const std::size_t before = gpu.writes.size();
+        const std::size_t asked = gpu.dispatches.size();
+        scene.update(1.f / 60.f);
+        scene.draw(renderer);
+        CHECK(gpu.writes.size() == before + 1 && gpu.dispatches.size() == asked + 1);
+        if (gpu.writes.size() == before + 1)
+        {
+            const Write& write = gpu.writes.back();
+            CHECK(write.buffer == slabBuffer && write.offset == 4 * kRecord && write.records.size() == 2);
+            float lowest = 1.0e9f;
+            for (const mh::InstanceMatrices& record : write.records)
+            {
+                lowest = std::min(lowest, record.world[13]);
+                CHECK(record.world[12] > 39.f);
+            }
+            CHECK(lowest < 3.1f);
+        }
+
+        // A renderer with no such program: the CPU writes every record, with its clip space,
+        // whenever the camera moves, and asks nothing of the GPU.
+        gpu.clipProgram = 0;
+        renderer.viewProj = mh::Matrix4::translation({0.f, 25.f, 0.f});
+        const std::size_t writesBefore = gpu.writes.size();
+        const std::size_t askedBefore = gpu.dispatches.size();
+        scene.draw(renderer);
+        CHECK(gpu.writes.size() == writesBefore + 2 && gpu.dispatches.size() == askedBefore);
+        if (gpu.writes.size() == writesBefore + 2)
+        {
+            const Write& write = gpu.writes.back();
+            CHECK(write.offset == kRecord && !write.records.empty());
+            for (const mh::InstanceMatrices& record : write.records)
+            {
+                CHECK(near(record.clip[13], record.world[13] + 25.f) && near(record.clip[12], record.world[12]));
+            }
+        }
+        scene.draw(renderer);
+        CHECK(gpu.writes.size() == writesBefore + 2);
+
+        // One that does not compute: each piece is a draw of its own.
+        renderer.computes = false;
+        renderer.runs.clear();
+        scene.draw(renderer);
+        CHECK(renderer.runs.empty() && renderer.worlds.size() == 8);
+        // And the buffers went with it.
+        CHECK(gpu.destroyed == gpu.made);
+        renderer.computes = true;
+        gpu.clipProgram = 7;
+        renderer.worlds.clear();
+        scene.draw(renderer);
+        CHECK(renderer.worlds.empty() && renderer.runs.size() == 2 && gpu.made == 4);
+
+        // The second house is taken out of the scene: its pieces are in no list.
+        renderer.runs.clear();
+        houseB->setActive(false);
+        scene.update(1.f / 60.f);
+        scene.draw(renderer);
+        CHECK(renderer.runs.size() == 2 && runOf(2) && runOf(3));
+        // Both houses: nothing is drawn, and the lists are let go.
+        renderer.runs.clear();
+        houseA->setActive(false);
+        scene.update(1.f / 60.f);
+        scene.draw(renderer);
+        CHECK(renderer.runs.empty() && gpu.destroyed == gpu.made);
+        houseA->setActive(true);
+        scene.update(1.f / 60.f);
+        scene.draw(renderer);
+        CHECK(renderer.runs.size() == 2 && gpu.made == 6);
+    }
+    // The scene gone, so are its buffers.
+    CHECK(renderer.records.destroyed == renderer.records.made);
+    mh::Destructible::setMaxMovingChunks(movingBefore);
+    fs::remove_all(dir, ec);
+}
 
 // A camera that draws to its far plane (FarDepth.h): the depth the far plane takes, what is
 // culled, the scene file, and the renderer being told.
@@ -38488,6 +38884,7 @@ int main()
     testFog();
     testDestructible();
     testDestructibleCollapse();
+    testDestructibleBatches();
     testDrawToFarPlane();
     testLightShafts();
     testGamepadInput();

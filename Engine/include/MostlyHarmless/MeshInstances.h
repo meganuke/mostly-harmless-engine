@@ -29,6 +29,8 @@ struct MeshInstance
 // The copy a matrix stands for: where it puts the origin, how it turns and how much it
 // scales each axis. A matrix that shears or mirrors has no such copy and comes out near it.
 MH_API MeshInstance meshInstanceFrom(const Matrix4& matrix);
+// The matrix a copy stands for: what meshInstanceFrom undoes.
+MH_API Matrix4 meshInstanceMatrix(const MeshInstance& copy);
 
 // A range of the mesh's indices and what it is drawn with (MeshInstances::submit).
 struct MeshInstancesPart
@@ -81,6 +83,8 @@ public:
     // The copies after it move down one.
     void remove(int index);
     void clear();
+    // A number that changes every time the copies do, and that no two lists share.
+    std::uint64_t revision() const { return m_revision; }
 
     // parts is what Scene worked out from the two ids. world and worldRevision are the
     // node's (Node::worldMatrix, Node::worldRevision).
@@ -121,6 +125,9 @@ private:
     std::uint64_t m_uploadedPlacement = 0;
     Matrix4 m_uploadedViewProj;
     bool m_noMemoryLogged = false;
+    // Appended. revision's.
+    std::uint64_t m_revision = 0;
+    void changed();
 };
 
 } // namespace mh

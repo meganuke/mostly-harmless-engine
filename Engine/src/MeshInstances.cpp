@@ -6,6 +6,7 @@
 #include "MostlyHarmless/Mesh.h"
 #include "MostlyHarmless/RenderSystem.h"
 
+#include <atomic>
 #include <cstring>
 
 namespace mh
@@ -16,7 +17,23 @@ namespace
 // Below this the pool wakes later than the caller is done.
 constexpr std::uint32_t kCopyGrain = 1024;
 
+// The last revision given to a list: one count for all of them, so no two share a number.
+std::atomic<std::uint64_t> g_revision{0};
+
 Matrix4 copyMatrix(const MeshInstance& copy)
+{
+    return meshInstanceMatrix(copy);
+}
+
+std::uint64_t mix(std::uint64_t seed, std::uint64_t value)
+{
+    seed = (seed ^ value) * 0x9E3779B97F4A7C15ull;
+    return seed ^ (seed >> 32);
+}
+
+} // namespace
+
+Matrix4 meshInstanceMatrix(const MeshInstance& copy)
 {
     Matrix4 local = copy.rotation.toMatrix();
     for (int row = 0; row < 3; ++row)
@@ -30,14 +47,6 @@ Matrix4 copyMatrix(const MeshInstance& copy)
     local.m[14] = copy.position.z;
     return local;
 }
-
-std::uint64_t mix(std::uint64_t seed, std::uint64_t value)
-{
-    seed = (seed ^ value) * 0x9E3779B97F4A7C15ull;
-    return seed ^ (seed >> 32);
-}
-
-} // namespace
 
 MeshInstance meshInstanceFrom(const Matrix4& matrix)
 {
@@ -64,7 +73,16 @@ MeshInstance meshInstanceFrom(const Matrix4& matrix)
     return copy;
 }
 
-MeshInstances::MeshInstances() : NodeObject(NodeObjectKind::MeshInstances) {}
+MeshInstances::MeshInstances() : NodeObject(NodeObjectKind::MeshInstances)
+{
+    changed();
+}
+
+void MeshInstances::changed()
+{
+    m_placed = false;
+    m_revision = ++g_revision;
+}
 
 MeshInstances::~MeshInstances()
 {
@@ -91,13 +109,13 @@ void MeshInstances::releaseGpu()
 void MeshInstances::setInstances(std::vector<MeshInstance> instances)
 {
     m_instances = std::move(instances);
-    m_placed = false;
+    changed();
 }
 
 int MeshInstances::add(const MeshInstance& instance)
 {
     m_instances.push_back(instance);
-    m_placed = false;
+    changed();
     return static_cast<int>(m_instances.size()) - 1;
 }
 
@@ -108,7 +126,7 @@ void MeshInstances::set(int index, const MeshInstance& instance)
         return;
     }
     m_instances[static_cast<std::size_t>(index)] = instance;
-    m_placed = false;
+    changed();
 }
 
 MeshInstance MeshInstances::instance(int index) const
@@ -123,13 +141,13 @@ void MeshInstances::remove(int index)
         return;
     }
     m_instances.erase(m_instances.begin() + index);
-    m_placed = false;
+    changed();
 }
 
 void MeshInstances::clear()
 {
     m_instances.clear();
-    m_placed = false;
+    changed();
 }
 
 void MeshInstances::placeCopies(const Matrix4& world)

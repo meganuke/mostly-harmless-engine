@@ -64,6 +64,7 @@ class Navigation;
 class NavAgent;
 class DungeonBuilder;
 class CityBuilder;
+class Destructible;
 class SwarmSpawner;
 class Sound;
 class VideoPlayer;
@@ -153,6 +154,7 @@ private:
     void queueCreateNavAgent();
     void queueCreateDungeonBuilder();
     void queueCreateCityBuilder();
+    void queueCreateDestructible();
     void queueCreateSwarmSpawner();
     void queueCreateSound();
     void queueCreateAnimator();
@@ -641,6 +643,7 @@ private:
     void drawNavAgentInspector(mh::NavAgent& agent);
     void drawDungeonBuilderInspector(mh::DungeonBuilder& builder);
     void drawCityBuilderInspector(mh::CityBuilder& builder);
+    void drawDestructibleInspector(mh::Destructible& destructible);
     void drawDungeonPrefabRooms(mh::DungeonBuilder& builder);
     void drawDungeonSpawns(mh::DungeonBuilder& builder);
     // A combo of the project's prefabs with (none) first. True when another was chosen.
@@ -964,6 +967,7 @@ private:
         CreateNavAgent,
         CreateDungeonBuilder,
         CreateCityBuilder,
+        CreateDestructible,
         CreateSwarmSpawner,
         CreateSound,
         CreateAnimator,

@@ -58,6 +58,8 @@ class Vehicle;
 class SoftBody;
 class VirtualGeometry;
 class VirtualGeometryPass;
+class Destructible;
+class InstanceBatches;
 struct VirtualGeometryStats;
 struct VirtualMeshData;
 class Collider;
@@ -322,6 +324,9 @@ public:
     Node* createMeshInstancesNode(Node* parent, std::string name);
     // A node with a Destructible (Destructible.h), made of the meshes put under it.
     Node* createDestructibleNode(Node* parent, std::string name);
+    // Puts a Destructible on a node: the meshes under it become its blocks. The one already
+    // there, if any.
+    Destructible* addDestructible(Node* node);
     // Damage at a point of the world to every Destructible of the scene it reaches
     // (Destructible::damage). Returns how many blocks it broke.
     int damage(const vector3& point, float radius, float amount, Node* by = nullptr);
@@ -806,6 +811,9 @@ private:
     const std::unordered_multimap<std::string, nlohmann::json>& prefabNoise(const std::string& file, const nlohmann::json& base);
     // The prefabs a node was found linked to that are not in the project: each is said once.
     std::unordered_set<std::string> m_prefabMissingSaid;
+    // Appended. The pieces of every destructible, drawn a list for each kind of piece in the
+    // scene (InstanceBatch.h), made when the first one is drawn.
+    std::unique_ptr<InstanceBatches> m_pieceBatches;
 };
 
 } // namespace mh

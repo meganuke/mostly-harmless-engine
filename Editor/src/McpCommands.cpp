@@ -51,6 +51,7 @@
 #include "MostlyHarmless/Navigation.h"
 #include "MostlyHarmless/DungeonBuilder.h"
 #include "MostlyHarmless/CityBuilder.h"
+#include "MostlyHarmless/Destructible.h"
 #include "MostlyHarmless/Sprite.h"
 #include "MostlyHarmless/Terrain.h"
 #include "MostlyHarmless/Tilemap.h"
@@ -768,6 +769,10 @@ void appendObjectKinds(const mh::Node& node, nlohmann::json& kinds)
         else if (object->asCityBuilder())
         {
             kinds.push_back("cityBuilder");
+        }
+        else if (object->asDestructible())
+        {
+            kinds.push_back("destructible");
         }
         else if (object->asSwarmSpawner())
         {
@@ -1607,6 +1612,10 @@ void appendNodeDetailProps(const mh::Scene& scene, const mh::Node& node, nlohman
         {
             kinds.push_back("cityBuilder");
         }
+        else if (object->asDestructible())
+        {
+            kinds.push_back("destructible");
+        }
         else if (object->asSwarmSpawner())
         {
             kinds.push_back("swarmSpawner");
@@ -2308,6 +2317,16 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         else if (kind == "cityBuilder" || kind == "citybuilder")
         {
             created = scene().createCityBuilderNode(parent, name.empty() ? "City Builder" : name);
+        }
+        else if (kind == "destructible")
+        {
+            // On the parent itself: the node the pieces of the building are under, which the
+            // call has to name.
+            if (parentName.empty() || parent == &scene().root() || !scene().addDestructible(parent))
+            {
+                return errResult(request, "destructible_refused");
+            }
+            created = parent;
         }
         else if (kind == "dungeonBuilder" || kind == "dungeonbuilder")
         {
@@ -7966,6 +7985,243 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"parts", mesh ? static_cast<int>(mesh->subMeshes().empty() ? 1 : mesh->subMeshes().size()) : 0},
              {"castShadows", copies->castShadows()},
              {"count", copies->count()}});
+    }
+
+    if (type == "set_destructible")
+    {
+        std::string nodeResolveError;
+        mh::Node* node = resolveNode(scene(), params.value("name", ""), &nodeResolveError);
+        if (!node)
+        {
+            return errResult(request, nodeResolveError.empty() ? "node_not_found" : nodeResolveError);
+        }
+        mh::Destructible* destructible = nullptr;
+        for (const auto& object : node->objects())
+        {
+            destructible = destructible ? destructible : (object ? object->asDestructible() : nullptr);
+        }
+        if (!destructible)
+        {
+            return errResult(request, "no_destructible_on_node");
+        }
+        // Refusals first, so a call that is refused changes nothing.
+        mh::DestructibleSource source = destructible->source();
+        if (params.contains("source"))
+        {
+            const std::string named = params["source"].is_string() ? params["source"].get<std::string>() : std::string();
+            if (named != "pieces" && named != "cut")
+            {
+                return errResult(request, "bad_source");
+            }
+            source = named == "cut" ? mh::DestructibleSource::Cut : mh::DestructibleSource::Pieces;
+        }
+        std::string meshId = destructible->meshId();
+        std::vector<std::string> materials = destructible->materialIds();
+        if (params.contains("like"))
+        {
+            // The mesh and the materials of a mesh node: the model that is cut.
+            std::string likeError;
+            mh::Node* like = params["like"].is_string() ? resolveNode(scene(), params["like"].get<std::string>(), &likeError) : nullptr;
+            if (!like)
+            {
+                return errResult(request, "like_not_found");
+            }
+            const mh::GameObject* model = nullptr;
+            for (const auto& object : like->objects())
+            {
+                model = model ? model : (object ? object->asGameObject() : nullptr);
+            }
+            if (!model || !model->mesh() || scene().idOf(model->mesh()).empty())
+            {
+                return errResult(request, "like_has_no_mesh");
+            }
+            meshId = scene().idOf(model->mesh());
+            materials.clear();
+            for (const mh::Material* material : model->materials())
+            {
+                materials.push_back(material ? scene().idOf(material) : std::string());
+            }
+        }
+        if (params.contains("mesh"))
+        {
+            if (!params["mesh"].is_string())
+            {
+                return errResult(request, "bad_mesh");
+            }
+            meshId = params["mesh"].get<std::string>();
+        }
+        if (params.contains("materials"))
+        {
+            if (!params["materials"].is_array())
+            {
+                return errResult(request, "bad_materials");
+            }
+            materials.clear();
+            for (const auto& entry : params["materials"])
+            {
+                if (!entry.is_string())
+                {
+                    return errResult(request, "bad_materials");
+                }
+                materials.push_back(entry.get<std::string>());
+            }
+        }
+        mh::vector3 cell = destructible->cell();
+        if (params.contains("cell") && (!parseVec3(params["cell"], cell) || !(cell.x >= 0.05f && cell.y >= 0.05f && cell.z >= 0.05f) ||
+                                        cell.x > 1000.f || cell.y > 1000.f || cell.z > 1000.f))
+        {
+            return errResult(request, "bad_cell");
+        }
+        // A number of the call within what the setting takes, or the setting as it is.
+        std::string refused;
+        const auto number = [&](const char* key, float low, float high, float now) {
+            if (!params.contains(key))
+            {
+                return now;
+            }
+            const float value = params[key].is_number() ? params[key].get<float>() : low - 1.f;
+            if (!(value >= low && value <= high))
+            {
+                refused = refused.empty() ? std::string("bad_") + key : refused;
+                return now;
+            }
+            return value;
+        };
+        const float blockHealth = number("blockHealth", 1.f, 1.0e9f, destructible->blockHealth());
+        const float density = number("density", 1.f, 100000.f, destructible->density());
+        const float anchorHeight = number("anchorHeight", 0.f, 1000.f, destructible->anchorHeight());
+        const float floorHeight = number("floorHeight", 0.1f, 1000.f, destructible->floorHeight());
+        const float destroyedShare = number("destroyedShare", 0.f, 1.f, destructible->destroyedShare());
+        const float warning = number("warning", 0.f, 60.f, destructible->warning());
+        const float chunkSize = number("chunkSize", 0.1f, 1000.f, destructible->chunkSize());
+        const float smallChunkMass = number("smallChunkMass", 0.f, 1.0e9f, destructible->smallChunkMass());
+        int maxSpan = destructible->maxSpan();
+        if (params.contains("maxSpan"))
+        {
+            if (!params["maxSpan"].is_number_integer() || params["maxSpan"].get<int>() < 0 || params["maxSpan"].get<int>() > 1000)
+            {
+                refused = refused.empty() ? "bad_maxSpan" : refused;
+            }
+            else
+            {
+                maxSpan = params["maxSpan"].get<int>();
+            }
+        }
+        std::uint32_t layer = destructible->layer();
+        std::uint32_t chunkLayer = destructible->chunkLayer();
+        std::uint32_t smallChunkLayer = destructible->smallChunkLayer();
+        const auto layerOf = [&](const char* key, std::uint32_t& out) {
+            if (params.contains(key) && (!parseLayerMask(params[key], out) || std::string(layerMaskName(out)) == "Custom"))
+            {
+                refused = refused.empty() ? std::string("bad_") + key : refused;
+            }
+        };
+        layerOf("layer", layer);
+        layerOf("chunkLayer", chunkLayer);
+        layerOf("smallChunkLayer", smallChunkLayer);
+        if (!refused.empty())
+        {
+            return errResult(request, refused);
+        }
+        if (!meshId.empty() && !ensureMeshInScene(meshId))
+        {
+            return errResult(request, "mesh_not_found");
+        }
+        for (const std::string& id : materials)
+        {
+            if (!id.empty() && !ensureMaterialInScene(id))
+            {
+                return errResult(request, "material_not_found");
+            }
+        }
+        destructible->setSource(source);
+        destructible->setMeshId(meshId);
+        destructible->setMaterialIds(materials);
+        destructible->setCell(cell);
+        destructible->setBlockHealth(blockHealth);
+        destructible->setDensity(density);
+        destructible->setAnchorHeight(anchorHeight);
+        destructible->setFloorHeight(floorHeight);
+        destructible->setDestroyedShare(destroyedShare);
+        destructible->setMaxSpan(maxSpan);
+        destructible->setLayer(layer);
+        destructible->setWarning(warning);
+        destructible->setChunkSize(chunkSize);
+        destructible->setChunkLayer(chunkLayer);
+        destructible->setSmallChunkMass(smallChunkMass);
+        destructible->setSmallChunkLayer(smallChunkLayer);
+        // What will be a block when the game runs: every mesh on an active node under this
+        // one, or the cells of the grid over the mesh's box.
+        int pieces = 0;
+        {
+            std::vector<const mh::Node*> stack;
+            for (const auto& child : node->children())
+            {
+                if (child)
+                {
+                    stack.push_back(child.get());
+                }
+            }
+            while (!stack.empty())
+            {
+                const mh::Node* at = stack.back();
+                stack.pop_back();
+                if (!at->active())
+                {
+                    continue;
+                }
+                for (const auto& child : at->children())
+                {
+                    if (child)
+                    {
+                        stack.push_back(child.get());
+                    }
+                }
+                for (const auto& object : at->objects())
+                {
+                    const mh::GameObject* piece = object ? object->asGameObject() : nullptr;
+                    if (piece && piece->mesh() && piece->mesh()->indexCount() >= 3)
+                    {
+                        ++pieces;
+                        break;
+                    }
+                }
+            }
+        }
+        int cells = 0;
+        if (const mh::Mesh* mesh = meshId.empty() ? nullptr : scene().mesh(meshId))
+        {
+            mh::Aabb box;
+            mh::mhMeshBounds(mesh, &box);
+            if (!box.empty)
+            {
+                const auto across = [](float from, float to, float size) { return std::max(1, static_cast<int>(std::ceil((to - from) / size))); };
+                const mh::vector3 size = destructible->cell();
+                cells = across(box.min.x, box.max.x, size.x) * across(box.min.y, box.max.y, size.y) * across(box.min.z, box.max.z, size.z);
+            }
+        }
+        const bool cut = destructible->source() == mh::DestructibleSource::Cut;
+        return okResult(
+            request,
+            {{"name", node->name()},
+             {"source", cut ? "cut" : "pieces"},
+             {"mesh", destructible->meshId()},
+             {"materials", destructible->materialIds()},
+             {"cell", {destructible->cell().x, destructible->cell().y, destructible->cell().z}},
+             {"pieces", pieces},
+             {"cells", cells},
+             {"blockHealth", destructible->blockHealth()},
+             {"density", destructible->density()},
+             {"maxSpan", destructible->maxSpan()},
+             {"anchorHeight", destructible->anchorHeight()},
+             {"floorHeight", destructible->floorHeight()},
+             {"destroyedShare", destructible->destroyedShare()},
+             {"layer", layerMaskName(destructible->layer())},
+             {"warning", destructible->warning()},
+             {"chunkSize", destructible->chunkSize()},
+             {"chunkLayer", layerMaskName(destructible->chunkLayer())},
+             {"smallChunkMass", destructible->smallChunkMass()},
+             {"smallChunkLayer", layerMaskName(destructible->smallChunkLayer())}});
     }
 
     if (type == "set_virtual_geometry")

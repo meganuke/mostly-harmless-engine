@@ -80,6 +80,7 @@ Simulation and characters:
 | `navigation` | The walkable floor (mesh or grid), links, areas and agents |
 | `swarm` | Crowds simulated on the GPU, spawners, statuses, the API to fight them |
 | `liquids` | Liquid volumes and emitters, sand, liquid surfaces, buoyancy |
+| `destruction` | Destructibles: buildings made of the pieces of a kit or cut from one model, their settings, damage and events from game code |
 | `characters` | Expression rigs (faces) and puppets (2D characters) |
 | `dungeon` | The dungeon builder, the city builder and stamp mode |
 

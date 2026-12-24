@@ -178,7 +178,7 @@ def create_node(
     meshId: str = "",
     materialId: str = "",
 ) -> str:
-    """Create a node. kind: empty|light|camera|particles|line|reactiveFog|cloth|rope|springBones|swarm|swarmSpawner|meshInstances|navigation|dungeonBuilder|liquidVolume|liquidEmitter|liquidSurface|expressionRig|videoPlayer|puppet|terrain|sound|animator|sprite|tilemap|collider|character|cube|pyramid|sphere|cone|mesh.
+    """Create a node. kind: empty|light|camera|particles|line|reactiveFog|cloth|rope|springBones|swarm|swarmSpawner|meshInstances|destructible|navigation|dungeonBuilder|liquidVolume|liquidEmitter|liquidSurface|expressionRig|videoPlayer|puppet|terrain|sound|animator|sprite|tilemap|collider|character|cube|pyramid|sphere|cone|mesh.
 
     kind=mesh requires meshId (library mesh). The id of a skinned character makes one plain
     node with that id, not the character's tree: duplicate_node the tree the import placed.
@@ -189,6 +189,8 @@ def create_node(
     kind=swarm creates a Swarm (a crowd simulated on the GPU; configure with set_swarm) and kind=swarmSpawner a Swarm
     spawner (parent = the swarm's node or one under it; configure with set_swarm_spawner).
     kind=meshInstances creates Mesh instances (one mesh drawn many times in one call; fill with set_mesh_instances).
+    kind=destructible puts a Destructible on the parent node itself (parent is required): the meshes under it
+    become the blocks of something that breaks when the game runs (configure with set_destructible).
     kind=virtualGeometry creates a Virtual geometry (a dense mesh drawn by clusters, at the detail the view needs;
     configure with set_virtual_geometry; its mesh needs set_mesh_virtual first).
     kind=navigation creates a Navigation (the walkable floor of the scene, measured from its colliders; configure
@@ -2425,6 +2427,78 @@ def set_mesh_instances(
     if like:
         params["like"] = like
     return _call("set_mesh_instances", params)
+
+
+@mcp.tool()
+def set_destructible(
+    name: str,
+    source: str | None = None,
+    mesh: str | None = None,
+    materials: list[str] | None = None,
+    like: str = "",
+    cell: list[float] | None = None,
+    blockHealth: float | None = None,
+    density: float | None = None,
+    maxSpan: int | None = None,
+    anchorHeight: float | None = None,
+    floorHeight: float | None = None,
+    destroyedShare: float | None = None,
+    layer: str | None = None,
+    warning: float | None = None,
+    chunkSize: float | None = None,
+    chunkLayer: str | None = None,
+    smallChunkMass: float | None = None,
+    smallChunkLayer: str | None = None,
+) -> str:
+    """Destructible on a node (put one there with create_node kind=destructible parent=<the node>):
+    something that breaks. It is made of blocks that hold each other up; damage from game code breaks
+    blocks, and what loses its supports is warned of and falls as chunks. The blocks are made when the
+    game runs: the editor shows the meshes as they are and nothing breaks there. guide(topic="destruction")
+    has the whole subject.
+
+    source="pieces" (the default): every mesh on an active node under this one is a block, so a building
+    put together from the pieces of a kit is used as it is. The pieces have to touch to hold each other.
+    source="cut": one library mesh (mesh, with one library material for each of its parts in materials;
+    or like = the name of a mesh node, whose mesh and materials are taken) is cut along a grid of cells
+    of size cell [x, y, z], each cell's share a block. The destructible draws that mesh itself.
+    blockHealth is the damage a block takes (1 or more), density the kilograms a cubic metre of a
+    block's box, maxSpan the most steps sideways from what holds it that a block stands at (0: any
+    number), anchorHeight how far over the lowest underside a block still stands on the ground,
+    floorHeight how tall a storey is and destroyedShare (0 to 1) the share of its weight under which
+    it counts as destroyed. warning is the seconds what has lost its supports still stands (0: none)
+    and chunkSize how large a part falls as one body. layer, chunkLayer and smallChunkLayer are
+    collision layers by name; a chunk lighter than smallChunkMass kilograms falls on smallChunkLayer
+    and is no body once it lies (0: no chunk is light).
+    Returns every setting, pieces (the meshes under the node that will be blocks) and cells (the cells
+    of the grid over the mesh's box, the most blocks a cut can make).
+    Errors: no_destructible_on_node, bad_source, like_not_found, like_has_no_mesh, bad_mesh,
+    bad_materials, bad_cell, bad_<a number's name>, bad_maxSpan, bad_layer, bad_chunkLayer,
+    bad_smallChunkLayer, mesh_not_found, material_not_found; nothing changes on an error.
+    """
+    params: dict[str, Any] = {"name": name}
+    for key, val in (
+        ("source", source),
+        ("mesh", mesh),
+        ("materials", materials),
+        ("cell", cell),
+        ("blockHealth", blockHealth),
+        ("density", density),
+        ("maxSpan", maxSpan),
+        ("anchorHeight", anchorHeight),
+        ("floorHeight", floorHeight),
+        ("destroyedShare", destroyedShare),
+        ("layer", layer),
+        ("warning", warning),
+        ("chunkSize", chunkSize),
+        ("chunkLayer", chunkLayer),
+        ("smallChunkMass", smallChunkMass),
+        ("smallChunkLayer", smallChunkLayer),
+    ):
+        if val is not None:
+            params[key] = val
+    if like:
+        params["like"] = like
+    return _call("set_destructible", params)
 
 
 @mcp.tool()

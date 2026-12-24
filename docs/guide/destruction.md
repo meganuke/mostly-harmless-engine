@@ -1,0 +1,124 @@
+# Destruction
+
+A `Destructible` is something that breaks: a building, a wall, a bridge. It is made of blocks that hold each other up. Damage breaks blocks, what is left without support is warned of and then falls as chunks, and the destructible tells game code what happened and who did it. `docs/destruction.md` is the reference; this topic is how to make one with the tools.
+
+## What it is made of
+
+A destructible goes on a node. Its blocks come from one of two places (`source`):
+
+| `source` | The blocks | Use it for |
+| --- | --- | --- |
+| `pieces` (the default) | Every mesh on an active node under the destructible's node, at any depth. Each mesh is one block. | A building put together from the pieces of a modular kit: walls, slabs, columns, each its own mesh node. It is used as it is. |
+| `cut` | One library mesh, cut along a grid of cells. Each cell's share of the mesh is one block. | A finished model that is one mesh. |
+
+The blocks are made when the game runs. The editor does not run a destructible: there the nodes under it are what they are, a destructible cut from a mesh is drawn as that mesh, whole, and nothing breaks. To see one break, run the game (`guide(topic="debugging")`).
+
+While it stands a destructible costs little: one body of the physics world for all its blocks, and the same kind of piece of every destructible of the scene in one draw. No block is a node.
+
+## A building made of pieces
+
+1. Put the pieces under one node, or take a node that already has them under it: a prefab of a building made from a kit, instantiated.
+2. `create_node(kind="destructible", parent="<that node>")` puts the Destructible on that node itself. No child is created. It answers `destructible_refused` when `parent` is left out. A node that has one keeps it.
+3. `set_destructible` changes its settings and answers with all of them and with `pieces`, how many meshes under the node will be blocks.
+
+```
+create_node(kind="empty", name="Tower")
+create_node(kind="mesh", parent="Tower", name="Column A", meshId="KitColumn")
+...
+create_node(kind="destructible", parent="Tower")
+set_destructible(name="Tower", blockHealth=80, maxSpan=3, floorHeight=3.2)
+```
+
+What makes a building of pieces hold and fall well:
+
+- **The pieces touch.** Two blocks hold each other when their boxes touch, with a few centimetres of slack. A block is the box round the piece's mesh, so a piece with a gap round it holds nothing. A piece that touches nothing which reaches the ground holds by itself and never falls.
+- **Something stands on the ground.** The blocks whose underside is within `anchorHeight` of the lowest underside are the anchors. Everything else stands while it has a way to an anchor.
+- **The pieces are library meshes with library materials.** A piece whose mesh was made in code, or whose material is an instance, is left as a plain node.
+- **Materials are opaque.** A blended material is not drawn on a block.
+
+## One model, cut
+
+1. `create_node(kind="empty", name="Wall")`, then `create_node(kind="destructible", parent="Wall")`.
+2. `set_destructible(name="Wall", source="cut", like="<a mesh node>")` takes the mesh and the materials of a mesh node of the scene. `mesh` and `materials` name them directly instead.
+3. Delete or deactivate the mesh node the model was copied from: the destructible draws the model itself.
+4. `cell` is the size of a block. The answer's `cells` is how many cells the grid has over the mesh's box, the most blocks there can be.
+
+```
+set_destructible(name="Wall", source="cut", like="WallModel", cell=[1, 1, 1], blockHealth=60)
+delete_node(name="WallModel")
+```
+
+The cut puts nothing on the faces it opens: where a block has gone the mesh is open, and the inside of a thick model shows. Whether a model cut this way stands and falls believably depends on the model; look at it in the running game.
+
+## Settings
+
+All of them are arguments of `set_destructible`. Lengths are in the node's own space: under a scaled node they grow with it.
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `source` | `"pieces"` | `"pieces"` or `"cut"`. |
+| `mesh`, `materials`, `like` | none | Cut: the library mesh and one material for each part of it, or the mesh node to take both from. |
+| `cell` | `[2, 3, 2]` | Cut: the size of a cell of the grid, 0.05 to 1000 each way. |
+| `blockHealth` | `100` | The damage a block takes before it breaks, 1 or more. |
+| `density` | `600` | Kilograms a cubic metre of a block's box: what a block and a falling chunk weigh. |
+| `maxSpan` | `3` | The most steps sideways from what holds it that a block stands at. A block that rests on another is no step. 0: any number, so only what is cut off from the ground falls. |
+| `anchorHeight` | `0.25` | How far over the lowest underside a block still stands on the ground. |
+| `floorHeight` | `3` | How tall a storey is: which floor a block is in, for the `floorFell` event. |
+| `destroyedShare` | `0.25` | It counts as destroyed when what stands weighs no more than this share of the whole. |
+| `layer` | `"Environment"` | The collision layer of its body, by name. |
+| `warning` | `0.5` | Seconds what has lost its supports still stands before it comes off. 0: at once. |
+| `chunkSize` | `4` | How large a part falls as one body. |
+| `chunkLayer` | `"Environment"` | The layer of a falling chunk and of the chunks that lie. |
+| `smallChunkMass` | `0` | A chunk lighter than this, in kilograms, falls on `smallChunkLayer` and is no body once it lies. 0: none is. |
+| `smallChunkLayer` | `"Environment"` | The layer of a light chunk while it falls. |
+
+How the settings shape a fall:
+
+- **`maxSpan`** is how far a floor reaches from its supports. With 3, a slab three slabs away from the nearest column still stands, and the fourth falls. Lower it and more comes down when a column goes; 0 keeps everything that still touches the ground through something.
+- **`chunkSize`** is the size of the bodies that fall. A building that loses its lowest storey drops as chunks of this size, lands and may fall over. A chunk stays whole when it lands. Smaller chunks are more bodies.
+- **At most 64 chunks fall at once**, of all the destructibles there are. What would be one too many crumbles where it is, with no body. Game code changes the limit with `mh::Destructible::setMaxMovingChunks`.
+- **Small chunks out of the player's way.** Make a layer for them with `set_physics_layers`, give it no collision with the player's layer, and set `smallChunkMass` and `smallChunkLayer`: light chunks then fall through the player and block nobody once they lie.
+
+What comes off needs the scene's physics on and something under it to fall on, a collider for the ground. With physics off it crumbles where it is, with no body.
+
+## Game code
+
+Game code does the damage and hears what happened. A behaviour keeps the `mh::Scene*` of its create context (`docs/game-behaviours.md`).
+
+```cpp
+#include "MostlyHarmless/Destructible.h"
+
+// A blast: every destructible of the scene within 2.5 m takes up to 120, less the farther
+// from the point. The last argument is who did it. Returns how many blocks broke.
+m_scene->damage(point, 2.5f, 120.f, shooterNode);
+```
+
+```cpp
+// On the destructible's node: what its events say.
+node->local().subscribe("collapseWarning", [](const mh::EventArgs& args) {
+    // Blocks will come off in args.getFloat("seconds"): get out from under args.getVector3("point").
+});
+node->local().subscribe("impact", [](const mh::EventArgs& args) {
+    mh::Node* hit = args.getNode("other");      // what the chunk fell on
+    const float impulse = args.getFloat("impulse"); // how hard, in newton seconds
+    mh::Node* by = args.getNode("by");          // who brought it down
+});
+```
+
+| Event | When |
+| --- | --- |
+| `blockBroken` | A block took all the damage it could. |
+| `collapseWarning` | Blocks lost their supports and will come off in `seconds`. |
+| `collapse` | They came off, as `chunks` bodies. |
+| `impact` | A falling chunk hit something: `other`, `point`, `speed`, `impulse`. |
+| `floorFell` | Half the blocks of a storey no longer stand. Once for each storey. |
+| `destroyed` | What stands weighs no more than `destroyedShare` of the whole. Once. |
+
+Each event has `by`, the node given with the damage that caused it. `docs/destruction.md` lists every field.
+
+## What it does not do
+
+- What has broken is not written to the scene file: a scene that is loaded again stands whole.
+- A chunk does not break up when it lands, and is drawn where the physics step left it, not between steps.
+- A block that breaks leaves no rubble and no dust.
+- Nothing of a destructible shows in the editor's viewport as blocks: the pieces are plain nodes there.

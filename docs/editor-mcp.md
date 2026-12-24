@@ -263,7 +263,7 @@ Lists every node of the open scene. It takes no arguments.
 
 Each node has its `name`, `path`, `parent` and the kinds of objects on it. A node also carries `meshId`, `materialId`, `clip` and `textureFile` when it has them, `video` (the clip of a video player), `ghost` when it is not 0 and `ghostColor` when it is not white.
 
-The object kinds reported include `terrain`, `swarm`, `swarmSpawner`, `meshInstances`, `navigation`, `navAgent`, `dungeonBuilder`, `cityBuilder`, `liquidVolume`, `liquidEmitter`, `liquidSurface`, `expressionRig`, `puppet`, `cloth`, `springBones`, `rope`, `joint`, `ragdoll`, `videoPlayer` and `animator`.
+The object kinds reported include `terrain`, `swarm`, `swarmSpawner`, `meshInstances`, `navigation`, `navAgent`, `dungeonBuilder`, `cityBuilder`, `destructible`, `liquidVolume`, `liquidEmitter`, `liquidSurface`, `expressionRig`, `puppet`, `cloth`, `springBones`, `rope`, `joint`, `ragdoll`, `videoPlayer` and `animator`.
 
 ### `get_node`
 
@@ -351,6 +351,7 @@ Creates one node, or attaches a component to the parent node for the kinds that 
 | `swarm` | A swarm, a crowd simulated on the GPU. | `set_swarm` |
 | `swarmSpawner` | A swarm spawner. `parent` is the swarm's node or one under it. | `set_swarm_spawner` |
 | `meshInstances` | Mesh instances: one mesh drawn many times in one call. | `set_mesh_instances` |
+| `destructible` | A Destructible on the parent node itself, the node the pieces of a building are under. No child is created. `parent` is required: without it the answer is `destructible_refused`. | `set_destructible` |
 | `virtualGeometry` | A Virtual geometry: a dense mesh drawn by clusters, at the detail the view needs. Its mesh needs `set_mesh_virtual`. | `set_virtual_geometry` |
 | `navigation` | A Navigation: the walkable floor of the scene. | `set_navigation` |
 | `dungeonBuilder` | A dungeon builder. | `set_dungeon_builder` |
@@ -890,6 +891,42 @@ Each copy is `{"position": [x, y, z], "rotation": [x, y, z], "scale": [x, y, z] 
 Returns `mesh`, `materials`, `parts` (how many materials the mesh takes), `castShadows` and `count`.
 
 Errors: `no_mesh_instances_on_node`, `like_not_found`, `like_has_no_mesh`, `bad_mesh`, `bad_materials`, `bad_castShadows`, `bad_instances`, `bad_add`, `mesh_not_found`, `material_not_found`. Nothing changes on an error.
+
+### `set_destructible`
+
+Sets a Destructible on a node (`create_node(kind="destructible", parent="<the node>")` puts one there): something that breaks. It is made of blocks that hold each other up. Damage from game code breaks blocks, and what loses its supports is warned of and falls as chunks. `guide(topic="destruction")` has the whole subject and `docs/destruction.md` the reference.
+
+The blocks are made when the game runs. The editor shows the meshes as they are, and nothing breaks there.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | The node. |
+| `source` | `"pieces"` or `"cut"` | Where the blocks come from. `pieces`: every mesh on an active node under this one is a block. `cut`: one mesh is cut along a grid. Another name answers `bad_source`. |
+| `mesh` | string | Cut: a library mesh id. |
+| `materials` | list of strings | Cut: one library material id for each part of the mesh. A part with none takes the first. Opaque materials only. |
+| `like` | string, default `""` | Cut: the name of a mesh node, whose mesh and materials are taken instead. |
+| `cell` | `[x, y, z]` | Cut: the size of a cell of the grid, 0.05 to 1000 each way, in the node's own space. |
+| `blockHealth` | number, 1 or more | The damage a block takes before it breaks. |
+| `density` | number, 1 to 100000 | Kilograms a cubic metre of a block's box. |
+| `maxSpan` | int, 0 to 1000 | The most steps sideways from what holds it that a block stands at. 0: any number. |
+| `anchorHeight` | number, 0 to 1000 | How far over the lowest underside a block still stands on the ground. |
+| `floorHeight` | number, 0.1 to 1000 | How tall a storey is. |
+| `destroyedShare` | number, 0 to 1 | The share of its weight under which it counts as destroyed. |
+| `layer` | string | The collision layer of its body, by name. |
+| `warning` | number, 0 to 60 | Seconds what has lost its supports still stands. 0: it comes off at once. |
+| `chunkSize` | number, 0.1 to 1000 | How large a part falls as one body. |
+| `chunkLayer` | string | The collision layer of a falling chunk and of the chunks that lie. |
+| `smallChunkMass` | number, 0 or more | A chunk lighter than this, in kilograms, falls on `smallChunkLayer` and is no body once it lies. 0: no chunk is light. |
+| `smallChunkLayer` | string | The collision layer of a light chunk while it falls. |
+
+A number out of its range, or a value that is not a number, answers `bad_` and the argument's name (`bad_blockHealth`). A layer that is not one of the project's answers `bad_layer`, `bad_chunkLayer` or `bad_smallChunkLayer`.
+
+Returns every setting, with the layers by name, and:
+
+- `pieces`: how many meshes under the node will be blocks with `source` at `pieces`.
+- `cells`: how many cells the grid has over the mesh's box, the most blocks a cut can make. 0 with no mesh.
+
+Errors: `no_destructible_on_node`, `bad_source`, `like_not_found`, `like_has_no_mesh`, `bad_mesh`, `bad_materials`, `bad_cell`, `bad_maxSpan`, `mesh_not_found`, `material_not_found`, and those above. Nothing changes on an error.
 
 ### `set_virtual_geometry`
 

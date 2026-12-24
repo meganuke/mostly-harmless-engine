@@ -20,7 +20,7 @@ This file lists every MCP tool of the editor, grouped by subject. The arguments 
 
 ## World
 
-`set_terrain`, `set_particle`, `set_line`, `set_city_builder`, `set_sprite`, `set_tilemap`, `set_sound`, `set_animator`, `set_collider`, `get_physics_layers`, `set_physics_layers`, `set_character`, `set_cloth`, `set_rope`, `set_joint`, `set_vehicle`, `set_soft_body`, `set_ragdoll`, `set_spring_bones`, `set_swarm`, `set_swarm_spawner`, `set_mesh_instances`, `set_virtual_geometry`, `set_navigation`, `set_nav_agent`, `set_dungeon_builder`, `set_expression_rig`, `import_puppet`, `puppet_edit`, `set_puppet`, `set_liquid_volume`, `set_liquid_emitter`, `set_liquid_surface`.
+`set_terrain`, `set_particle`, `set_line`, `set_city_builder`, `set_sprite`, `set_tilemap`, `set_sound`, `set_animator`, `set_collider`, `get_physics_layers`, `set_physics_layers`, `set_character`, `set_cloth`, `set_rope`, `set_joint`, `set_vehicle`, `set_soft_body`, `set_destructible`, `set_ragdoll`, `set_spring_bones`, `set_swarm`, `set_swarm_spawner`, `set_mesh_instances`, `set_virtual_geometry`, `set_navigation`, `set_nav_agent`, `set_dungeon_builder`, `set_expression_rig`, `import_puppet`, `puppet_edit`, `set_puppet`, `set_liquid_volume`, `set_liquid_emitter`, `set_liquid_surface`.
 
 ## Prefabs
 

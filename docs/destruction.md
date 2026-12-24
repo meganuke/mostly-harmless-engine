@@ -7,8 +7,14 @@ This page covers the `Destructible` node object and what the physics world has f
 ## What it costs while it stands
 
 - Its blocks are one body of the physics world, a compound with a box for each block, however many blocks it has.
-- From pieces, its blocks are drawn as copies, one draw for each kind of piece and material. Cut from a mesh, the blocks that stand are one mesh.
+- From pieces, its blocks are drawn as copies, and the same piece with the same materials goes in one draw for every destructible of the scene: two hundred buildings put together from the same three pieces are three draws, and three more into each shadow map that is drawn again.
+- Where a copy is on the screen is worked out by the GPU. A camera that moves makes the CPU write nothing; a copy is written to the GPU again when it moves (a chunk that falls), goes, or its destructible's node moves, and then only the copies of that destructible.
+- Cut from a mesh, the blocks that stand are one mesh, drawn once for each of its materials.
 - No block is a node, a collider or a body.
+
+On a renderer whose compute layer has no `instance_clip` program the CPU writes every copy whenever the camera moves, as a `MeshInstances` does, and on one that does not compute each copy is a draw of its own.
+
+Bench `T57` measures a street of 200 buildings of 168 pieces each ([Testing](testing.md)).
 
 ## Where the blocks come from
 
@@ -77,6 +83,7 @@ Blocks that lose their supports, and touch each other, come down together.
 - A chunk that falls 500 m under the destructible's base is let go, with its blocks.
 - In a scene with physics off there is nothing to fall in: what comes off crumbles.
 - `chunkCount()`, `chunkMoving(index)` and `chunkPlace(index, world)` tell how many chunks there are, falling or lying, and where one is.
+- A chunk stays whole when it lands. A building that loses its lowest storey drops as chunks of `chunkSize`, stands on them, and may fall over.
 
 ## Events
 
@@ -127,4 +134,11 @@ The object in a scene file is `"type": "destructible"`.
 
 The lengths are in the destructible's own space: under a node that is scaled they grow with it. What has broken is not in the scene file.
 
-`Scene::createDestructibleNode(parent, name)` makes a node with one. `setBlocks(blocks)` gives the blocks from code in place of a source, each a `DestructibleBlock` (a position, a rotation, half sizes, and optionally a mass, a health and `anchor`); `rebuild()` forgets them, and they are made again from the source the next time the scene runs.
+`Scene::createDestructibleNode(parent, name)` makes a node with one, and `Scene::addDestructible(node)` puts one on a node that has its pieces under it. `setBlocks(blocks)` gives the blocks from code in place of a source, each a `DestructibleBlock` (a position, a rotation, half sizes, and optionally a mass, a health and `anchor`); `rebuild()` forgets them, and they are made again from the source the next time the scene runs.
+
+## In the editor
+
+- **Create > Destructible** puts one on the selected node, the node the pieces are under. With no node selected it makes a new node.
+- The Inspector's **Destructible** section has every setting of the table above. With the blocks from the meshes under the node it shows how many pieces there are; with one mesh, cut, it has the mesh, a material for each of its parts and the cell, and shows how many cells the grid has.
+- The editor does not build a destructible: nothing breaks in it, and the viewport shows the nodes as they are.
+- The MCP tools are `create_node(kind="destructible")` and `set_destructible` ([Editor MCP](editor-mcp.md)), and `docs/guide/destruction.md` is the guide's topic.

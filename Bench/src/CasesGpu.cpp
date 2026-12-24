@@ -9,6 +9,7 @@
 #include "MostlyHarmless/Collider.h"
 #include "MostlyHarmless/ReactiveFog.h"
 #include "MostlyHarmless/Asset.h"
+#include "MostlyHarmless/Destructible.h"
 #include "MostlyHarmless/DungeonBuilder.h"
 #include "MostlyHarmless/GameObject.h"
 #include "MostlyHarmless/Navigation.h"
@@ -11237,6 +11238,499 @@ CaseResult runT56(Session* session)
             " with every ball drawn behind the wall); mean difference " + num(static_cast<float>(fromOpen.mean)) +
             " of 255 from the meshes drawn whole, " + std::to_string(fromOpen.apart) + " pixels far apart");
     session->onDraw = nullptr;
+    return result;
+}
+
+// T57: a street of destructibles. 200 buildings in 20 rows of 10, each put together from 168
+// pieces of three kinds (columns, slabs, wall panels) on eight storeys, read from a scene
+// file as a game's would be. What they cost while they stand (the frame, the draws, the
+// bodies), what a blast costs, and one building brought down by its four columns: the
+// warning, the chunks within their limit, and the picture before and after.
+CaseResult runT57(Session* session)
+{
+    CaseResult result;
+    result.id = "T57";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mh-bench-t57";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    // A box with a normal for each face.
+    const auto boxFile = [&dir](const char* name, const mh::vector3& half) {
+        std::vector<mh::Vertex> corners;
+        std::vector<std::uint32_t> triangles;
+        const auto face = [&](const mh::vector3& a, const mh::vector3& b, const mh::vector3& c, const mh::vector3& d) {
+            const std::uint32_t first = static_cast<std::uint32_t>(corners.size());
+            const mh::vector3 normal = mh::cross(b - a, c - a).normalized();
+            for (const mh::vector3& at : {a, b, c, d})
+            {
+                mh::Vertex vertex;
+                vertex.position = at;
+                vertex.normal = normal;
+                vertex.tangent = (b - a).normalized();
+                vertex.bitangentSign = 1.f;
+                corners.push_back(vertex);
+            }
+            for (const std::uint32_t index : {0u, 1u, 2u, 0u, 2u, 3u})
+            {
+                triangles.push_back(first + index);
+            }
+        };
+        const float x = half.x;
+        const float y = half.y;
+        const float z = half.z;
+        face({-x, -y, z}, {x, -y, z}, {x, y, z}, {-x, y, z});
+        face({x, -y, -z}, {-x, -y, -z}, {-x, y, -z}, {x, y, -z});
+        face({x, -y, z}, {x, -y, -z}, {x, y, -z}, {x, y, z});
+        face({-x, -y, -z}, {-x, -y, z}, {-x, y, z}, {-x, y, -z});
+        face({-x, -y, -z}, {x, -y, -z}, {x, -y, z}, {-x, -y, z});
+        face({-x, y, z}, {x, y, z}, {x, y, -z}, {-x, y, -z});
+        mh::Mesh mesh;
+        mesh.setVertices(corners);
+        mesh.setIndices(triangles);
+        return mh::writeMeshBinary(mesh, dir / name);
+    };
+    if (!boxFile("column.mhmesh", {0.25f, 1.5f, 0.25f}) || !boxFile("slab.mhmesh", {1.f, 0.1f, 1.f}) || !boxFile("panel.mhmesh", {1.25f, 1.5f, 0.1f}))
+    {
+        result.check(false, "files", "could not write the pieces' meshes");
+        return result;
+    }
+    constexpr int kRows = 20;
+    constexpr int kAcross = 10;
+    constexpr int kStoreys = 8;
+    constexpr float kPitch = 3.2f;
+    constexpr float kSpacing = 12.f;
+    const fs::path scenePath = dir / "street.json";
+    {
+        std::ofstream out(scenePath, std::ios::binary | std::ios::trunc);
+        out << R"({"name": "street", "kind": "world3d", "assets": [
+            {"id": "Column", "type": "mesh", "file": "column.mhmesh"}, {"id": "Slab", "type": "mesh", "file": "slab.mhmesh"},
+            {"id": "Panel", "type": "mesh", "file": "panel.mhmesh"},
+            {"id": "Concrete", "type": "material", "shader": "gbuffer", "albedoColor": [0.62, 0.6, 0.56], "roughness": 0.9}], "nodes": [)";
+        const auto piece = [&out](const char* mesh, float x, float y, float z, float yaw) {
+            out << "{\"position\": [" << x << ", " << y << ", " << z << "]";
+            if (yaw != 0.f)
+            {
+                out << ", \"rotation\": [0, " << yaw << ", 0]";
+            }
+            out << ", \"objects\": [{\"type\": \"mesh\", \"id\": \"" << mesh << "\", \"materials\": [\"Concrete\"]}]}";
+        };
+        for (int row = 0; row < kRows; ++row)
+        {
+            for (int across = 0; across < kAcross; ++across)
+            {
+                if (row + across > 0)
+                {
+                    out << ",\n";
+                }
+                const float bx = (static_cast<float>(across) - 0.5f * static_cast<float>(kAcross - 1)) * kSpacing;
+                const float bz = -static_cast<float>(row) * kSpacing;
+                out << "{\"name\": \"Building " << row << "-" << across << "\", \"position\": [" << bx << ", 0, " << bz
+                    << "], \"objects\": [{\"type\": \"destructible\", \"floorHeight\": 3.2}], \"children\": [";
+                bool first = true;
+                const auto next = [&]() {
+                    if (!first)
+                    {
+                        out << ", ";
+                    }
+                    first = false;
+                };
+                for (int storey = 0; storey < kStoreys; ++storey)
+                {
+                    const float base = kPitch * static_cast<float>(storey);
+                    for (const float x : {-3.f, 3.f})
+                    {
+                        for (const float z : {-3.f, 3.f})
+                        {
+                            next();
+                            piece("Column", x, base + 1.5f, z, 0.f);
+                        }
+                    }
+                    for (int sx = -1; sx <= 1; ++sx)
+                    {
+                        for (int sz = -1; sz <= 1; ++sz)
+                        {
+                            next();
+                            piece("Slab", 2.f * static_cast<float>(sx), base + 3.1f, 2.f * static_cast<float>(sz), 0.f);
+                        }
+                    }
+                    for (const float along : {-1.375f, 1.375f})
+                    {
+                        next();
+                        piece("Panel", along, base + 1.5f, 3.f, 0.f);
+                        next();
+                        piece("Panel", along, base + 1.5f, -3.f, 0.f);
+                        next();
+                        piece("Panel", 3.f, base + 1.5f, along, 90.f);
+                        next();
+                        piece("Panel", -3.f, base + 1.5f, along, 90.f);
+                    }
+                }
+                out << "]}";
+            }
+        }
+        out << "]}";
+    }
+    constexpr int kBuildings = kRows * kAcross;
+    constexpr int kPieces = kStoreys * (4 + 9 + 8);
+
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    const double loadStart = seconds();
+    if (!scene.load(scenePath, renderer, 16.f / 9.f))
+    {
+        result.check(false, "scene", "the street's scene did not load");
+        return result;
+    }
+    const double loadMs = (seconds() - loadStart) * 1000.0;
+    scene.setPhysicsEnabled(true);
+    addSun(scene, true);
+    if (mh::Node* sunNode = scene.root().find("Sun"))
+    {
+        // From above, one side and the camera's.
+        sunNode->setEulerDegrees({-50.f, 30.f, 0.f});
+    }
+    // From the street, at the height of a first floor, in front of the building that will be
+    // brought down: over its roof there is only sky, the rows behind being as tall and farther.
+    constexpr float kTargetX = 0.5f * kSpacing;
+    mh::Camera* camera = addCamera(scene, {kTargetX, 4.f, 46.f}, 60.f, 600.f);
+    if (camera)
+    {
+        camera->node()->setEulerDegrees({13.f, 0.f, 0.f});
+        camera->setBackground({0.45f, 0.6f, 0.85f});
+    }
+    mh::Node* ground = scene.createEmptyNode(&scene.root(), "Ground");
+    ground->setPosition({0.f, -0.5f, -110.f});
+    scene.addCollider(ground)->setHalfExtents({200.f, 0.5f, 200.f});
+    mh::Material groundMaterial;
+    prepareLit(groundMaterial);
+    groundMaterial.setAlbedoColor({0.25f, 0.27f, 0.25f});
+    // makeBox winds its faces inward: shadows fall on this one, so its faces are turned out.
+    auto box = makeBox(0.f);
+    {
+        std::vector<std::uint32_t> outward(box->indices(), box->indices() + box->indexCount());
+        for (std::size_t at = 0; at + 2 < outward.size(); at += 3)
+        {
+            std::swap(outward[at + 1], outward[at + 2]);
+        }
+        box->setIndices(std::move(outward));
+    }
+    const mh::Matrix4 groundWorld = mh::Matrix4::translation({0.f, -0.5f, -110.f}) * mh::Matrix4::scale({400.f, 1.f, 400.f});
+    session->onDraw = [&]() { renderer.drawMesh(*box, groundMaterial, groundWorld, 0, box->indexCount()); };
+
+    std::vector<mh::Destructible*> buildings;
+    mh::Destructible* target = nullptr;
+    mh::Node* targetNode = nullptr;
+    for (const auto& child : scene.root().children())
+    {
+        for (const auto& object : child->objects())
+        {
+            if (mh::Destructible* found = object ? object->asDestructible() : nullptr)
+            {
+                buildings.push_back(found);
+                // The one in the first row nearest the middle of the picture.
+                if (child->name() == "Building 0-5")
+                {
+                    target = found;
+                    targetNode = child.get();
+                }
+            }
+        }
+    }
+    // The first frame builds them: every piece becomes a block and its node goes to sleep.
+    const double buildStart = seconds();
+    session->frame(scene, kDt, true, nullptr);
+    const double buildMs = (seconds() - buildStart) * 1000.0;
+    int built = 0;
+    int blocks = 0;
+    int kinds = 0;
+    for (mh::Destructible* each : buildings)
+    {
+        built += each->built() ? 1 : 0;
+        blocks += each->blockCount();
+        kinds += each->drawKindCount();
+    }
+    result.extra["loadMs"] = static_cast<float>(loadMs);
+    result.extra["buildMs"] = static_cast<float>(buildMs);
+    result.check(
+        static_cast<int>(buildings.size()) == kBuildings && built == kBuildings && blocks == kBuildings * kPieces && target && kinds == kBuildings * 3,
+        "built",
+        std::to_string(built) + " of " + std::to_string(kBuildings) + " buildings built, " + std::to_string(blocks) + " blocks of " +
+            std::to_string(kBuildings * kPieces) + ", three kinds of piece each; the scene read in " + num(static_cast<float>(loadMs)) +
+            " ms and the blocks made in " + num(static_cast<float>(buildMs)) + " ms");
+    result.check(
+        scene.physics().compoundCount() == kBuildings && scene.physics().bodyCount() == 1,
+        "bodies",
+        std::to_string(scene.physics().compoundCount()) + " bodies for the buildings and " + std::to_string(scene.physics().bodyCount()) +
+            " of colliders (the ground)");
+    if (!target || !targetNode)
+    {
+        session->onDraw = nullptr;
+        fs::remove_all(dir, ec);
+        return result;
+    }
+
+    // What they cost while they stand: with nothing moving, when the renderer keeps what it
+    // drew (the shadow maps), and with the camera moving every frame as a game's does, when
+    // it keeps nothing. The same walk through a scene with no building says what of that
+    // frame is the buildings'.
+    MeasureOptions standing;
+    standing.warmup = 30;
+    standing.frames = 120;
+    standing.onDraw = session->onDraw;
+    const TimedRun still = session->measure(scene, standing);
+    session->onDraw = standing.onDraw;
+    struct Walk
+    {
+        float wall = 0.f;
+        float update = 0.f;
+        float record = 0.f;
+        float gpu = 0.f;
+        std::uint32_t draws = 0;
+        std::uint32_t shadowDraws = 0;
+    };
+    const auto walk = [&](mh::Scene& walked, mh::Camera* eye) {
+        std::vector<float> wall;
+        std::vector<float> update;
+        std::vector<float> record;
+        std::vector<float> gpu;
+        Walk out;
+        for (int i = 0; i < 150; ++i)
+        {
+            if (eye)
+            {
+                eye->node()->setPosition({kTargetX + 0.5f * std::sin(static_cast<float>(i) * 0.2f), 4.f, 46.f});
+            }
+            const FrameSample sample = session->frame(walked, kDt, true, nullptr);
+            if (i < 30)
+            {
+                continue;
+            }
+            wall.push_back(sample.wallMs);
+            update.push_back(sample.cpuUpdateMs);
+            record.push_back(sample.cpuRecordMs);
+            gpu.push_back(sample.gpuMs);
+            out.draws = std::max(out.draws, sample.drawCalls);
+            out.shadowDraws = std::max(out.shadowDraws, sample.drawsShadow);
+        }
+        if (eye)
+        {
+            eye->node()->setPosition({kTargetX, 4.f, 46.f});
+        }
+        out.wall = medianOf(wall);
+        out.update = medianOf(update);
+        out.record = medianOf(record);
+        out.gpu = medianOf(gpu);
+        return out;
+    };
+    const Walk moving = walk(scene, camera);
+    Walk bare;
+    {
+        mh::Scene empty;
+        SceneExit emptyGuard{&empty, &renderer};
+        addSun(empty, true);
+        if (mh::Node* sunNode = empty.root().find("Sun"))
+        {
+            sunNode->setEulerDegrees({-50.f, 30.f, 0.f});
+        }
+        mh::Camera* eye = addCamera(empty, {kTargetX, 4.f, 46.f}, 60.f, 600.f);
+        if (eye)
+        {
+            eye->node()->setEulerDegrees({13.f, 0.f, 0.f});
+            eye->setBackground({0.45f, 0.6f, 0.85f});
+        }
+        bare = walk(empty, eye);
+    }
+    result.extra["movingWallMs"] = moving.wall;
+    result.extra["movingUpdateMs"] = moving.update;
+    result.extra["movingRecordMs"] = moving.record;
+    result.extra["movingGpuMs"] = moving.gpu;
+    result.extra["movingDraws"] = static_cast<float>(moving.draws);
+    result.extra["bareWallMs"] = bare.wall;
+    result.extra["bareRecordMs"] = bare.record;
+    result.extra["bareGpuMs"] = bare.gpu;
+    // The pieces of every building go to the renderer as a list for each kind of piece, not
+    // as a list for each kind in each building, and the GPU works out where each is on the
+    // screen: a renderer that computes has the program for it.
+    mh::GpuCompute* compute = renderer.compute();
+    const bool clipOnGpu = compute && compute->program("instance_clip") != 0;
+    result.check(
+        moving.draws > 0 && moving.draws < static_cast<std::uint32_t>(kBuildings) && moving.update < 1.f && (!compute || clipOnGpu),
+        "standing",
+        std::string(clipOnGpu ? "the GPU places the pieces on the screen; " : (compute ? "NO instance_clip program; " : "no compute on this renderer; ")) +
+        "with the camera moving a frame of the " + std::to_string(kBuildings) + " buildings is " + num(moving.wall) + " ms (" + num(moving.update) +
+            " ms of update, " + num(moving.record) + " ms of drawing calls" + (still.gpuMeasured ? ", " + num(moving.gpu) + " ms of the GPU" : std::string()) +
+            ") in " + std::to_string(moving.draws) + " draws, " + std::to_string(moving.shadowDraws) + " of them into shadow maps; the same walk with no building is " +
+            num(bare.wall) + " ms (" + num(bare.record) + " ms of drawing calls" + (still.gpuMeasured ? ", " + num(bare.gpu) + " ms of the GPU" : std::string()) + ")");
+    result.extra["standingWallMs"] = still.medianWall;
+    result.extra["standingUpdateMs"] = still.medianUpdate;
+    result.extra["standingRecordMs"] = still.medianRecord;
+    result.extra["standingGpuMs"] = still.medianGpu;
+    result.extra["standingDraws"] = static_cast<float>(still.medianDraws);
+    const auto shootNow = [&](mh::Image& shot, const char* name) {
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        const bool taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+        const char* dump = std::getenv("MH_BENCH_DUMP");
+        if (dump && taken)
+        {
+            const fs::path file = fs::path(dump) /
+                (std::string(session->rendererName()) + "-t57-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+            if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+            {
+                std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                std::fclose(out);
+            }
+        }
+        return taken;
+    };
+    // How unlike the sky a part of the picture is, in hundredths of it: the sky is blue.
+    const auto builtOver = [](const mh::Image& shot, int x0, int x1, int y0, int y1) {
+        int notSky = 0;
+        int count = 0;
+        for (int y = shot.height * y0 / 100; y < shot.height * y1 / 100; ++y)
+        {
+            for (int x = shot.width * x0 / 100; x < shot.width * x1 / 100; ++x)
+            {
+                const std::uint8_t* pixel = &shot.pixels[(static_cast<std::size_t>(y) * shot.width + x) * 4];
+                notSky += static_cast<int>(pixel[2]) - static_cast<int>(pixel[0]) < 25 ? 1 : 0;
+                ++count;
+            }
+        }
+        return count > 0 ? static_cast<float>(notSky) / static_cast<float>(count) : 0.f;
+    };
+    // How bright a part of the picture is, 0 to 255.
+    const auto lightOver = [](const mh::Image& shot, int x0, int x1, int y0, int y1) {
+        double sum = 0.0;
+        int count = 0;
+        for (int y = shot.height * y0 / 100; y < shot.height * y1 / 100; ++y)
+        {
+            for (int x = shot.width * x0 / 100; x < shot.width * x1 / 100; ++x)
+            {
+                const std::uint8_t* pixel = &shot.pixels[(static_cast<std::size_t>(y) * shot.width + x) * 4];
+                sum += (static_cast<double>(pixel[0]) + pixel[1] + pixel[2]) / 3.0;
+                ++count;
+            }
+        }
+        return count > 0 ? static_cast<float>(sum / count) : 0.f;
+    };
+    mh::Image before;
+    const bool beforeTaken = shootNow(before, "standing");
+    // The building in front of the camera fills the middle of the picture up to its roof,
+    // and its front, which the sun is on, is lit; to its sides there is the street, and sky.
+    const float standingShare = beforeTaken ? builtOver(before, 47, 49, 30, 60) : 0.f;
+    const float streetShare = beforeTaken ? builtOver(before, 43, 45, 30, 36) : 1.f;
+    const float skyShare = beforeTaken ? builtOver(before, 0, 100, 5, 25) : 1.f;
+    const float frontLight = beforeTaken ? lightOver(before, 47, 49, 40, 60) : 0.f;
+    result.extra["frontLight"] = frontLight;
+    result.check(
+        beforeTaken && standingShare > 0.95f && streetShare < 0.05f && skyShare < 0.01f && frontLight > 90.f,
+        "drawn",
+        "the buildings are drawn: " + num(standingShare * 100.f) + " % of the part of the picture the nearest one stands in is no sky, " +
+            num(streetShare * 100.f) + " % of the street beside it and " + num(skyShare * 100.f) + " % of what is over the roofs, its lit front at " +
+            num(frontLight) + " of 255; with nothing moving a frame is " + num(still.medianWall) + " ms (" + num(still.medianUpdate) + " ms of update, " +
+            num(still.medianRecord) + " ms of drawing calls" + (still.gpuMeasured ? ", " + num(still.medianGpu) + " ms of the GPU" : std::string()) +
+            ") in " + std::to_string(still.medianDraws) + " draws");
+
+    // A blast: a thousand of them where there is nothing, and one in a wall.
+    const double emptyStart = seconds();
+    int hurt = 0;
+    for (int i = 0; i < 1000; ++i)
+    {
+        hurt += scene.damage({300.f + static_cast<float>(i % 10), 5.f, 300.f}, 3.f, 50.f);
+    }
+    const double emptyMs = (seconds() - emptyStart) * 1000.0 / 1000.0;
+    const mh::vector3 at = targetNode->position();
+    const double hitStart = seconds();
+    const int brokenByBlast = scene.damage({at.x + 3.f, 1.5f, at.z + 1.4f}, 1.f, 20.f);
+    const double hitMs = (seconds() - hitStart) * 1000.0;
+    result.extra["blastMissMs"] = static_cast<float>(emptyMs);
+    result.extra["blastHitMs"] = static_cast<float>(hitMs);
+    result.check(
+        hurt == 0 && brokenByBlast == 0 && target->standingCount() == kPieces,
+        "blast",
+        "a blast that reaches nothing costs " + num(static_cast<float>(emptyMs * 1000.0)) + " microseconds over " + std::to_string(kBuildings) +
+            " buildings, and one that hurts a wall and breaks nothing " + num(static_cast<float>(hitMs * 1000.0)));
+
+    // The four columns of the ground storey go: all of it loses its supports.
+    int broken = 0;
+    for (const float x : {-3.f, 3.f})
+    {
+        for (const float z : {-3.f, 3.f})
+        {
+            broken += scene.damage({at.x + x, 1.5f, at.z + z}, 0.3f, 1000.f);
+        }
+    }
+    // The panels of the ground storey stand on the ground too: they go with a blast each.
+    for (const float along : {-1.375f, 1.375f})
+    {
+        broken += scene.damage({at.x + along, 1.5f, at.z + 3.f}, 0.3f, 1000.f);
+        broken += scene.damage({at.x + along, 1.5f, at.z - 3.f}, 0.3f, 1000.f);
+        broken += scene.damage({at.x + 3.f, 1.5f, at.z + along}, 0.3f, 1000.f);
+        broken += scene.damage({at.x - 3.f, 1.5f, at.z + along}, 0.3f, 1000.f);
+    }
+    bool warned = false;
+    bool cameOff = false;
+    int chunks = 0;
+    int impacts = 0;
+    int mostMoving = 0;
+    float worstWall = 0.f;
+    // Until nothing of it moves: it drops a storey, stands a while and topples.
+    int lasted = 0;
+    for (int frameIndex = 0; frameIndex < 1800 && (!cameOff || mh::Destructible::movingChunks() > 0); ++frameIndex)
+    {
+        const FrameSample sample = session->frame(scene, kDt, true, nullptr);
+        ++lasted;
+        worstWall = std::max(worstWall, sample.wallMs);
+        mostMoving = std::max(mostMoving, mh::Destructible::movingChunks());
+        for (const mh::DestructibleEvent& event : target->events())
+        {
+            warned = warned || event.type == mh::DestructibleEventType::CollapseWarning;
+            if (event.type == mh::DestructibleEventType::Collapse)
+            {
+                cameOff = true;
+                chunks += event.chunks;
+            }
+            impacts += event.type == mh::DestructibleEventType::Impact && event.other == ground ? 1 : 0;
+        }
+    }
+    mh::Image after;
+    const bool afterTaken = shootNow(after, "fallen");
+    // Over the roofs of the rows behind, where its upper storeys were.
+    const float fallenShare = afterTaken ? builtOver(after, 47, 49, 30, 36) : 1.f;
+    const float standingTop = beforeTaken ? builtOver(before, 47, 49, 30, 36) : 0.f;
+    result.extra["collapseSeconds"] = static_cast<float>(lasted) * kDt;
+    result.extra["collapseWorstMs"] = worstWall;
+    result.extra["collapseChunks"] = static_cast<float>(chunks);
+    result.extra["collapseMostMoving"] = static_cast<float>(mostMoving);
+    result.check(
+        broken == 12 && warned && cameOff && chunks >= 1 && mostMoving <= mh::Destructible::maxMovingChunks() && impacts >= 1 &&
+            target->standingCount() == 0 && mh::Destructible::movingChunks() == 0,
+        "collapse",
+        "with its " + std::to_string(broken) + " lowest pieces broken the building was warned of and came off in " + std::to_string(chunks) +
+            " chunks, " + std::to_string(mostMoving) + " moving at most, which hit the ground " + std::to_string(impacts) +
+            " times and lie after " + num(static_cast<float>(lasted) * kDt) + " s (" + std::to_string(target->standingCount()) + " blocks stand, " +
+            std::to_string(mh::Destructible::movingChunks()) + " chunks move); the slowest frame of it was " + num(worstWall) + " ms");
+    result.check(
+        afterTaken && standingTop > 0.95f && fallenShare < 0.05f,
+        "fallen",
+        "where the top of the building was, " + num(standingTop * 100.f) + " % of the picture was no sky before and " + num(fallenShare * 100.f) +
+            " % after");
+    // The others stand as they did.
+    int others = 0;
+    for (mh::Destructible* each : buildings)
+    {
+        others += each != target && each->standingCount() == kPieces ? 1 : 0;
+    }
+    result.check(others == kBuildings - 1, "others", std::to_string(others) + " of the other " + std::to_string(kBuildings - 1) + " buildings stand whole");
+    session->onDraw = nullptr;
+    fs::remove_all(dir, ec);
     return result;
 }
 

@@ -27,6 +27,7 @@
 #include "MostlyHarmless/Puppet.h"
 #include "MostlyHarmless/VideoPlayer.h"
 #include "MostlyHarmless/Destructible.h"
+#include "InstanceBatch.h"
 #include "MostlyHarmless/MeshInstances.h"
 #include "MostlyHarmless/VirtualGeometry.h"
 #include "VirtualGeometryPass.h"
@@ -10937,6 +10938,25 @@ Node* Scene::createDestructibleNode(Node* parent, std::string name)
     return node;
 }
 
+Destructible* Scene::addDestructible(Node* node)
+{
+    if (!node)
+    {
+        return nullptr;
+    }
+    for (const auto& object : node->objects())
+    {
+        if (object && object->asDestructible())
+        {
+            return object->asDestructible();
+        }
+    }
+    auto destructible = std::make_unique<Destructible>();
+    Destructible* made = destructible.get();
+    node->attach(std::move(destructible));
+    return made;
+}
+
 int Scene::damage(const vector3& point, float radius, float amount, Node* by)
 {
     ensureFrameLists();
@@ -12369,8 +12389,16 @@ void Scene::submitEffects(RenderSystem& renderSystem)
     {
         m_virtualPass->begin();
     }
+    if (m_pieceBatches)
+    {
+        m_pieceBatches->begin();
+    }
     if (m_lists.effects.empty())
     {
+        if (m_pieceBatches)
+        {
+            m_pieceBatches->submit(renderSystem);
+        }
         return;
     }
     VirtualGeometryTarget virtualTarget;
@@ -12581,13 +12609,26 @@ void Scene::submitEffects(RenderSystem& renderSystem)
                     const SubMesh& part = drawn->subMeshes()[slot];
                     parts.push_back({materialOf(slot), part.indexOffset, part.indexCount});
                 }
-                copies->submit(
-                    renderSystem,
-                    *drawn,
-                    parts.data(),
-                    static_cast<int>(parts.size()),
-                    node->worldMatrix(),
-                    node->worldRevision());
+                if (destructible)
+                {
+                    // With the same pieces of every other destructible, as one list.
+                    if (!m_pieceBatches)
+                    {
+                        m_pieceBatches = std::make_unique<InstanceBatches>();
+                        m_pieceBatches->begin();
+                    }
+                    m_pieceBatches->add(*drawn, parts.data(), static_cast<int>(parts.size()), *copies, node->worldMatrix());
+                }
+                else
+                {
+                    copies->submit(
+                        renderSystem,
+                        *drawn,
+                        parts.data(),
+                        static_cast<int>(parts.size()),
+                        node->worldMatrix(),
+                        node->worldRevision());
+                }
             }
           }
         }
@@ -12601,6 +12642,10 @@ void Scene::submitEffects(RenderSystem& renderSystem)
                 node->worldMatrix(),
                 pinned ? &end : nullptr);
         }
+    }
+    if (m_pieceBatches)
+    {
+        m_pieceBatches->submit(renderSystem);
     }
     if (m_virtualPass && virtualDrawn && !m_virtualPass->empty())
     {
@@ -14165,6 +14210,10 @@ void Scene::destroyGpu(RenderSystem& renderSystem)
     if (m_virtualPass)
     {
         m_virtualPass->releaseGpu();
+    }
+    if (m_pieceBatches)
+    {
+        m_pieceBatches->releaseGpu();
     }
     releaseOwnedTextures(renderSystem, m_materials, m_textures);
     if (m_particleSprite)

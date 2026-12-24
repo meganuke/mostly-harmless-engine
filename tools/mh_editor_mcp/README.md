@@ -158,7 +158,7 @@ A node is addressed by the `path` that `list_nodes` returns, such as `Root/Child
 | Particles | `set_particle` |
 | Terrain, lines, 2D, fog | `set_terrain`, `set_line`, `set_sprite`, `set_tilemap`, `set_reactive_fog` |
 | Sound and animation | `set_sound`, `set_animator` |
-| Physics | `set_collider`, `set_character`, `get_physics_layers`, `set_physics_layers`, `set_joint`, `set_vehicle`, `set_ragdoll`, `set_soft_body` |
+| Physics | `set_collider`, `set_character`, `get_physics_layers`, `set_physics_layers`, `set_joint`, `set_vehicle`, `set_ragdoll`, `set_soft_body`, `set_destructible` |
 | Cloth, rope, spring bones | `set_cloth`, `set_rope`, `set_spring_bones` |
 | Liquids | `set_liquid_volume`, `set_liquid_emitter`, `set_liquid_surface` |
 | Swarm | `set_swarm`, `set_swarm_spawner` |

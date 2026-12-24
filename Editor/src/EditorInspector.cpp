@@ -29,6 +29,7 @@
 #include "MostlyHarmless/Navigation.h"
 #include "MostlyHarmless/DungeonBuilder.h"
 #include "MostlyHarmless/CityBuilder.h"
+#include "MostlyHarmless/Destructible.h"
 #include "MostlyHarmless/Rope.h"
 #include "MostlyHarmless/Joint.h"
 #include "MostlyHarmless/Vehicle.h"
@@ -7104,6 +7105,269 @@ void Editor::drawDungeonBuilderInspector(mh::DungeonBuilder& builder)
             ImGui::TextDisabled(
                 "%d spawn points, %d taken", static_cast<int>(builder.points().size()),
                 static_cast<int>(builder.spawned().size()));
+        }
+    }
+}
+
+void Editor::drawDestructibleInspector(mh::Destructible& destructible)
+{
+    ImGui::TextWrapped("Something that breaks: blocks that hold each other up, made when the game runs. Here the "
+                       "meshes are what they are.");
+    int source = destructible.source() == mh::DestructibleSource::Cut ? 1 : 0;
+    const char* sources[] = {"The meshes under this node", "One mesh, cut"};
+    if (ImGui::Combo("Blocks", &source, sources, 2))
+    {
+        destructible.setSource(source == 1 ? mh::DestructibleSource::Cut : mh::DestructibleSource::Pieces);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("The meshes under this node: a building put together from the pieces of a kit, each mesh a block.\n"
+                          "One mesh, cut: a finished model sliced along a grid, each cell's share a block.");
+    }
+    if (destructible.source() == mh::DestructibleSource::Pieces)
+    {
+        // What will be a block: every mesh on an active node under this one.
+        int pieces = 0;
+        if (const mh::Node* owner = destructible.node())
+        {
+            std::vector<const mh::Node*> stack;
+            for (const auto& child : owner->children())
+            {
+                if (child)
+                {
+                    stack.push_back(child.get());
+                }
+            }
+            while (!stack.empty())
+            {
+                const mh::Node* at = stack.back();
+                stack.pop_back();
+                if (!at->active())
+                {
+                    continue;
+                }
+                for (const auto& child : at->children())
+                {
+                    if (child)
+                    {
+                        stack.push_back(child.get());
+                    }
+                }
+                for (const auto& object : at->objects())
+                {
+                    const mh::GameObject* piece = object ? object->asGameObject() : nullptr;
+                    if (piece && piece->mesh() && piece->mesh()->indexCount() >= 3)
+                    {
+                        ++pieces;
+                        break;
+                    }
+                }
+            }
+        }
+        ImGui::Text("Pieces: %d", pieces);
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("The meshes on the active nodes under this one. Each is taken for a box: its mesh's box, where its node puts it.");
+        }
+    }
+    else
+    {
+        const std::string meshId = destructible.meshId();
+        if (ImGui::BeginCombo("Mesh", meshId.empty() ? "(none)" : meshId.c_str()))
+        {
+            if (ImGui::Selectable("(none)", meshId.empty()))
+            {
+                destructible.setMeshId("");
+            }
+            for (const auto& id : scene().meshAssetIds())
+            {
+                if (ImGui::Selectable(id.c_str(), id == meshId) && ensureMeshInScene(id))
+                {
+                    destructible.setMeshId(id);
+                }
+            }
+            ImGui::EndCombo();
+        }
+        // A material for each part of the mesh, as a mesh node has them.
+        const mh::Mesh* mesh = meshId.empty() ? nullptr : scene().mesh(meshId);
+        const std::size_t slots = mesh && !mesh->subMeshes().empty() ? mesh->subMeshes().size() : 1;
+        std::vector<std::string> materials = destructible.materialIds();
+        bool materialsChanged = false;
+        for (std::size_t slot = 0; slot < slots; ++slot)
+        {
+            const std::string current = slot < materials.size() ? materials[slot] : std::string();
+            const char* none = slot == 0 ? "(untextured)" : "(as the first)";
+            const std::string label = slots == 1 ? std::string("Material") : "Material " + std::to_string(slot);
+            if (ImGui::BeginCombo(label.c_str(), current.empty() ? none : current.c_str()))
+            {
+                std::string chosen = current;
+                bool picked = false;
+                if (ImGui::Selectable(none, current.empty()))
+                {
+                    chosen.clear();
+                    picked = true;
+                }
+                for (const auto& id : scene().materialAssetIds())
+                {
+                    if (ImGui::Selectable(id.c_str(), id == current) && ensureMaterialInScene(id))
+                    {
+                        chosen = id;
+                        picked = true;
+                    }
+                }
+                if (picked)
+                {
+                    if (materials.size() <= slot)
+                    {
+                        materials.resize(slot + 1);
+                    }
+                    materials[slot] = chosen;
+                    materialsChanged = true;
+                }
+                ImGui::EndCombo();
+            }
+        }
+        if (materialsChanged)
+        {
+            while (!materials.empty() && materials.back().empty())
+            {
+                materials.pop_back();
+            }
+            destructible.setMaterialIds(std::move(materials));
+        }
+        mh::vector3 cell = destructible.cell();
+        float cellValues[3] = {cell.x, cell.y, cell.z};
+        if (ImGui::DragFloat3("Cell", cellValues, 0.05f, 0.05f, 100.f, "%.2f"))
+        {
+            destructible.setCell({cellValues[0], cellValues[1], cellValues[2]});
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("The size of a cell of the grid the mesh is cut along, in this node's own space. Smaller cells are more blocks.");
+        }
+        if (mesh)
+        {
+            mh::Aabb box;
+            mh::mhMeshBounds(mesh, &box);
+            cell = destructible.cell();
+            if (!box.empty && cell.x > 0.f && cell.y > 0.f && cell.z > 0.f)
+            {
+                const auto across = [](float from, float to, float size) { return std::max(1, static_cast<int>(std::ceil((to - from) / size))); };
+                const int cells = across(box.min.x, box.max.x, cell.x) * across(box.min.y, box.max.y, cell.y) * across(box.min.z, box.max.z, cell.z);
+                ImGui::Text("Cells: %d at most", cells);
+                if (ImGui::IsItemHovered())
+                {
+                    ImGui::SetTooltip("The cells of the grid over the mesh's box. A cell with none of the mesh in it is no block.");
+                }
+            }
+        }
+    }
+
+    ImGui::Separator();
+    float health = destructible.blockHealth();
+    if (ImGui::DragFloat("Block health", &health, 1.f, 1.f, 1.0e6f, "%.0f"))
+    {
+        destructible.setBlockHealth(health);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("The damage a block takes before it breaks.");
+    }
+    float density = destructible.density();
+    if (ImGui::DragFloat("Density", &density, 10.f, 1.f, 20000.f, "%.0f kg/m3"))
+    {
+        destructible.setDensity(density);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("Kilograms a cubic metre of a block's box: what a block and a falling chunk weigh.");
+    }
+    int span = destructible.maxSpan();
+    if (ImGui::DragInt("Max span", &span, 0.1f, 0, 64))
+    {
+        destructible.setMaxSpan(span);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("The most steps sideways from what holds it that a block stands at. A block that rests on another is no step.\n"
+                          "0: any number, so only what is cut off from the ground comes down.");
+    }
+    float anchor = destructible.anchorHeight();
+    if (ImGui::DragFloat("Anchor height", &anchor, 0.01f, 0.f, 100.f, "%.2f m"))
+    {
+        destructible.setAnchorHeight(anchor);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("A block whose underside is within this of the lowest underside stands on the ground.");
+    }
+    float floorHeight = destructible.floorHeight();
+    if (ImGui::DragFloat("Floor height", &floorHeight, 0.05f, 0.1f, 100.f, "%.2f m"))
+    {
+        destructible.setFloorHeight(floorHeight);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("How tall a storey is: which floor a block is in, for the event that says a floor fell.");
+    }
+    float share = destructible.destroyedShare();
+    if (ImGui::SliderFloat("Destroyed share", &share, 0.f, 1.f, "%.2f"))
+    {
+        destructible.setDestroyedShare(share);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("It counts as destroyed when what still stands weighs no more than this share of what it weighed whole.");
+    }
+    std::uint32_t layer = destructible.layer();
+    drawLayerCombo("Layer", layer, true);
+    if (layer != destructible.layer())
+    {
+        destructible.setLayer(layer);
+    }
+
+    ImGui::Separator();
+    float warning = destructible.warning();
+    if (ImGui::DragFloat("Warning", &warning, 0.05f, 0.f, 60.f, "%.2f s"))
+    {
+        destructible.setWarning(warning);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("How long what has lost its supports still stands before it comes off. 0: at once.");
+    }
+    float chunk = destructible.chunkSize();
+    if (ImGui::DragFloat("Chunk size", &chunk, 0.1f, 0.1f, 1000.f, "%.1f m"))
+    {
+        destructible.setChunkSize(chunk);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("How large a part of it falls as one body. Smaller chunks are more bodies: the project has a limit of\n"
+                          "chunks that fall at once (Destructible::setMaxMovingChunks), and what is over it crumbles where it is.");
+    }
+    std::uint32_t chunkLayer = destructible.chunkLayer();
+    drawLayerCombo("Chunk layer", chunkLayer, true);
+    if (chunkLayer != destructible.chunkLayer())
+    {
+        destructible.setChunkLayer(chunkLayer);
+    }
+    float smallMass = destructible.smallChunkMass();
+    if (ImGui::DragFloat("Small chunk mass", &smallMass, 5.f, 0.f, 1.0e6f, "%.0f kg"))
+    {
+        destructible.setSmallChunkMass(smallMass);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("A chunk lighter than this falls on its own layer and is no body once it lies. 0: none is.");
+    }
+    if (destructible.smallChunkMass() > 0.f)
+    {
+        std::uint32_t smallLayer = destructible.smallChunkLayer();
+        drawLayerCombo("Small chunk layer", smallLayer, true);
+        if (smallLayer != destructible.smallChunkLayer())
+        {
+            destructible.setSmallChunkLayer(smallLayer);
         }
     }
 }

@@ -32,6 +32,7 @@
 #include "MostlyHarmless/Navigation.h"
 #include "MostlyHarmless/DungeonBuilder.h"
 #include "MostlyHarmless/CityBuilder.h"
+#include "MostlyHarmless/Destructible.h"
 #include "MostlyHarmless/Rope.h"
 #include "MostlyHarmless/Joint.h"
 #include "MostlyHarmless/Vehicle.h"
@@ -3307,6 +3308,14 @@ void Editor::drawInspector()
             if (drawNodeObjectSectionHeader("City builder", object.get(), toRemove))
             {
                 drawCityBuilderInspector(*city);
+            }
+        }
+        else if (mh::Destructible* destructible = object->asDestructible())
+        {
+            drew = true;
+            if (drawNodeObjectSectionHeader("Destructible", object.get(), toRemove))
+            {
+                drawDestructibleInspector(*destructible);
             }
         }
         else if (mh::SwarmSpawner* spawner = object->asSwarmSpawner())
@@ -7814,6 +7823,15 @@ void Editor::drawCreateMenuItems()
         ImGui::SetTooltip("Builds a city seen from above out of building prefabs: roads, blocks and buildings.\n"
                           "A stamp: what it builds is saved as nodes of the scene.");
     }
+    if (ImGui::MenuItem("Destructible"))
+    {
+        queueCreateDestructible();
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("On the selected node: the meshes under it become the blocks of something that breaks,\n"
+                          "or one mesh is cut into blocks. With no node selected, on a new one.");
+    }
     if (ImGui::MenuItem("Swarm spawner"))
     {
         queueCreateSwarmSpawner();
@@ -8008,6 +8026,12 @@ void Editor::queueCreateCityBuilder()
 {
     m_pendingOp = HierarchyOp::CreateCityBuilder;
     m_pendingOpNode = createParent();
+}
+
+void Editor::queueCreateDestructible()
+{
+    m_pendingOp = HierarchyOp::CreateDestructible;
+    m_pendingOpNode = m_selected ? m_selected : createParent();
 }
 
 void Editor::queueCreateSwarmSpawner()
@@ -8369,6 +8393,23 @@ void Editor::flushHierarchyEdits()
         break;
     case HierarchyOp::CreateCityBuilder:
         if (mh::Node* created = scene().createCityBuilderNode(node, "City Builder"))
+        {
+            clearUiSelection();
+            m_selected = created;
+        }
+        break;
+    case HierarchyOp::CreateDestructible:
+        // On the node itself: the one the pieces of the building are under. With no node
+        // chosen, on a new one.
+        if (node && node != &scene().root())
+        {
+            if (scene().addDestructible(node))
+            {
+                clearUiSelection();
+                m_selected = node;
+            }
+        }
+        else if (mh::Node* created = scene().createDestructibleNode(node ? node : &scene().root(), "Destructible"))
         {
             clearUiSelection();
             m_selected = created;

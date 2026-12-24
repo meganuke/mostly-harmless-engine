@@ -69,6 +69,7 @@ CaseResult runT53(Session* session);
 CaseResult runT54(Session* session);
 CaseResult runT55(Session* session);
 CaseResult runT56(Session* session);
+CaseResult runT57(Session* session);
 
 namespace
 {
@@ -137,6 +138,7 @@ const CaseDesc kCases[] = {
     {"T53", "The copies of a MeshInstances under Toon and under Watercolor comic: boxes under a lamp shot as loose meshes and as copies, one picture against the other, and tiles of fine noise that the painted surface's filter flattens on the copies as on the loose meshes.", true, true, runT53},
     {"T54", "Water that mirrors, keeps its level and runs: a lake before a red wall with its mirror off and on, the same lake after a rain of splashes, and a thin slab of liquid on a stone left as it lands and made to run off.", true, true, runT54},
     {"T55", "The air a lamp lights and the fog's shade: a spot and a point light with their own light shafts off and on, each with something in its light casting a shadow through the air or not, and a fog under a roof that keeps or loses the sky's colour and the sun's glow.", true, true, runT55},
+    {"T57", "A street of destructibles: 200 buildings of 168 pieces each read from a scene file, what they cost while they stand with nothing moving and with the camera moving, what a blast costs, and one brought down by its columns.", true, true, runT57},
     {"T56", "Virtualized geometry behind a mesh: sixteen balls behind a wall drawn the usual way, with the scene's other meshes left out of the occlusion and in it, the picture of each, and the first frame the camera steps aside and the first without the wall.", true, true, runT56},
 };
 

@@ -100,7 +100,8 @@ struct DestructibleEvent
 //
 // While it stands it costs the scene next to nothing: its blocks are one body of the
 // physics world (a compound with a box for each, PhysicsWorld::createCompound) and are
-// drawn by instances, a draw for each kind of piece. No block is a node or a body.
+// drawn by instances, the same kind of piece of every destructible of the scene in one
+// draw. No block is a node or a body.
 //
 // Support. Two blocks touch when their boxes do. A block that rests on another is held by
 // it for nothing; a block held from the side, or from above, is one step farther from the
@@ -222,7 +223,8 @@ public:
 
     // Called by the scene each frame. stepping: the scene simulates (a game, not the editor).
     void update(Scene& scene, float dt, bool stepping);
-    // What the scene draws for it. From pieces: a list of copies for each kind of piece.
+    // What the scene draws for it. From pieces: a list of copies for each kind of piece,
+    // which the scene draws together with the lists of the same piece of other destructibles.
     int drawKindCount() const { return static_cast<int>(m_kinds.size()); }
     MeshInstances* drawKind(int index);
     // Cut from a mesh: one mesh of all its blocks, drawn in runs: run 0 is what stands, at
