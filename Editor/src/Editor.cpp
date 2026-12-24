@@ -13130,7 +13130,10 @@ void collectPrefabAssets(
                     meshes.push_back(id);
                 }
             }
-            if (type == "particles" && object.contains("mesh") && object["mesh"].is_string())
+            // Particles drawn as a mesh, a list of copies of a mesh and a virtual geometry name
+            // theirs under `mesh`.
+            if ((type == "particles" || type == "meshInstances" || type == "virtualGeometry")
+                && object.contains("mesh") && object["mesh"].is_string())
             {
                 const std::string mesh = object["mesh"].get<std::string>();
                 if (!mesh.empty())
