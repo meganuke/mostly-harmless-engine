@@ -82,3 +82,43 @@ effect.
 - Nothing is measured yet. Stages 4 and 6 end with numbers.
 - The asset library is mostly packages made for other engines: the models for `Showcase5`
   have to be taken out of them first.
+
+## Progress
+
+- Stage 1: done on 2026-12-24. Contact reports (`PhysicsWorld::contacts`), compounds
+  (`PhysicsWorld::createCompound`) and `physics.maxBodies` in `project.json`.
+- Stage 2: done on 2026-12-24. `Destructible` (`docs/destruction.md`): blocks from the pieces
+  of a kit or cut from one mesh, supports and anchors, damage, and the events.
+- Stage 3: done on 2026-12-24. The warning, groups that come off as chunks, what a chunk hits,
+  the limit of 64 moving chunks, and light chunks on a layer of their own.
+- Stage 4: done on 2026-12-24. Bench `T57`: 200 buildings of 168 pieces are 26 draws with
+  the camera moving, 2414 before the pieces of every destructible were drawn as one list a
+  kind. Create > Destructible, the Inspector, `set_destructible` and the guide topic.
+  - Not checked: the menu entry, the Inspector section and the MCP commands were compiled
+    and not run.
+- Stage 5: done on 2026-12-24. `Fracture.h`, the faces on the cuts of a cut model, and
+  `fragments`, `insideMaterial` and `insideUvScale`. Bench `T58`.
+- Stage 6: done on 2026-12-24. `Rubble`: 65 536 pieces moved by two compute programs, and
+  `shatterSpeed`. Bench `T59`: 96 walls give 18 432 pieces of 16 shapes, on the three
+  renderers.
+- Stage 7: done on 2026-12-24. The effect prefabs, and the browser player: a scene of walls
+  ran in a browser on WebGPU.
+  - Still open: a chunk is drawn where the physics step left it, not between steps.
+- Stage 8: done on 2026-12-25. `Showcase5`, a project of its own outside this repository: a
+  yard of 48 concrete walls and 4 brick walls, each one model cut into blocks, and a street
+  of 8 blocks of flats of 2 to 8 storeys put together from 1034 pieces of a kit of the asset
+  library. A shot, a rocket and a charge are calls to `Scene::damage`; dust is a prefab from
+  the scene's pool; a panel shows what stands, what falls and the rubble.
+  - Measured with the release player at 1920 x 1080 on Vulkan, with other programs running:
+    1946 blocks standing are 96 draws and 1.55 million triangles, at the screen's 144 frames a
+    second; with four buildings and five walls brought down, 4462 pieces of rubble and
+    between 1200 and 1700 draws, 77 to 104 frames a second. In a run at 1280 x 720 that
+    logged its long frames, none of more than 50 ms came with a blast.
+  - Found on the way: the kit's models came out black, because they keep masks in their
+    vertex colours and every style multiplies the albedo by them (the project's cooked
+    meshes were made white; `README.md`, Roadmap); and a sound in an effect prefab was heard
+    only the first time its copy left the pool, which `Destructible` now starts each time.
+  - Not checked: the project was made with the editor's own code for a new project and for
+    importing a model, from outside the editor, and was not opened in the editor; no
+    packaged build and no browser build of it was made; its sounds were played and not
+    listened to.

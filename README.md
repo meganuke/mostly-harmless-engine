@@ -242,6 +242,8 @@ What is not built yet. Nothing here is scheduled.
 ### Editor
 
 - An MCP tool to change projects.
+- Model import: leaving a file's vertex colours out. Every style multiplies the albedo by
+  them, and a kit made for another engine keeps masks there.
 - Plugins.
 - The content browser: thumbnails, moving and renaming files, and a watch on the folder (it
   reads the disk when it is opened, when a folder is chosen and on Refresh).

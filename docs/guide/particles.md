@@ -189,6 +189,7 @@ The editor creates these copies too. Physics stays paused there, so a dynamic bo
 - An empty string clears it and leaves those two saved fields in use.
 - An unknown id answers `material_not_found`.
 - Choosing a material does not delete the texture or the shader, and an emitter saved without a material is not rewritten.
+- An emitter with no material and no texture draws the engine's soft round dot, which is pale blue. `color` multiplies it, so white comes out blue and a warm grey comes out teal: give dust or smoke a white picture of its own.
 
 `shading` is `alpha`, `additive`, `opaque`, `multiply` or `subtract`. Another name answers `bad_shading`. It still applies with a material.
 

@@ -608,7 +608,7 @@ Errors: an unknown `materialId` is `material_not_found` and nothing is cooked. A
 - A `.blend` file uses the Blender axis. Other files stay Y-up.
 - An FBX that Assimp cannot read ("expected L(ong)") goes through Blender.
 - The file's normals are kept, so a faceted model stays faceted. A mesh without normals, and a `.blend` read directly, is smoothed up to 80 degrees.
-- Vertex colours in a glTF, FBX or OBJ file are kept (the first colour set). The `toon` and `soft_toon` styles multiply the albedo by their rgb (painted occlusion or a tint) and the width of the ink line by their alpha (1 the whole line, 0 none). Other styles ignore them.
+- Vertex colours in a glTF, FBX or OBJ file are kept (the first colour set). Every style multiplies the albedo by their rgb (painted occlusion or a tint), so a model that keeps something else there, as a kit made for another engine does with its masks, comes out darkened or black: export it without vertex colours. The `toon` and `soft_toon` styles also multiply the width of the ink line by their alpha (1 the whole line, 0 none).
 - An OBJ holds no alpha, and a `.blend` imported directly brings no colours: export glTF from Blender with vertex colours on.
 
 #### Materials made by the import

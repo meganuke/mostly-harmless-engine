@@ -9,6 +9,7 @@
 #include "MostlyHarmless/PhysicsWorld.h"
 #include "MostlyHarmless/Rubble.h"
 #include "MostlyHarmless/Scene.h"
+#include "MostlyHarmless/Sound.h"
 
 #include <algorithm>
 #include <cmath>
@@ -196,6 +197,34 @@ void Destructible::setEffectSeconds(float seconds)
     m_effectSeconds = seconds >= 0.05f ? std::min(seconds, 600.f) : 0.05f;
 }
 
+namespace
+{
+
+// The sounds of an effect that has just been taken out of its pool. A sound with Play On Load
+// starts by itself once, the first time its node is heard; a copy that comes out of the
+// pool again has been heard before, so it is started here, from where the copy now is.
+void startEffectSounds(Node& node)
+{
+    for (const auto& object : node.objects())
+    {
+        Sound* sound = object ? object->asSound() : nullptr;
+        if (sound && sound->playOnLoad())
+        {
+            sound->update(node.worldMatrix());
+            sound->play();
+        }
+    }
+    for (const auto& child : node.children())
+    {
+        if (child && child->active())
+        {
+            startEffectSounds(*child);
+        }
+    }
+}
+
+} // namespace
+
 void Destructible::runEffects(Scene& scene, float dt)
 {
     // Those whose time is up go back to their pool.
@@ -224,6 +253,7 @@ void Destructible::runEffects(Scene& scene, float dt)
         Node* made = scene.acquire(m_effectIds[request.kind], nullptr, request.point);
         if (made)
         {
+            startEffectSounds(*made);
             m_effects.push_back({made, made->generation(), m_effectSeconds});
         }
     }

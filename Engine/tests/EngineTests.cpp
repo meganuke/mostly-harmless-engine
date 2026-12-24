@@ -11247,6 +11247,88 @@ void testDestructibleEffects()
         }
     }
     {
+        // An effect with a sound is heard every time it comes out of its pool, not only the
+        // first: the same copy is taken twice here.
+        {
+            mh::Scene maker;
+            mh::Node* node = maker.createEmptyNode(&maker.root(), "Crack");
+            if (mh::Sound* sound = maker.addSound(node))
+            {
+                sound->setClip("audio/crack.wav");
+                sound->setPlayOnLoad(true);
+            }
+            write("prefabs/Crack.json", maker.exportNodeWhole(*node).dump());
+        }
+        write("project.json", R"({"assets": [{"id": "Crack", "type": "prefab", "file": "prefabs/Crack.json"}]})");
+        NullRenderSystem renderer;
+        mh::Scene scene;
+        CHECK(scene.load(
+            nlohmann::json::parse(R"({"name": "heard", "kind": "world3d", "nodes": [{"name": "Pair", "objects": [{"type": "destructible",
+                "warning": 0, "breakEffect": "Crack", "effectSeconds": 0.2}]}]})"),
+            "heard.json", renderer, 1.f));
+        scene.physics().setSingleThreaded(true);
+        mh::Destructible* pair = nullptr;
+        if (mh::Node* node = scene.root().find("Pair"))
+        {
+            for (const auto& object : node->objects())
+            {
+                pair = object && object->asDestructible() ? object->asDestructible() : pair;
+            }
+        }
+        CHECK(pair);
+        if (pair)
+        {
+            // Two blocks side by side on the ground: each stands by itself.
+            std::vector<mh::DestructibleBlock> blocks(2);
+            blocks[0].position = {-2.f, 0.5f, 0.f};
+            blocks[0].halfExtents = {0.5f, 0.5f, 0.5f};
+            blocks[1].position = {2.f, 0.5f, 0.f};
+            blocks[1].halfExtents = {0.5f, 0.5f, 0.5f};
+            pair->setBlocks(blocks);
+            scene.update(1.f / 60.f);
+            const auto crack = [&scene]() -> mh::Sound* {
+                std::vector<mh::Node*> stack{&scene.root()};
+                while (!stack.empty())
+                {
+                    mh::Node* at = stack.back();
+                    stack.pop_back();
+                    if (at->name() == "Crack" && at->active())
+                    {
+                        for (const auto& object : at->objects())
+                        {
+                            if (object && object->asSound())
+                            {
+                                return object->asSound();
+                            }
+                        }
+                    }
+                    for (const auto& child : at->children())
+                    {
+                        stack.push_back(child.get());
+                    }
+                }
+                return nullptr;
+            };
+            CHECK(pair->breakBlock(0));
+            scene.update(1.f / 60.f);
+            mh::Sound* first = crack();
+            CHECK(first && first->playing() && scene.poolLive("Crack") == 1);
+            if (first)
+            {
+                first->stop();
+            }
+            for (int i = 0; i < 30; ++i)
+            {
+                scene.update(1.f / 60.f);
+            }
+            CHECK(scene.poolLive("Crack") == 0 && scene.poolFree("Crack") == 1 && (!first || !first->playing()));
+            CHECK(pair->breakBlock(1));
+            scene.update(1.f / 60.f);
+            mh::Sound* second = crack();
+            CHECK(second == first && second && second->playing() && scene.poolLive("Crack") == 1);
+        }
+    }
+    {
         // A prefab the project does not have: nothing comes of it, each time.
         NullRenderSystem renderer;
         mh::Scene scene;

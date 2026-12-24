@@ -100,6 +100,8 @@ set_scene_pool(prefabId="DustPuff", warm=16, limit=32)
 set_destructible(name="Tower", breakEffect="DustPuff", impactEffect="DustPuff", effectSeconds=2)
 ```
 
+Each time the prefab is taken out its emitter starts again and a sound with Play On Load plays again. An emitter with no picture of its own draws the engine's pale blue dot: give dust a white one (`guide(topic="particles")`).
+
 `save_as_prefab` answers the id the prefab got: use that id in the other two calls. `set_scene_pool` makes the copies while the scene loads, so the first blast does not, and keeps no more than `limit` out over the whole scene.
 
 ## Game code

@@ -150,6 +150,7 @@ What is seen and heard when something happens is a prefab of the project: a puff
 | `impactEffect` | Where a falling chunk hit something at 1.5 m/s or more. |
 
 - The prefab is taken from the scene's pool of that prefab (`Scene::acquire`) and given back `effectSeconds` later: 3 unless set. Give the prefab's emitter and its sound less time than that.
+- Each time it is taken out its emitters start again, and so does each sound in it that has Play On Load, from where the prefab was put.
 - No more than six begin in a frame and no more than 24 are out at once, for each destructible. A pool with a limit (`set_scene_pool`, `Scene::setPoolLimit`) holds them to it over the whole scene, and a pool that is warmed has them ready before the first blast.
 - They begin the frame after the event, with the events themselves.
 - A prefab the project does not have gives nothing.
