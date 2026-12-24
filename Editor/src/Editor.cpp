@@ -37,6 +37,7 @@
 #include "MostlyHarmless/Vehicle.h"
 #include "MostlyHarmless/Ragdoll.h"
 #include "MostlyHarmless/SpringBones.h"
+#include "MostlyHarmless/TailAnimator.h"
 #include "MostlyHarmless/Layer.h"
 
 #include <cstdio>
@@ -3211,6 +3212,14 @@ void Editor::drawInspector()
             if (drawNodeObjectSectionHeader("Spring bones", object.get(), toRemove))
             {
                 drawSpringBonesInspector(*springs);
+            }
+        }
+        else if (mh::TailAnimator* tail = object->asTailAnimator())
+        {
+            drew = true;
+            if (drawNodeObjectSectionHeader("Tail animator", object.get(), toRemove))
+            {
+                drawTailAnimatorInspector(*tail);
             }
         }
         else if (mh::Puppet* puppet = object->asPuppet())
@@ -7729,6 +7738,10 @@ void Editor::drawCreateMenuItems()
     {
         queueCreateSpringBones();
     }
+    if (ImGui::MenuItem("Tail animator"))
+    {
+        queueCreateTailAnimator();
+    }
     if (ImGui::MenuItem("Expression rig"))
     {
         queueCreateExpressionRig();
@@ -7929,6 +7942,12 @@ void Editor::queueCreateRope()
 void Editor::queueCreateSpringBones()
 {
     m_pendingOp = HierarchyOp::CreateSpringBones;
+    m_pendingOpNode = createParent();
+}
+
+void Editor::queueCreateTailAnimator()
+{
+    m_pendingOp = HierarchyOp::CreateTailAnimator;
     m_pendingOpNode = createParent();
 }
 
@@ -8263,6 +8282,13 @@ void Editor::flushHierarchyEdits()
         break;
     case HierarchyOp::CreateSpringBones:
         if (mh::Node* created = scene().createSpringBonesNode(node, "Spring Bones"))
+        {
+            clearUiSelection();
+            m_selected = created;
+        }
+        break;
+    case HierarchyOp::CreateTailAnimator:
+        if (mh::Node* created = scene().createTailAnimatorNode(node, "Tail Animator"))
         {
             clearUiSelection();
             m_selected = created;

@@ -263,7 +263,7 @@ Lists every node of the open scene. It takes no arguments.
 
 Each node has its `name`, `path`, `parent` and the kinds of objects on it. A node also carries `meshId`, `materialId`, `clip` and `textureFile` when it has them, `video` (the clip of a video player), `ghost` when it is not 0 and `ghostColor` when it is not white.
 
-The object kinds reported include `terrain`, `swarm`, `swarmSpawner`, `meshInstances`, `navigation`, `navAgent`, `dungeonBuilder`, `cityBuilder`, `liquidVolume`, `liquidEmitter`, `liquidSurface`, `expressionRig`, `puppet`, `cloth`, `springBones`, `rope`, `joint`, `ragdoll`, `videoPlayer` and `animator`.
+The object kinds reported include `terrain`, `swarm`, `swarmSpawner`, `meshInstances`, `navigation`, `navAgent`, `dungeonBuilder`, `cityBuilder`, `liquidVolume`, `liquidEmitter`, `liquidSurface`, `expressionRig`, `puppet`, `cloth`, `springBones`, `tailAnimator`, `rope`, `joint`, `ragdoll`, `videoPlayer` and `animator`.
 
 ### `get_node`
 
@@ -348,6 +348,7 @@ Creates one node, or attaches a component to the parent node for the kinds that 
 | `rope` | A 3 m rope with a free end. | `set_rope` |
 | `ragdoll` | A ragdoll with its bones found by name when the character is a humanoid named the usual way. `parent` is the character. | `set_ragdoll` |
 | `springBones` | Spring bones with no bones listed. `parent` is the character. | `set_spring_bones` |
+| `tailAnimator` | A tail animator with no chain listed. `parent` is the character. | `set_tail_animator` |
 | `swarm` | A swarm, a crowd simulated on the GPU. | `set_swarm` |
 | `swarmSpawner` | A swarm spawner. `parent` is the swarm's node or one under it. | `set_swarm_spawner` |
 | `meshInstances` | Mesh instances: one mesh drawn many times in one call. | `set_mesh_instances` |
@@ -2078,6 +2079,26 @@ Sets Spring bones on a node (`create_node(kind="springBones", parent=<the charac
 Returns the settings, the bone names and `missing`: the names with no node under the node's parent.
 
 Errors: `no_spring_bones_on_node`, `bad_bones`, `bad_colliders`, `bad_force`. A refused call changes nothing.
+
+### `set_tail_animator`
+
+Sets a Tail animator on a node (`create_node(kind="tailAnimator", parent=<the character>)`): chains of bones the character already has (a tail, ears, tentacles, antennae, hair, a spine) trail, whip and wave after the animation and move its own mesh. Each bone follows the bone before it, so a turn travels down the chain; for bones that only have to swing each by itself use `set_spring_bones`. It moves in Play and needs no physics. A chain of plain nodes with no Animator works the same.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | The node. |
+| `chains` | list | The chains of bones. Replaces the list before. |
+| `colliders` | list of objects | Shapes the bones stay out of. Replaces the list before. |
+| every setting | | One argument a setting of the scene file's `tailAnimator` object, with the same name, type and range: `docs/physics.md`, Tail animator. A setting that is not given keeps its value. |
+
+- A `chains` item is a first bone's name, or `{start, end?}`. Without `end` the first child of each bone is followed down to a bone with none.
+- A `colliders` item is `{node, shape?, offset?, radius?, height?, halfSize?}`. `shape` is `sphere`, `capsule`, `box` or `plane`; `offset` is `[x, y, z]` in metres along the node's axes; a plane is a floor across the node's Y. The node is looked for under the character, then in the whole scene.
+- A setting with a `...Curve` argument beside it is multiplied by that curve along the chain. A curve is a list of numbers spread evenly from the first bone to the tip (`[1, 0.2]`), or of keys `{t, v, interp?}`; `[]` takes it away.
+- The settings most used: `slithery` (0 a branch, 1 a tentacle), `curling`, `springiness`, `weight`, `maxStretching` (0 keeps the bones' length), `angleLimit`, `gravity`, `waving` with `wavingSpeed` and `wavingRange`, `wind`, `radius`, `ik` with `ikTarget`.
+
+Returns `chains`, `colliders`, `settings` (every setting as it is now) and `missing`: the names with no node. A chain's bones are looked for under the node's parent.
+
+Errors: `no_tail_animator_on_node`, `bad_chains`, `bad_colliders`, and `bad_<setting>` for a setting of the wrong kind (`bad_gravity`, `bad_slithery_curve`). A refused call changes nothing.
 
 ## Liquids
 

@@ -210,7 +210,7 @@ Anything that hangs off a node implements `NodeObject`:
 | `Light` | Point, directional or spot; world pose from the node. |
 | `Camera` | View = inverse(node world); projection from fov, aspect and clip. |
 
-The subsystems below add more node objects (`VideoPlayer`, `MeshInstances`, `Navigation`, `NavAgent`, `DungeonBuilder`, `Cloth`, `Rope`, `SpringBones`, `LiquidVolume`, `LiquidEmitter`, `LiquidSurface`, `ExpressionRig`, `Puppet`, `Swarm`, `SwarmSpawner`, and others).
+The subsystems below add more node objects (`VideoPlayer`, `MeshInstances`, `Navigation`, `NavAgent`, `DungeonBuilder`, `Cloth`, `Rope`, `SpringBones`, `TailAnimator`, `LiquidVolume`, `LiquidEmitter`, `LiquidSurface`, `ExpressionRig`, `Puppet`, `Swarm`, `SwarmSpawner`, and others).
 
 One node can hold several objects, so scene JSON uses an `objects` array, not a single `mesh` or `light` key on the node.
 
@@ -1531,6 +1531,37 @@ Each update:
 The skin is not posed from the scene's nodes but from the clip (`Animator::skinPalette`), so the rotations are also handed to the Animator (`setBoneRotations`), which puts them in the place of the clip's for the joints of that name in every palette. They are kept in a table beside the Animator, by its address, so the size of the `Animator` class does not change.
 
 Nothing swings in the editor, where the scene does not step.
+
+### Tail animator
+
+`TailAnimator` is a node object for chains of bones that move as one thing: tails, tentacles, ears, hair, a spine. Like `SpringBones` it draws nothing, uses no physics world, sits on a node of the character and finds the character and the bones the same way. Its settings are one struct (`TailAnimatorSettings`); its state is behind a pointer, so the class is the size of that pointer.
+
+A chain is a line of bones, each the parent of the next, given by its first bone and, optionally, its last (otherwise the first child of each bone is followed). It has one point for each bone's origin and one for the tip. A value that changes along the chain (`slithery`, `weight`, `gravity`, the bones' `radius` and others) is read once for each point from its setting and that setting's curve.
+
+Each update (`Scene::updateEffects`, after `updateAnimation`, only while the scene steps):
+
+- The animation's pose is put back on the bones' nodes. As with spring bones, what a node holds is the animation's unless it is still what this object wrote; here that is kept for the position as well as the rotation.
+- The pose the motion starts from is made of numbers, without the nodes: each bone's rotation in its parent (the first bone's with `rotationOffset` and the swing of `waving`, and all of them bent by `reach` when `ik` is on, a cyclic coordinate descent from the last bone to the first with a weight and an angle limit for each bone), then each bone's rotation in the world and where the animation puts each point (`forward`).
+- The ticks of this update run (`run`, `step`), each with the first bone where it was at that tick's time between the last update and this one, so a tick rate that is not the frame rate still sees an even movement.
+- The bones are turned and moved onto the points (`write`).
+
+One tick, for each point from the second to the tip:
+
+- It goes on with a share of the speed it had (`keep`, from `springiness` and `slithery`; less while it touches a collider when `slippery` is under 1).
+- Where it is pulled to is the point before it plus the bone's vector, turned by one of two rotations or a blend of them by `slithery`: the rotation the animation gives the bone before (a chain that holds its shape), or the rotation the bone before that one was given at the last tick times the bone's own rotation in its parent (a chain where a turn takes one tick to pass each bone). `curving` adds a turn to either.
+- Gravity and wind turn that place about the point before, divided by how hard the point is pulled, so a steady push bends the chain by a steady angle.
+- The point goes a share of the way there (`pull`, from `curling`), is slowed by `reactionSpeed`, is pushed out of the colliders, and is held to its bone's length (`maxStretching`), to a plane (`axis2D`) and to an angle from the animated direction (`angleLimit`).
+- With `deflection`, a second copy of the chain's state (`plain`) is run without it; a bone bent there past `deflectionAngle` marks a bend, and the points before a bend in the first copy are laid toward the point past it.
+
+After the points, each bone's rotation is worked out again from them, the shortest turn from where the bone points given the bone before to where its point is, and kept (smoothed by `rotationRelevancy`) as what the bones after it follow at the next tick.
+
+The points are kept as places from the first bone at the last two ticks, and shown between them by how far the update is past the last tick, added to where the first bone is now. Shown this way a character moving steadily carries its tail without the lag of one tick that points kept in the world would have.
+
+The scene's structure version changes whenever a node comes or goes anywhere, and the bones are then found again by name. A chain found again with the same bones keeps its state and the animated pose it had, so a tail neither starts over nor takes the pose it was last given for the animation's each time something is spawned.
+
+The rotations and positions are handed to the Animator with `setBonePoses`, which keeps a list for each owner beside the one of `setBoneRotations`; `skinPalette` poses with all of them in one list (the rotations first, then the owners in the order they came, the first of a name being the one used), and a pose with a position moves the joint as well. An owner that goes takes its list away with `Animator::dropBonePoses`, which needs no Animator: it marks the entry, and the Animator makes its palette again when it next asks for one. An Animator takes its entry away when it is destroyed.
+
+`Content/TailAnimator.json` of the repository is a sample: a creature of boxes that runs in a circle, with a tail of seven bones that hangs under gravity and lies on the floor (a plane collider), and two antennae on a second tail animator with other settings.
 
 ## Liquids
 

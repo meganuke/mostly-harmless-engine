@@ -39,6 +39,7 @@
 #include "MostlyHarmless/Vehicle.h"
 #include "MostlyHarmless/Ragdoll.h"
 #include "MostlyHarmless/SpringBones.h"
+#include "MostlyHarmless/TailAnimator.h"
 #include "MostlyHarmless/Lod.h"
 #include "MostlyHarmless/Log.h"
 #include "MostlyHarmless/Material.h"
@@ -3735,6 +3736,33 @@ MH_SCENE_NOINLINE bool loadSpringBonesObject(
     return true;
 }
 
+MH_SCENE_NOINLINE bool loadTailAnimatorObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto tail = std::make_unique<TailAnimator>();
+    // A value of the wrong kind is passed over; the others are taken.
+    TailAnimatorSettings settings;
+    readTailAnimatorSettings(json, settings);
+    tail->setSettings(settings);
+    std::vector<TailChain> chains;
+    if (json.contains("chains"))
+    {
+        readTailChains(json["chains"], chains);
+    }
+    tail->setChains(std::move(chains));
+    std::vector<TailCollider> colliders;
+    if (json.contains("colliders"))
+    {
+        readTailColliders(json["colliders"], colliders);
+    }
+    tail->setColliders(std::move(colliders));
+    node.attach(std::move(tail));
+    return true;
+}
+
 MH_SCENE_NOINLINE bool loadRagdollObject(
     const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
 {
@@ -4231,6 +4259,7 @@ const NodeObjectLoader kNodeObjectLoaders[] = {
     {"liquidemitter", loadLiquidEmitterObject},
     {"swarmspawner", loadSwarmSpawnerObject},
     {"springbones", loadSpringBonesObject},
+    {"tailanimator", loadTailAnimatorObject},
     {"ragdoll", loadRagdollObject},
     {"joint", loadJointObject},
     {"vehicle", loadVehicleObject},
@@ -6837,6 +6866,19 @@ nlohmann::json writeNodeObject(
                 {{"bone", collider.bone}, {"offset", jsonVec3(collider.offset)}, {"radius", jsonNumber(collider.radius)}});
         }
         json["colliders"] = std::move(colliders);
+        return json;
+    }
+
+    if (const TailAnimator* tail = object.asTailAnimator())
+    {
+        json["type"] = "tailAnimator";
+        json["chains"] = writeTailChains(tail->chains());
+        const nlohmann::json settings = writeTailAnimatorSettings(tail->settings());
+        for (auto it = settings.begin(); it != settings.end(); ++it)
+        {
+            json[it.key()] = it.value();
+        }
+        json["colliders"] = writeTailColliders(tail->colliders());
         return json;
     }
 
@@ -10875,6 +10917,17 @@ Node* Scene::createSpringBonesNode(Node* parent, std::string name)
     return node;
 }
 
+Node* Scene::createTailAnimatorNode(Node* parent, std::string name)
+{
+    Node* node = createEmptyNode(parent, name.empty() ? "Tail Animator" : std::move(name));
+    if (!node)
+    {
+        return nullptr;
+    }
+    node->attach(std::make_unique<TailAnimator>());
+    return node;
+}
+
 Node* Scene::createRopeNode(Node* parent, std::string name)
 {
     Node* node = createEmptyNode(parent, name.empty() ? "Rope" : std::move(name));
@@ -11392,7 +11445,7 @@ namespace
 bool isEffect(NodeObject& object)
 {
     return object.asParticleEmitter() || object.asSprite() || object.asSound() || object.asTilemap() ||
-           object.asLineRenderer() || object.asReactiveFog() || object.asCloth() || object.asRope() || object.asSoftBody() || object.asSpringBones() || object.asRagdoll() ||
+           object.asLineRenderer() || object.asReactiveFog() || object.asCloth() || object.asRope() || object.asSoftBody() || object.asSpringBones() || object.asTailAnimator() || object.asRagdoll() ||
            object.asSwarm() || object.asSwarmSpawner() || object.asLiquidVolume() || object.asLiquidEmitter() ||
            object.asLiquidSurface() || object.asExpressionRig() || object.asPuppet() || object.asVideoPlayer() ||
            object.asMeshInstances() || object.asVirtualGeometry() || object.asNavigation() || object.asNavAgent() || object.asDungeonBuilder() ||
@@ -11802,6 +11855,15 @@ void Scene::updateEffects(float dt)
             {
                 // After updateAnimation: the bones have this frame's pose.
                 springs->update(dt);
+            }
+            else if (TailAnimator* tail = object.asTailAnimator())
+            {
+                // After updateAnimation, and only while the scene runs: it writes the bones'
+                // places on their nodes, which an editor would save with the scene.
+                if (m_physicsStepping)
+                {
+                    tail->update(dt);
+                }
             }
             else if (Ragdoll* ragdoll = object.asRagdoll())
             {

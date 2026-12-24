@@ -31,6 +31,7 @@
 #include "MostlyHarmless/Vehicle.h"
 #include "MostlyHarmless/Ragdoll.h"
 #include "MostlyHarmless/SpringBones.h"
+#include "MostlyHarmless/TailAnimator.h"
 #include "MostlyHarmless/GameObject.h"
 #include "MostlyHarmless/Layer.h"
 #include "MostlyHarmless/Light.h"
@@ -740,6 +741,10 @@ void appendObjectKinds(const mh::Node& node, nlohmann::json& kinds)
         else if (object->asSpringBones())
         {
             kinds.push_back("springBones");
+        }
+        else if (object->asTailAnimator())
+        {
+            kinds.push_back("tailAnimator");
         }
         else if (object->asSwarm())
         {
@@ -1579,6 +1584,10 @@ void appendNodeDetailProps(const mh::Scene& scene, const mh::Node& node, nlohman
         {
             kinds.push_back("springBones");
         }
+        else if (object->asTailAnimator())
+        {
+            kinds.push_back("tailAnimator");
+        }
         else if (object->asSwarm())
         {
             kinds.push_back("swarm");
@@ -2276,6 +2285,10 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         else if (kind == "springBones" || kind == "springbones")
         {
             created = scene().createSpringBonesNode(parent, name.empty() ? "Spring Bones" : name);
+        }
+        else if (kind == "tailAnimator" || kind == "tailanimator")
+        {
+            created = scene().createTailAnimatorNode(parent, name.empty() ? "Tail Animator" : name);
         }
         else if (kind == "liquidVolume" || kind == "liquidvolume")
         {
@@ -3863,6 +3876,109 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"weight", springs->weight()},
              {"bones", boneList},
              {"colliderCount", static_cast<int>(springs->colliders().size())},
+             {"missing", missing}});
+    }
+
+    if (type == "set_tail_animator")
+    {
+        std::string nodeResolveError;
+        mh::Node* node = resolveNode(scene(), params.value("name", ""), &nodeResolveError);
+        if (!node)
+        {
+            return errResult(request, nodeResolveError.empty() ? "node_not_found" : nodeResolveError);
+        }
+        mh::TailAnimator* tail = nullptr;
+        for (const auto& object : node->objects())
+        {
+            if (object && object->asTailAnimator())
+            {
+                tail = object->asTailAnimator();
+            }
+        }
+        if (!tail)
+        {
+            return errResult(request, "no_tail_animator_on_node");
+        }
+        // Parsed whole before anything is set: a refused call changes nothing.
+        std::vector<mh::TailChain> chains;
+        const bool hasChains = params.contains("chains");
+        if (hasChains && !mh::readTailChains(params["chains"], chains))
+        {
+            return errResult(request, "bad_chains");
+        }
+        std::vector<mh::TailCollider> colliders;
+        const bool hasColliders = params.contains("colliders");
+        if (hasColliders && !mh::readTailColliders(params["colliders"], colliders))
+        {
+            return errResult(request, "bad_colliders");
+        }
+        mh::TailAnimatorSettings settings = tail->settings();
+        const std::string bad = mh::readTailAnimatorSettings(params, settings);
+        if (!bad.empty())
+        {
+            // "slitheryCurve" is refused as bad_slithery_curve.
+            std::string code = "bad_";
+            for (const char c : bad)
+            {
+                if (c >= 'A' && c <= 'Z')
+                {
+                    code += '_';
+                    code += static_cast<char>(c - 'A' + 'a');
+                }
+                else
+                {
+                    code += c;
+                }
+            }
+            return errResult(request, code);
+        }
+        tail->setSettings(settings);
+        if (hasChains)
+        {
+            tail->setChains(std::move(chains));
+        }
+        if (hasColliders)
+        {
+            tail->setColliders(std::move(colliders));
+        }
+        // Which names the scene has no node for. The bones are looked for under the node's
+        // parent: the character. (In Play they are looked for under the nearest node with an
+        // Animator.) A collider's node and the one reached for may be anywhere in the scene.
+        mh::Node* character = node->parent() ? node->parent() : node;
+        nlohmann::json missing = nlohmann::json::array();
+        for (const mh::TailChain& chain : tail->chains())
+        {
+            mh::Node* first = character->find(chain.start);
+            if (!first)
+            {
+                missing.push_back(chain.start);
+            }
+            else if (!chain.end.empty() && !first->find(chain.end))
+            {
+                missing.push_back(chain.end);
+            }
+        }
+        const auto anywhere = [&](const std::string& name) {
+            return character->find(name) != nullptr || scene().root().find(name) != nullptr;
+        };
+        for (const mh::TailCollider& collider : tail->colliders())
+        {
+            if (!anywhere(collider.node))
+            {
+                missing.push_back(collider.node);
+            }
+        }
+        if (!tail->settings().ikTarget.empty() && !anywhere(tail->settings().ikTarget))
+        {
+            missing.push_back(tail->settings().ikTarget);
+        }
+        return okResult(
+            request,
+            {{"name", node->name()},
+             {"path", nodePath(*node)},
+             {"chains", mh::writeTailChains(tail->chains())},
+             {"colliders", mh::writeTailColliders(tail->colliders())},
+             {"settings", mh::writeTailAnimatorSettings(tail->settings())},
              {"missing", missing}});
     }
 

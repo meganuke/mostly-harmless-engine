@@ -52,6 +52,7 @@ class Vehicle;
 class SoftBody;
 class Ragdoll;
 class SpringBones;
+class TailAnimator;
 class ExpressionRig;
 class Puppet;
 class LiquidEmitter;
@@ -140,6 +141,7 @@ private:
     void queueCreateCloth();
     void queueCreateRope();
     void queueCreateSpringBones();
+    void queueCreateTailAnimator();
     void queueCreateExpressionRig();
     void queueCreateVideoPlayer();
     void queueCreatePuppet();
@@ -614,6 +616,7 @@ private:
     void drawSoftBodyInspector(mh::SoftBody& soft);
     void drawRagdollInspector(mh::Ragdoll& ragdoll);
     void drawSpringBonesInspector(mh::SpringBones& springs);
+    void drawTailAnimatorInspector(mh::TailAnimator& tail);
     void drawExpressionRigInspector(mh::ExpressionRig& rig);
     void drawPuppetInspector(mh::Puppet& puppet);
     // The puppet editor (EditorPuppet.cpp): a window to make a puppet's meshes, parameters
@@ -948,6 +951,7 @@ private:
         CreateCloth,
         CreateRope,
         CreateSpringBones,
+        CreateTailAnimator,
         CreateExpressionRig,
         CreateVideoPlayer,
         CreatePuppet,

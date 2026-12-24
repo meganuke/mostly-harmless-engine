@@ -378,7 +378,7 @@ bool poseFromBinds(
     float blendU,
     std::vector<Matrix4>& palette,
     const std::vector<int>* overrideOfNode = nullptr,
-    const std::vector<BoneRotation>* overrides = nullptr,
+    const std::vector<BonePose>* overrides = nullptr,
     std::vector<Matrix4>* nodesOut = nullptr)
 {
     const bool blend = blendU >= 0.f && fromTrackOfNode != nullptr;
@@ -397,7 +397,12 @@ bool poseFromBinds(
         JointLocal placed = local;
         if (overrideOfNode && i < overrideOfNode->size() && (*overrideOfNode)[i] >= 0)
         {
-            placed.rotation = (*overrides)[static_cast<std::size_t>((*overrideOfNode)[i])].rotation;
+            const BonePose& pose = (*overrides)[static_cast<std::size_t>((*overrideOfNode)[i])];
+            placed.rotation = pose.rotation;
+            if (pose.hasPosition)
+            {
+                placed.position = pose.position;
+            }
         }
         const Matrix4 jointMatrix =
             Matrix4::translation(placed.position) * Matrix4::rotation(placed.rotation) * Matrix4::scale(placed.scale);
@@ -1117,20 +1122,51 @@ bool Animator::buildSkinPalette(const Mesh& mesh, std::vector<Matrix4>& palette)
 namespace
 {
 
-// Animator::setBoneRotations. One entry an Animator that has any; found by its address.
-// Written on the frame thread only (setBoneRotations); skinPalette, which may run on a pool
-// thread, reads its own Animator's entry and writes nothing but that entry's index tables.
+// Animator::setBoneRotations and setBonePoses. One entry an Animator that has any; found by
+// its address. Written on the frame thread only; skinPalette, which may run on a pool thread,
+// reads its own Animator's entry and writes nothing but that entry's index tables and its
+// dropped flag.
 struct BoneOverrides
 {
+    // setBoneRotations: one list, whoever gave it last.
     std::vector<BoneRotation> rotations;
+    // setBonePoses: a list an owner.
+    struct Owned
+    {
+        const void* owner = nullptr;
+        std::vector<BonePose> poses;
+    };
+    std::vector<Owned> owned;
+    // All of them in one list, which is what a palette is made with. Where a name comes
+    // twice the first is the one used: the rotations, then the owners in the order they came.
+    std::vector<BonePose> merged;
     // Changes when the names do: the tables below are made again.
     std::uint64_t names = 0;
+    // An owner's list went without the Animator at hand (dropBonePoses): the palette the
+    // Animator holds was made with it.
+    bool dropped = false;
     struct SkinTable
     {
         std::uint64_t names = ~0ull;
         std::vector<int> overrideOfNode;
     };
     std::unordered_map<const void*, SkinTable> skins;
+
+    void merge()
+    {
+        merged.clear();
+        for (const BoneRotation& rotation : rotations)
+        {
+            BonePose pose;
+            pose.bone = rotation.bone;
+            pose.rotation = rotation.rotation;
+            merged.push_back(std::move(pose));
+        }
+        for (const Owned& each : owned)
+        {
+            merged.insert(merged.end(), each.poses.begin(), each.poses.end());
+        }
+    }
 };
 
 std::unordered_map<const Animator*, BoneOverrides>& boneOverrides()
@@ -1147,15 +1183,33 @@ const char* boneNameOf(const std::string& path)
 
 } // namespace
 
+Animator::~Animator()
+{
+    // Another Animator made at this address would take these for its own.
+    boneOverrides().erase(this);
+}
+
 void Animator::setBoneRotations(const std::vector<BoneRotation>& rotations)
 {
     auto& entries = boneOverrides();
     if (rotations.empty())
     {
-        if (entries.erase(this) > 0)
+        const auto found = entries.find(this);
+        if (found == entries.end() || found->second.rotations.empty())
         {
-            m_paletteReady = false;
+            return;
         }
+        if (found->second.owned.empty())
+        {
+            entries.erase(found);
+        }
+        else
+        {
+            found->second.rotations.clear();
+            ++found->second.names;
+            found->second.merge();
+        }
+        m_paletteReady = false;
         return;
     }
     BoneOverrides& entry = entries[this];
@@ -1169,13 +1223,96 @@ void Animator::setBoneRotations(const std::vector<BoneRotation>& rotations)
     {
         ++entry.names;
     }
+    entry.merge();
     // The palette held was made with the rotations before.
     m_paletteReady = false;
+}
+
+void Animator::setBonePoses(const void* owner, const std::vector<BonePose>& poses)
+{
+    auto& entries = boneOverrides();
+    const auto found = entries.find(this);
+    if (poses.empty())
+    {
+        if (found == entries.end())
+        {
+            return;
+        }
+        BoneOverrides& entry = found->second;
+        const auto slot = std::find_if(entry.owned.begin(), entry.owned.end(), [owner](const BoneOverrides::Owned& each) {
+            return each.owner == owner;
+        });
+        if (slot == entry.owned.end())
+        {
+            return;
+        }
+        entry.owned.erase(slot);
+        if (entry.owned.empty() && entry.rotations.empty())
+        {
+            entries.erase(found);
+        }
+        else
+        {
+            ++entry.names;
+            entry.merge();
+        }
+        m_paletteReady = false;
+        return;
+    }
+    BoneOverrides& entry = found == entries.end() ? entries[this] : found->second;
+    auto slot = std::find_if(entry.owned.begin(), entry.owned.end(), [owner](const BoneOverrides::Owned& each) {
+        return each.owner == owner;
+    });
+    if (slot == entry.owned.end())
+    {
+        entry.owned.push_back({owner, {}});
+        slot = entry.owned.end() - 1;
+    }
+    bool sameNames = slot->poses.size() == poses.size();
+    for (std::size_t i = 0; sameNames && i < poses.size(); ++i)
+    {
+        sameNames = slot->poses[i].bone == poses[i].bone;
+    }
+    slot->poses = poses;
+    if (!sameNames)
+    {
+        ++entry.names;
+    }
+    entry.merge();
+    m_paletteReady = false;
+}
+
+void Animator::dropBonePoses(const void* owner)
+{
+    for (auto& [animator, entry] : boneOverrides())
+    {
+        (void)animator;
+        const auto slot = std::find_if(entry.owned.begin(), entry.owned.end(), [owner](const BoneOverrides::Owned& each) {
+            return each.owner == owner;
+        });
+        if (slot == entry.owned.end())
+        {
+            continue;
+        }
+        // The entry stays, empty or not: its Animator is the one that takes it away.
+        entry.owned.erase(slot);
+        ++entry.names;
+        entry.merge();
+        entry.dropped = true;
+    }
 }
 
 bool Animator::skinPaletteHeld(const Mesh& mesh) const
 {
     const MeshSkin* skin = mesh.skin();
+    {
+        const auto& entries = boneOverrides();
+        const auto found = entries.empty() ? entries.end() : entries.find(this);
+        if (found != entries.end() && found->second.dropped)
+        {
+            return false;
+        }
+    }
     if (skin && m_poseHeld && m_paletteReady && m_paletteSkin == skin)
     {
         return true;
@@ -1214,6 +1351,20 @@ const std::vector<Matrix4>* Animator::skinPalette(const Mesh& mesh)
             blendU = 1.f;
         }
     }
+    BoneOverrides* overridden = nullptr;
+    {
+        auto& entries = boneOverrides();
+        const auto found = entries.empty() ? entries.end() : entries.find(this);
+        if (found != entries.end())
+        {
+            overridden = &found->second;
+            if (overridden->dropped)
+            {
+                overridden->dropped = false;
+                m_paletteReady = false;
+            }
+        }
+    }
     // Held: the pose it has, whatever the time is now.
     if (m_poseHeld && m_paletteReady && m_paletteSkin == skin)
     {
@@ -1228,34 +1379,30 @@ const std::vector<Matrix4>* Animator::skinPalette(const Mesh& mesh)
     const bool blending = blendU >= 0.f;
     const SkinBind& bind = skinBind(*skin, blending);
     const std::vector<int>* overrideOfNode = nullptr;
-    const std::vector<BoneRotation>* overrides = nullptr;
+    const std::vector<BonePose>* overrides = nullptr;
+    if (overridden && !overridden->merged.empty())
     {
-        auto& entries = boneOverrides();
-        const auto found = entries.find(this);
-        if (found != entries.end())
+        BoneOverrides& entry = *overridden;
+        BoneOverrides::SkinTable& table = entry.skins[skin];
+        if (table.names != entry.names)
         {
-            BoneOverrides& entry = found->second;
-            BoneOverrides::SkinTable& table = entry.skins[skin];
-            if (table.names != entry.names)
+            table.overrideOfNode.assign(skin->nodes.size(), -1);
+            for (std::size_t n = 0; n < skin->nodes.size(); ++n)
             {
-                table.overrideOfNode.assign(skin->nodes.size(), -1);
-                for (std::size_t n = 0; n < skin->nodes.size(); ++n)
+                const char* name = boneNameOf(skin->nodes[n].path);
+                for (std::size_t r = 0; r < entry.merged.size(); ++r)
                 {
-                    const char* name = boneNameOf(skin->nodes[n].path);
-                    for (std::size_t r = 0; r < entry.rotations.size(); ++r)
+                    if (entry.merged[r].bone == name)
                     {
-                        if (entry.rotations[r].bone == name)
-                        {
-                            table.overrideOfNode[n] = static_cast<int>(r);
-                            break;
-                        }
+                        table.overrideOfNode[n] = static_cast<int>(r);
+                        break;
                     }
                 }
-                table.names = entry.names;
             }
-            overrideOfNode = &table.overrideOfNode;
-            overrides = &entry.rotations;
+            table.names = entry.names;
         }
+        overrideOfNode = &table.overrideOfNode;
+        overrides = &entry.merged;
     }
     const bool posed = poseFromBinds(
         *skin,

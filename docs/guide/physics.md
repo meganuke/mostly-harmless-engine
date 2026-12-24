@@ -1,6 +1,6 @@
 # Physics
 
-This topic covers physics through MCP: colliders, the character controller, collision layers, joints, rag dolls, cloth and rope, spring bones, and mesh instances.
+This topic covers physics through MCP: colliders, the character controller, collision layers, joints, rag dolls, cloth and rope, spring bones, tail animators, and mesh instances.
 
 ## When physics runs
 
@@ -429,6 +429,45 @@ Garments cannot be made from a mesh of your own: a cloth is always a sheet or a 
 Every ball applies to every bone.
 
 The answer has `missing`: the names in `bones` and `colliders` that have no node under the character.
+
+## Tail animator
+
+`create_node(kind="tailAnimator", parent=<the character>)` and `set_tail_animator` make chains of bones the character already has (a tail, ears, tentacles, antennae, hair, a spine) trail, whip and wave after the animation.
+
+- Each bone follows the bone before it, so a turn of the first bone travels down the chain. Spring bones are for bones that only swing each by itself; a tail animator is for a chain that moves as one thing.
+- The result shows on the character's own mesh. Nothing new is drawn.
+- It works in the game, without physics. In the editor it does not move.
+- The node goes as a child of the character, next to its Animator. The bones are found by name under the character. A chain of plain nodes with no Animator works too.
+
+### Chains and colliders
+
+- `chains` is the list of chains. An entry is the name of the first bone that moves, or `{"start", "end"}`. Without `end` the first child of each bone is followed down to a bone with no children.
+- One tail animator can have many chains with the same settings: every lock of hair, both ears.
+- `colliders` are shapes the bones do not pass through: `{"node", "shape", "offset", "radius", "height", "halfSize"}`. `shape` is `sphere`, `capsule`, `box` or `plane`. A `plane` on a node at floor height keeps a tail from going through the floor.
+- A collider's node is looked for under the character and then in the whole scene.
+- Both lists replace the previous ones.
+
+### Settings
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `slithery` | 0: each bone holds to the animation, like a branch. 1: each follows the one before, like a tentacle. | 1 |
+| `curling` | How long the bones take to get to their place. Higher curls more. | 0.5 |
+| `springiness` | Bounce. | 0 |
+| `weight` | 0 (animation only) to 1. | 1 |
+| `maxStretching` | 0 keeps the bones' length, 1 lets them stretch freely. | 0.375 |
+| `angleLimit` | Degrees a bone may turn from the animation. 181 is no limit. | 181 |
+| `gravity` | A pull in world space. `[0, -1, 0]` bends a slack tail a little, `[0, -10, 0]` lets it hang. | `[0, 0, 0]` |
+| `waving` | The first bone swings by itself, with `wavingSpeed` and `wavingRange`. | true |
+| `wind` | A push in world space, in the units of `gravity`. | `[0, 0, 0]` |
+| `radius` | Distance a bone keeps from the colliders, in metres. | 0.05 |
+| `ik`, `ikTarget` | The chain bends for its tip to touch the node named. | false |
+
+- A setting with a `...Curve` beside it (`slitheryCurve`, `weightCurve`, `gravityCurve`...) changes along the chain: `[1, 0.2]` multiplies it by 1 at the first bone and by 0.2 at the tip.
+- For a stiff tail that only sways, lower `slithery` and `curling`. For hair, set `waving` to false and give it `gravity`.
+- `set_tail_animator` takes every setting of the scene file's object; `docs/physics.md` lists them all.
+
+The answer has `missing`: the names in `chains`, `colliders` and `ikTarget` that have no node.
 
 ## Mesh instances
 

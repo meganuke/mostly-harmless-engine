@@ -178,14 +178,15 @@ def create_node(
     meshId: str = "",
     materialId: str = "",
 ) -> str:
-    """Create a node. kind: empty|light|camera|particles|line|reactiveFog|cloth|rope|springBones|swarm|swarmSpawner|meshInstances|navigation|dungeonBuilder|liquidVolume|liquidEmitter|liquidSurface|expressionRig|videoPlayer|puppet|terrain|sound|animator|sprite|tilemap|collider|character|cube|pyramid|sphere|cone|mesh.
+    """Create a node. kind: empty|light|camera|particles|line|reactiveFog|cloth|rope|springBones|tailAnimator|swarm|swarmSpawner|meshInstances|navigation|dungeonBuilder|liquidVolume|liquidEmitter|liquidSurface|expressionRig|videoPlayer|puppet|terrain|sound|animator|sprite|tilemap|collider|character|cube|pyramid|sphere|cone|mesh.
 
     kind=mesh requires meshId (library mesh). The id of a skinned character makes one plain
     node with that id, not the character's tree: duplicate_node the tree the import placed.
     kind=particles creates a Particle system (configure with set_particle).
     kind=cloth creates a Cloth (a 2 x 2 m sheet pinned along its top; configure with set_cloth) and kind=rope a Rope
     (3 m, free end; configure with set_rope). kind=ragdoll creates a Ragdoll with its bones found by name (parent = the character; configure with set_ragdoll). kind=springBones creates Spring bones (parent = the character;
-    configure with set_spring_bones).
+    configure with set_spring_bones). kind=tailAnimator creates a Tail animator (parent = the character; configure with
+    set_tail_animator).
     kind=swarm creates a Swarm (a crowd simulated on the GPU; configure with set_swarm) and kind=swarmSpawner a Swarm
     spawner (parent = the swarm's node or one under it; configure with set_swarm_spawner).
     kind=meshInstances creates Mesh instances (one mesh drawn many times in one call; fill with set_mesh_instances).
@@ -1181,6 +1182,191 @@ def set_spring_bones(
         if val is not None:
             params[key] = val
     return _call("set_spring_bones", params)
+
+
+@mcp.tool()
+def set_tail_animator(
+    name: str,
+    chains: list[Any] | None = None,
+    colliders: list[dict[str, Any]] | None = None,
+    slithery: float | None = None,
+    slitheryCurve: list[Any] | None = None,
+    curling: float | None = None,
+    curlingCurve: list[Any] | None = None,
+    springiness: float | None = None,
+    springinessCurve: list[Any] | None = None,
+    reactionSpeed: float | None = None,
+    reactionSpeedCurve: list[Any] | None = None,
+    rotationRelevancy: float | None = None,
+    rotationRelevancyCurve: list[Any] | None = None,
+    smoothing: str | None = None,
+    sustain: float | None = None,
+    unifyBendiness: float | None = None,
+    weight: float | None = None,
+    weightCurve: list[Any] | None = None,
+    maxStretching: float | None = None,
+    angleLimit: float | None = None,
+    angleLimitAxis: list[float] | None = None,
+    limitSmoothing: float | None = None,
+    motionInfluence: float | None = None,
+    motionInfluenceY: float | None = None,
+    axis2D: int | None = None,
+    rotationOffset: list[float] | None = None,
+    curving: list[float] | None = None,
+    curvingCurve: list[Any] | None = None,
+    gravity: list[float] | None = None,
+    gravityCurve: list[Any] | None = None,
+    lengthMultiplier: float | None = None,
+    lengthCurve: list[Any] | None = None,
+    endOffset: list[float] | None = None,
+    waving: bool | None = None,
+    wave: str | None = None,
+    wavingSpeed: float | None = None,
+    wavingRange: float | None = None,
+    wavingAxis: list[float] | None = None,
+    wavingCosine: bool | None = None,
+    wavingCycle: float | None = None,
+    wavingAlternate: float | None = None,
+    wind: list[float] | None = None,
+    windGusts: float | None = None,
+    windTurbulence: float | None = None,
+    windSpeed: float | None = None,
+    radius: float | None = None,
+    radiusCurve: list[Any] | None = None,
+    slippery: float | None = None,
+    reflect: float | None = None,
+    deflection: float | None = None,
+    deflectionAngle: float | None = None,
+    deflectionSmooth: float | None = None,
+    deflectionFalloff: list[Any] | None = None,
+    deflectOnlyCollisions: bool | None = None,
+    ik: bool | None = None,
+    ikTarget: str | None = None,
+    ikBlend: float | None = None,
+    ikIterations: int | None = None,
+    ikWeight: float | None = None,
+    ikAngleLimit: float | None = None,
+    updateRate: float | None = None,
+    prewarm: bool | None = None,
+    maxDistance: float | None = None,
+    fadeTime: float | None = None,
+) -> str:
+    """Tail animator on a node (create one with create_node kind=tailAnimator, parent = the character):
+    chains of bones the character already has (a tail, ears, tentacles, antennae, hair, a spine) trail,
+    whip and wave after the animation, and move its own mesh. Each bone follows the bone before it, so a
+    turn travels down the chain; use set_spring_bones for bones that only have to swing each by itself.
+    It moves in Play and needs no physics. A chain of plain nodes with no Animator works the same.
+
+    chains: the lines of bones, each a first bone's name or {"start", "end"}. Without "end" the first
+    child of each bone is followed down to a bone with none. colliders: shapes the bones stay out of,
+    each {"node", "shape" (sphere|capsule|box|plane), "offset" ([x, y, z] metres along the node's axes),
+    "radius" (sphere, capsule), "height" (capsule: between its two balls, along the node's Y),
+    "halfSize" (box)}; a plane is a floor across the node's Y; the node is looked for under the
+    character, then in the whole scene. Both lists replace the ones before.
+
+    A setting with a ...Curve beside it is multiplied by that curve along the chain. A curve is a list
+    of numbers spread evenly from the first bone to the tip ([1, 0.2]), or of keys {"t" (0 first bone ..
+    1 tip), "v", "interp"?}; [] takes it away.
+
+    Motion: slithery 0 each bone holds to the animation like a branch .. 1 follows the bone before like
+    a tentacle (default 1, to 1.2); curling 0..1 how long the bones take, more curls (0.5); springiness
+    0..1 bounce (0); reactionSpeed 0..1, lower is slower as under water (0.9); rotationRelevancy 0..1,
+    lower sends a turn down the chain more slowly (1); smoothing quick|accelerating|linear; sustain 0..1
+    goes on swinging after a move (0); unifyBendiness 0..1 (0); weight 0 animation only .. 1 (1).
+    Limits: maxStretching 0 the bones keep their length .. 1 free (0.375); angleLimit degrees a bone
+    turns from the animation, 181 none; angleLimitAxis [x, y, z] limits only the turn about that axis;
+    limitSmoothing 0..1 (0.5); motionInfluence 0..1.5 how much of the character's movement the chain
+    feels (1); motionInfluenceY 0..1; axis2D 0 free, 1|2|3 flat across X|Y|Z.
+    Shape: rotationOffset [x, y, z] degrees on the first bone; curving [x, y, z] degrees more a bone;
+    gravity [x, y, z], [0, -1, 0] bends a slack tail a little and [0, -10, 0] lets it hang; lengthMultiplier (1); endOffset [x, y, z]
+    where the last bone ends.
+    Waving (the first bone swings by itself): waving (true); wave sine|noise (noise); wavingSpeed (3);
+    wavingRange (0.8); wavingAxis [x, y, z] (1, 1, 1); wavingCosine; wavingCycle (0: each chain its own
+    start; the same number: together); wavingAlternate.
+    Wind: wind [x, y, z] in the units of gravity; windGusts 0..1 (0.5); windTurbulence; windSpeed (1).
+    Colliders: radius metres a bone stays from a collider (0.05); slippery 0..1 (1); reflect 0 lies
+    along the collider .. 1 bounces off (0).
+    Deflection (a chain bent by a collider straightens toward the bend): deflection 0..1 (0);
+    deflectionAngle 1..89 (10); deflectionSmooth 0..1; deflectionFalloff (a curve); deflectOnlyCollisions
+    (true).
+    Reaching (the chain bends for its tip to touch a node): ik (false); ikTarget a node's name; ikBlend
+    0..1 (1); ikIterations 1..32 (2); ikWeight 0..1 (0.65); ikAngleLimit degrees (40).
+    Running: updateRate ticks a second, 10..240 (60); prewarm; maxDistance metres from the camera past
+    which it fades out, 0 never; fadeTime seconds (0.75).
+
+    Returns the chains, the colliders, every setting, and "missing": the names with no node. Errors:
+    no_tail_animator_on_node, bad_chains, bad_colliders, bad_<setting> (bad_gravity, bad_slithery_curve).
+    A refused call changes nothing.
+    """
+    params: dict[str, Any] = {"name": name}
+    for key, val in (
+        ("chains", chains),
+        ("colliders", colliders),
+        ("slithery", slithery),
+        ("slitheryCurve", slitheryCurve),
+        ("curling", curling),
+        ("curlingCurve", curlingCurve),
+        ("springiness", springiness),
+        ("springinessCurve", springinessCurve),
+        ("reactionSpeed", reactionSpeed),
+        ("reactionSpeedCurve", reactionSpeedCurve),
+        ("rotationRelevancy", rotationRelevancy),
+        ("rotationRelevancyCurve", rotationRelevancyCurve),
+        ("smoothing", smoothing),
+        ("sustain", sustain),
+        ("unifyBendiness", unifyBendiness),
+        ("weight", weight),
+        ("weightCurve", weightCurve),
+        ("maxStretching", maxStretching),
+        ("angleLimit", angleLimit),
+        ("angleLimitAxis", angleLimitAxis),
+        ("limitSmoothing", limitSmoothing),
+        ("motionInfluence", motionInfluence),
+        ("motionInfluenceY", motionInfluenceY),
+        ("axis2D", axis2D),
+        ("rotationOffset", rotationOffset),
+        ("curving", curving),
+        ("curvingCurve", curvingCurve),
+        ("gravity", gravity),
+        ("gravityCurve", gravityCurve),
+        ("lengthMultiplier", lengthMultiplier),
+        ("lengthCurve", lengthCurve),
+        ("endOffset", endOffset),
+        ("waving", waving),
+        ("wave", wave),
+        ("wavingSpeed", wavingSpeed),
+        ("wavingRange", wavingRange),
+        ("wavingAxis", wavingAxis),
+        ("wavingCosine", wavingCosine),
+        ("wavingCycle", wavingCycle),
+        ("wavingAlternate", wavingAlternate),
+        ("wind", wind),
+        ("windGusts", windGusts),
+        ("windTurbulence", windTurbulence),
+        ("windSpeed", windSpeed),
+        ("radius", radius),
+        ("radiusCurve", radiusCurve),
+        ("slippery", slippery),
+        ("reflect", reflect),
+        ("deflection", deflection),
+        ("deflectionAngle", deflectionAngle),
+        ("deflectionSmooth", deflectionSmooth),
+        ("deflectionFalloff", deflectionFalloff),
+        ("deflectOnlyCollisions", deflectOnlyCollisions),
+        ("ik", ik),
+        ("ikTarget", ikTarget),
+        ("ikBlend", ikBlend),
+        ("ikIterations", ikIterations),
+        ("ikWeight", ikWeight),
+        ("ikAngleLimit", ikAngleLimit),
+        ("updateRate", updateRate),
+        ("prewarm", prewarm),
+        ("maxDistance", maxDistance),
+        ("fadeTime", fadeTime),
+    ):
+        if val is not None:
+            params[key] = val
+    return _call("set_tail_animator", params)
 
 
 @mcp.tool()

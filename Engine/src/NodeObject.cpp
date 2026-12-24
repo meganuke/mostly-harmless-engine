@@ -26,6 +26,7 @@
 #include "MostlyHarmless/Swarm.h"
 #include "MostlyHarmless/Rope.h"
 #include "MostlyHarmless/SpringBones.h"
+#include "MostlyHarmless/TailAnimator.h"
 #include "MostlyHarmless/Sound.h"
 #include "MostlyHarmless/Sprite.h"
 #include "MostlyHarmless/Terrain.h"
@@ -297,6 +298,16 @@ SpringBones* NodeObject::asSpringBones()
 const SpringBones* NodeObject::asSpringBones() const
 {
     return m_kind == NodeObjectKind::SpringBones ? static_cast<const SpringBones*>(this) : nullptr;
+}
+
+TailAnimator* NodeObject::asTailAnimator()
+{
+    return m_kind == NodeObjectKind::TailAnimator ? static_cast<TailAnimator*>(this) : nullptr;
+}
+
+const TailAnimator* NodeObject::asTailAnimator() const
+{
+    return m_kind == NodeObjectKind::TailAnimator ? static_cast<const TailAnimator*>(this) : nullptr;
 }
 
 VideoPlayer* NodeObject::asVideoPlayer()

@@ -293,6 +293,8 @@ public:
     Node* createRopeNode(Node* parent, std::string name);
     // A node with a SpringBones and no bones listed yet. Its parent is the character.
     Node* createSpringBonesNode(Node* parent, std::string name);
+    // A node with a TailAnimator and no chain listed yet. Its parent is the character.
+    Node* createTailAnimatorNode(Node* parent, std::string name);
     // A node with a Ragdoll whose bones are filled from the character's names when it is a
     // humanoid named the usual way. Its parent is the character.
     Node* createRagdollNode(Node* parent, std::string name);
