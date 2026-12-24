@@ -5132,6 +5132,93 @@ bool PhysicsWorld::overlapSphere(const vector3& center, float radius,
     return !out.empty();
 }
 
+void PhysicsWorld::capsuleContacts(const vector3& a, const vector3& b, float radius,
+    std::vector<PhysicsContact>& out, std::uint32_t layerMask, const std::vector<const Node*>* ignore) const
+{
+    out.clear();
+    if (!m_impl || radius <= 0.f || layerMask == 0)
+    {
+        return;
+    }
+    m_impl->ensureBroadPhase();
+
+    class ContactCollector final : public JPH::CollideShapeCollector
+    {
+    public:
+        QueryOwners owners;
+        const std::vector<const Node*>* ignore = nullptr;
+        std::vector<PhysicsContact>* contacts = nullptr;
+
+        void OnBody(const JPH::Body& body) override
+        {
+            m_node = nullptr;
+            m_oneWay = false;
+            Node* node = nullptr;
+            if (body.IsSensor() || !acceptQueryBody(body, owners, node) || !node->activeInHierarchy())
+            {
+                return;
+            }
+            for (const Node* cursor = ignore ? node : nullptr; cursor; cursor = cursor->parent())
+            {
+                if (std::find(ignore->begin(), ignore->end(), cursor) != ignore->end())
+                {
+                    return;
+                }
+            }
+            auto* collider = reinterpret_cast<Collider*>(static_cast<std::uintptr_t>(body.GetUserData()));
+            m_oneWay = owners.bodies->find(collider) != owners.bodies->end() && collider->oneWay();
+            m_node = node;
+        }
+
+        void AddHit(const JPH::CollideShapeResult& hit) override
+        {
+            const float size = hit.mPenetrationAxis.Length();
+            if (!m_node || hit.mPenetrationDepth <= 0.f || size < 1.0e-12f)
+            {
+                return;
+            }
+            PhysicsContact contact;
+            // The axis is the way the body would have to move.
+            contact.normal = physics::fromJolt(-hit.mPenetrationAxis / size);
+            if (m_oneWay && contact.normal.y < 0.5f)
+            {
+                return;
+            }
+            contact.depth = hit.mPenetrationDepth;
+            contact.point = physics::fromJolt(hit.mContactPointOn2);
+            contact.node = m_node;
+            contacts->push_back(contact);
+        }
+
+    private:
+        Node* m_node = nullptr;
+        bool m_oneWay = false;
+    };
+
+    ContactCollector collector;
+    collector.owners.bodies = &m_impl->m_bodies;
+    collector.owners.characters = &m_impl->m_characters;
+    collector.owners.mask = layerMask;
+    collector.ignore = ignore && !ignore->empty() ? ignore : nullptr;
+    collector.contacts = &out;
+    const JPH::CollideShapeSettings settings;
+    const vector3 along = b - a;
+    const float length = along.length();
+    if (length * 0.5f < kCapsuleMinHalfCylinder)
+    {
+        const JPH::SphereShape sphere(radius);
+        m_impl->m_system.GetNarrowPhaseQueryNoLock().CollideShape(
+            &sphere, JPH::Vec3::sReplicate(1.0f), JPH::RMat44::sTranslation(physics::toJoltR(a)), settings,
+            JPH::RVec3::sZero(), collector);
+        return;
+    }
+    const JPH::CapsuleShape capsule(length * 0.5f, radius);
+    const JPH::Quat turn = JPH::Quat::sFromTo(JPH::Vec3::sAxisY(), physics::toJolt(along / length));
+    m_impl->m_system.GetNarrowPhaseQueryNoLock().CollideShape(
+        &capsule, JPH::Vec3::sReplicate(1.0f),
+        JPH::RMat44::sRotationTranslation(turn, physics::toJoltR((a + b) * 0.5f)), settings, JPH::RVec3::sZero(), collector);
+}
+
 void PhysicsWorld::wakeBodiesInBox(const vector3& min, const vector3& max)
 {
     if (!m_impl || max.x < min.x || max.y < min.y || max.z < min.z)

@@ -60,6 +60,9 @@ class VirtualGeometry;
 class VirtualGeometryPass;
 struct VirtualGeometryStats;
 struct VirtualMeshData;
+class TailAnimator;
+struct TailFrame;
+class Wind;
 class Collider;
 class Ragdoll;
 class Terrain;
@@ -295,6 +298,13 @@ public:
     Node* createSpringBonesNode(Node* parent, std::string name);
     // A node with a TailAnimator and no chain listed yet. Its parent is the character.
     Node* createTailAnimatorNode(Node* parent, std::string name);
+    // A node with a Wind that blows the way the node points (-Z).
+    Node* createWindNode(Node* parent, std::string name);
+    // The wind of the scene at a place of the world: every active Wind, added up, in the units
+    // of a TailAnimator's gravity. For anything of a game that the wind should move.
+    vector3 windAt(const vector3& position) const;
+    // What this scene's TailAnimators are given for one update (TailAnimator::update).
+    TailFrame tailFrame();
     // A node with a Ragdoll whose bones are filled from the character's names when it is a
     // humanoid named the usual way. Its parent is the character.
     Node* createRagdollNode(Node* parent, std::string name);
@@ -803,6 +813,17 @@ private:
     const std::unordered_multimap<std::string, nlohmann::json>& prefabNoise(const std::string& file, const nlohmann::json& base);
     // The prefabs a node was found linked to that are not in the project: each is said once.
     std::unordered_set<std::string> m_prefabMissingSaid;
+    // Appended. The active TailAnimators, in the order they are updated in: by waves, each
+    // m_tailWaves[i] long, one that moves something another reads in a wave before it. Made
+    // again when the tree changes. And the active Winds, the same way.
+    std::vector<TailAnimator*> m_tails;
+    std::vector<std::size_t> m_tailWaves;
+    std::uint64_t m_tailsVersion = ~0ull;
+    mutable std::vector<Wind*> m_winds;
+    mutable std::uint64_t m_windsVersion = ~0ull;
+    void updateTails(float dt);
+    void orderTails();
+    const std::vector<Wind*>& activeWinds() const;
 };
 
 } // namespace mh

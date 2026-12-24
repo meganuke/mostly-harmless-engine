@@ -31,6 +31,17 @@ struct PhysicsHit
     Node* node = nullptr;
 };
 
+// Where a capsule is inside a solid body (PhysicsWorld::capsuleContacts).
+struct PhysicsContact
+{
+    // The way out of the body, of length one, and how far along it, in metres.
+    vector3 normal;
+    float depth = 0.f;
+    // On the body's surface, in the world.
+    vector3 point;
+    Node* node = nullptr;
+};
+
 struct DebugLine
 {
     vector3 a;
@@ -169,6 +180,17 @@ public:
     void staticTriangles(const vector3& boxMin, const vector3& boxMax,
                          std::vector<vector3>& out,
                          std::uint32_t layerMask = kLayerAll) const;
+
+    // The solid bodies a capsule is inside of, whose two balls of `radius` have their centres
+    // at `a` and `b` (the same point: a ball), with the shortest way out of each. A mesh gives
+    // one for every triangle touched. Triggers are left out, and so is a one-way platform that
+    // is not under the capsule. ignore: bodies of these nodes and of the nodes under them are
+    // passed through. It may be called from several threads at once while nothing changes the
+    // world; the first call after bodies came or went has to be on one.
+    void capsuleContacts(const vector3& a, const vector3& b, float radius,
+                         std::vector<PhysicsContact>& out,
+                         std::uint32_t layerMask = kLayerAll,
+                         const std::vector<const Node*>* ignore = nullptr) const;
 
     // Nodes currently touching a sensor on `node`, or sensors `node` is touching.
     // Filled from the last physics step. Movement still does not block on sensors.

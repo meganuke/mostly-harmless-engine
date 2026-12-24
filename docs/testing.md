@@ -44,6 +44,7 @@ An environment variable makes `EngineTests` do one job and exit, without running
 | Variable | What it does |
 | --- | --- |
 | `MH_TEST_ONLY=video` | Runs the video and PCM stream checks alone. |
+| `MH_TEST_ONLY=tail` | Runs the tail animator, wind and chain skinning checks alone. |
 | `MH_PACK_FOLDER=<folder>` | Packs that folder in place, as a built game is packed: the files go into `<folder>/content.mhpack` and are removed from the folder. Use it on a copy of a project. `MH_PACK_TEXT` keeps JSON as text, `MH_PACK_RAW` turns compression off, `MH_PACK_SCENES` writes a pack per scene, `MH_PACK_WEB` packs as the web build does. |
 | `MH_DEFLATE_FILE=<file>` | Writes `<file>.z`, deflated as the web build deflates `index.wasm`. |
 | `MH_VIRTUAL_COOK=<mesh file>` | Cooks the virtualized form of a mesh beside it (`<file>.mhvmesh`), as the editor's Virtualized geometry does, and prints its triangles, clusters and pages. |

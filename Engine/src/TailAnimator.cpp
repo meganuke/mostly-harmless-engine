@@ -1,15 +1,21 @@
 #include "MostlyHarmless/TailAnimator.h"
 
+#include "TailFrame.h"
+#include "TailMath.h"
+
 #include "MostlyHarmless/Animator.h"
-#include "MostlyHarmless/Camera.h"
+#include "MostlyHarmless/Collider.h"
 #include "MostlyHarmless/Matrix4.h"
 #include "MostlyHarmless/Node.h"
+#include "MostlyHarmless/PhysicsWorld.h"
 #include "MostlyHarmless/Scene.h"
 #include "MostlyHarmless/SoftBody.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <unordered_map>
+#include <utility>
 
 namespace mh
 {
@@ -76,6 +82,51 @@ const char* tailWaveName(TailWave wave)
     return wave == TailWave::Sine ? "sine" : "noise";
 }
 
+const char* tailFirstBoneName(TailFirstBone first)
+{
+    switch (first)
+    {
+    case TailFirstBone::Turn:
+        return "turn";
+    case TailFirstBone::Anchor:
+        return "anchor";
+    case TailFirstBone::Free:
+        return "free";
+    }
+    return "turn";
+}
+
+bool tailFirstBoneFromName(const std::string& name, TailFirstBone& first)
+{
+    for (const TailFirstBone each : {TailFirstBone::Turn, TailFirstBone::Anchor, TailFirstBone::Free})
+    {
+        if (name == tailFirstBoneName(each))
+        {
+            first = each;
+            return true;
+        }
+    }
+    return false;
+}
+
+const char* tailCollisionShapeName(TailCollisionShape shape)
+{
+    return shape == TailCollisionShape::Chain ? "chain" : "points";
+}
+
+bool tailCollisionShapeFromName(const std::string& name, TailCollisionShape& shape)
+{
+    for (const TailCollisionShape each : {TailCollisionShape::Points, TailCollisionShape::Chain})
+    {
+        if (name == tailCollisionShapeName(each))
+        {
+            shape = each;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool tailWaveFromName(const std::string& name, TailWave& wave)
 {
     if (name == "sine")
@@ -94,7 +145,8 @@ bool tailWaveFromName(const std::string& name, TailWave& wave)
 namespace
 {
 
-constexpr int kMaxTicks = 4;
+using namespace tail;
+
 // A character that moves further than this between two updates has jumped (a respawn): the
 // points go with it instead of being dragged across.
 constexpr float kJump = 1.f;
@@ -102,263 +154,6 @@ constexpr float kJump = 1.f;
 constexpr float kSoft = 0.02f;
 // Gravity and wind are set in numbers near 1; this brings them to what a point is moved by.
 constexpr float kForce = 1.f / 40.f;
-constexpr float kPi = 3.14159265358979f;
-constexpr float kDegrees = 180.f / kPi;
-constexpr float kTiny = 1.0e-9f;
-
-float clampTo(float value, float low, float high)
-{
-    return value < low ? low : (value > high ? high : value);
-}
-
-float clamp01(float value)
-{
-    return clampTo(value, 0.f, 1.f);
-}
-
-float mix(float a, float b, float t)
-{
-    return a + (b - a) * t;
-}
-
-vector3 mix(const vector3& a, const vector3& b, float t)
-{
-    return a + (b - a) * t;
-}
-
-bool isZero(const vector3& v)
-{
-    return v.x == 0.f && v.y == 0.f && v.z == 0.f;
-}
-
-vector3 scaled(const vector3& v, const vector3& by)
-{
-    return {v.x * by.x, v.y * by.y, v.z * by.z};
-}
-
-vector3 unscaled(const vector3& v, const vector3& by)
-{
-    const auto part = [](float value, float scale) { return std::fabs(scale) > 1.0e-8f ? value / scale : 0.f; };
-    return {part(v.x, by.x), part(v.y, by.y), part(v.z, by.z)};
-}
-
-vector3 originOf(const Matrix4& world)
-{
-    return {world.m[12], world.m[13], world.m[14]};
-}
-
-vector3 transformPoint(const Matrix4& m, const vector3& p)
-{
-    return {
-        m.m[0] * p.x + m.m[4] * p.y + m.m[8] * p.z + m.m[12],
-        m.m[1] * p.x + m.m[5] * p.y + m.m[9] * p.z + m.m[13],
-        m.m[2] * p.x + m.m[6] * p.y + m.m[10] * p.z + m.m[14]};
-}
-
-// How long each axis of a node is in the world.
-vector3 worldScaleOf(const Matrix4& world)
-{
-    return {
-        vector3{world.m[0], world.m[1], world.m[2]}.length(),
-        vector3{world.m[4], world.m[5], world.m[6]}.length(),
-        vector3{world.m[8], world.m[9], world.m[10]}.length()};
-}
-
-// How a node is turned in the world, without its scale.
-quaternion worldRotation(const Node& node)
-{
-    Matrix4 frame = softBodyFrame(node.worldMatrix());
-    frame.m[12] = 0.f;
-    frame.m[13] = 0.f;
-    frame.m[14] = 0.f;
-    return quaternion::fromMatrix(frame).normalized();
-}
-
-float quatDot(const quaternion& a, const quaternion& b)
-{
-    return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
-}
-
-bool sameRotation(const quaternion& a, const quaternion& b)
-{
-    return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
-}
-
-bool samePosition(const vector3& a, const vector3& b)
-{
-    return a.x == b.x && a.y == b.y && a.z == b.z;
-}
-
-// The shortest turn that takes the direction from to the direction to. Both of length one.
-quaternion turnFromTo(const vector3& from, const vector3& to)
-{
-    const float cosine = dot(from, to);
-    if (cosine < -0.9999f)
-    {
-        // Opposite: half a turn about any axis across from.
-        vector3 axis = cross(from, std::fabs(from.x) < 0.9f ? vector3{1.f, 0.f, 0.f} : vector3{0.f, 1.f, 0.f});
-        axis = axis.normalized();
-        return quaternion{axis.x, axis.y, axis.z, 0.f};
-    }
-    const vector3 axis = cross(from, to);
-    return quaternion{axis.x, axis.y, axis.z, 1.f + cosine}.normalized();
-}
-
-// The same for two vectors of any length; no turn when one of them has none.
-quaternion turnBetween(const vector3& from, const vector3& to)
-{
-    const float a = from.length();
-    const float b = to.length();
-    if (a < kTiny || b < kTiny)
-    {
-        return quaternion::identity();
-    }
-    return turnFromTo(from / a, to / b);
-}
-
-// From a to b the short way round; t may leave 0..1.
-quaternion blend(const quaternion& a, const quaternion& b, float t)
-{
-    const float sign = quatDot(a, b) < 0.f ? -1.f : 1.f;
-    const float keep = 1.f - t;
-    const quaternion mixed{
-        a.x * keep + b.x * sign * t, a.y * keep + b.y * sign * t, a.z * keep + b.z * sign * t, a.w * keep + b.w * sign * t};
-    const float size = quatDot(mixed, mixed);
-    return size > kTiny ? mixed.normalized() : a;
-}
-
-// The angle between two rotations, in degrees.
-float angleBetween(const quaternion& a, const quaternion& b)
-{
-    const float cosine = std::min(std::fabs(quatDot(a, b)), 1.f);
-    return 2.f * std::acos(cosine) * kDegrees;
-}
-
-// From a toward b at an even pace, t of the way.
-quaternion arc(const quaternion& a, const quaternion& b, float t)
-{
-    float cosine = quatDot(a, b);
-    const float sign = cosine < 0.f ? -1.f : 1.f;
-    cosine = std::min(cosine * sign, 1.f);
-    if (cosine > 0.9995f)
-    {
-        return blend(a, b, t);
-    }
-    const float angle = std::acos(cosine);
-    const float sine = std::sin(angle);
-    const float keep = std::sin((1.f - t) * angle) / sine;
-    const float take = std::sin(t * angle) / sine * sign;
-    return quaternion{a.x * keep + b.x * take, a.y * keep + b.y * take, a.z * keep + b.z * take, a.w * keep + b.w * take}
-        .normalized();
-}
-
-// From a toward b, by no more than so many degrees.
-quaternion turnToward(const quaternion& a, const quaternion& b, float degrees)
-{
-    const float angle = angleBetween(a, b);
-    if (angle <= degrees || angle < 1.0e-4f)
-    {
-        return b;
-    }
-    return arc(a, b, degrees / angle);
-}
-
-// A value that goes to its target like a spring that never passes it: it gathers speed and
-// slows down on arriving, in about `time` seconds.
-float ease(float current, float target, float& velocity, float time, float dt)
-{
-    time = std::max(time, 1.0e-4f);
-    const float omega = 2.f / time;
-    const float x = omega * dt;
-    const float decay = 1.f / (1.f + x + 0.48f * x * x + 0.235f * x * x * x);
-    const float away = current - target;
-    const float step = (velocity + omega * away) * dt;
-    velocity = (velocity - omega * step) * decay;
-    float out = target + (away + step) * decay;
-    if ((target - current > 0.f) == (out > target))
-    {
-        out = target;
-        velocity = 0.f;
-    }
-    return out;
-}
-
-vector3 ease(const vector3& current, const vector3& target, vector3& velocity, float time, float dt)
-{
-    time = std::max(time, 1.0e-4f);
-    const float omega = 2.f / time;
-    const float x = omega * dt;
-    const float decay = 1.f / (1.f + x + 0.48f * x * x + 0.235f * x * x * x);
-    const vector3 away = current - target;
-    const vector3 step = (velocity + away * omega) * dt;
-    velocity = (velocity - step * omega) * decay;
-    vector3 out = target + (away + step) * decay;
-    if (dot(target - current, out - target) > 0.f)
-    {
-        out = target;
-        velocity = {};
-    }
-    return out;
-}
-
-// The same for a rotation. velocity holds the speed of the four numbers.
-quaternion ease(const quaternion& current, quaternion target, quaternion& velocity, float time, float dt)
-{
-    if (quatDot(current, target) < 0.f)
-    {
-        target = {-target.x, -target.y, -target.z, -target.w};
-    }
-    quaternion out{
-        ease(current.x, target.x, velocity.x, time, dt),
-        ease(current.y, target.y, velocity.y, time, dt),
-        ease(current.z, target.z, velocity.z, time, dt),
-        ease(current.w, target.w, velocity.w, time, dt)};
-    const float size = std::sqrt(quatDot(out, out));
-    if (size < 1.0e-6f)
-    {
-        velocity = {0.f, 0.f, 0.f, 0.f};
-        return target;
-    }
-    out = {out.x / size, out.y / size, out.z / size, out.w / size};
-    // The speed along the rotation itself only changes its length, which is put back to one.
-    const float along = quatDot(velocity, out);
-    velocity = {velocity.x - out.x * along, velocity.y - out.y * along, velocity.z - out.z * along, velocity.w - out.w * along};
-    return out;
-}
-
-std::uint32_t lattice(int x, int y)
-{
-    std::uint32_t h = static_cast<std::uint32_t>(x) * 0x8da6b343u ^ static_cast<std::uint32_t>(y) * 0xd8163841u;
-    h ^= h >> 13;
-    h *= 0x85ebca6bu;
-    h ^= h >> 16;
-    return h;
-}
-
-float corner(int x, int y, float dx, float dy)
-{
-    static const float kWays[8][2] = {{1.f, 0.f},       {-1.f, 0.f},       {0.f, 1.f},         {0.f, -1.f},
-                                      {0.7071f, 0.7071f}, {-0.7071f, 0.7071f}, {0.7071f, -0.7071f}, {-0.7071f, -0.7071f}};
-    const float* way = kWays[lattice(x, y) & 7u];
-    return way[0] * dx + way[1] * dy;
-}
-
-// Smooth noise over a plane: about -1 to 1, and 0 at whole numbers.
-float noise2(float x, float y)
-{
-    const float fx = std::floor(x);
-    const float fy = std::floor(y);
-    const int ix = static_cast<int>(fx);
-    const int iy = static_cast<int>(fy);
-    const float dx = x - fx;
-    const float dy = y - fy;
-    const auto curve = [](float t) { return t * t * t * (t * (t * 6.f - 15.f) + 10.f); };
-    const float u = curve(dx);
-    const float v = curve(dy);
-    const float low = mix(corner(ix, iy, dx, dy), corner(ix + 1, iy, dx - 1.f, dy), u);
-    const float high = mix(corner(ix, iy + 1, dx, dy - 1.f), corner(ix + 1, iy + 1, dx - 1.f, dy - 1.f), u);
-    return mix(low, high, v) * 1.4142f;
-}
 
 // 0..1 from a name: where a chain's wave starts.
 float nameShare(const std::string& name, std::uint32_t salt)
@@ -574,6 +369,64 @@ struct SettingsReader
             }
         }
     }
+    void value(const char* key, TailFirstBone& out)
+    {
+        if (const nlohmann::json* found = at(key))
+        {
+            if (!found->is_string() || !tailFirstBoneFromName(found->get<std::string>(), out))
+            {
+                refuse(key);
+            }
+        }
+    }
+    void value(const char* key, TailCollisionShape& out)
+    {
+        if (const nlohmann::json* found = at(key))
+        {
+            if (!found->is_string() || !tailCollisionShapeFromName(found->get<std::string>(), out))
+            {
+                refuse(key);
+            }
+        }
+    }
+    void value(const char* key, vector2& out)
+    {
+        if (const nlohmann::json* found = at(key))
+        {
+            if (!found->is_array() || found->size() != 2 || !(*found)[0].is_number() || !(*found)[1].is_number())
+            {
+                refuse(key);
+                return;
+            }
+            out.x = (*found)[0].get<float>();
+            out.y = (*found)[1].get<float>();
+        }
+    }
+    void value(const char* key, std::uint32_t& out)
+    {
+        if (const nlohmann::json* found = at(key))
+        {
+            const double number = found->is_number() ? found->get<double>() : -1.0;
+            number >= 0.0 && number <= 4294967295.0 ? void(out = static_cast<std::uint32_t>(number)) : refuse(key);
+        }
+    }
+    void value(const char* key, std::vector<std::string>& out)
+    {
+        if (const nlohmann::json* found = at(key))
+        {
+            std::vector<std::string> names;
+            bool good = found->is_array();
+            for (std::size_t i = 0; good && i < found->size(); ++i)
+            {
+                good = (*found)[i].is_string();
+                if (good)
+                {
+                    names.push_back((*found)[i].get<std::string>());
+                }
+            }
+            good ? void(out = std::move(names)) : refuse(key);
+        }
+    }
 };
 
 // Puts them into one.
@@ -601,12 +454,24 @@ struct SettingsWriter
     }
     void value(const char* key, TailSmoothing& in) { json[key] = tailSmoothingName(in); }
     void value(const char* key, TailWave& in) { json[key] = tailWaveName(in); }
+    void value(const char* key, TailFirstBone& in) { json[key] = tailFirstBoneName(in); }
+    void value(const char* key, TailCollisionShape& in) { json[key] = tailCollisionShapeName(in); }
+    void value(const char* key, vector2& in) { json[key] = nlohmann::json::array({number(in.x), number(in.y)}); }
+    void value(const char* key, std::uint32_t& in) { json[key] = in; }
+    void value(const char* key, std::vector<std::string>& in)
+    {
+        if (!in.empty())
+        {
+            json[key] = in;
+        }
+    }
 };
 
 // Every setting with the key a scene file has it under.
 template <typename Visitor>
 void eachSetting(TailAnimatorSettings& s, Visitor& visit)
 {
+    visit.value("firstBone", s.firstBone);
     visit.value("slithery", s.slithery);
     visit.value("slitheryCurve", s.slitheryCurve);
     visit.value("curling", s.curling);
@@ -620,15 +485,20 @@ void eachSetting(TailAnimatorSettings& s, Visitor& visit)
     visit.value("smoothing", s.smoothing);
     visit.value("sustain", s.sustain);
     visit.value("unifyBendiness", s.unifyBendiness);
+    visit.value("tangle", s.tangle);
+    visit.value("rollLag", s.rollLag);
     visit.value("weight", s.weight);
     visit.value("weightCurve", s.weightCurve);
+    visit.value("ignoreAnimation", s.ignoreAnimation);
     visit.value("maxStretching", s.maxStretching);
     visit.value("angleLimit", s.angleLimit);
     visit.value("angleLimitAxis", s.angleLimitAxis);
+    visit.value("angleLimitRange", s.angleLimitRange);
     visit.value("limitSmoothing", s.limitSmoothing);
     visit.value("motionInfluence", s.motionInfluence);
     visit.value("motionInfluenceY", s.motionInfluenceY);
     visit.value("axis2D", s.axis2D);
+    visit.value("rotationOnly", s.rotationOnly);
     visit.value("rotationOffset", s.rotationOffset);
     visit.value("curving", s.curving);
     visit.value("curvingCurve", s.curvingCurve);
@@ -649,10 +519,23 @@ void eachSetting(TailAnimatorSettings& s, Visitor& visit)
     visit.value("windGusts", s.windGusts);
     visit.value("windTurbulence", s.windTurbulence);
     visit.value("windSpeed", s.windSpeed);
+    visit.value("windInfluence", s.windInfluence);
     visit.value("radius", s.radius);
+    visit.value("radiusFromLength", s.radiusFromLength);
     visit.value("radiusCurve", s.radiusCurve);
+    visit.value("collisionShape", s.collisionShape);
     visit.value("slippery", s.slippery);
+    visit.value("slipperyCurve", s.slipperyCurve);
     visit.value("reflect", s.reflect);
+    visit.value("reflectCurve", s.reflectCurve);
+    visit.value("collisionDamping", s.collisionDamping);
+    visit.value("collisionDampingCurve", s.collisionDampingCurve);
+    visit.value("cheapCollision", s.cheapCollision);
+    visit.value("collide2D", s.collide2D);
+    visit.value("collideChains", s.collideChains);
+    visit.value("collideWorld", s.collideWorld);
+    visit.value("worldLayers", s.worldLayers);
+    visit.value("worldIgnore", s.worldIgnore);
     visit.value("deflection", s.deflection);
     visit.value("deflectionAngle", s.deflectionAngle);
     visit.value("deflectionSmooth", s.deflectionSmooth);
@@ -663,10 +546,26 @@ void eachSetting(TailAnimatorSettings& s, Visitor& visit)
     visit.value("ikBlend", s.ikBlend);
     visit.value("ikIterations", s.ikIterations);
     visit.value("ikWeight", s.ikWeight);
+    visit.value("ikWeightCurve", s.ikWeightCurve);
     visit.value("ikAngleLimit", s.ikAngleLimit);
+    visit.value("ikAngleLimitCurve", s.ikAngleLimitCurve);
+    visit.value("ikTwistLimit", s.ikTwistLimit);
+    visit.value("ikInvert", s.ikInvert);
+    visit.value("ikContinuous", s.ikContinuous);
+    visit.value("ikSmoothing", s.ikSmoothing);
+    visit.value("ikStretch", s.ikStretch);
+    visit.value("ikStretchCurve", s.ikStretchCurve);
+    visit.value("ikAlignEnd", s.ikAlignEnd);
+    visit.value("timeScale", s.timeScale);
     visit.value("updateRate", s.updateRate);
+    visit.value("maxTicks", s.maxTicks);
     visit.value("prewarm", s.prewarm);
     visit.value("maxDistance", s.maxDistance);
+    visit.value("distanceMargin", s.distanceMargin);
+    visit.value("distanceFrom", s.distanceFrom);
+    visit.value("distanceFlat", s.distanceFlat);
+    visit.value("onlyWhenVisible", s.onlyWhenVisible);
+    visit.value("skinOnly", s.skinOnly);
     visit.value("fadeTime", s.fadeTime);
 }
 
@@ -813,6 +712,9 @@ struct TailAnimator::Impl
         float weight = 1.f;
         float length = 1.f;
         float radius = 0.f;
+        float slippery = 1.f;
+        float reflect = 0.f;
+        float damping = 0.f;
         vector3 gravity{};
         bool curls = false;
         // The curl a bone that follows the one before takes, and the one a bone that holds to
@@ -824,17 +726,28 @@ struct TailAnimator::Impl
     struct Bone
     {
         Node* node = nullptr;
+        // How it was when it was first found.
+        quaternion bind;
+        vector3 bindPosition{};
         // What the animation gave it, and what this object last wrote over it.
         quaternion animated;
         vector3 animatedPosition{};
+        vector3 localScale{1.f, 1.f, 1.f};
         quaternion written;
         vector3 writtenPosition{};
         bool hasWritten = false;
-        // This frame, before the motion: the animation's, with the first bone's swing and
-        // the reach.
+        // This frame, before the motion: the animation's or, with ignoreAnimation, the first
+        // pose it had; then with the first bone's swing and the reach.
+        quaternion posed;
+        vector3 posedPosition{};
         quaternion local;
         quaternion world;
         vector3 scale{1.f, 1.f, 1.f};
+        // ikContinuous: how far the reach had turned it.
+        quaternion bent;
+        // What it is given.
+        quaternion out;
+        vector3 outPosition{};
     };
 
     // What a chain's motion is made of: a point for each bone's origin and one for the tip,
@@ -847,9 +760,16 @@ struct TailAnimator::Impl
         std::vector<vector3> push;
         std::vector<float> contactTime;
         std::vector<char> contact;
+        // How much of a touch each point feels: at once, or slowly with collisionDamping.
+        std::vector<float> touch;
         std::vector<quaternion> reference;
         std::vector<quaternion> referenceBefore;
         std::vector<quaternion> turning;
+        // rollLag: each bone as it rolls, and how many degrees behind its turn that is, at the
+        // last tick and at the one before.
+        std::vector<quaternion> rolled;
+        std::vector<float> roll;
+        std::vector<float> rollBefore;
 
         void start(const std::vector<vector3>& rest, const std::vector<Bone>& bones)
         {
@@ -859,13 +779,52 @@ struct TailAnimator::Impl
             push.assign(rest.size(), vector3{});
             contactTime.assign(rest.size(), 0.f);
             contact.assign(rest.size(), 0);
+            touch.assign(rest.size(), 0.f);
             reference.resize(bones.size());
             for (std::size_t i = 0; i < bones.size(); ++i)
             {
                 reference[i] = bones[i].world;
             }
             referenceBefore = reference;
+            rolled = reference;
             turning.assign(bones.size(), quaternion{0.f, 0.f, 0.f, 0.f});
+            roll.assign(bones.size(), 0.f);
+            rollBefore = roll;
+        }
+
+        // Takes the first `count` bones of a chain that was cut or made longer as they were
+        // moving; the points after them go on from the last one it takes.
+        void inherit(const State& from, std::size_t count)
+        {
+            count = std::min({count, from.reference.size(), reference.size()});
+            if (count == 0)
+            {
+                return;
+            }
+            const vector3 shifted = from.position[count] - position[count];
+            for (std::size_t i = 0; i < position.size(); ++i)
+            {
+                if (i <= count)
+                {
+                    position[i] = from.position[i];
+                    previous[i] = from.previous[i];
+                    velocity[i] = from.velocity[i];
+                    push[i] = from.push[i];
+                }
+                else
+                {
+                    position[i] += shifted;
+                    previous[i] = position[i];
+                }
+            }
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                reference[i] = from.reference[i];
+                referenceBefore[i] = from.referenceBefore[i];
+                rolled[i] = from.rolled[i];
+                roll[i] = from.roll[i];
+                rollBefore[i] = from.rollBefore[i];
+            }
         }
 
         void shift(const vector3& by)
@@ -893,6 +852,16 @@ struct TailAnimator::Impl
         std::vector<float> restLength;
         float length = 0.f;
 
+        // The chain of this object its first bone hangs from, the bone of it, the nodes
+        // between, and how many chains there are above it. -1: from none.
+        int base = -1;
+        int baseBone = 0;
+        std::vector<const Node*> links;
+        int level = 0;
+        bool carries = false;
+        // Where its bones are once moved, for the chains that hang from it.
+        std::vector<Matrix4> placed;
+
         State live;
         // Deflection only: the same chain run with no deflection, which is where a bend is
         // looked for, so what deflection does is not taken for a bend.
@@ -905,6 +874,9 @@ struct TailAnimator::Impl
         std::vector<vector3> bendAt;
 
         bool started = false;
+        // A chain that was cut or made longer: how many of the bones before go on as they were.
+        State before;
+        std::size_t inherits = 0;
         // Where each point is from the first bone, at the last tick and at the one before.
         std::vector<vector3> offsetNow;
         std::vector<vector3> offsetBefore;
@@ -913,15 +885,26 @@ struct TailAnimator::Impl
         vector3 anchorBefore{};
         vector3 anchorTick{};
 
-        // This frame, before the motion.
+        // This frame, before the motion. The parent's matrix is read from its node; with a
+        // base it is worked out from the bone it hangs from and what is between.
+        Matrix4 parentMatrix = Matrix4::identity();
+        Matrix4 linkMatrix = Matrix4::identity();
         quaternion parentWorld;
+        vector3 parentOrigin{};
+        vector3 parentScale{1.f, 1.f, 1.f};
         // Where the animation puts each point.
         std::vector<vector3> rest;
         // [j]: from point j-1 to point j along bone j-1's axes, in metres.
         std::vector<vector3> span;
         // Where each point is shown.
         std::vector<vector3> shown;
+        vector3 sceneWind{};
         vector3 wind{};
+        // ikSmoothing: the point reached for, as it is followed.
+        vector3 goal{};
+        vector3 goalSpeed{};
+        bool goalStarted = false;
+        bool bentStarted = false;
 
         float waveTime = 0.f;
         float waveCosTime = 0.f;
@@ -952,13 +935,22 @@ struct TailAnimator::Impl
     std::uint64_t boundVersion = ~0ull;
     Animator* animator = nullptr;
     std::vector<Chain> chains;
+    // The chains by level: one that hangs from another comes after it.
+    std::vector<std::size_t> order;
     std::vector<Shape> shapes;
     Node* reachNode = nullptr;
+    Node* distanceNode = nullptr;
+    // collideWorld: whose colliders are passed through.
+    std::vector<const Node*> ignored;
     bool hasReachPoint = false;
     vector3 reachPoint{};
     bool valuesStale = true;
     // No weight, or too far: the bones are the animation's.
     bool idle = false;
+    bool fadedOut = false;
+    bool tooFar = false;
+    // onlyWhenVisible: it was out of view the last time.
+    bool hidden = false;
     float clock = 0.f;
     float tick = 1.f / 60.f;
     float windTime = 0.f;
@@ -966,25 +958,45 @@ struct TailAnimator::Impl
     bool handed = false;
     std::vector<BonePose> poses;
 
+    // This update, from prepare to apply.
+    bool working = false;
+    bool resumed = false;
+    float elapsed = 0.f;
+    float clockBefore = 0.f;
+    int ticks = 0;
+    PhysicsWorld* physics = nullptr;
+    bool hasGoal = false;
+    bool goalTurns = false;
+    vector3 goal{};
+    quaternion goalTurn;
+
     void release(const TailAnimator* owner);
     void bind(TailAnimator& owner);
     bool addChain(Node& character, const TailChain& entry, std::size_t index);
+    void hangChains();
     void readValues(Chain& chain) const;
     void placeShapes();
     void capture(Chain& chain) const;
     void restore(Chain& chain) const;
+    bool inView(const TailFrame& frame) const;
     void forward(Chain& chain) const;
+    void bendTo(Chain& chain, const std::vector<quaternion>& before, std::size_t effector, const vector3& target) const;
     void reach(Chain& chain) const;
-    void begin(Chain& chain, float dt);
-    void run(Chain& chain, const vector3& anchor);
-    void step(Chain& chain, State& state, const vector3& anchor, const vector3& carried, const vector3& kick, bool deflect) const;
+    void begin(Chain& chain);
+    void run(std::size_t index, const vector3& anchor);
+    void step(std::size_t index, State& state, const vector3& anchor, const vector3& carried, const vector3& kick, bool deflect) const;
+    void collide(std::size_t index, State& state, std::size_t at, const vector3& was) const;
     void findBends(Chain& chain) const;
-    void limitStretch(const Chain& chain, State& state, int j, float length) const;
-    void limitAngle(const Chain& chain, State& state, int j) const;
+    void limitStretch(const vector3& base, vector3& point, float length) const;
+    void limitAngle(const Chain& chain, State& state, std::size_t at) const;
+    float gapTo(const Shape& shape, const vector3& point, vector3& normal) const;
     bool pushOut(vector3& point, float radius) const;
+    bool pushEdgeOut(const vector3& from, float fromRadius, vector3& to, float toRadius) const;
+    bool pushOutOfWorld(const vector3* from, const vector3& was, vector3& point, float radius) const;
+    bool pushOutOfChains(std::size_t index, std::size_t at, vector3& point) const;
     vector3 smoothPoint(const vector3& from, const vector3& to, vector3& velocity, float speed) const;
     quaternion smoothTurn(const quaternion& from, const quaternion& to, quaternion& velocity, float speed) const;
-    void write(Chain& chain, float between, float total);
+    void write(Chain& chain) const;
 };
 
 void TailAnimator::Impl::release(const TailAnimator* owner)
@@ -997,9 +1009,13 @@ void TailAnimator::Impl::release(const TailAnimator* owner)
         handed = false;
     }
     chains.clear();
+    order.clear();
     shapes.clear();
+    ignored.clear();
     animator = nullptr;
     reachNode = nullptr;
+    distanceNode = nullptr;
+    working = false;
     bound = false;
 }
 
@@ -1011,19 +1027,16 @@ bool TailAnimator::Impl::addChain(Node& character, const TailChain& entry, std::
         return false;
     }
     std::vector<Node*> nodes;
-    if (entry.end.empty() || entry.end == entry.start)
+    if (entry.end.empty())
     {
-        if (entry.end.empty())
+        for (Node* each = first; each; each = firstChild(*each))
         {
-            for (Node* each = first; each; each = firstChild(*each))
-            {
-                nodes.push_back(each);
-            }
+            nodes.push_back(each);
         }
-        else
-        {
-            nodes.push_back(first);
-        }
+    }
+    else if (entry.end == entry.start)
+    {
+        nodes.push_back(first);
     }
     else
     {
@@ -1050,8 +1063,10 @@ bool TailAnimator::Impl::addChain(Node& character, const TailChain& entry, std::
     {
         Bone bone;
         bone.node = each;
-        bone.animated = each->rotation();
-        bone.animatedPosition = each->position();
+        bone.bind = each->rotation();
+        bone.bindPosition = each->position();
+        bone.animated = bone.bind;
+        bone.animatedPosition = bone.bindPosition;
         chain.bones.push_back(bone);
     }
     const std::size_t count = chain.bones.size();
@@ -1104,15 +1119,77 @@ bool TailAnimator::Impl::addChain(Node& character, const TailChain& entry, std::
     return true;
 }
 
+// Which chain each chain hangs from, and the order they are worked out in.
+void TailAnimator::Impl::hangChains()
+{
+    std::unordered_map<const Node*, std::pair<int, int>> boneOf;
+    for (std::size_t c = 0; c < chains.size(); ++c)
+    {
+        for (std::size_t b = 0; b < chains[c].bones.size(); ++b)
+        {
+            boneOf.emplace(chains[c].bones[b].node, std::make_pair(static_cast<int>(c), static_cast<int>(b)));
+        }
+    }
+    for (Chain& chain : chains)
+    {
+        chain.base = -1;
+        chain.links.clear();
+        chain.level = 0;
+        chain.carries = false;
+    }
+    for (Chain& chain : chains)
+    {
+        for (const Node* above = chain.bones[0].node->parent(); above; above = above->parent())
+        {
+            const auto found = boneOf.find(above);
+            if (found != boneOf.end())
+            {
+                chain.base = found->second.first;
+                chain.baseBone = found->second.second;
+                break;
+            }
+            chain.links.push_back(above);
+        }
+        if (chain.base < 0)
+        {
+            chain.links.clear();
+        }
+        else
+        {
+            chains[static_cast<std::size_t>(chain.base)].carries = true;
+            std::reverse(chain.links.begin(), chain.links.end());
+        }
+    }
+    for (Chain& chain : chains)
+    {
+        // A chain's base starts further up the tree than it does, so this ends.
+        for (int base = chain.base; base >= 0; base = chains[static_cast<std::size_t>(base)].base)
+        {
+            ++chain.level;
+        }
+    }
+    order.resize(chains.size());
+    for (std::size_t c = 0; c < chains.size(); ++c)
+    {
+        order[c] = c;
+    }
+    std::stable_sort(order.begin(), order.end(), [this](std::size_t a, std::size_t b) {
+        return chains[a].level < chains[b].level;
+    });
+}
+
 void TailAnimator::Impl::bind(TailAnimator& owner)
 {
     // Kept as numbers to compare with: the nodes and the Animator they point at may be gone.
     const Animator* before = animator;
     std::vector<Chain> old = std::move(chains);
     chains.clear();
+    order.clear();
     shapes.clear();
+    ignored.clear();
     animator = nullptr;
     reachNode = nullptr;
+    distanceNode = nullptr;
     bound = true;
     Node* own = owner.node();
     if (!own)
@@ -1165,18 +1242,45 @@ void TailAnimator::Impl::bind(TailAnimator& owner)
         }
         // A chain found again with the bones it had goes on as it was: the scene's tree
         // changes whenever a node comes or goes anywhere in it, and a tail must not start
-        // over each time, nor take the pose it was last given for the animation's.
+        // over each time, nor take the pose it was last given for the animation's. One that
+        // was cut or made longer goes on with the bones it still has.
         Chain& fresh = chains.back();
         for (Chain& kept : old)
         {
-            bool same = kept.start == fresh.start && kept.bones.size() == fresh.bones.size();
-            for (std::size_t b = 0; same && b < kept.bones.size(); ++b)
-            {
-                same = kept.bones[b].node == fresh.bones[b].node;
-            }
-            if (!same)
+            if (kept.start != fresh.start)
             {
                 continue;
+            }
+            std::size_t common = 0;
+            while (common < kept.bones.size() && common < fresh.bones.size() &&
+                   kept.bones[common].node == fresh.bones[common].node)
+            {
+                ++common;
+            }
+            if (common == 0)
+            {
+                continue;
+            }
+            if (common < kept.bones.size() || common < fresh.bones.size())
+            {
+                for (std::size_t b = 0; b < common; ++b)
+                {
+                    fresh.bones[b] = kept.bones[b];
+                }
+                if (kept.started)
+                {
+                    fresh.before = std::move(kept.live);
+                    fresh.inherits = common;
+                    fresh.anchorBefore = kept.anchorBefore;
+                    fresh.anchorTick = kept.anchorTick;
+                }
+                if (kept.cycle == fresh.cycle)
+                {
+                    fresh.waveTime = kept.waveTime;
+                    fresh.waveCosTime = kept.waveCosTime;
+                }
+                kept.bones.clear();
+                break;
             }
             if (fresh.tipSet || kept.tipSet)
             {
@@ -1197,6 +1301,8 @@ void TailAnimator::Impl::bind(TailAnimator& owner)
             break;
         }
     }
+    hangChains();
+
     Scene* scene = own->scene();
     const auto find = [&](const std::string& name) -> Node* {
         if (name.empty())
@@ -1225,6 +1331,32 @@ void TailAnimator::Impl::bind(TailAnimator& owner)
         }
     }
     reachNode = find(settings.ikTarget);
+    distanceNode = find(settings.distanceFrom);
+    if (settings.collideWorld)
+    {
+        // The body the character moves with may be on a node over the one with the Animator.
+        const Node* body = character;
+        for (const Node* above = character; above; above = above->parent())
+        {
+            for (const auto& object : above->objects())
+            {
+                const Collider* collider = object ? object->asCollider() : nullptr;
+                if (object && (object->asCharacterController() ||
+                               (collider && collider->motionType() != MotionType::Static)))
+                {
+                    body = above;
+                }
+            }
+        }
+        ignored.push_back(body);
+        for (const std::string& name : settings.worldIgnore)
+        {
+            if (const Node* found = find(name))
+            {
+                ignored.push_back(found);
+            }
+        }
+    }
     valuesStale = true;
 }
 
@@ -1257,7 +1389,13 @@ void TailAnimator::Impl::readValues(Chain& chain) const
         values.rotation = clamp01(settings.rotationRelevancy * settings.rotationRelevancyCurve.evaluate(t));
         values.weight = clamp01(settings.weight * settings.weightCurve.evaluate(t));
         values.length = std::max(settings.lengthMultiplier * settings.lengthCurve.evaluate(t), 0.f);
-        values.radius = std::max(settings.radius * settings.radiusCurve.evaluate(t), 0.f);
+        const float radius = settings.radiusFromLength > 0.f
+                                 ? settings.radiusFromLength * chain.restLength[std::max<std::size_t>(j, 1)]
+                                 : settings.radius;
+        values.radius = std::max(radius * settings.radiusCurve.evaluate(t), 0.f);
+        values.slippery = clamp01(settings.slippery * settings.slipperyCurve.evaluate(t));
+        values.reflect = clamp01(settings.reflect * settings.reflectCurve.evaluate(t));
+        values.damping = clamp01(settings.collisionDamping * settings.collisionDampingCurve.evaluate(t));
         // A chain that holds to the animation does not hang by itself further down: the pull
         // grows along it instead.
         values.gravity = settings.gravity *
@@ -1284,79 +1422,317 @@ void TailAnimator::Impl::placeShapes()
     }
 }
 
+// How far a point is outside a collider's surface, negative inside, and the way out of it.
+float TailAnimator::Impl::gapTo(const Shape& shape, const vector3& point, vector3& normal) const
+{
+    const auto flat = [this](vector3 way) {
+        if (settings.collide2D)
+        {
+            way.z = 0.f;
+        }
+        return way;
+    };
+    switch (shape.shape)
+    {
+    case TailColliderShape::Sphere:
+    case TailColliderShape::Capsule:
+    {
+        vector3 centre = shape.centre;
+        if (shape.shape == TailColliderShape::Capsule)
+        {
+            // The nearest of its middle line, or of that line's outline in 2D.
+            const vector3 axis = flat(shape.axisY);
+            const float size = dot(axis, axis);
+            const float half = shape.height * 0.5f;
+            const float along = size > kTiny ? dot(flat(point - shape.centre), axis) / size : 0.f;
+            centre = shape.centre + shape.axisY * clampTo(along, -half, half);
+        }
+        const vector3 away = flat(point - centre);
+        const float distance = away.length();
+        if (distance > kTiny)
+        {
+            normal = away / distance;
+        }
+        else
+        {
+            // On the centre itself any way out will do; along a capsule's axis is not one.
+            normal = flat(shape.shape == TailColliderShape::Capsule ? shape.axisX : shape.axisY).normalized();
+            normal = isZero(normal) ? vector3{0.f, 1.f, 0.f} : normal;
+        }
+        return distance - shape.radius;
+    }
+    case TailColliderShape::Box:
+    {
+        const vector3 from = point - shape.centre;
+        const vector3 axes[3] = {shape.axisX, shape.axisY, shape.axisZ};
+        const float half[3] = {shape.halfSize.x, shape.halfSize.y, shape.halfSize.z};
+        vector3 out{};
+        // Of the faces it is behind, the nearest.
+        float inside = -1.0e9f;
+        vector3 face{0.f, 1.f, 0.f};
+        for (int i = 0; i < 3; ++i)
+        {
+            // In 2D the side that faces the camera has no depth to get out through.
+            if (settings.collide2D && std::fabs(axes[i].z) > 0.7f)
+            {
+                continue;
+            }
+            const float at = dot(flat(from), axes[i]);
+            const float over = std::fabs(at) - half[i];
+            const vector3 way = axes[i] * (at < 0.f ? -1.f : 1.f);
+            if (over > 0.f)
+            {
+                out += way * over;
+            }
+            if (over > inside)
+            {
+                inside = over;
+                face = way;
+            }
+        }
+        out = flat(out);
+        const float distance = out.length();
+        if (distance > kTiny)
+        {
+            normal = out / distance;
+            return distance;
+        }
+        normal = flat(face).normalized();
+        return inside;
+    }
+    case TailColliderShape::Plane:
+        normal = flat(shape.axisY).normalized();
+        normal = isZero(normal) ? shape.axisY : normal;
+        return dot(flat(point - shape.centre), normal);
+    }
+    normal = {0.f, 1.f, 0.f};
+    return 1.0e9f;
+}
+
 // Moves a point of that radius out of every collider. True when one of them moved it.
 bool TailAnimator::Impl::pushOut(vector3& point, float radius) const
 {
     bool pushed = false;
     for (const Shape& shape : shapes)
     {
-        switch (shape.shape)
+        vector3 normal;
+        const float gap = gapTo(shape, point, normal);
+        if (gap < radius)
         {
-        case TailColliderShape::Sphere:
-        case TailColliderShape::Capsule:
-        {
-            vector3 centre = shape.centre;
-            if (shape.shape == TailColliderShape::Capsule)
-            {
-                const float half = shape.height * 0.5f;
-                centre = shape.centre + shape.axisY * clampTo(dot(point - shape.centre, shape.axisY), -half, half);
-            }
-            const float reach = shape.radius + radius;
-            const vector3 away = point - centre;
-            const float distance = away.length();
-            if (distance < reach)
-            {
-                // On the centre itself any way out will do; along a capsule's axis is not one.
-                const vector3& fallback = shape.shape == TailColliderShape::Capsule ? shape.axisX : shape.axisY;
-                point = centre + (distance > kTiny ? away / distance : fallback) * reach;
-                pushed = true;
-            }
-            break;
-        }
-        case TailColliderShape::Box:
-        {
-            const vector3 from = point - shape.centre;
-            const vector3 local{dot(from, shape.axisX), dot(from, shape.axisY), dot(from, shape.axisZ)};
-            const vector3 nearest{
-                clampTo(local.x, -shape.halfSize.x, shape.halfSize.x),
-                clampTo(local.y, -shape.halfSize.y, shape.halfSize.y),
-                clampTo(local.z, -shape.halfSize.z, shape.halfSize.z)};
-            const vector3 out = local - nearest;
-            const float distance = out.length();
-            vector3 moved = local;
-            if (distance > kTiny)
-            {
-                if (distance >= radius)
-                {
-                    break;
-                }
-                moved = nearest + out * (radius / distance);
-            }
-            else
-            {
-                // Inside: out through the nearest face.
-                const float left[3] = {
-                    shape.halfSize.x - std::fabs(local.x), shape.halfSize.y - std::fabs(local.y),
-                    shape.halfSize.z - std::fabs(local.z)};
-                const int axis = left[0] <= left[1] && left[0] <= left[2] ? 0 : (left[1] <= left[2] ? 1 : 2);
-                float* part = axis == 0 ? &moved.x : (axis == 1 ? &moved.y : &moved.z);
-                const float half = axis == 0 ? shape.halfSize.x : (axis == 1 ? shape.halfSize.y : shape.halfSize.z);
-                *part = (*part < 0.f ? -1.f : 1.f) * (half + radius);
-            }
-            point = shape.centre + shape.axisX * moved.x + shape.axisY * moved.y + shape.axisZ * moved.z;
+            point += normal * (radius - gap);
             pushed = true;
+            if (settings.cheapCollision)
+            {
+                break;
+            }
+        }
+    }
+    return pushed;
+}
+
+// Moves the far end of a bone until the whole of it is out of every collider. A collider the
+// near end is in is left alone there: that end is the bone before's.
+bool TailAnimator::Impl::pushEdgeOut(const vector3& from, float fromRadius, vector3& to, float toRadius) const
+{
+    constexpr float kNear = 0.15f;
+    bool pushed = false;
+    for (const Shape& shape : shapes)
+    {
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            vector3 normal;
+            const vector3 along = to - from;
+            const float reach = along.length() * 0.5f + std::max(fromRadius, toRadius);
+            if (gapTo(shape, from + along * 0.5f, normal) > reach)
+            {
+                break;
+            }
+            // The gap is a convex function along the bone: its least is found by thirds.
+            const auto gapAt = [&](float s, vector3& way) {
+                return gapTo(shape, from + along * s, way) - mix(fromRadius, toRadius, s);
+            };
+            float low = 0.f;
+            float high = 1.f;
+            for (int cut = 0; cut < 12; ++cut)
+            {
+                const float a = low + (high - low) / 3.f;
+                const float b = high - (high - low) / 3.f;
+                vector3 unused;
+                if (gapAt(a, unused) < gapAt(b, unused))
+                {
+                    high = b;
+                }
+                else
+                {
+                    low = a;
+                }
+            }
+            const float s = (low + high) * 0.5f;
+            const float gap = gapAt(s, normal);
+            if (gap >= -1.0e-5f || s < kNear)
+            {
+                break;
+            }
+            // Moving the end moves the place that touches by its share of the way.
+            to += normal * (-gap / std::max(s, 0.3f));
+            pushed = true;
+        }
+        if (pushed && settings.cheapCollision)
+        {
             break;
         }
-        case TailColliderShape::Plane:
+    }
+    return pushed;
+}
+
+// The same against the colliders of the scene's physics. from: the near end of the bone, with
+// the bone held out as well; null for the point alone. was: where the point was a tick ago.
+bool TailAnimator::Impl::pushOutOfWorld(const vector3* from, const vector3& was, vector3& point, float radius) const
+{
+    // In 2D a collider is felt this far in front of and behind the point.
+    constexpr float kDepth = 20.f;
+    radius = std::max(radius, 1.0e-3f);
+    static thread_local std::vector<PhysicsContact> contacts;
+    bool pushed = false;
+
+    // It may have gone right through something thin in one tick.
+    const vector3 moved = point - was;
+    const float far = moved.length();
+    if (far > radius * 0.5f)
+    {
+        PhysicsHit hit;
+        if (physics->raycastStatic(was, moved, far, hit, settings.worldLayers))
         {
-            const float height = dot(point - shape.centre, shape.axisY);
-            if (height < radius)
+            bool passes = false;
+            for (const Node* above = hit.node; above && !passes; above = above->parent())
             {
-                point += shape.axisY * (radius - height);
+                passes = std::find(ignored.begin(), ignored.end(), above) != ignored.end();
+            }
+            vector3 normal = hit.normal;
+            if (settings.collide2D)
+            {
+                normal.z = 0.f;
+                normal = normal.normalized();
+            }
+            if (!passes && !isZero(normal) && dot(normal, moved) < 0.f)
+            {
+                // It stays on the side it was, and goes on along the surface.
+                const vector3 left = point - hit.point;
+                point = hit.point + left - normal * dot(left, normal) + normal * radius;
                 pushed = true;
             }
+        }
+    }
+
+    const auto pushAt = [&](float s, const vector3* line) {
+        const vector3 at = from ? *from + (point - *from) * s : point;
+        vector3 a = line ? *line : at;
+        vector3 b = at;
+        if (settings.collide2D)
+        {
+            a = at - vector3{0.f, 0.f, kDepth};
+            b = at + vector3{0.f, 0.f, kDepth};
+        }
+        physics->capsuleContacts(a, b, radius, contacts, settings.worldLayers, &ignored);
+        if (contacts.empty())
+        {
+            return false;
+        }
+        vector3 shift{};
+        for (const PhysicsContact& contact : contacts)
+        {
+            vector3 normal = contact.normal;
+            float depth = contact.depth;
+            if (settings.collide2D)
+            {
+                normal.z = 0.f;
+                const float size = normal.length();
+                if (size < 0.2f)
+                {
+                    continue;
+                }
+                normal = normal / size;
+                depth = depth / size;
+            }
+            float share = s;
+            if (line)
+            {
+                const vector3 along = point - *line;
+                const float size = dot(along, along);
+                share = size > kTiny ? clamp01(dot(contact.point - *line, along) / size) : 1.f;
+                if (share < 0.15f)
+                {
+                    continue;
+                }
+            }
+            const float still = depth - dot(shift, normal) * share;
+            if (still > 0.f)
+            {
+                shift += normal * (still / std::max(share, 0.3f));
+            }
+            if (settings.cheapCollision)
+            {
+                break;
+            }
+        }
+        if (isZero(shift))
+        {
+            return false;
+        }
+        point += shift;
+        return true;
+    };
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        bool any = false;
+        if (from && settings.collide2D)
+        {
+            any = pushAt(0.35f, nullptr) || any;
+            any = pushAt(0.7f, nullptr) || any;
+        }
+        else if (from)
+        {
+            any = pushAt(1.f, from) || any;
+        }
+        any = pushAt(1.f, nullptr) || any;
+        if (!any)
+        {
             break;
         }
+        pushed = true;
+    }
+    return pushed;
+}
+
+// Keeps a point off the points of the other chains of this object, each giving way by half.
+// Two that the animation puts closer than their radii are left as close as it puts them.
+bool TailAnimator::Impl::pushOutOfChains(std::size_t index, std::size_t at, vector3& point) const
+{
+    const Chain& own = chains[index];
+    bool pushed = false;
+    for (std::size_t c = 0; c < chains.size(); ++c)
+    {
+        const Chain& other = chains[c];
+        if (c == index || !other.started)
+        {
+            continue;
+        }
+        for (std::size_t q = 1; q < other.live.position.size(); ++q)
+        {
+            vector3 away = point - other.live.position[q];
+            vector3 apart = own.rest[at] - other.rest[q];
+            if (settings.collide2D)
+            {
+                away.z = 0.f;
+                apart.z = 0.f;
+            }
+            const float reach = std::min(own.values[at].radius + other.values[q].radius, apart.length());
+            const float distance = away.length();
+            if (distance < reach && distance > kTiny)
+            {
+                point += away * ((reach - distance) * 0.5f / distance);
+                pushed = true;
+            }
         }
     }
     return pushed;
@@ -1396,7 +1772,7 @@ quaternion TailAnimator::Impl::smoothTurn(const quaternion& from, const quaterni
 }
 
 // What the animation wants of each bone: what someone else wrote this frame, or what it had
-// when nobody has written since this object did.
+// when nobody has written since this object did. And where the chain hangs from.
 void TailAnimator::Impl::capture(Chain& chain) const
 {
     for (Bone& bone : chain.bones)
@@ -1411,17 +1787,51 @@ void TailAnimator::Impl::capture(Chain& chain) const
         {
             bone.animatedPosition = position;
         }
+        bone.localScale = bone.node->scale();
     }
-    restore(chain);
+    if (chain.base < 0)
+    {
+        const Node* above = chain.bones[0].node->parent();
+        chain.parentMatrix = above ? above->worldMatrix() : Matrix4::identity();
+        return;
+    }
+    chain.linkMatrix = Matrix4::identity();
+    for (const Node* link : chain.links)
+    {
+        chain.linkMatrix = chain.linkMatrix * link->localMatrix();
+    }
 }
 
 void TailAnimator::Impl::restore(Chain& chain) const
 {
     for (Bone& bone : chain.bones)
     {
-        bone.node->setRotation(bone.animated);
-        bone.node->setPosition(bone.animatedPosition);
+        if (bone.hasWritten)
+        {
+            bone.node->setRotation(bone.animated);
+            bone.node->setPosition(bone.animatedPosition);
+            bone.hasWritten = false;
+        }
     }
+}
+
+// Whether any of the chains may be in the camera's view.
+bool TailAnimator::Impl::inView(const TailFrame& frame) const
+{
+    for (const Chain& chain : chains)
+    {
+        const vector3 at = originOf(chain.bones[0].node->worldMatrix());
+        const float reach = chain.length * 1.25f + 0.5f;
+        Aabb box;
+        box.min = at - vector3{reach, reach, reach};
+        box.max = at + vector3{reach, reach, reach};
+        box.empty = false;
+        if (frustumContains(frame.view, box))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Each bone's turn in the world and where each point is, from the bones' turns in their
@@ -1442,58 +1852,72 @@ void TailAnimator::Impl::forward(Chain& chain) const
     }
 }
 
-// Bends the chain for its tip to touch the point reached for: each bone in turn, from the
-// last to the first, is turned so the tip comes toward the point, as far as it is allowed.
-void TailAnimator::Impl::reach(Chain& chain) const
+// Turns the bones before a point, one after another, so the point comes to a place. before:
+// how the animation has each, which is what its limits are measured from.
+void TailAnimator::Impl::bendTo(
+    Chain& chain, const std::vector<quaternion>& before, std::size_t effector, const vector3& target) const
 {
-    vector3 goal;
-    if (hasReachPoint)
-    {
-        goal = reachPoint;
-    }
-    else if (reachNode)
-    {
-        goal = originOf(reachNode->worldMatrix());
-    }
-    else
-    {
-        return;
-    }
-    if (settings.ikBlend <= 0.f)
-    {
-        return;
-    }
     const std::size_t count = chain.bones.size();
-    std::vector<quaternion> before(count);
-    for (std::size_t i = 0; i < count; ++i)
-    {
-        before[i] = chain.bones[i].local;
-    }
-    forward(chain);
     const float share = settings.ikWeight / (static_cast<float>(count) * 1.3f);
     for (int pass = 0; pass < settings.ikIterations; ++pass)
     {
-        for (std::size_t back = 0; back < count; ++back)
+        for (std::size_t turnIndex = 0; turnIndex < effector; ++turnIndex)
         {
-            const std::size_t i = count - 1 - back;
+            const std::size_t i = settings.ikInvert ? turnIndex : effector - 1 - turnIndex;
+            const float along = count > 1 ? static_cast<float>(i) / static_cast<float>(count - 1) : 0.f;
             Bone& bone = chain.bones[i];
-            const float weight = settings.ikWeight - share * static_cast<float>(i);
+            const float weight = settings.ikWeightCurve.keys.empty()
+                                     ? settings.ikWeight - share * static_cast<float>(i)
+                                     : clamp01(settings.ikWeight * settings.ikWeightCurve.evaluate(along));
             if (weight <= 0.f)
             {
                 continue;
             }
-            quaternion turn = turnBetween(chain.rest[count] - chain.rest[i], goal - chain.rest[i]);
+            const vector3 toEnd = chain.rest[effector] - chain.rest[i];
+            const vector3 toTarget = target - chain.rest[i];
+            quaternion turn = turnBetween(toEnd, toTarget);
+            const float far = toEnd.length();
+            const float wanted = toTarget.length();
+            if (wanted < far && dot(toEnd, toTarget) > 0.f && cross(toEnd, toTarget).length() < 0.02f * far * wanted)
+            {
+                // The end is past a target that is straight ahead: no turn brings it nearer, so
+                // the bone is turned to one side, which folds the chain and lets the others work.
+                const vector3 way = toEnd / far;
+                vector3 side = chain.bones[0].world.rotate({1.f, 0.f, 0.f});
+                side -= way * dot(side, way);
+                if (side.lengthSquared() < 1.0e-6f)
+                {
+                    side = chain.bones[0].world.rotate({0.f, 1.f, 0.f});
+                    side -= way * dot(side, way);
+                }
+                const float fold = std::acos(clampTo(wanted / far, 0.f, 1.f)) * kDegrees;
+                turn = quaternion::fromAxisAngle(side.normalized(), std::min(fold, 45.f));
+            }
             if (weight < 1.f)
             {
                 turn = blend(quaternion::identity(), turn, weight);
             }
             const quaternion above = i == 0 ? chain.parentWorld : chain.bones[i - 1].world;
             quaternion local = (above.conjugated() * (turn * bone.world)).normalized();
-            // The first bones turn least: a tail bends along its length, not at its root.
-            const float limit =
-                settings.ikAngleLimit * std::min(1.f, static_cast<float>(i + 1) / static_cast<float>(count) * 3.f);
+            if (settings.ikTwistLimit < 180.f)
+            {
+                const vector3 axis = chain.span[i + 1].normalized();
+                const quaternion apart = (before[i].conjugated() * local).normalized();
+                const float twist = turnAbout(apart, axis);
+                const float kept = clampTo(twist, -settings.ikTwistLimit, settings.ikTwistLimit);
+                if (!isZero(axis) && std::fabs(twist - kept) > 1.0e-3f)
+                {
+                    local = (before[i] * apart * quaternion::fromAxisAngle(axis, kept - twist)).normalized();
+                }
+            }
             if (settings.ikAngleLimit < 180.f)
             {
+                // The first bones turn least: a tail bends along its length, not at its root.
+                const float limit =
+                    settings.ikAngleLimit *
+                    (settings.ikAngleLimitCurve.keys.empty()
+                         ? std::min(1.f, static_cast<float>(i + 1) / static_cast<float>(count) * 3.f)
+                         : std::max(settings.ikAngleLimitCurve.evaluate(along), 0.f));
                 const float angle = angleBetween(before[i], local);
                 if (angle > limit)
                 {
@@ -1504,48 +1928,164 @@ void TailAnimator::Impl::reach(Chain& chain) const
             forward(chain);
         }
     }
-    if (settings.ikBlend < 1.f)
+}
+
+// Bends the chain for its tip to touch the point reached for.
+void TailAnimator::Impl::reach(Chain& chain) const
+{
+    if (!hasGoal || settings.ikBlend <= 0.f)
     {
-        for (std::size_t i = 0; i < count; ++i)
+        chain.goalStarted = false;
+        chain.bentStarted = false;
+        return;
+    }
+    vector3 target = goal;
+    if (settings.ikSmoothing > 0.f)
+    {
+        if (!chain.goalStarted)
         {
-            chain.bones[i].local = arc(before[i], chain.bones[i].local, settings.ikBlend);
+            chain.goal = goal;
+            chain.goalSpeed = {};
+        }
+        else if (elapsed > 0.f)
+        {
+            chain.goal = ease(chain.goal, goal, chain.goalSpeed, settings.ikSmoothing * 0.5f, elapsed);
+        }
+        target = chain.goal;
+    }
+    chain.goalStarted = true;
+    const std::size_t count = chain.bones.size();
+    std::vector<quaternion> before(count);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        Bone& bone = chain.bones[i];
+        before[i] = bone.local;
+        if (settings.ikContinuous && chain.bentStarted)
+        {
+            bone.local = (bone.bent * bone.local).normalized();
         }
     }
+    forward(chain);
+    bendTo(chain, before, count, target);
+    if (settings.ikAlignEnd > 0.f && goalTurns)
+    {
+        // The last bone turned as the target is, and the others bent again for its end to be
+        // where the target is.
+        const quaternion wanted = arc(chain.bones[count - 1].world, goalTurn, settings.ikAlignEnd);
+        if (count > 1)
+        {
+            bendTo(chain, before, count - 1, target - wanted.rotate(chain.span[count]));
+        }
+        const quaternion above = count > 1 ? chain.bones[count - 2].world : chain.parentWorld;
+        chain.bones[count - 1].local = (above.conjugated() * wanted).normalized();
+        forward(chain);
+    }
+    if (settings.ikStretch > 0.f)
+    {
+        const std::vector<vector3> spans = chain.span;
+        for (int pass = 0; pass < 3; ++pass)
+        {
+            // What is left to the target is shared out among the bones by how much each
+            // points at it.
+            const vector3 left = target - chain.rest[count];
+            const float distance = left.length();
+            if (distance < 1.0e-4f)
+            {
+                break;
+            }
+            const vector3 way = left / distance;
+            float whole = 0.f;
+            std::vector<float> part(count + 1, 0.f);
+            for (std::size_t j = 1; j <= count; ++j)
+            {
+                const vector3 bone = chain.rest[j] - chain.rest[j - 1];
+                const float along = count > 1 ? static_cast<float>(j - 1) / static_cast<float>(count - 1) : 0.f;
+                const float toward = std::max(dot(bone.normalized(), way), 0.f);
+                part[j] = bone.length() * toward * std::max(settings.ikStretchCurve.evaluate(along), 0.f);
+                whole += part[j] * toward;
+            }
+            if (whole < kTiny)
+            {
+                break;
+            }
+            for (std::size_t j = 1; j <= count; ++j)
+            {
+                const float length = spans[j].length();
+                const float now = chain.span[j].length();
+                if (length > kTiny)
+                {
+                    const float longer = std::min(now + distance * part[j] / whole, length * (1.f + settings.ikStretch));
+                    chain.span[j] = spans[j] * (std::max(longer, now) / length);
+                }
+            }
+            forward(chain);
+        }
+        for (std::size_t j = 1; j <= count; ++j)
+        {
+            chain.span[j] = mix(spans[j], chain.span[j], settings.ikBlend);
+        }
+    }
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        Bone& bone = chain.bones[i];
+        bone.bent = (bone.local * before[i].conjugated()).normalized();
+        if (settings.ikBlend < 1.f)
+        {
+            bone.local = arc(before[i], bone.local, settings.ikBlend);
+        }
+    }
+    chain.bentStarted = true;
 }
 
 // This frame's pose before the motion: the animation's, the first bone's swing, the reach.
-void TailAnimator::Impl::begin(Chain& chain, float dt)
+// Nothing here touches a node.
+void TailAnimator::Impl::begin(Chain& chain)
 {
     const std::size_t count = chain.bones.size();
-    capture(chain);
-    const Node* above = chain.bones[0].node->parent();
-    chain.parentWorld = above ? worldRotation(*above) : quaternion::identity();
-    for (Bone& bone : chain.bones)
+    const Matrix4 above =
+        chain.base < 0 ? chain.parentMatrix
+                       : chains[static_cast<std::size_t>(chain.base)].placed[static_cast<std::size_t>(chain.baseBone)] * chain.linkMatrix;
+    chain.parentWorld = rotationOf(above);
+    chain.parentOrigin = originOf(above);
+    chain.parentScale = worldScaleOf(above);
+    Matrix4 place = above;
+    for (std::size_t i = 0; i < count; ++i)
     {
-        bone.local = bone.animated;
-        bone.scale = worldScaleOf(bone.node->worldMatrix());
+        Bone& bone = chain.bones[i];
+        bone.posed = bone.animated;
+        bone.posedPosition = bone.animatedPosition;
+        if (settings.ignoreAnimation > 0.f)
+        {
+            bone.posed = arc(bone.animated, bone.bind, settings.ignoreAnimation);
+            bone.posedPosition = mix(bone.animatedPosition, bone.bindPosition, settings.ignoreAnimation);
+        }
+        bone.local = bone.posed;
+        place = place * matrixOf(bone.posedPosition, bone.posed, bone.localScale);
+        bone.scale = worldScaleOf(place);
+        if (i == 0)
+        {
+            chain.anchor = originOf(place);
+        }
     }
     for (std::size_t j = 1; j <= count; ++j)
     {
-        chain.span[j] = scaled(j < count ? chain.bones[j].animatedPosition : chain.tipLocal, chain.bones[j - 1].scale);
+        chain.span[j] = scaled(j < count ? chain.bones[j].posedPosition : chain.tipLocal, chain.bones[j - 1].scale);
     }
-    chain.anchor = originOf(chain.bones[0].node->worldMatrix());
 
     quaternion offset = quaternion::fromEulerYXZ(settings.rotationOffset);
     if (settings.waving)
     {
-        const float weight = chain.values[0].weight;
-        chain.waveTime += dt * 2.f * settings.wavingSpeed;
+        chain.waveTime += elapsed * 2.f * settings.wavingSpeed;
         vector3 swing;
         if (settings.wave == TailWave::Sine)
         {
             float angle = std::sin(chain.waveTime) * 30.f * settings.wavingRange;
             if (settings.wavingCosine)
             {
-                chain.waveCosTime += dt * 2.535f * settings.wavingSpeed;
+                chain.waveCosTime += elapsed * 2.535f * settings.wavingSpeed;
                 angle += std::cos(chain.waveCosTime) * 27.f * settings.wavingRange;
             }
-            swing = settings.wavingAxis * (angle * weight);
+            swing = settings.wavingAxis * angle;
         }
         else
         {
@@ -1553,52 +2093,60 @@ void TailAnimator::Impl::begin(Chain& chain, float dt)
             const float other = settings.wavingAlternate;
             const vector3 noise{
                 noise2(at, other * -5.3f), noise2(other * 100.7f + at, at + other * 100.7f), noise2(other * 20.9f, at)};
-            swing = scaled(settings.wavingAxis, noise) * (settings.wavingRange * 35.f * weight);
+            swing = scaled(settings.wavingAxis, noise) * (settings.wavingRange * 35.f);
         }
         offset = quaternion::fromEulerYXZ(swing) * offset;
     }
-    chain.bones[0].local = (chain.bones[0].animated * offset).normalized();
+    chain.bones[0].local = (chain.bones[0].local * offset).normalized();
 
     if (settings.ik)
     {
         reach(chain);
     }
+    // What was added to the animation's pose goes with the weight, as the motion does: at
+    // none of it the bones are the animation's.
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const float weight = chain.values[i].weight * fade;
+        if (weight < 1.f)
+        {
+            chain.bones[i].local = arc(chain.bones[i].posed, chain.bones[i].local, weight);
+        }
+    }
     forward(chain);
 
-    chain.wind = {};
+    chain.wind = chain.sceneWind;
     if (!isZero(settings.wind))
     {
         const float at = windTime + chain.windPhase;
         const float strength = std::max(1.f + settings.windGusts * noise2(at * 0.6f, 3.7f), 0.f);
-        chain.wind = settings.wind * strength;
+        chain.wind += settings.wind * strength;
         if (settings.windTurbulence > 0.f)
         {
             const vector3 gust{noise2(at * 1.3f, 17.1f), noise2(at * 1.7f, 41.3f), noise2(at * 1.1f, 73.9f)};
             chain.wind += gust * (settings.wind.length() * settings.windTurbulence);
         }
-        chain.wind *= kForce;
     }
+    chain.wind *= kForce;
 }
 
-// Holds a bone to how far it may stretch.
-void TailAnimator::Impl::limitStretch(const Chain& chain, State& state, int j, float length) const
+// Holds a point to how far from another it may be, for a bone of that length between them.
+void TailAnimator::Impl::limitStretch(const vector3& base, vector3& point, float length) const
 {
-    (void)chain;
-    const std::size_t at = static_cast<std::size_t>(j);
-    const vector3 back = state.position[at - 1] - state.position[at];
+    const vector3 back = base - point;
     const float distance = back.length();
     if (distance <= kTiny)
     {
         return;
     }
     const float stretch = settings.maxStretching;
-    const vector3 atLength = state.position[at] + back * ((distance - length) / distance);
+    const vector3 atLength = point + back * ((distance - length) / distance);
     const float longest = length + length * 2.5f * stretch;
     if (distance > longest)
     {
         if (stretch <= 0.f)
         {
-            state.position[at] = atLength;
+            point = atLength;
             return;
         }
         // The less it may stretch, the harder it is brought back.
@@ -1607,7 +2155,7 @@ void TailAnimator::Impl::limitStretch(const Chain& chain, State& state, int j, f
         {
             share *= kSoft * (10.f + settings.reactionSpeed * 30.f);
         }
-        state.position[at] = mix(state.position[at], state.position[at - 1] - back * (longest / distance), share);
+        point = mix(point, base - back * (longest / distance), share);
         return;
     }
     const float loose = length + length * 1.1f * stretch;
@@ -1615,19 +2163,18 @@ void TailAnimator::Impl::limitStretch(const Chain& chain, State& state, int j, f
     {
         if (stretch <= 0.f)
         {
-            state.position[at] = atLength;
+            point = atLength;
             return;
         }
         const float share = clamp01(1.f - distance / loose + mix(0.4f, 0.f, stretch) * 1.5f);
-        state.position[at] = mix(state.position[at], atLength, share);
+        point = mix(point, atLength, share);
     }
 }
 
 // Holds a bone to how far it may turn from where the animation points it. It keeps the
 // length it has.
-void TailAnimator::Impl::limitAngle(const Chain& chain, State& state, int j) const
+void TailAnimator::Impl::limitAngle(const Chain& chain, State& state, std::size_t at) const
 {
-    const std::size_t at = static_cast<std::size_t>(j);
     const Bone& bone = chain.bones[at - 1];
     const vector3 animated = bone.world.rotate(chain.span[at]);
     const vector3 now = state.position[at] - state.position[at - 1];
@@ -1639,7 +2186,7 @@ void TailAnimator::Impl::limitAngle(const Chain& chain, State& state, int j) con
     }
     const vector3 from = animated / animatedLength;
     const vector3 to = now / distance;
-    const float limit = settings.angleLimit;
+    float limit = settings.angleLimit;
     vector3 held;
     float over = 0.f;
     if (isZero(settings.angleLimitAxis))
@@ -1661,25 +2208,24 @@ void TailAnimator::Impl::limitAngle(const Chain& chain, State& state, int j) con
     {
         // The turn from where the animation points the bone, along the bone's own axes, taken
         // apart into the turn about the axis and the rest. Only the first is held.
+        float least = -limit;
+        float most = limit;
+        if (settings.angleLimitRange.x != settings.angleLimitRange.y)
+        {
+            least = settings.angleLimitRange.x;
+            most = settings.angleLimitRange.y;
+            limit = std::max(std::fabs(least), std::fabs(most));
+        }
         const vector3 axis = settings.angleLimitAxis.normalized();
         const quaternion turn = (bone.world.conjugated() * turnFromTo(from, to) * bone.world).normalized();
-        const float along = turn.x * axis.x + turn.y * axis.y + turn.z * axis.z;
-        quaternion about{axis.x * along, axis.y * along, axis.z * along, turn.w};
-        if (quatDot(about, about) < 1.0e-12f)
-        {
-            return;
-        }
-        about = about.normalized();
-        float angle = 2.f * std::atan2(about.x * axis.x + about.y * axis.y + about.z * axis.z, about.w) * kDegrees;
-        angle = angle > 180.f ? angle - 360.f : (angle < -180.f ? angle + 360.f : angle);
-        const float kept = clampTo(angle, -limit, limit);
+        const float angle = turnAbout(turn, axis);
+        const float kept = clampTo(angle, least, most);
         over = std::fabs(angle - kept);
         if (over < 1.0e-4f)
         {
             return;
         }
-        const quaternion rest = (turn * about.conjugated()).normalized();
-        const quaternion bounded = rest * quaternion::fromAxisAngle(axis, kept);
+        const quaternion bounded = (turn * quaternion::fromAxisAngle(axis, kept - angle)).normalized();
         held = bone.world.rotate(bounded.rotate(bone.world.conjugated().rotate(from)));
     }
     vector3 way = held;
@@ -1736,42 +2282,154 @@ void TailAnimator::Impl::findBends(Chain& chain) const
     }
 }
 
+// Takes a point out of everything it is held out of, and notes the touch.
+void TailAnimator::Impl::collide(std::size_t index, State& state, std::size_t at, const vector3& was) const
+{
+    const Chain& chain = chains[index];
+    const Values& values = chain.values[at];
+    const bool edge = settings.collisionShape == TailCollisionShape::Chain && at > 0;
+    const vector3 before = state.position[at];
+    vector3& point = state.position[at];
+    bool pushed = false;
+    if (!shapes.empty())
+    {
+        pushed = pushOut(point, values.radius);
+        if (edge)
+        {
+            pushed = pushEdgeOut(state.position[at - 1], chain.values[at - 1].radius, point, values.radius) || pushed;
+        }
+    }
+    if (physics)
+    {
+        pushed = pushOutOfWorld(edge ? &state.position[at - 1] : nullptr, was, point, values.radius) || pushed;
+    }
+    if (settings.collideChains && at > 0)
+    {
+        pushed = pushOutOfChains(index, at, point) || pushed;
+    }
+    if (!pushed)
+    {
+        return;
+    }
+    if (values.damping > 0.f)
+    {
+        // What it was pushed is not speed it had.
+        state.previous[at] += (point - before) * values.damping;
+    }
+    state.contact[at] = 1;
+    // A point that touched a collider counts as touching for a few ticks, and the two after
+    // it for fewer.
+    state.contactTime[at] = tick * 7.f;
+    if (at + 1 < state.contactTime.size())
+    {
+        state.contactTime[at + 1] = std::max(state.contactTime[at + 1], tick * 3.5f);
+    }
+    if (at + 2 < state.contactTime.size())
+    {
+        state.contactTime[at + 2] = std::max(state.contactTime[at + 2], tick * 3.f);
+    }
+}
+
 // One tick of one chain's points.
 void TailAnimator::Impl::step(
-    Chain& chain, State& state, const vector3& anchor, const vector3& carried, const vector3& kick, bool deflect) const
+    std::size_t index, State& state, const vector3& anchor, const vector3& carried, const vector3& kick, bool deflect) const
 {
-    const int count = static_cast<int>(chain.bones.size());
+    const Chain& chain = chains[index];
+    const std::size_t count = chain.bones.size();
     // Where the animation puts the points is known for this frame's first bone; this tick's
     // may be part of the way there.
     const vector3 slide = anchor - chain.anchor;
-    state.previous[0] = state.position[0];
-    state.position[0] = anchor;
+    const bool collides = !shapes.empty() || physics != nullptr || settings.collideChains;
+    const bool loose = settings.firstBone == TailFirstBone::Free;
+    // The first point that moves by itself.
+    const std::size_t first = loose ? 0 : (settings.firstBone == TailFirstBone::Anchor ? 2 : 1);
+    if (!loose)
+    {
+        state.previous[0] = state.position[0];
+        state.position[0] = anchor;
+    }
+    if (first == 2)
+    {
+        state.previous[1] = state.position[1];
+        state.position[1] = chain.rest[1] + slide;
+        state.push[1] = state.position[1] - state.previous[1];
+        state.contact[1] = 0;
+    }
     state.referenceBefore[0] = state.reference[0];
     state.reference[0] = chain.bones[0].world;
 
     // Each point goes on the way it was going.
-    for (int j = 1; j <= count; ++j)
+    for (std::size_t at = first; at <= count; ++at)
     {
-        const std::size_t at = static_cast<std::size_t>(j);
+        const Values& values = chain.values[at];
         state.position[at] += carried;
         state.previous[at] += carried;
-        if (j == 1)
+        if (at == std::max<std::size_t>(first, 1))
         {
             state.previous[at] += kick;
         }
         const vector3 push = state.position[at] - state.previous[at];
         state.previous[at] = state.position[at];
-        const float keep = chain.values[at].keep * (state.contact[at] ? settings.slippery : 1.f);
+        const float keep = values.keep * (state.contact[at] ? values.slippery : 1.f);
         state.position[at] += push * keep;
         state.push[at] = push;
     }
 
-    const bool collides = !shapes.empty();
-    for (int j = 1; j <= count; ++j)
+    for (std::size_t at = first; at <= count; ++at)
     {
-        const std::size_t at = static_cast<std::size_t>(j);
-        const std::size_t b = at - 1;
         const Values& values = chain.values[at];
+        // Where it was at the end of the last tick, for what it may have gone through.
+        const vector3 was = state.previous[at];
+        const float felt = state.contactTime[at] > 0.f ? 1.f : 0.f;
+        const float response = values.damping > 0.f ? 1.f - std::exp(-tick * 20.f / values.damping) : 1.f;
+        state.touch[at] += (felt - state.touch[at]) * response;
+        // Let go of a collider it comes back slowly, the more the damping.
+        const float pull = values.pull * (state.contact[at] ? 1.f : 1.f - 0.8f * values.damping * state.touch[at]);
+        const vector3 force = values.gravity + chain.wind;
+
+        if (at == 0)
+        {
+            // The first bone's own origin: pulled to where the animation has it, at the
+            // distance it has from its parent, or, right on its parent, within reach of it.
+            const vector3 base = chain.parentOrigin + slide;
+            const float hold = (chain.anchor - chain.parentOrigin).length();
+            const float reach = hold > 1.0e-4f ? hold : chain.restLength[1];
+            vector3 target = anchor;
+            if (!isZero(force))
+            {
+                vector3 lean = force * (reach / std::max(values.pull, 1.0e-4f));
+                const float size = lean.length();
+                lean = size > reach ? lean * (reach / size) : lean;
+                target += lean;
+            }
+            state.position[0] += (target - state.position[0]) * pull;
+            if (values.reaction < 1.f)
+            {
+                state.position[0] = smoothPoint(state.previous[0], state.position[0], state.velocity[0], values.reaction);
+            }
+            state.contact[0] = 0;
+            if (collides)
+            {
+                collide(index, state, 0, was);
+            }
+            if (settings.maxStretching < 1.f)
+            {
+                if (hold > 1.0e-4f)
+                {
+                    limitStretch(base, state.position[0], hold);
+                }
+                else
+                {
+                    const vector3 off = state.position[0] - anchor;
+                    const float most = reach * settings.maxStretching;
+                    const float far = off.length();
+                    state.position[0] = far > most ? anchor + off * (most / far) : state.position[0];
+                }
+            }
+            continue;
+        }
+
+        const std::size_t b = at - 1;
         const Bone& bone = chain.bones[b];
         const vector3 span = chain.span[at] * values.length;
         const float length = span.length();
@@ -1779,7 +2437,7 @@ void TailAnimator::Impl::step(
         // Where the bone before puts it: by how the animation turns that bone, or by how the
         // bone before that one was turned at the last tick, which is what sends a turn down
         // the chain a bone a tick.
-        const float follow = collides && state.contactTime[at] > 0.f ? settings.reflect : values.slithery;
+        const float follow = collides ? mix(values.slithery, values.reflect, state.touch[at]) : values.slithery;
         quaternion turn = values.curls ? bone.world * values.stiffCurl : bone.world;
         if (follow > 0.f)
         {
@@ -1788,18 +2446,21 @@ void TailAnimator::Impl::step(
             {
                 lead = blend(lead, state.referenceBefore[b - 1], (values.slithery - 1.f) * 5.f);
             }
-            const quaternion trailing = values.curls ? lead * values.curl * bone.local : lead * bone.local;
-            turn = follow >= 1.f ? trailing.normalized() : blend(turn, trailing, follow);
+            quaternion trailing = (values.curls ? lead * values.curl * bone.local : lead * bone.local).normalized();
+            if (settings.tangle != 0.f)
+            {
+                // Each bone makes more of the turn it is given, or less.
+                trailing = scaleTurn(bone.world, trailing, 1.f + settings.tangle * (settings.tangle > 0.f ? 0.35f : 0.5f));
+            }
+            turn = follow >= 1.f ? trailing : blend(turn, trailing, follow);
         }
         vector3 target = state.position[b] + turn.rotate(span);
 
         // Gravity and wind turn it about the point before, so a steady push gives a steady pose.
-        vector3 force = values.gravity + chain.wind;
         if (!isZero(force))
         {
-            force = force / std::max(values.pull, 1.0e-4f);
             const vector3 out = target - state.position[b];
-            const vector3 bent = out + force * length;
+            const vector3 bent = out + force * (length / std::max(values.pull, 1.0e-4f));
             const float size = bent.length();
             if (size > kTiny)
             {
@@ -1807,40 +2468,26 @@ void TailAnimator::Impl::step(
             }
         }
 
-        state.position[at] += (target - state.position[at]) * values.pull;
+        state.position[at] += (target - state.position[at]) * pull;
         if (values.reaction < 1.f)
         {
             state.position[at] = smoothPoint(state.previous[at], state.position[at], state.velocity[at], values.reaction);
         }
 
-        // A point that touched a collider counts as touching for a few ticks, and the two after it for fewer.
         const bool touching = state.contact[at] != 0;
         state.contact[at] = 0;
         if (!touching && state.contactTime[at] > 0.f)
         {
             state.contactTime[at] -= tick;
         }
-        const auto touch = [&]() {
-            if (!collides || !pushOut(state.position[at], values.radius))
-            {
-                return;
-            }
-            state.contact[at] = 1;
-            state.contactTime[at] = tick * 7.f;
-            if (j + 1 <= count)
-            {
-                state.contactTime[at + 1] = std::max(state.contactTime[at + 1], tick * 3.5f);
-            }
-            if (j + 2 <= count)
-            {
-                state.contactTime[at + 2] = std::max(state.contactTime[at + 2], tick * 3.f);
-            }
-        };
-        touch();
+        if (collides)
+        {
+            collide(index, state, at, was);
+        }
 
         if (settings.maxStretching < 1.f)
         {
-            limitStretch(chain, state, j, length);
+            limitStretch(state.position[b], state.position[at], length);
         }
         if (settings.axis2D > 0)
         {
@@ -1849,29 +2496,32 @@ void TailAnimator::Impl::step(
                                      : (settings.axis2D == 2 ? vector3{0.f, 1.f, 0.f} : vector3{0.f, 0.f, 1.f}));
             state.position[at] -= axis * dot(state.position[at] - state.position[b], axis);
         }
-        if (settings.angleLimit < 180.f)
+        if (settings.angleLimit < 180.f ||
+            (!isZero(settings.angleLimitAxis) && settings.angleLimitRange.x != settings.angleLimitRange.y))
         {
-            limitAngle(chain, state, j);
+            limitAngle(chain, state, at);
         }
         // Holding the bone to its length and its angle may have put the point back in a
         // collider: out again, which is what shows when the two cannot both be had.
-        touch();
+        if (collides)
+        {
+            collide(index, state, at, was);
+        }
 
-        if (deflect && j < count)
+        if (deflect && at < count)
         {
             // Each bone before a bend is laid toward the point past the bend.
             float strongest = 0.f;
-            int before = 0;
-            for (int s = 1; s < count; ++s)
+            std::size_t before = 0;
+            for (std::size_t source = 1; source < count; ++source)
             {
-                const std::size_t source = static_cast<std::size_t>(s);
                 if (chain.bendHold[source] <= 0)
                 {
                     continue;
                 }
-                if (s <= j)
+                if (source <= at)
                 {
-                    before = s;
+                    before = source;
                     continue;
                 }
                 if (chain.bend[source] < strongest)
@@ -1879,7 +2529,7 @@ void TailAnimator::Impl::step(
                     continue;
                 }
                 strongest = chain.bend[source];
-                const float along = static_cast<float>(j - before) / static_cast<float>(s - before);
+                const float along = static_cast<float>(at - before) / static_cast<float>(source - before);
                 const vector3 toward = chain.bendAt[source] - state.position[b];
                 const float size = toward.length();
                 if (size > kTiny)
@@ -1893,28 +2543,52 @@ void TailAnimator::Impl::step(
 
     // How each bone is turned onto its points: what the bones after it follow at the next tick.
     quaternion inherited = chain.bones[0].world;
-    vector3 from = state.position[0];
-    for (int i = 0; i < count; ++i)
+    const auto placed = [&](std::size_t at) {
+        const float weight = chain.values[at].weight;
+        return weight >= 1.f ? state.position[at] : mix(chain.rest[at] + slide, state.position[at], weight);
+    };
+    vector3 from = placed(0);
+    for (std::size_t i = 0; i < count; ++i)
     {
-        const std::size_t at = static_cast<std::size_t>(i);
-        const Values& values = chain.values[at + 1];
-        const vector3 to =
-            values.weight >= 1.f ? state.position[at + 1] : mix(chain.rest[at + 1] + slide, state.position[at + 1], values.weight);
-        const quaternion turned = (turnBetween(inherited.rotate(chain.span[at + 1]), to - from) * inherited).normalized();
-        state.referenceBefore[at] = state.reference[at];
-        state.reference[at] =
-            values.rotation < 1.f ? smoothTurn(state.reference[at], turned, state.turning[at], values.rotation) : turned;
+        const Values& values = chain.values[i + 1];
+        const vector3 to = placed(i + 1);
+        const quaternion turned = (turnBetween(inherited.rotate(chain.span[i + 1]), to - from) * inherited).normalized();
+        state.referenceBefore[i] = state.reference[i];
+        state.reference[i] =
+            values.rotation < 1.f ? smoothTurn(state.reference[i], turned, state.turning[i], values.rotation) : turned;
+        if (settings.rollLag > 0.f)
+        {
+            // The roll it is to have is the one the bone before has now, carried on along the
+            // chain; its own last one goes part of the way there.
+            const vector3 way = (to - from).normalized();
+            const vector3 span = chain.span[i + 1];
+            quaternion lead = i == 0 ? turned : (state.rolled[i - 1] * chain.bones[i].local).normalized();
+            lead = (turnBetween(lead.rotate(span), way) * lead).normalized();
+            quaternion own = state.rolled[i];
+            own = (turnBetween(own.rotate(span), way) * own).normalized();
+            // The first bone rolls with the animation; each one after it, late.
+            state.rolled[i] = i == 0 ? lead : blend(own, lead, mix(1.f, 0.04f, settings.rollLag));
+            state.rollBefore[i] = state.roll[i];
+            state.roll[i] = turnAbout((state.rolled[i] * turned.conjugated()).normalized(), way);
+        }
+        else
+        {
+            state.rolled[i] = turned;
+            state.roll[i] = 0.f;
+            state.rollBefore[i] = 0.f;
+        }
         if (i + 1 < count)
         {
-            inherited = (turned * chain.bones[at + 1].local).normalized();
+            inherited = (turned * chain.bones[i + 1].local).normalized();
         }
         from = to;
     }
 }
 
 // One tick of a chain, with its first bone at anchor.
-void TailAnimator::Impl::run(Chain& chain, const vector3& anchor)
+void TailAnimator::Impl::run(std::size_t index, const vector3& anchor)
 {
+    Chain& chain = chains[index];
     const std::size_t count = chain.bones.size();
     const vector3 moved = anchor - chain.anchorTick;
     chain.anchorTick = anchor;
@@ -1949,7 +2623,8 @@ void TailAnimator::Impl::run(Chain& chain, const vector3& anchor)
             kick = kick * (most / size);
         }
     }
-    const bool deflect = settings.deflection > 0.f && (!shapes.empty() || !settings.deflectOnlyCollisions);
+    const bool deflect =
+        settings.deflection > 0.f && (!shapes.empty() || physics != nullptr || !settings.deflectOnlyCollisions);
     if (deflect)
     {
         if (!chain.plainStarted)
@@ -1962,14 +2637,14 @@ void TailAnimator::Impl::run(Chain& chain, const vector3& anchor)
             chain.bendAt.assign(count + 1, vector3{});
             chain.plainStarted = true;
         }
-        step(chain, chain.plain, anchor, carried, kick, false);
+        step(index, chain.plain, anchor, carried, kick, false);
         findBends(chain);
     }
     else
     {
         chain.plainStarted = false;
     }
-    step(chain, chain.live, anchor, carried, kick, deflect);
+    step(index, chain.live, anchor, carried, kick, deflect);
     chain.offsetBefore = chain.offsetNow;
     for (std::size_t j = 0; j <= count; ++j)
     {
@@ -1977,44 +2652,76 @@ void TailAnimator::Impl::run(Chain& chain, const vector3& anchor)
     }
 }
 
-// Turns and moves the bones onto the points, between the last two ticks.
-void TailAnimator::Impl::write(Chain& chain, float between, float total)
+// How the bones are turned and moved onto the points, between the last two ticks.
+void TailAnimator::Impl::write(Chain& chain) const
 {
     const std::size_t count = chain.bones.size();
+    // Between two ticks the points are shown part of the way from the last tick to this one.
+    const float between = clamp01(clock / tick);
     for (std::size_t j = 0; j <= count; ++j)
     {
         const vector3 moved = chain.anchor + mix(chain.offsetBefore[j], chain.offsetNow[j], between);
-        const float weight = clamp01(chain.values[j].weight * total);
+        const float weight = clamp01(chain.values[j].weight * fade);
         chain.shown[j] = weight >= 1.f ? moved : mix(chain.rest[j], moved, weight);
     }
-    chain.shown[0] = chain.rest[0];
+    const bool loose = settings.firstBone == TailFirstBone::Free && !settings.rotationOnly;
+    if (!loose)
+    {
+        chain.shown[0] = chain.rest[0];
+    }
+    if (settings.rotationOnly)
+    {
+        // Each bone points at its point from where the bones before leave it.
+        for (std::size_t j = 1; j <= count; ++j)
+        {
+            const vector3 way = (chain.shown[j] - chain.shown[j - 1]).normalized();
+            chain.shown[j] = isZero(way) ? chain.shown[j - 1] + chain.bones[j - 1].world.rotate(chain.span[j])
+                                         : chain.shown[j - 1] + way * chain.span[j].length();
+        }
+    }
     quaternion inherited = chain.bones[0].world;
     quaternion above = chain.parentWorld;
     for (std::size_t i = 0; i < count; ++i)
     {
         Bone& bone = chain.bones[i];
-        const quaternion turned =
-            (turnBetween(inherited.rotate(chain.span[i + 1]), chain.shown[i + 1] - chain.shown[i]) * inherited).normalized();
-        bone.node->setRotation((above.conjugated() * turned).normalized());
-        BonePose pose;
-        pose.bone = bone.node->name();
-        if (i > 0)
+        const vector3 way = chain.shown[i + 1] - chain.shown[i];
+        const quaternion turned = (turnBetween(inherited.rotate(chain.span[i + 1]), way) * inherited).normalized();
+        quaternion shown = turned;
+        if (settings.rollLag > 0.f && !isZero(way))
+        {
+            float apart = chain.live.roll[i] - chain.live.rollBefore[i];
+            apart = apart > 180.f ? apart - 360.f : (apart < -180.f ? apart + 360.f : apart);
+            const float roll = (chain.live.rollBefore[i] + apart * between) * clamp01(chain.values[i].weight * fade);
+            shown = (quaternion::fromAxisAngle(way.normalized(), roll) * turned).normalized();
+        }
+        bone.out = (above.conjugated() * shown).normalized();
+        bone.outPosition = bone.posedPosition;
+        if (i > 0 && !settings.rotationOnly)
         {
             // Moved as well: a bone may be longer or shorter than the animation has it.
-            bone.node->setPosition(unscaled(above.conjugated().rotate(chain.shown[i] - chain.shown[i - 1]), chain.bones[i - 1].scale));
-            pose.hasPosition = true;
+            bone.outPosition = unscaled(above.conjugated().rotate(chain.shown[i] - chain.shown[i - 1]), chain.bones[i - 1].scale);
         }
-        // Read back: the node may store them another way than they were given.
-        bone.written = bone.node->rotation();
-        bone.writtenPosition = bone.node->position();
-        bone.hasWritten = true;
-        pose.rotation = bone.written;
-        pose.position = bone.writtenPosition;
-        poses.push_back(std::move(pose));
-        above = turned;
+        else if (i == 0 && loose)
+        {
+            bone.outPosition = unscaled(above.conjugated().rotate(chain.shown[0] - chain.parentOrigin), chain.parentScale);
+        }
+        above = shown;
         if (i + 1 < count)
         {
             inherited = (turned * chain.bones[i + 1].local).normalized();
+        }
+    }
+    if (chain.carries)
+    {
+        Matrix4 place = chain.base < 0 ? chain.parentMatrix
+                                       : chains[static_cast<std::size_t>(chain.base)].placed[static_cast<std::size_t>(chain.baseBone)] *
+                                             chain.linkMatrix;
+        chain.placed.resize(count);
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const Bone& bone = chain.bones[i];
+            place = place * matrixOf(bone.outPosition, bone.out, bone.localScale);
+            chain.placed[i] = place;
         }
     }
 }
@@ -2034,9 +2741,11 @@ void TailAnimator::onDetached()
 void TailAnimator::setSettings(const TailAnimatorSettings& settings)
 {
     Impl& m = *m_impl;
-    // The bones' ends and what is reached for are found when the bones are.
-    const bool again = !samePosition(settings.endOffset, m.settings.endOffset) || settings.ikTarget != m.settings.ikTarget ||
-                       settings.wavingCycle != m.settings.wavingCycle;
+    // The bones' ends and the nodes the settings name are found when the bones are.
+    const TailAnimatorSettings& now = m.settings;
+    const bool again = !samePosition(settings.endOffset, now.endOffset) || settings.ikTarget != now.ikTarget ||
+                       settings.wavingCycle != now.wavingCycle || settings.distanceFrom != now.distanceFrom ||
+                       settings.collideWorld != now.collideWorld || settings.worldIgnore != now.worldIgnore;
     TailAnimatorSettings s = settings;
     s.slithery = clampTo(s.slithery, 0.f, 1.2f);
     s.curling = clamp01(s.curling);
@@ -2045,9 +2754,18 @@ void TailAnimator::setSettings(const TailAnimatorSettings& settings)
     s.rotationRelevancy = clamp01(s.rotationRelevancy);
     s.sustain = clamp01(s.sustain);
     s.unifyBendiness = clamp01(s.unifyBendiness);
+    s.tangle = clampTo(s.tangle, -1.f, 1.f);
+    s.rollLag = clamp01(s.rollLag);
     s.weight = clamp01(s.weight);
+    s.ignoreAnimation = clamp01(s.ignoreAnimation);
     s.maxStretching = clamp01(s.maxStretching);
     s.angleLimit = clampTo(s.angleLimit, 1.f, 181.f);
+    s.angleLimitRange.x = clampTo(s.angleLimitRange.x, -180.f, 180.f);
+    s.angleLimitRange.y = clampTo(s.angleLimitRange.y, -180.f, 180.f);
+    if (s.angleLimitRange.x > s.angleLimitRange.y)
+    {
+        std::swap(s.angleLimitRange.x, s.angleLimitRange.y);
+    }
     s.limitSmoothing = clamp01(s.limitSmoothing);
     s.motionInfluence = clampTo(s.motionInfluence, 0.f, 1.5f);
     s.motionInfluenceY = clamp01(s.motionInfluenceY);
@@ -2057,9 +2775,12 @@ void TailAnimator::setSettings(const TailAnimatorSettings& settings)
     s.windGusts = clamp01(s.windGusts);
     s.windTurbulence = std::max(s.windTurbulence, 0.f);
     s.windSpeed = std::max(s.windSpeed, 0.f);
+    s.windInfluence = std::max(s.windInfluence, 0.f);
     s.radius = std::max(s.radius, 0.f);
+    s.radiusFromLength = std::max(s.radiusFromLength, 0.f);
     s.slippery = clamp01(s.slippery);
     s.reflect = clamp01(s.reflect);
+    s.collisionDamping = clamp01(s.collisionDamping);
     s.deflection = clamp01(s.deflection);
     s.deflectionAngle = clampTo(s.deflectionAngle, 1.f, 89.f);
     s.deflectionSmooth = clamp01(s.deflectionSmooth);
@@ -2067,8 +2788,15 @@ void TailAnimator::setSettings(const TailAnimatorSettings& settings)
     s.ikIterations = s.ikIterations < 1 ? 1 : (s.ikIterations > 32 ? 32 : s.ikIterations);
     s.ikWeight = clamp01(s.ikWeight);
     s.ikAngleLimit = clampTo(s.ikAngleLimit, 0.f, 181.f);
+    s.ikTwistLimit = clampTo(s.ikTwistLimit, 0.f, 181.f);
+    s.ikSmoothing = std::max(s.ikSmoothing, 0.f);
+    s.ikStretch = std::max(s.ikStretch, 0.f);
+    s.ikAlignEnd = clamp01(s.ikAlignEnd);
+    s.timeScale = std::max(s.timeScale, 0.f);
     s.updateRate = clampTo(s.updateRate, 10.f, 240.f);
+    s.maxTicks = s.maxTicks < 1 ? 1 : (s.maxTicks > 16 ? 16 : s.maxTicks);
     s.maxDistance = std::max(s.maxDistance, 0.f);
+    s.distanceMargin = clamp01(s.distanceMargin);
     s.fadeTime = std::max(s.fadeTime, 0.f);
     m.settings = std::move(s);
     m.valuesStale = true;
@@ -2127,11 +2855,22 @@ void TailAnimator::clearIkTargetPosition()
     m_impl->hasReachPoint = false;
 }
 
+void TailAnimator::setFaded(bool faded)
+{
+    m_impl->fadedOut = faded;
+}
+
+bool TailAnimator::faded() const
+{
+    return m_impl->fadedOut;
+}
+
 void TailAnimator::resetSimulation()
 {
     for (Impl::Chain& chain : m_impl->chains)
     {
         chain.started = false;
+        chain.inherits = 0;
     }
 }
 
@@ -2184,50 +2923,94 @@ bool TailAnimator::tipPosition(const std::string& start, vector3& out) const
     return false;
 }
 
-void TailAnimator::update(float dt)
+void TailAnimator::movedNodes(std::vector<const Node*>& out) const
+{
+    for (const Impl::Chain& chain : m_impl->chains)
+    {
+        for (const Impl::Bone& bone : chain.bones)
+        {
+            out.push_back(bone.node);
+        }
+    }
+}
+
+void TailAnimator::watchedNodes(std::vector<const Node*>& out) const
+{
+    for (const Impl::Chain& chain : m_impl->chains)
+    {
+        out.push_back(chain.bones[0].node);
+    }
+    for (const Impl::Shape& shape : m_impl->shapes)
+    {
+        out.push_back(shape.node);
+    }
+    if (m_impl->reachNode)
+    {
+        out.push_back(m_impl->reachNode);
+    }
+}
+
+bool TailAnimator::refresh()
 {
     Impl& m = *m_impl;
     Node* own = node();
     if (!own)
     {
-        return;
+        return false;
     }
     Scene* scene = own->scene();
     const std::uint64_t version = scene ? scene->structureVersion() : 0;
-    if (!m.bound || m.boundScene != scene || m.boundVersion != version)
+    if (m.bound && m.boundScene == scene && m.boundVersion == version)
     {
-        // The nodes kept may be gone: found again by name. What this object wrote on the
-        // ones it had is taken back first, so the pose found is the animation's.
+        return false;
+    }
+    // The nodes kept may be gone: found again by name. While they are known to be there,
+    // what this object wrote on them is taken back first, so the pose found is the animation's.
+    if (m.boundScene == scene && m.boundVersion == version)
+    {
         for (Impl::Chain& chain : m.chains)
         {
-            if (m.boundScene == scene && m.boundVersion == version)
-            {
-                m.restore(chain);
-            }
+            m.restore(chain);
         }
-        m.bind(*this);
-        m.boundScene = scene;
-        m.boundVersion = version;
     }
+    m.bind(*this);
+    m.boundScene = scene;
+    m.boundVersion = version;
+    return true;
+}
+
+bool TailAnimator::prepare(float dt, const TailFrame& frame)
+{
+    Impl& m = *m_impl;
+    m.working = false;
+    if (!node())
+    {
+        return false;
+    }
+    refresh();
     if (m.chains.empty())
     {
-        return;
+        return false;
     }
     dt = std::max(dt, 0.f);
 
-    // Far from the camera it fades to the animation and stops.
-    float wanted = 1.f;
-    if (m.settings.maxDistance > 0.f && scene)
+    // Far away it fades to the animation and stops.
+    if (m.settings.maxDistance > 0.f && (m.distanceNode || frame.hasCamera))
     {
-        const Camera* camera = scene->camera();
-        const Node* eye = camera ? camera->node() : nullptr;
-        if (eye)
+        vector3 away = (m.distanceNode ? originOf(m.distanceNode->worldMatrix()) : frame.eye) -
+                       originOf(m.chains.front().bones.front().node->worldMatrix());
+        if (m.settings.distanceFlat)
         {
-            const vector3 away =
-                originOf(eye->worldMatrix()) - originOf(m.chains.front().bones.front().node->worldMatrix());
-            wanted = away.length() > m.settings.maxDistance ? 0.f : 1.f;
+            away.y = 0.f;
         }
+        const float most = m.settings.maxDistance * (m.tooFar ? 1.f : 1.f + m.settings.distanceMargin);
+        m.tooFar = away.length() > most;
     }
+    else
+    {
+        m.tooFar = false;
+    }
+    const float wanted = m.fadedOut || m.tooFar ? 0.f : 1.f;
     if (m.settings.fadeTime > 1.0e-4f)
     {
         const float pace = dt / m.settings.fadeTime;
@@ -2237,19 +3020,18 @@ void TailAnimator::update(float dt)
     {
         m.fade = wanted;
     }
-    const float total = m.settings.weight * m.fade;
-    if (total <= 0.f)
+    if (m.settings.weight * m.fade <= 0.f)
     {
         if (!m.idle)
         {
             for (Impl::Chain& chain : m.chains)
             {
                 m.capture(chain);
-                for (Impl::Bone& bone : chain.bones)
-                {
-                    bone.hasWritten = false;
-                }
+                m.restore(chain);
                 chain.started = false;
+                chain.inherits = 0;
+                chain.goalStarted = false;
+                chain.bentStarted = false;
             }
             if (m.animator && m.handed)
             {
@@ -2258,87 +3040,212 @@ void TailAnimator::update(float dt)
             }
             m.idle = true;
         }
-        return;
+        return false;
     }
     m.idle = false;
-
-    const float tick = 1.f / m.settings.updateRate;
-    m.tick = tick;
-    const float before = m.clock;
-    m.clock += dt;
-    int ticks = 0;
-    while (m.clock >= tick && ticks < kMaxTicks)
+    if (m.settings.onlyWhenVisible && frame.hasCamera && !m.inView(frame))
     {
-        m.clock -= tick;
-        ++ticks;
+        m.hidden = true;
+        return false;
     }
-    if (m.clock >= tick)
+    m.resumed = m.hidden;
+    m.hidden = false;
+
+    m.elapsed = dt * m.settings.timeScale;
+    m.tick = 1.f / m.settings.updateRate;
+    m.clockBefore = m.clock;
+    m.clock += m.elapsed;
+    m.ticks = 0;
+    while (m.clock >= m.tick && m.ticks < m.settings.maxTicks)
+    {
+        m.clock -= m.tick;
+        ++m.ticks;
+    }
+    if (m.clock >= m.tick)
     {
         // A long frame: the rest is dropped, not run later.
-        m.clock = std::fmod(m.clock, tick);
+        m.clock = std::fmod(m.clock, m.tick);
     }
-    // Between two ticks the points are shown part of the way from the last tick to this one.
-    const float between = m.clock / tick;
-    m.windTime += dt * m.settings.windSpeed;
+    m.windTime += m.elapsed * m.settings.windSpeed;
     m.placeShapes();
-
-    m.poses.clear();
+    m.physics = m.settings.collideWorld ? frame.physics : nullptr;
+    m.hasGoal = m.settings.ik && (m.hasReachPoint || m.reachNode);
+    m.goalTurns = m.hasGoal && !m.hasReachPoint;
+    if (m.hasGoal)
+    {
+        m.goal = m.hasReachPoint ? m.reachPoint : originOf(m.reachNode->worldMatrix());
+        m.goalTurn = m.goalTurns ? worldRotation(*m.reachNode) : quaternion::identity();
+    }
     for (Impl::Chain& chain : m.chains)
     {
-        if (m.valuesStale || chain.values.size() != chain.bones.size() + 1)
+        m.capture(chain);
+        chain.sceneWind = {};
+        if (m.settings.windInfluence > 0.f && frame.scene)
         {
-            m.readValues(chain);
+            chain.sceneWind =
+                frame.scene->windAt(originOf(chain.bones[0].node->worldMatrix())) * m.settings.windInfluence;
         }
-        m.begin(chain, dt);
-        if (!chain.started)
+    }
+    m.working = true;
+    return true;
+}
+
+void TailAnimator::simulate()
+{
+    Impl& m = *m_impl;
+    if (!m.working)
+    {
+        return;
+    }
+    // Chains that hang from others come after them, level by level; the ones of a level run
+    // tick by tick together, for the ones that touch.
+    for (std::size_t first = 0; first < m.order.size();)
+    {
+        std::size_t end = first;
+        while (end < m.order.size() && m.chains[m.order[end]].level == m.chains[m.order[first]].level)
         {
+            ++end;
+        }
+        for (std::size_t i = first; i < end; ++i)
+        {
+            Impl::Chain& chain = m.chains[m.order[i]];
+            if (m.valuesStale || chain.values.size() != chain.bones.size() + 1)
+            {
+                m.readValues(chain);
+            }
+            m.begin(chain);
+            if (chain.started)
+            {
+                continue;
+            }
             chain.live.start(chain.rest, chain.bones);
             chain.plainStarted = false;
-            chain.anchorBefore = chain.anchor;
-            chain.anchorTick = chain.anchor;
+            if (chain.inherits > 0)
+            {
+                chain.live.inherit(chain.before, chain.inherits);
+                chain.before = {};
+            }
+            else
+            {
+                chain.anchorBefore = chain.anchor;
+                chain.anchorTick = chain.anchor;
+            }
             for (std::size_t j = 0; j < chain.rest.size(); ++j)
             {
-                chain.offsetNow[j] = chain.rest[j] - chain.anchor;
+                chain.offsetNow[j] = chain.live.position[j] - chain.anchorTick;
             }
             chain.offsetBefore = chain.offsetNow;
             chain.started = true;
-            if (m.settings.prewarm)
+            if (m.settings.prewarm && chain.inherits == 0)
             {
                 const int settle = 60 + static_cast<int>(chain.bones.size()) / 2;
-                for (int i = 0; i < settle; ++i)
+                for (int tick = 0; tick < settle; ++tick)
                 {
-                    m.run(chain, chain.anchor);
+                    m.run(m.order[i], chain.anchor);
                 }
                 chain.offsetBefore = chain.offsetNow;
             }
+            chain.inherits = 0;
         }
-        const vector3 jump = chain.anchor - chain.anchorBefore;
-        if (jump.lengthSquared() > kJump * kJump)
+        for (std::size_t i = first; i < end; ++i)
         {
-            chain.live.shift(jump);
-            if (chain.plainStarted)
+            Impl::Chain& chain = m.chains[m.order[i]];
+            const vector3 jump = chain.anchor - chain.anchorBefore;
+            if (jump.lengthSquared() > kJump * kJump || m.resumed)
             {
-                chain.plain.shift(jump);
+                chain.live.shift(jump);
+                if (chain.plainStarted)
+                {
+                    chain.plain.shift(jump);
+                }
+                chain.anchorTick += jump;
+                chain.anchorBefore = chain.anchor;
             }
-            chain.anchorTick += jump;
-            chain.anchorBefore = chain.anchor;
         }
-        for (int i = 1; i <= ticks; ++i)
+        for (int tick = 1; tick <= m.ticks; ++tick)
         {
             // Where the first bone was when this tick fell, between the last frame and this one.
-            const float share = dt > 0.f ? clamp01((static_cast<float>(i) * tick - before) / dt) : 1.f;
-            m.run(chain, mix(chain.anchorBefore, chain.anchor, share));
+            const float share =
+                m.elapsed > 0.f ? clamp01((static_cast<float>(tick) * m.tick - m.clockBefore) / m.elapsed) : 1.f;
+            for (std::size_t i = first; i < end; ++i)
+            {
+                const Impl::Chain& chain = m.chains[m.order[i]];
+                m.run(m.order[i], mix(chain.anchorBefore, chain.anchor, share));
+            }
         }
-        chain.anchorBefore = chain.anchor;
-        m.write(chain, between, m.fade);
+        for (std::size_t i = first; i < end; ++i)
+        {
+            Impl::Chain& chain = m.chains[m.order[i]];
+            chain.anchorBefore = chain.anchor;
+            m.write(chain);
+        }
+        first = end;
     }
     m.valuesStale = false;
+}
 
+void TailAnimator::apply()
+{
+    Impl& m = *m_impl;
+    if (!m.working)
+    {
+        return;
+    }
+    m.working = false;
+    m.physics = nullptr;
+    // With nothing but the skin to show it, there has to be one.
+    const bool nodes = !m.settings.skinOnly || !m.animator;
+    const bool moves = !m.settings.rotationOnly || m.settings.ignoreAnimation > 0.f;
+    m.poses.clear();
+    for (const std::size_t index : m.order)
+    {
+        Impl::Chain& chain = m.chains[index];
+        if (!nodes)
+        {
+            m.restore(chain);
+        }
+        for (std::size_t i = 0; i < chain.bones.size(); ++i)
+        {
+            Impl::Bone& bone = chain.bones[i];
+            if (nodes)
+            {
+                bone.node->setRotation(bone.out);
+                bone.node->setPosition(bone.outPosition);
+                // Read back: the node may store them another way than they were given.
+                bone.written = bone.node->rotation();
+                bone.writtenPosition = bone.node->position();
+                bone.hasWritten = true;
+            }
+            BonePose pose;
+            pose.bone = bone.node->name();
+            pose.rotation = bone.out;
+            pose.position = bone.outPosition;
+            pose.hasPosition = i > 0 ? moves
+                                     : (m.settings.firstBone == TailFirstBone::Free && !m.settings.rotationOnly) ||
+                                           m.settings.ignoreAnimation > 0.f;
+            m.poses.push_back(std::move(pose));
+        }
+    }
     if (m.animator)
     {
         // The skin is posed from the clip, not from the nodes: the Animator is told.
         m.animator->setBonePoses(this, m.poses);
         m.handed = !m.poses.empty();
+    }
+}
+
+void TailAnimator::update(float dt)
+{
+    const Node* own = node();
+    TailFrame frame;
+    if (Scene* scene = own ? own->scene() : nullptr)
+    {
+        frame = scene->tailFrame();
+    }
+    if (prepare(dt, frame))
+    {
+        simulate();
+        apply();
     }
 }
 

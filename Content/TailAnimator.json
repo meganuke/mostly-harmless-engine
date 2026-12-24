@@ -183,6 +183,28 @@
       ]
     },
     {
+      "name": "Wind",
+      "position": [
+        0,
+        3,
+        0
+      ],
+      "rotation": [
+        0,
+        60,
+        0
+      ],
+      "objects": [
+        {
+          "type": "wind",
+          "strength": 2.5,
+          "wander": 50,
+          "gusts": 0.7,
+          "turbulence": 0.4
+        }
+      ]
+    },
+    {
       "name": "Floor",
       "position": [
         0,

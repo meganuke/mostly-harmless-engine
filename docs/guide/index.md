@@ -76,7 +76,7 @@ Simulation and characters:
 
 | Topic | What it covers |
 | --- | --- |
-| `physics` | Colliders, the character controller, collision layers, joints, vehicles, rag dolls, soft bodies, cloth and rope, spring bones, tail animators, mesh instances |
+| `physics` | Colliders, the character controller, collision layers, joints, vehicles, rag dolls, soft bodies, cloth and rope, spring bones, tail animators, the wind, mesh instances |
 | `navigation` | The walkable floor (mesh or grid), links, areas and agents |
 | `swarm` | Crowds simulated on the GPU, spawners, statuses, the API to fight them |
 | `liquids` | Liquid volumes and emitters, sand, liquid surfaces, buoyancy |

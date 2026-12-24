@@ -210,7 +210,7 @@ Anything that hangs off a node implements `NodeObject`:
 | `Light` | Point, directional or spot; world pose from the node. |
 | `Camera` | View = inverse(node world); projection from fov, aspect and clip. |
 
-The subsystems below add more node objects (`VideoPlayer`, `MeshInstances`, `Navigation`, `NavAgent`, `DungeonBuilder`, `Cloth`, `Rope`, `SpringBones`, `TailAnimator`, `LiquidVolume`, `LiquidEmitter`, `LiquidSurface`, `ExpressionRig`, `Puppet`, `Swarm`, `SwarmSpawner`, and others).
+The subsystems below add more node objects (`VideoPlayer`, `MeshInstances`, `Navigation`, `NavAgent`, `DungeonBuilder`, `Cloth`, `Rope`, `SpringBones`, `TailAnimator`, `Wind`, `LiquidVolume`, `LiquidEmitter`, `LiquidSurface`, `ExpressionRig`, `Puppet`, `Swarm`, `SwarmSpawner`, and others).
 
 One node can hold several objects, so scene JSON uses an `objects` array, not a single `mesh` or `light` key on the node.
 
@@ -1534,34 +1534,48 @@ Nothing swings in the editor, where the scene does not step.
 
 ### Tail animator
 
-`TailAnimator` is a node object for chains of bones that move as one thing: tails, tentacles, ears, hair, a spine. Like `SpringBones` it draws nothing, uses no physics world, sits on a node of the character and finds the character and the bones the same way. Its settings are one struct (`TailAnimatorSettings`); its state is behind a pointer, so the class is the size of that pointer.
+`TailAnimator` is a node object for chains of bones that move as one thing: tails, tentacles, ears, hair, a spine. Like `SpringBones` it draws nothing, is not simulated by the physics world, sits on a node of the character and finds the character and the bones the same way. Its settings are one struct (`TailAnimatorSettings`); its state is behind a pointer, so the class is the size of that pointer.
 
-A chain is a line of bones, each the parent of the next, given by its first bone and, optionally, its last (otherwise the first child of each bone is followed). It has one point for each bone's origin and one for the tip. A value that changes along the chain (`slithery`, `weight`, `gravity`, the bones' `radius` and others) is read once for each point from its setting and that setting's curve.
+A chain is a line of bones, each the parent of the next, given by its first bone and, optionally, its last (otherwise the first child of each bone is followed). It has one point for each bone's origin and one for the tip. A value that changes along the chain (`slithery`, `weight`, `gravity`, the bones' `radius` and others) is read once for each point from its setting and that setting's curve. A chain whose first bone is under a bone of another chain of the same object hangs from it (`hangChains`): the chains are worked out by level, and one that hangs takes its parent's matrix from where the other's bones were just put (`placed`), not from the nodes.
 
-Each update (`Scene::updateEffects`, after `updateAnimation`, only while the scene steps):
+An update is in three parts, so that the middle one can run off the frame's thread:
 
-- The animation's pose is put back on the bones' nodes. As with spring bones, what a node holds is the animation's unless it is still what this object wrote; here that is kept for the position as well as the rotation.
-- The pose the motion starts from is made of numbers, without the nodes: each bone's rotation in its parent (the first bone's with `rotationOffset` and the swing of `waving`, and all of them bent by `reach` when `ik` is on, a cyclic coordinate descent from the last bone to the first with a weight and an angle limit for each bone), then each bone's rotation in the world and where the animation puts each point (`forward`).
-- The ticks of this update run (`run`, `step`), each with the first bone where it was at that tick's time between the last update and this one, so a tick rate that is not the frame rate still sees an even movement.
-- The bones are turned and moved onto the points (`write`).
+- `prepare`, on the frame's thread: finds the bones again when the tree changed, fades with the distance, and stops there with nothing to do when the weight is none, it is too far, or (`onlyWhenVisible`) no chain's box is in the camera's frustum. Otherwise it reads what the motion needs from the nodes: each bone's rotation and position, which are the animation's unless they are still what this object wrote; its parent's matrix; the colliders' places; the target; the scene's wind where each chain starts.
+- `simulate`, on any thread: touches no node. The pose the motion starts from is made of numbers (`begin`): each bone's rotation in its parent (with `ignoreAnimation`, toward the one it had when first found; the first bone's with `rotationOffset` and the swing of `waving`; all of them bent by `reach` when `ik` is on), then each bone's rotation in the world and where the animation puts each point (`forward`). The ticks of this update run (`run`, `step`), each with the first bone where it was at that tick's time between the last update and this one, so a tick rate that is not the frame rate still sees an even movement. Then how the bones are turned and moved onto the points is worked out (`write`).
+- `apply`, on the frame's thread: writes the bones' rotations and positions to their nodes (not with `skinOnly`) and hands them to the Animator.
 
-One tick, for each point from the second to the tip:
+`TailAnimator::update` does the three in a row. A scene does not call it: `Scene::updateTails`, at the start of `updateEffects` and only while the scene steps, updates the winds, then all the active tail animators together. They are put in waves (`orderTails`): one that moves a bone another one's chain hangs from, or a node that carries another one's collider or target, is in a wave before it (`movedNodes`, `watchedNodes`). Each wave is prepared, simulated with `parallelFor` when its tail animators have 256 bones or more between them, and applied. One that is no longer in the frame lists (its node was made inactive) has its poses taken from the Animator.
+
+One tick, for each point from the first that moves to the tip:
 
 - It goes on with a share of the speed it had (`keep`, from `springiness` and `slithery`; less while it touches a collider when `slippery` is under 1).
-- Where it is pulled to is the point before it plus the bone's vector, turned by one of two rotations or a blend of them by `slithery`: the rotation the animation gives the bone before (a chain that holds its shape), or the rotation the bone before that one was given at the last tick times the bone's own rotation in its parent (a chain where a turn takes one tick to pass each bone). `curving` adds a turn to either.
+- Where it is pulled to is the point before it plus the bone's vector, turned by one of two rotations or a blend of them by `slithery`: the rotation the animation gives the bone before (a chain that holds its shape), or the rotation the bone before that one was given at the last tick times the bone's own rotation in its parent (a chain where a turn takes one tick to pass each bone). `curving` adds a turn to either, and `tangle` makes the second one's turn away from the first larger or smaller.
 - Gravity and wind turn that place about the point before, divided by how hard the point is pulled, so a steady push bends the chain by a steady angle.
-- The point goes a share of the way there (`pull`, from `curling`), is slowed by `reactionSpeed`, is pushed out of the colliders, and is held to its bone's length (`maxStretching`), to a plane (`axis2D`) and to an angle from the animated direction (`angleLimit`).
+- The point goes a share of the way there (`pull`, from `curling`), is slowed by `reactionSpeed`, is pushed out of what it collides with, and is held to its bone's length (`maxStretching`), to a plane (`axis2D`) and to an angle from the animated direction (`angleLimit`, or a range about one axis). It is then pushed out again: where the limits and a collider cannot both be had, the collider is.
 - With `deflection`, a second copy of the chain's state (`plain`) is run without it; a bone bent there past `deflectionAngle` marks a bend, and the points before a bend in the first copy are laid toward the point past it.
 
-After the points, each bone's rotation is worked out again from them, the shortest turn from where the bone points given the bone before to where its point is, and kept (smoothed by `rotationRelevancy`) as what the bones after it follow at the next tick.
+Which point is the first that moves is `firstBone`: the second (the first bone turns onto it), the third (`anchor`: the first bone is as the animation has it), or the first itself (`free`: the first bone's origin is pulled to where the animation has it and held to its distance from its parent).
+
+What a point is pushed out of (`collide`):
+
+- The object's own shapes. `gapTo` gives how far a point is outside one and the way out; it is the only place that knows the shapes, and with `collide2D` it measures on the XY plane. With `collisionShape` `chain` the bone is held out too (`pushEdgeOut`): the place along the bone that is deepest in a shape is found by thirds, the gap being convex along it, and the bone's far end is moved by that depth over its share of the way.
+- With `collideWorld`, the scene's solid bodies (`pushOutOfWorld`), through `PhysicsWorld::capsuleContacts`, a narrow-phase query that returns, for each body a capsule is inside of, the way out and the depth. A ray from where the point was a tick before stops one that would cross a static body. The query only reads the world, so it runs on the pool; the scene makes one call first on the frame's thread, which is the one that puts the broad phase in order after bodies changed.
+- With `collideChains`, the points of the object's other chains, each giving way by half, and never closer than the animation puts them.
+- A touch is remembered for a few ticks and felt by the next two points: while it lasts a point takes `reflect` for its `slithery`. With `collisionDamping` what a point feels of a touch comes and goes slowly, what it was pushed is taken out of its speed, and it is pulled less hard when let go.
+
+After the points, each bone's rotation is worked out again from them, the shortest turn from where the bone points given the bone before to where its point is, and kept (smoothed by `rotationRelevancy`) as what the bones after it follow at the next tick. That turn carries a roll of the bone before to every bone at once; with `rollLag` each bone keeps a rotation of its own (`rolled`) that goes only part of the way to the one before's each tick, and the difference about the bone's own line is added when the bone is written.
+
+`reach` is a cyclic coordinate descent with a weight, an angle limit and a twist limit for each bone, from the last bone to the first or the other way (`ikInvert`). A bone whose end is past a target that is straight ahead has no turn that brings it nearer, so it is turned to one side, which folds the chain. `ikContinuous` starts from the bend of the frame before, `ikSmoothing` eases the target, `ikAlignEnd` turns the last bone as the target is and bends the others again for its end, and `ikStretch` makes the bones' vectors longer by what is left to the target, shared out by how much each points at it.
 
 The points are kept as places from the first bone at the last two ticks, and shown between them by how far the update is past the last tick, added to where the first bone is now. Shown this way a character moving steadily carries its tail without the lag of one tick that points kept in the world would have.
 
-The scene's structure version changes whenever a node comes or goes anywhere, and the bones are then found again by name. A chain found again with the same bones keeps its state and the animated pose it had, so a tail neither starts over nor takes the pose it was last given for the animation's each time something is spawned.
+The scene's structure version changes whenever a node comes or goes anywhere, and the bones are then found again by name. A chain found again with the same bones keeps its state and the animated pose it had, so a tail neither starts over nor takes the pose it was last given for the animation's each time something is spawned. One found with fewer or more bones keeps the state of the ones it still has.
 
 The rotations and positions are handed to the Animator with `setBonePoses`, which keeps a list for each owner beside the one of `setBoneRotations`; `skinPalette` poses with all of them in one list (the rotations first, then the owners in the order they came, the first of a name being the one used), and a pose with a position moves the joint as well. An owner that goes takes its list away with `Animator::dropBonePoses`, which needs no Animator: it marks the entry, and the Animator makes its palette again when it next asks for one. An Animator takes its entry away when it is destroyed.
 
-`Content/TailAnimator.json` of the repository is a sample: a creature of boxes that runs in a circle, with a tail of seven bones that hangs under gravity and lies on the floor (a plane collider), and two antennae on a second tail animator with other settings.
+`Wind` is a node object with no state but three clocks: `Scene::windAt` adds up the active ones at a place, each the way its node points turned by a wandering noise, times a gust, plus turbulence, times a noise of the place. `TailSkin.h` makes a skin for a mesh that has none: a chain of nodes along a line, each vertex bound to the bone it is nearest to and, near a joint, to the next one as well.
+
+`Content/TailAnimator.json` of the repository is a sample: a creature of boxes that runs in a circle, with a tail of seven bones that hangs under gravity and lies on the floor (a plane collider), two antennae on a second tail animator with other settings, and a wind.
 
 ## Liquids
 

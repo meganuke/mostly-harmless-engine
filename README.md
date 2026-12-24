@@ -133,7 +133,9 @@ with WebGPU at 120 fps on an RTX 3070.*
 - Physics with Jolt: colliders, a character controller, collision layers, queries, joints, rag
   dolls, cloth, rope and spring bones.
 - Tail animator: chains of bones a character already has (tails, tentacles, ears, hair) trail,
-  whip and wave after the animation, with limits, colliders, wind and reaching.
+  whip and wave after the animation, with limits, reaching, colliders of their own and the
+  scene's, a wind for the whole scene, and a tool that gives a mesh with no skeleton a chain of
+  bones. Many are worked out on several threads.
 - Vehicles: wheels with suspension, an engine, a gear box, differentials and steering.
 - Soft bodies: a mesh that falls, squashes and comes back to its shape, and holds up and pushes
   rigid bodies.

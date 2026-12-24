@@ -40,6 +40,8 @@
 #include "MostlyHarmless/Ragdoll.h"
 #include "MostlyHarmless/SpringBones.h"
 #include "MostlyHarmless/TailAnimator.h"
+#include "MostlyHarmless/Wind.h"
+#include "TailFrame.h"
 #include "MostlyHarmless/Lod.h"
 #include "MostlyHarmless/Log.h"
 #include "MostlyHarmless/Material.h"
@@ -3763,6 +3765,20 @@ MH_SCENE_NOINLINE bool loadTailAnimatorObject(
     return true;
 }
 
+MH_SCENE_NOINLINE bool loadWindObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto wind = std::make_unique<Wind>();
+    WindSettings settings;
+    readWindSettings(json, settings);
+    wind->setSettings(settings);
+    node.attach(std::move(wind));
+    return true;
+}
+
 MH_SCENE_NOINLINE bool loadRagdollObject(
     const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
 {
@@ -4260,6 +4276,7 @@ const NodeObjectLoader kNodeObjectLoaders[] = {
     {"swarmspawner", loadSwarmSpawnerObject},
     {"springbones", loadSpringBonesObject},
     {"tailanimator", loadTailAnimatorObject},
+    {"wind", loadWindObject},
     {"ragdoll", loadRagdollObject},
     {"joint", loadJointObject},
     {"vehicle", loadVehicleObject},
@@ -6879,6 +6896,13 @@ nlohmann::json writeNodeObject(
             json[it.key()] = it.value();
         }
         json["colliders"] = writeTailColliders(tail->colliders());
+        return json;
+    }
+
+    if (const Wind* wind = object.asWind())
+    {
+        json = writeWindSettings(wind->settings());
+        json["type"] = "wind";
         return json;
     }
 
@@ -10928,6 +10952,17 @@ Node* Scene::createTailAnimatorNode(Node* parent, std::string name)
     return node;
 }
 
+Node* Scene::createWindNode(Node* parent, std::string name)
+{
+    Node* node = createEmptyNode(parent, name.empty() ? "Wind" : std::move(name));
+    if (!node)
+    {
+        return nullptr;
+    }
+    node->attach(std::make_unique<Wind>());
+    return node;
+}
+
 Node* Scene::createRopeNode(Node* parent, std::string name)
 {
     Node* node = createEmptyNode(parent, name.empty() ? "Rope" : std::move(name));
@@ -11445,7 +11480,7 @@ namespace
 bool isEffect(NodeObject& object)
 {
     return object.asParticleEmitter() || object.asSprite() || object.asSound() || object.asTilemap() ||
-           object.asLineRenderer() || object.asReactiveFog() || object.asCloth() || object.asRope() || object.asSoftBody() || object.asSpringBones() || object.asTailAnimator() || object.asRagdoll() ||
+           object.asLineRenderer() || object.asReactiveFog() || object.asCloth() || object.asRope() || object.asSoftBody() || object.asSpringBones() || object.asTailAnimator() || object.asWind() || object.asRagdoll() ||
            object.asSwarm() || object.asSwarmSpawner() || object.asLiquidVolume() || object.asLiquidEmitter() ||
            object.asLiquidSurface() || object.asExpressionRig() || object.asPuppet() || object.asVideoPlayer() ||
            object.asMeshInstances() || object.asVirtualGeometry() || object.asNavigation() || object.asNavAgent() || object.asDungeonBuilder() ||
@@ -11800,6 +11835,212 @@ void syncTilemapCollisionUnder(Scene& scene, Node& node)
 
 } // namespace
 
+const std::vector<Wind*>& Scene::activeWinds() const
+{
+    ensureFrameLists();
+    if (m_windsVersion != m_structureVersion)
+    {
+        m_winds.clear();
+        for (NodeObject* object : m_lists.effects)
+        {
+            if (Wind* wind = object ? object->asWind() : nullptr)
+            {
+                m_winds.push_back(wind);
+            }
+        }
+        m_windsVersion = m_structureVersion;
+    }
+    return m_winds;
+}
+
+vector3 Scene::windAt(const vector3& position) const
+{
+    vector3 push{};
+    for (const Wind* wind : activeWinds())
+    {
+        push += wind->at(position);
+    }
+    return push;
+}
+
+TailFrame Scene::tailFrame()
+{
+    TailFrame frame;
+    frame.scene = this;
+    frame.physics = m_physicsEnabled ? &physics() : nullptr;
+    if (const Camera* eye = camera())
+    {
+        frame.hasCamera = true;
+        frame.eye = eye->worldPosition();
+        frame.view = extractFrustum(eye->projectionMatrix() * eye->viewMatrix());
+    }
+    return frame;
+}
+
+// The waves the TailAnimators are updated in: one that moves a bone another one's chain hangs
+// from, or that carries a collider or a target of another, goes before it.
+void Scene::orderTails()
+{
+    const std::size_t count = m_tails.size();
+    std::unordered_map<const Node*, std::size_t> mover;
+    std::vector<const Node*> nodes;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        nodes.clear();
+        m_tails[i]->movedNodes(nodes);
+        for (const Node* node : nodes)
+        {
+            mover.emplace(node, i);
+        }
+    }
+    std::vector<std::vector<std::size_t>> after(count);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        nodes.clear();
+        m_tails[i]->watchedNodes(nodes);
+        for (const Node* watched : nodes)
+        {
+            for (const Node* above = watched; above; above = above->parent())
+            {
+                // Past its own bones: what it waits for is whoever moves what they hang from.
+                const auto found = mover.find(above);
+                if (found != mover.end() && found->second != i)
+                {
+                    after[i].push_back(found->second);
+                    break;
+                }
+            }
+        }
+    }
+    // How many are before each. Two that wait for one another go in the order of the tree.
+    std::vector<int> wave(count, -1);
+    std::vector<char> visiting(count, 0);
+    const std::function<int(std::size_t)> waveOf = [&](std::size_t i) {
+        if (wave[i] >= 0)
+        {
+            return wave[i];
+        }
+        if (visiting[i])
+        {
+            return -1;
+        }
+        visiting[i] = 1;
+        int last = -1;
+        for (const std::size_t other : after[i])
+        {
+            last = std::max(last, waveOf(other));
+        }
+        visiting[i] = 0;
+        wave[i] = last + 1;
+        return wave[i];
+    };
+    std::vector<std::size_t> order(count);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        waveOf(i);
+        order[i] = i;
+    }
+    std::stable_sort(order.begin(), order.end(), [&wave](std::size_t a, std::size_t b) { return wave[a] < wave[b]; });
+    std::vector<TailAnimator*> sorted;
+    sorted.reserve(count);
+    m_tailWaves.clear();
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        if (i == 0 || wave[order[i]] != wave[order[i - 1]])
+        {
+            m_tailWaves.push_back(0);
+        }
+        ++m_tailWaves.back();
+        sorted.push_back(m_tails[order[i]]);
+    }
+    m_tails = std::move(sorted);
+}
+
+void Scene::updateTails(float dt)
+{
+    ensureFrameLists();
+    for (Wind* wind : activeWinds())
+    {
+        wind->update(dt);
+    }
+    bool changed = m_tailsVersion != m_structureVersion;
+    if (changed)
+    {
+        std::vector<TailAnimator*> now;
+        for (NodeObject* object : m_lists.effects)
+        {
+            if (TailAnimator* tail = object ? object->asTailAnimator() : nullptr)
+            {
+                now.push_back(tail);
+            }
+        }
+        // One that is not active any more gives the skin back to the animation. It may be
+        // gone: only its address is used.
+        for (const TailAnimator* before : m_tails)
+        {
+            if (std::find(now.begin(), now.end(), before) == now.end())
+            {
+                Animator::dropBonePoses(before);
+            }
+        }
+        m_tails = std::move(now);
+        m_tailsVersion = m_structureVersion;
+    }
+    if (m_tails.empty())
+    {
+        return;
+    }
+    for (TailAnimator* tail : m_tails)
+    {
+        changed = tail->refresh() || changed;
+    }
+    if (changed)
+    {
+        orderTails();
+    }
+    const TailFrame frame = tailFrame();
+    if (frame.physics)
+    {
+        // The first query after bodies changed puts them in order, which one thread has to do.
+        std::vector<PhysicsContact> none;
+        frame.physics->capsuleContacts({0.f, -1.0e5f, 0.f}, {0.f, -1.0e5f, 0.f}, 0.001f, none);
+    }
+    std::vector<TailAnimator*> working;
+    std::size_t first = 0;
+    for (const std::size_t length : m_tailWaves)
+    {
+        working.clear();
+        std::size_t bones = 0;
+        for (std::size_t i = first; i < first + length; ++i)
+        {
+            if (m_tails[i]->prepare(dt, frame))
+            {
+                working.push_back(m_tails[i]);
+                bones += static_cast<std::size_t>(m_tails[i]->simulatedBoneCount());
+            }
+        }
+        first += length;
+        if (working.empty())
+        {
+            continue;
+        }
+        // A few chains take less than waking the threads does.
+        constexpr std::size_t kSpreadBones = 256;
+        const std::uint32_t count = static_cast<std::uint32_t>(working.size());
+        const std::uint32_t grain = bones < kSpreadBones ? count : std::max<std::uint32_t>(1, count / 64);
+        parallelFor(count, grain, [&working](std::uint32_t begin, std::uint32_t end, unsigned) {
+            for (std::uint32_t i = begin; i < end; ++i)
+            {
+                working[i]->simulate();
+            }
+        });
+        for (TailAnimator* tail : working)
+        {
+            tail->apply();
+        }
+    }
+}
+
 void Scene::updateEffects(float dt)
 {
     // The maps whose colliders are behind, each with the node that held it when it was walked.
@@ -11810,6 +12051,13 @@ void Scene::updateEffects(float dt)
         std::uint32_t generation = 0;
     };
     std::vector<StaleMap> tileMaps;
+    // After updateAnimation, and only while the scene runs: they write the bones' places on
+    // their nodes, which an editor would save with the scene. Before the rest: the spring
+    // bones and what is attached to a bone read where it is, and a ragdoll writes over it.
+    if (m_physicsStepping)
+    {
+        updateTails(dt);
+    }
     ensureFrameLists();
     // Every agent as the others see it, where it stood before any of them moved.
     m_navAgents.clear();
@@ -11855,15 +12103,6 @@ void Scene::updateEffects(float dt)
             {
                 // After updateAnimation: the bones have this frame's pose.
                 springs->update(dt);
-            }
-            else if (TailAnimator* tail = object.asTailAnimator())
-            {
-                // After updateAnimation, and only while the scene runs: it writes the bones'
-                // places on their nodes, which an editor would save with the scene.
-                if (m_physicsStepping)
-                {
-                    tail->update(dt);
-                }
             }
             else if (Ragdoll* ragdoll = object.asRagdoll())
             {

@@ -2,10 +2,13 @@
 
 #include "MostlyHarmless/AnimCurve.h"
 #include "MostlyHarmless/Api.h"
+#include "MostlyHarmless/Layer.h"
 #include "MostlyHarmless/NodeObject.h"
 #include "MostlyHarmless/Quaternion.h"
+#include "MostlyHarmless/Vector2.h"
 #include "MostlyHarmless/Vector3.h"
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -14,6 +17,8 @@
 
 namespace mh
 {
+
+struct TailFrame;
 
 // One line of bones: from `start` down to `end`.
 struct TailChain
@@ -79,12 +84,41 @@ enum class TailWave
 MH_API const char* tailWaveName(TailWave wave);
 MH_API bool tailWaveFromName(const std::string& name, TailWave& wave);
 
+// What the first bone of a chain does.
+enum class TailFirstBone
+{
+    // It turns, and its origin stays where the animation puts it.
+    Turn,
+    // It stays as the animation has it (rotationOffset and waving still turn it), and the
+    // chain trails from its end.
+    Anchor,
+    // Its origin trails too, at the distance it has from its parent.
+    Free
+};
+
+MH_API const char* tailFirstBoneName(TailFirstBone first);
+MH_API bool tailFirstBoneFromName(const std::string& name, TailFirstBone& first);
+
+// What of a chain is held out of the colliders.
+enum class TailCollisionShape
+{
+    // A ball at each bone's origin.
+    Points,
+    // The bones as well: a capsule from each origin to the next, so nothing thin passes
+    // between two of them.
+    Chain
+};
+
+MH_API const char* tailCollisionShapeName(TailCollisionShape shape);
+MH_API bool tailCollisionShapeFromName(const std::string& name, TailCollisionShape& shape);
+
 // Every setting of a TailAnimator. A value with a curve beside it is multiplied by the curve
 // along the chain: the curve is read at 0 for the first bone and at 1 for the tip, and one
 // with no keys is 1 everywhere.
 struct TailAnimatorSettings
 {
     // --- How it moves ---
+    TailFirstBone firstBone = TailFirstBone::Turn;
     // 0: each bone holds to where the animation points it, like a branch. 1: each bone follows
     // the one before it, so a turn travels down the chain, like a tentacle or an animal's tail.
     // Over 1 (to 1.2) it follows it later still.
@@ -109,9 +143,19 @@ struct TailAnimatorSettings
     float sustain = 0.f;
     // Over 0, chains of few long bones and of many short ones bend about the same.
     float unifyBendiness = 0.f;
+    // Over 0 each bone turns further than the one before asks of it, so a swing winds up
+    // toward the tip and the chain knots; under 0 it turns less, and the swing dies out
+    // along it. -1 to 1. It needs slithery.
+    float tangle = 0.f;
+    // Over 0 a roll of the first bone about the chain travels down it as a twist, the later
+    // the higher; at 0 every bone rolls at once with the animation.
+    float rollLag = 0.f;
     // 0 leaves the animation as it is, 1 is the whole motion.
     float weight = 1.f;
     AnimCurve weightCurve;
+    // 0: the motion is on top of what the animation does with the bones. 1: the bones are
+    // taken as they were when the scene started, whatever a clip does with them.
+    float ignoreAnimation = 0.f;
 
     // --- Limits ---
     // How far a bone may get longer than it is: 0 not at all, 1 as far as it is pulled.
@@ -121,6 +165,9 @@ struct TailAnimatorSettings
     float angleLimit = 181.f;
     // Not zero: only the turn about this axis of the bone is held to angleLimit.
     vector3 angleLimitAxis{};
+    // With an axis: the least and the most it turns about it, in degrees, in place of the
+    // same angleLimit both ways. Two equal numbers: not used.
+    vector2 angleLimitRange{};
     // 0 stops at the limit at once, 1 is brought back softly.
     float limitSmoothing = 0.5f;
     // How much of the character's own movement the chain feels: 1 all of it, 0 none (the
@@ -130,6 +177,9 @@ struct TailAnimatorSettings
     float motionInfluenceY = 1.f;
     // 0: free. 1, 2, 3: the bones do not move along the X, Y or Z of the bone before them.
     int axis2D = 0;
+    // The bones only turn: they are never moved, so they keep the length the animation gives
+    // them exactly. maxStretching then only says how loosely they follow.
+    bool rotationOnly = false;
 
     // --- Shape ---
     // Turns the first bone, in degrees about its own axes.
@@ -171,15 +221,38 @@ struct TailAnimatorSettings
     float windTurbulence = 0.f;
     // How fast the gusts and the turbulence change.
     float windSpeed = 1.f;
+    // How much of the scene's wind it takes (Wind.h), on top of its own.
+    float windInfluence = 1.f;
 
     // --- Colliders ---
     // How far a bone's origin stays from a collider, in metres.
     float radius = 0.05f;
+    // Over 0: the radius is this share of the length of the bone before, in place of `radius`.
+    float radiusFromLength = 0.f;
     AnimCurve radiusCurve;
+    TailCollisionShape collisionShape = TailCollisionShape::Points;
     // How much of its speed a point that touches a collider keeps: 1 slides, 0 sticks.
     float slippery = 1.f;
+    AnimCurve slipperyCurve;
     // The slithery a bone takes while it touches a collider: 0 lies along it, 1 bounces off.
     float reflect = 0.f;
+    AnimCurve reflectCurve;
+    // 0: a touch acts at once. Over 0 it comes and goes slowly and does not throw the point
+    // off: a chain that shakes against a collider stops shaking.
+    float collisionDamping = 0.f;
+    AnimCurve collisionDampingCurve;
+    // A point stops at the first collider that touches it. Cheaper; it shakes between two.
+    bool cheapCollision = false;
+    // Everything is taken by its outline on the world's XY plane, whatever its depth: a 2D game.
+    bool collide2D = false;
+    // The chains of this object stay out of one another.
+    bool collideChains = false;
+    // The bones stay out of the solid colliders of the scene's physics too (Collider.h, tile
+    // maps, terrain, characters), of these layers. The character's own colliders are passed
+    // through, and those of the nodes named and of the nodes under them.
+    bool collideWorld = false;
+    std::uint32_t worldLayers = kLayerAll;
+    std::vector<std::string> worldIgnore;
 
     // --- Deflection: a chain bent by a collider straightens toward the bend ---
     float deflection = 0.f;
@@ -202,17 +275,54 @@ struct TailAnimatorSettings
     // How much of each turn a bone takes: the first bone this much, the last about a
     // quarter of it.
     float ikWeight = 0.65f;
+    // With keys: in place of that falling off, ikWeight times this. 0 leaves a bone out.
+    AnimCurve ikWeightCurve;
     // The most a bone turns from the animation to reach, in degrees; the first bones less.
     float ikAngleLimit = 40.f;
+    // With keys: in place of the first bones turning less, ikAngleLimit times this.
+    AnimCurve ikAngleLimitCurve;
+    // The most a bone twists about itself to reach, in degrees. 180 and over: no limit.
+    float ikTwistLimit = 181.f;
+    // From the first bone to the last in place of from the last to the first: the chain
+    // points at the target sooner and curls less.
+    bool ikInvert = false;
+    // It goes on from the bend it had the frame before in place of from the animation: with
+    // few iterations it settles on a better one, and it does not come back by itself.
+    bool ikContinuous = false;
+    // Over 0 the point reached for is followed late, about this many half seconds.
+    float ikSmoothing = 0.f;
+    // Over 0 the bones get longer to reach a target out of reach, each by up to this share of
+    // its length.
+    float ikStretch = 0.f;
+    AnimCurve ikStretchCurve;
+    // 1: the last bone turns as the target node is turned, and its end touches it.
+    float ikAlignEnd = 0.f;
 
     // --- Running ---
+    // How fast time goes for the chain: 0.5 is slow motion, 0 holds it still.
+    float timeScale = 1.f;
     // Ticks a second. The numbers above are tuned for 60.
     float updateRate = 60.f;
+    // The most ticks in one frame. A longer frame drops the rest.
+    int maxTicks = 4;
     // True: it starts settled, as if it had been running for a second.
     bool prewarm = false;
     // Over 0: further than this from the camera, in metres, it fades to the animation and
     // stops working.
     float maxDistance = 0.f;
+    // Once near it stops only past maxDistance and this share of it, so it does not come and
+    // go at the edge.
+    float distanceMargin = 0.f;
+    // The node the distance is measured from, in place of the camera: looked for in the scene.
+    std::string distanceFrom;
+    // The distance is measured on the ground, without the height.
+    bool distanceFlat = false;
+    // It does nothing while the chain is out of the camera's view, and goes on from the shape
+    // it had when it comes back. A shadow that is in view stays still meanwhile.
+    bool onlyWhenVisible = false;
+    // The motion goes to the skin alone and the bones' nodes stay as the animation has them.
+    // Cheaper, for a chain nothing hangs from. It needs an Animator.
+    bool skinOnly = false;
     // Seconds that fade takes.
     float fadeTime = 0.75f;
 };
@@ -271,9 +381,27 @@ public:
     void setIkTargetPosition(const vector3& position);
     void clearIkTargetPosition();
 
-    // Scene::update, after the animation, while the scene runs. Finds the bones when the
-    // scene's tree changed.
+    // Fades the motion out to the animation in fadeTime, and back in.
+    void setFaded(bool faded);
+    bool faded() const;
+
+    // One update by itself, after the animation. The scene does the same for all of its tail
+    // animators together with the calls below, the middle one on several threads.
     void update(float dt);
+    // Finds the bones when the scene's tree changed. True when it looked for them.
+    bool refresh();
+    // On the frame's thread: reads the pose, and says whether there is something to work out.
+    bool prepare(float dt, const TailFrame& frame);
+    // On any thread: works the motion out. Reads and writes nothing but this object, and
+    // reads the physics world when collideWorld is on.
+    void simulate();
+    // On the frame's thread: writes the bones.
+    void apply();
+    // The nodes it moves, and the ones it reads that another tail animator may move: the
+    // first bones, the colliders and what is reached for.
+    void movedNodes(std::vector<const Node*>& out) const;
+    void watchedNodes(std::vector<const Node*>& out) const;
+
     // Every point back on its bone: the next update starts from the animated pose.
     void resetSimulation();
 

@@ -27,6 +27,7 @@
 #include "MostlyHarmless/Rope.h"
 #include "MostlyHarmless/SpringBones.h"
 #include "MostlyHarmless/TailAnimator.h"
+#include "MostlyHarmless/Wind.h"
 #include "MostlyHarmless/Sound.h"
 #include "MostlyHarmless/Sprite.h"
 #include "MostlyHarmless/Terrain.h"
@@ -308,6 +309,16 @@ TailAnimator* NodeObject::asTailAnimator()
 const TailAnimator* NodeObject::asTailAnimator() const
 {
     return m_kind == NodeObjectKind::TailAnimator ? static_cast<const TailAnimator*>(this) : nullptr;
+}
+
+Wind* NodeObject::asWind()
+{
+    return m_kind == NodeObjectKind::Wind ? static_cast<Wind*>(this) : nullptr;
+}
+
+const Wind* NodeObject::asWind() const
+{
+    return m_kind == NodeObjectKind::Wind ? static_cast<const Wind*>(this) : nullptr;
 }
 
 VideoPlayer* NodeObject::asVideoPlayer()

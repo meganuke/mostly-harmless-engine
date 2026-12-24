@@ -11,6 +11,7 @@ class Cloth;
 class Rope;
 class SpringBones;
 class TailAnimator;
+class Wind;
 class ExpressionRig;
 class Puppet;
 class VideoPlayer;
@@ -78,7 +79,8 @@ enum class NodeObjectKind
     Vehicle,
     SoftBody,
     VirtualGeometry,
-    TailAnimator
+    TailAnimator,
+    Wind
 };
 
 class MH_API NodeObject
@@ -159,6 +161,8 @@ public:
     const VirtualGeometry* asVirtualGeometry() const;
     TailAnimator* asTailAnimator();
     const TailAnimator* asTailAnimator() const;
+    Wind* asWind();
+    const Wind* asWind() const;
 
 protected:
     explicit NodeObject(NodeObjectKind kind);

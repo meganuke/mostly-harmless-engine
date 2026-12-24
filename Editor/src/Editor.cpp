@@ -38,6 +38,8 @@
 #include "MostlyHarmless/Ragdoll.h"
 #include "MostlyHarmless/SpringBones.h"
 #include "MostlyHarmless/TailAnimator.h"
+#include "MostlyHarmless/TailSkin.h"
+#include "MostlyHarmless/Wind.h"
 #include "MostlyHarmless/Layer.h"
 
 #include <cstdio>
@@ -3220,6 +3222,14 @@ void Editor::drawInspector()
             if (drawNodeObjectSectionHeader("Tail animator", object.get(), toRemove))
             {
                 drawTailAnimatorInspector(*tail);
+            }
+        }
+        else if (mh::Wind* wind = object->asWind())
+        {
+            drew = true;
+            if (drawNodeObjectSectionHeader("Wind", object.get(), toRemove))
+            {
+                drawWindInspector(*wind);
             }
         }
         else if (mh::Puppet* puppet = object->asPuppet())
@@ -7742,6 +7752,10 @@ void Editor::drawCreateMenuItems()
     {
         queueCreateTailAnimator();
     }
+    if (ImGui::MenuItem("Wind"))
+    {
+        queueCreateWind();
+    }
     if (ImGui::MenuItem("Expression rig"))
     {
         queueCreateExpressionRig();
@@ -7948,6 +7962,12 @@ void Editor::queueCreateSpringBones()
 void Editor::queueCreateTailAnimator()
 {
     m_pendingOp = HierarchyOp::CreateTailAnimator;
+    m_pendingOpNode = createParent();
+}
+
+void Editor::queueCreateWind()
+{
+    m_pendingOp = HierarchyOp::CreateWind;
     m_pendingOpNode = createParent();
 }
 
@@ -8289,6 +8309,13 @@ void Editor::flushHierarchyEdits()
         break;
     case HierarchyOp::CreateTailAnimator:
         if (mh::Node* created = scene().createTailAnimatorNode(node, "Tail Animator"))
+        {
+            clearUiSelection();
+            m_selected = created;
+        }
+        break;
+    case HierarchyOp::CreateWind:
+        if (mh::Node* created = scene().createWindNode(node, "Wind"))
         {
             clearUiSelection();
             m_selected = created;
@@ -12016,6 +12043,119 @@ bool Editor::meshNodeToVirtual(mh::Node& node)
         return false;
     }
     node.attach(std::move(drawn));
+    return true;
+}
+
+bool Editor::skinNodeMeshToChain(
+    mh::Node& node, mh::ChainSkinOptions options, const std::string& axis, nlohmann::json& out, std::string& error)
+{
+    out = nlohmann::json::object();
+    error.clear();
+    const auto fail = [&](const char* code, const std::string& status) {
+        error = code;
+        setStatus(status, 6.0);
+        return false;
+    };
+    if (m_prefabEdit)
+    {
+        return fail("prefab_edit_active", "Finish prefab edit (Save or Close) before giving a mesh bones");
+    }
+    if (scene().sourcePath().empty())
+    {
+        return fail("no_scene_path", "Save the scene before giving a mesh bones");
+    }
+    mh::GameObject* drawn = nullptr;
+    for (const auto& object : node.objects())
+    {
+        drawn = drawn ? drawn : (object ? object->asGameObject() : nullptr);
+    }
+    mh::Mesh* source = drawn ? drawn->mesh() : nullptr;
+    if (!source)
+    {
+        return fail("no_mesh_on_node", "The node draws no mesh");
+    }
+    if (options.name.empty())
+    {
+        options.name = "Tail";
+    }
+    if (node.find(options.name + "0"))
+    {
+        return fail("bones_exist", "The node already has a bone called " + options.name + "0");
+    }
+    if (options.points.empty() && (options.from - options.to).lengthSquared() < 1.0e-12f &&
+        !mh::chainSkinLine(*source, axis.empty() ? std::string("auto") : axis, options.from, options.to))
+    {
+        return fail("bad_axis", "The axis is one of auto, x, -x, y, -y, z, -z");
+    }
+    mh::Mesh skinned;
+    std::string why;
+    if (!mh::skinMeshToChain(*source, options, skinned, &why))
+    {
+        return fail(why.empty() ? "skin_failed" : why.c_str(), "The mesh could not be given bones: " + why);
+    }
+    std::string stem = scene().idOf(source);
+    stem = (stem.empty() ? node.name() : stem) + "_chain";
+    for (char& c : stem)
+    {
+        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-'))
+        {
+            c = '_';
+        }
+    }
+    const std::string id = m_library.uniqueId(stem);
+    const std::string fileName = id + ".mhmesh";
+    const auto contentDir = scene().sourcePath().parent_path();
+    const auto meshPath = projectCookedPath(contentDir, fileName);
+    std::error_code ec;
+    std::filesystem::create_directories(meshPath.parent_path(), ec);
+    if (!mh::writeMeshBinary(skinned, meshPath))
+    {
+        return fail("write_failed", "Failed to write " + pathToUtf8(meshPath));
+    }
+    LibraryAsset asset;
+    asset.id = id;
+    asset.type = "mesh";
+    asset.file = projectContentRelative(fileName);
+    asset.name = id;
+    if (!m_library.add(std::move(asset)) || !ensureMeshInScene(id) || !scene().mesh(id) || !scene().mesh(id)->skin())
+    {
+        return fail("library_failed", "Failed to add the mesh " + id + " to the library");
+    }
+    mh::Mesh* cooked = scene().mesh(id);
+    drawn->setMesh(cooked);
+    mh::addSkinNodes(node, *cooked->skin());
+    // The skin is posed by an Animator on the node, over it or right under it.
+    bool posed = false;
+    for (const mh::Node* above = &node; above && !posed; above = above->parent())
+    {
+        for (const auto& object : above->objects())
+        {
+            posed = posed || (object && object->asAnimator());
+        }
+    }
+    if (!posed)
+    {
+        scene().addAnimator(&node);
+    }
+    const std::size_t bones = cooked->skin()->bindings.size();
+    const std::string first = options.name + "0";
+    const std::string last = options.name + std::to_string(bones - 1);
+    mh::Node* holder = scene().createTailAnimatorNode(&node, "Tail Animator");
+    for (const auto& object : holder ? holder->objects() : node.objects())
+    {
+        if (mh::TailAnimator* tail = object ? object->asTailAnimator() : nullptr)
+        {
+            tail->setChains({{first, bones > 1 ? last : first}});
+        }
+    }
+    out = {
+        {"meshId", id},
+        {"bones", static_cast<int>(bones)},
+        {"firstBone", first},
+        {"lastBone", last},
+        {"tailAnimator", holder ? holder->name() : std::string()},
+    };
+    setStatus("Gave " + node.name() + " a chain of " + std::to_string(bones) + " bones", 4.0);
     return true;
 }
 

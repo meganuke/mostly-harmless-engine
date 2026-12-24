@@ -118,7 +118,7 @@ When a scene is unloaded, its textures return their material descriptor sets to 
 
 `create_node` creates one node. Without `parent`, the parent is the selection, or the root when nothing is selected.
 
-- `kind` is one of `empty`, `light`, `camera`, `particles`, `line`, `terrain`, `sound`, `animator`, `sprite`, `tilemap`, `collider`, `character`, `cube`, `pyramid`, `sphere`, `cone`, `mesh`, or one of the feature kinds: `reactiveFog`, `cloth`, `rope`, `ragdoll`, `springBones`, `tailAnimator`, `swarm`, `swarmSpawner`, `meshInstances`, `navigation`, `dungeonBuilder`, `cityBuilder`, `liquidVolume`, `liquidEmitter`, `liquidSurface`, `expressionRig`, `videoPlayer`, `puppet`. The topic of each feature says how to configure it.
+- `kind` is one of `empty`, `light`, `camera`, `particles`, `line`, `terrain`, `sound`, `animator`, `sprite`, `tilemap`, `collider`, `character`, `cube`, `pyramid`, `sphere`, `cone`, `mesh`, or one of the feature kinds: `reactiveFog`, `cloth`, `rope`, `ragdoll`, `springBones`, `tailAnimator`, `wind`, `swarm`, `swarmSpawner`, `meshInstances`, `navigation`, `dungeonBuilder`, `cityBuilder`, `liquidVolume`, `liquidEmitter`, `liquidSurface`, `expressionRig`, `videoPlayer`, `puppet`. The topic of each feature says how to configure it.
 - `mesh` requires a `meshId` from the library.
 - `collider` and `character` attach to the parent; they do not create a child node.
 - `tilemap` creates an empty 8×8 grid.
