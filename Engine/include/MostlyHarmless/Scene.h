@@ -595,8 +595,10 @@ public:
     void appendLights(std::vector<LightData>& lights) const;
     // Same, plus one stable key per light for selectFrameLights.
     void appendLights(std::vector<LightData>& lights, std::vector<std::uint64_t>& keys) const;
-    // Nodes and particles with a camera already set on the renderer.
-    void submitGeometry(RenderSystem& renderSystem, const Matrix4& view, const vector3& cameraPosition);
+    // Nodes and particles with a camera already set on the renderer. projection: that
+    // camera's, for what the scene works out by what is in view (tailFrame).
+    void submitGeometry(
+        RenderSystem& renderSystem, const Matrix4& view, const vector3& cameraPosition, const Matrix4* projection = nullptr);
 
 private:
     // Flat per-type lists of the objects a frame touches, in tree (depth-first) order.
@@ -843,6 +845,11 @@ private:
     void updateTails(float dt);
     void orderTails();
     const std::vector<Wind*>& activeWinds() const;
+    // Appended. The view another scene's camera last drew this one with (SceneManager, with
+    // several scenes running): what its TailAnimators are measured against.
+    Matrix4 m_givenViewProj = Matrix4::identity();
+    vector3 m_givenEye;
+    bool m_givenView = false;
 };
 
 } // namespace mh

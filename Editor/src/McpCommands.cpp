@@ -4096,7 +4096,8 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             return errResult(request, "bad_bone_name");
         }
-        options.name = params.value("boneName", options.name);
+        // Left out, the editor takes the first name no bone of the character has.
+        options.name = params.value("boneName", std::string());
         if (params.contains("axis") && !params["axis"].is_string())
         {
             return errResult(request, "bad_axis");
@@ -8506,7 +8507,11 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             mh::mhMeshBounds(mesh, &box);
             if (!box.empty)
             {
-                const auto across = [](float from, float to, float size) { return std::max(1, static_cast<int>(std::ceil((to - from) / size))); };
+                // As the engine cuts: a cell of 0.05 at least, 64 of them along an axis at most.
+                const auto across = [](float from, float to, float size) {
+                    const float wanted = std::max(to - from, 1.0e-4f) / std::max(size, 0.05f) - 1.0e-4f;
+                    return static_cast<int>(std::min(std::max(std::ceil(wanted), 1.f), 64.f));
+                };
                 const mh::vector3 size = destructible->cell();
                 cells = across(box.min.x, box.max.x, size.x) * across(box.min.y, box.max.y, size.y) * across(box.min.z, box.max.z, size.z);
             }

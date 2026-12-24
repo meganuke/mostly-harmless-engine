@@ -46,16 +46,30 @@ Rubble::~Rubble()
 void Rubble::setCapacity(int pieces)
 {
     const int wanted = std::clamp(pieces, 1024, 262144);
-    m_runSize = std::max(wanted / kRuns, 1);
-    m_capacity = m_runSize * kRuns;
+    m_runSize = std::max(wanted / kRuns, 8);
+    m_capacity = m_runSize * std::max(wanted / m_runSize, 1);
     releaseGpu();
     clear();
 }
 
+void Rubble::startRuns()
+{
+    const std::size_t runs = static_cast<std::size_t>(std::max(m_capacity / std::max(m_runSize, 1), 1));
+    m_runs.assign(runs, Run{});
+    m_runTimes.assign(runs, 0u);
+    m_shapeRuns.clear();
+    m_shapeOver.clear();
+    m_nextTaken = 0;
+    m_freeRuns = static_cast<int>(runs);
+}
+
 void Rubble::clear()
 {
-    m_runs.assign(static_cast<std::size_t>(kRuns), Run{});
+    startRuns();
     m_new.clear();
+    m_newTimes.clear();
+    m_newHead = 0;
+    m_emptied.clear();
     m_clearGpu = m_pieces != 0;
     m_sinceSpawn = 1.0e9f;
     ++m_stillStamp;
@@ -83,8 +97,11 @@ void Rubble::releaseGpu()
     m_clearGpu = false;
     if (held)
     {
-        m_runs.assign(static_cast<std::size_t>(kRuns), Run{});
+        startRuns();
         m_new.clear();
+        m_newTimes.clear();
+        m_newHead = 0;
+        m_emptied.clear();
     }
 }
 
@@ -132,35 +149,65 @@ void Rubble::shareShapes(const std::string& name, std::vector<int> shapes)
     m_shared[name] = std::move(shapes);
 }
 
-int Rubble::slotFor(int shape)
+// A run nobody has for a shape that needs one more: the run after its last, when that keeps
+// its runs in one row; else the first run of a row nobody has any of, where it can grow; else
+// any. -1 when every run is taken.
+int Rubble::freeRunFor(int shape) const
 {
-    // A run of the shape with room; or a run nobody has; or the shape's own oldest run,
-    // whose oldest piece gives its place; or, for a shape with no run, the oldest of all.
-    int free = -1;
-    int own = -1;
-    int oldest = -1;
-    for (int i = 0; i < kRuns; ++i)
+    const int runs = runCount();
+    const std::vector<int>& mine = m_shapeRuns[static_cast<std::size_t>(shape)];
+    if (!mine.empty())
     {
-        Run& run = m_runs[static_cast<std::size_t>(i)];
-        if (run.shape == shape && run.used < m_runSize)
+        const int after = mine.back() + 1;
+        if (after < runs && after % kRunsInRow != 0 && m_runs[static_cast<std::size_t>(after)].shape < 0)
         {
-            run.stamp = m_spawned;
-            return i * m_runSize + run.used++;
-        }
-        if (run.shape < 0)
-        {
-            free = free < 0 ? i : free;
-            continue;
-        }
-        if (run.shape == shape && (own < 0 || run.stamp < m_runs[static_cast<std::size_t>(own)].stamp))
-        {
-            own = i;
-        }
-        if (oldest < 0 || run.stamp < m_runs[static_cast<std::size_t>(oldest)].stamp)
-        {
-            oldest = i;
+            return after;
         }
     }
+    int any = -1;
+    for (int row = 0; row < runs; row += kRunsInRow)
+    {
+        bool whole = true;
+        for (int i = row; i < std::min(row + kRunsInRow, runs); ++i)
+        {
+            if (m_runs[static_cast<std::size_t>(i)].shape < 0)
+            {
+                any = any < 0 ? i : any;
+            }
+            else
+            {
+                whole = false;
+            }
+        }
+        if (whole)
+        {
+            return row;
+        }
+    }
+    return any;
+}
+
+int Rubble::slotFor(int shape)
+{
+    // The shape's last run while it has room; or a run nobody has; or, with every run taken,
+    // one of the shape's own, whose oldest piece gives its place; or, for a shape with no
+    // run, the run that has been another shape's the longest.
+    if (m_shapeRuns.size() < m_shapes.size())
+    {
+        m_shapeRuns.resize(m_shapes.size());
+        m_shapeOver.resize(m_shapes.size(), 0);
+    }
+    std::vector<int>& mine = m_shapeRuns[static_cast<std::size_t>(shape)];
+    if (!mine.empty())
+    {
+        Run& last = m_runs[static_cast<std::size_t>(mine.back())];
+        if (last.used < m_runSize)
+        {
+            last.stamp = m_spawned;
+            return mine.back() * m_runSize + last.used++;
+        }
+    }
+    const int free = m_freeRuns > 0 ? freeRunFor(shape) : -1;
     if (free >= 0)
     {
         Run& run = m_runs[static_cast<std::size_t>(free)];
@@ -168,33 +215,55 @@ int Rubble::slotFor(int shape)
         run.shape = shape;
         run.used = 1;
         run.stamp = m_spawned;
+        mine.push_back(free);
+        --m_freeRuns;
         return free * m_runSize;
     }
-    if (own >= 0)
+    if (!mine.empty())
     {
-        Run& run = m_runs[static_cast<std::size_t>(own)];
-        const int slot = own * m_runSize + run.next;
+        // Its runs are full: its pieces give way in the order they came, a run at a time.
+        int& over = m_shapeOver[static_cast<std::size_t>(shape)];
+        over = over % static_cast<int>(mine.size());
+        const int index = mine[static_cast<std::size_t>(over)];
+        Run& run = m_runs[static_cast<std::size_t>(index)];
+        const int slot = index * m_runSize + run.next;
         run.next = (run.next + 1) % m_runSize;
         run.stamp = m_spawned;
+        if (run.next == 0)
+        {
+            ++over;
+        }
         return slot;
     }
-    if (oldest < 0)
+    const int runs = runCount();
+    if (runs <= 0)
     {
         return -1;
     }
-    // Another shape's run: its pieces go, all of them, before this one comes.
-    Run& run = m_runs[static_cast<std::size_t>(oldest)];
+    // Another shape's run: its pieces go, all of them, before this one comes. The GPU
+    // empties the run in one go (submit), and those of its pieces that were still waiting
+    // are known by the run's number of times and never sent. The runs are taken in turn, so
+    // the one taken has been its shape's longer than any other has been anyone's.
+    const int taken = m_nextTaken % runs;
+    m_nextTaken = (taken + 1) % runs;
+    Run& run = m_runs[static_cast<std::size_t>(taken)];
+    if (run.shape >= 0 && static_cast<std::size_t>(run.shape) < m_shapeRuns.size())
+    {
+        std::vector<int>& theirs = m_shapeRuns[static_cast<std::size_t>(run.shape)];
+        theirs.erase(std::remove(theirs.begin(), theirs.end(), taken), theirs.end());
+        m_shapeOver[static_cast<std::size_t>(run.shape)] = 0;
+    }
     run = Run{};
     run.shape = shape;
     run.used = 1;
     run.stamp = m_spawned;
-    NewPiece gone{};
-    for (int i = 1; i < m_runSize; ++i)
+    mine.push_back(taken);
+    ++m_runTimes[static_cast<std::size_t>(taken)];
+    if (std::find(m_emptied.begin(), m_emptied.end(), taken) == m_emptied.end())
     {
-        gone.slot[0] = static_cast<std::uint32_t>(oldest * m_runSize + i);
-        m_new.push_back(gone);
+        m_emptied.push_back(taken);
     }
-    return oldest * m_runSize;
+    return taken * m_runSize;
 }
 
 void Rubble::spawn(int shape, const Matrix4& world, const vector3& velocity, const vector3& spin)
@@ -246,20 +315,40 @@ void Rubble::spawn(int shape, const Matrix4& world, const vector3& velocity, con
     made.piece.extra[0] = holds * scale * scale * scale * kHeapLoose;
     made.slot[0] = static_cast<std::uint32_t>(slot);
     m_new.push_back(made);
+    const std::size_t run = static_cast<std::size_t>(slot / m_runSize);
+    m_newTimes.push_back(run < m_runTimes.size() ? m_runTimes[run] : 0u);
     m_sinceSpawn = 0.f;
     ++m_stillStamp;
 }
 
 void Rubble::setRegion(const vector3& low, const vector3& high)
 {
-    if (m_regionSet && (low - m_low).length() < 1.f && (high - m_high).length() < 1.f)
+    // The map covers the box taken out to a grid of 16 m, and only ever grows: a destructible
+    // that comes, goes or moves inside it leaves the map, and the heap on it, as they are.
+    constexpr float kGrid = 16.f;
+    vector3 from{std::floor(low.x / kGrid) * kGrid, std::floor(low.y / kGrid) * kGrid, std::floor(low.z / kGrid) * kGrid};
+    vector3 to{std::ceil(high.x / kGrid) * kGrid, std::ceil(high.y / kGrid) * kGrid, std::ceil(high.z / kGrid) * kGrid};
+    if (m_regionSet)
     {
-        return;
+        from = {std::min(from.x, m_low.x), std::min(from.y, m_low.y), std::min(from.z, m_low.z)};
+        to = {std::max(to.x, m_high.x), std::max(to.y, m_high.y), std::max(to.z, m_high.z)};
+        if (from.x == m_low.x && from.y == m_low.y && from.z == m_low.z && to.x == m_high.x && to.y == m_high.y && to.z == m_high.z)
+        {
+            return;
+        }
     }
-    m_low = low;
-    m_high = high;
+    m_low = from;
+    m_high = to;
     m_regionSet = true;
     m_mapStale = true;
+}
+
+void Rubble::setFloor(float height)
+{
+    if (height == height)
+    {
+        m_floor = height;
+    }
 }
 
 void Rubble::update(float dt)
@@ -277,7 +366,11 @@ void Rubble::bakeGround(PhysicsWorld& physics)
     m_cell = std::max(0.5f, std::max(size.x, size.z) / static_cast<float>(kMapSide));
     m_mapWidth = std::clamp(static_cast<int>(std::ceil(size.x / m_cell)), 1, kMapSide);
     m_mapDepth = std::clamp(static_cast<int>(std::ceil(size.z / m_cell)), 1, kMapSide);
-    m_heights.assign(static_cast<std::size_t>(m_mapWidth) * static_cast<std::size_t>(m_mapDepth), m_low.y);
+    // Two heights a cell, the cells' first and then their second: the ground as it is from
+    // above, and what is under it where the first is a roof (far below when there is none).
+    const std::size_t cells = static_cast<std::size_t>(m_mapWidth) * static_cast<std::size_t>(m_mapDepth);
+    m_heights.assign(cells * 2, m_low.y);
+    std::fill(m_heights.begin() + static_cast<std::ptrdiff_t>(cells), m_heights.end(), m_low.y - 1000.f);
     const vector3 down{0.f, -1.f, 0.f};
     for (int z = 0; z < m_mapDepth; ++z)
     {
@@ -285,21 +378,17 @@ void Rubble::bakeGround(PhysicsWorld& physics)
         {
             // From over the box down, through whatever a destructible stands or lies as
             // (compounds): rubble comes out of those, and lands on what is under them.
-            vector3 origin{m_low.x + (static_cast<float>(x) + 0.5f) * m_cell, m_high.y + 1.f, m_low.z + (static_cast<float>(z) + 0.5f) * m_cell};
-            for (int pass = 0; pass < 48; ++pass)
+            const vector3 origin{m_low.x + (static_cast<float>(x) + 0.5f) * m_cell, m_high.y + 1.f, m_low.z + (static_cast<float>(z) + 0.5f) * m_cell};
+            PhysicsHit hit;
+            float below = -1.f;
+            if (physics.raycastGround(origin, down, origin.y - m_low.y, hit, kLayerAll, &below) && hit.hit)
             {
-                const float reach = origin.y - m_low.y;
-                PhysicsHit hit;
-                if (reach <= 0.f || !physics.raycastStatic(origin, down, reach, hit) || !hit.hit)
+                const std::size_t cell = static_cast<std::size_t>(z) * static_cast<std::size_t>(m_mapWidth) + static_cast<std::size_t>(x);
+                m_heights[cell] = hit.point.y;
+                if (below >= 0.f)
                 {
-                    break;
+                    m_heights[cells + cell] = origin.y - below;
                 }
-                if (hit.compound == 0)
-                {
-                    m_heights[static_cast<std::size_t>(z) * static_cast<std::size_t>(m_mapWidth) + static_cast<std::size_t>(x)] = hit.point.y;
-                    break;
-                }
-                origin.y = hit.point.y - 0.02f;
             }
         }
     }
@@ -326,9 +415,9 @@ void Rubble::submit(RenderSystem& renderSystem, PhysicsWorld* physics, const std
             }
         }
     }
-    bool any = !m_new.empty();
+    bool any = waiting() > 0 || !m_emptied.empty();
     int highest = -1;
-    for (int i = 0; i < kRuns; ++i)
+    for (int i = 0; i < runCount(); ++i)
     {
         if (m_runs[static_cast<std::size_t>(i)].used > 0)
         {
@@ -354,6 +443,9 @@ void Rubble::submit(RenderSystem& renderSystem, PhysicsWorld* physics, const std
             releaseGpu();
         }
         m_new.clear();
+        m_newTimes.clear();
+        m_newHead = 0;
+        m_emptied.clear();
         m_pendingDt = 0.f;
         return;
     }
@@ -366,7 +458,7 @@ void Rubble::submit(RenderSystem& renderSystem, PhysicsWorld* physics, const std
     {
         m_pieces = compute->createBuffer(static_cast<std::size_t>(m_capacity) * sizeof(Piece));
         m_records = compute->createBuffer((static_cast<std::size_t>(m_capacity) + 1) * sizeof(InstanceMatrices));
-        m_newBuffer = compute->createBuffer(kNewPerFrame * sizeof(NewPiece));
+        m_newBuffer = compute->createBuffer((kNewPerFrame + static_cast<std::size_t>(kRuns)) * sizeof(NewPiece));
         m_clearGpu = false;
         if (m_pieces == 0 || m_records == 0 || m_newBuffer == 0)
         {
@@ -377,11 +469,15 @@ void Rubble::submit(RenderSystem& renderSystem, PhysicsWorld* physics, const std
             }
             releaseGpu();
             m_new.clear();
+            m_newTimes.clear();
+            m_newHead = 0;
+            m_emptied.clear();
             return;
         }
     }
-    // With no place set the ground is level, at 0.
-    const std::size_t cells = m_heights.empty() ? 1 : m_heights.size();
+    // With no map the ground is level, at the floor the scene gave, and nothing is under it.
+    const std::size_t cells = m_heights.empty() ? 1 : m_heights.size() / 2;
+    const float level[2] = {m_floor, m_floor - 1000.f};
     if (m_heightBuffer == 0 || m_heapBuffer == 0 || m_mapCells != cells)
     {
         for (std::uint32_t* buffer : {&m_heightBuffer, &m_heapBuffer})
@@ -391,23 +487,34 @@ void Rubble::submit(RenderSystem& renderSystem, PhysicsWorld* physics, const std
                 compute->destroyBuffer(*buffer);
             }
         }
-        m_heightBuffer = compute->createBuffer(cells * sizeof(float));
+        m_heightBuffer = compute->createBuffer(cells * 2 * sizeof(float));
         m_heapBuffer = compute->createBuffer(cells * sizeof(std::uint32_t));
         m_mapCells = cells;
         if (m_heightBuffer == 0 || m_heapBuffer == 0)
         {
             releaseGpu();
             m_new.clear();
+            m_newTimes.clear();
+            m_newHead = 0;
+            m_emptied.clear();
             return;
         }
-        const float level = 0.f;
-        compute->writeBuffer(m_heightBuffer, 0, m_heights.empty() ? &level : m_heights.data(), cells * sizeof(float));
+        compute->writeBuffer(m_heightBuffer, 0, m_heights.empty() ? level : m_heights.data(), cells * 2 * sizeof(float));
+        m_floorWritten = m_floor;
+    }
+    else if (m_heights.empty() && m_floorWritten != m_floor)
+    {
+        compute->writeBuffer(m_heightBuffer, 0, level, sizeof(level));
+        m_floorWritten = m_floor;
     }
     const std::uint32_t spawnProgram = compute->program("rubble_spawn");
     const std::uint32_t stepProgram = compute->program("rubble_step");
     if (spawnProgram == 0 || stepProgram == 0)
     {
         m_new.clear();
+        m_newTimes.clear();
+        m_newHead = 0;
+        m_emptied.clear();
         m_pendingDt = 0.f;
         return;
     }
@@ -435,9 +542,40 @@ void Rubble::submit(RenderSystem& renderSystem, PhysicsWorld* physics, const std
     params.step[1] = gravity;
     params.step[2] = m_bounce;
     params.step[3] = m_friction;
-    const std::size_t begun = std::min(m_new.size(), kNewPerFrame);
+    // What goes to the GPU this frame, in one write: first the runs that went to another
+    // shape, a record each, then the pieces that begin, kNewPerFrame at most. A piece whose
+    // run has gone to another shape since it was queued is left out.
+    m_sending.clear();
+    for (const int run : m_emptied)
+    {
+        NewPiece wipe{};
+        wipe.slot[0] = static_cast<std::uint32_t>(run * m_runSize);
+        wipe.slot[1] = static_cast<std::uint32_t>(m_runSize);
+        m_sending.push_back(wipe);
+    }
+    m_emptied.clear();
+    const std::size_t wipes = m_sending.size();
+    std::size_t begun = 0;
+    while (m_newHead < m_new.size() && begun < kNewPerFrame)
+    {
+        const NewPiece& waitingPiece = m_new[m_newHead];
+        const std::size_t run = static_cast<std::size_t>(waitingPiece.slot[0]) / static_cast<std::size_t>(m_runSize);
+        const std::uint32_t times = run < m_runTimes.size() ? m_runTimes[run] : 0u;
+        if (m_newHead >= m_newTimes.size() || m_newTimes[m_newHead] == times)
+        {
+            m_sending.push_back(waitingPiece);
+            ++begun;
+        }
+        ++m_newHead;
+    }
+    if (m_newHead >= m_new.size())
+    {
+        m_new.clear();
+        m_newTimes.clear();
+        m_newHead = 0;
+    }
     highest = -1;
-    for (int i = 0; i < kRuns; ++i)
+    for (int i = 0; i < runCount(); ++i)
     {
         highest = m_runs[static_cast<std::size_t>(i)].used > 0 ? i : highest;
     }
@@ -448,24 +586,37 @@ void Rubble::submit(RenderSystem& renderSystem, PhysicsWorld* physics, const std
     params.counts[3] = m_maxFlight;
     const bool mapped = !m_heights.empty();
     params.mapLow[0] = mapped ? m_low.x : -0.5f;
-    params.mapLow[1] = mapped ? m_low.y : 0.f;
+    params.mapLow[1] = mapped ? m_low.y : m_floor;
     params.mapLow[2] = mapped ? m_low.z : -0.5f;
     params.mapLow[3] = mapped ? m_cell : 1.f;
     params.mapSize[0] = static_cast<float>(mapped ? m_mapWidth : 1);
     params.mapSize[1] = static_cast<float>(mapped ? m_mapDepth : 1);
     params.mapSize[2] = kHeapUnit;
-    if (begun > 0)
+    if (!m_sending.empty())
     {
-        compute->writeBuffer(m_newBuffer, 0, m_new.data(), begun * sizeof(NewPiece));
-        ComputeDispatch put;
-        put.program = spawnProgram;
-        put.buffers[0] = m_newBuffer;
-        put.buffers[1] = m_pieces;
-        put.params = &params;
-        put.paramBytes = sizeof(params);
-        put.groupsX = static_cast<std::uint32_t>((begun + 63) / 64);
-        compute->dispatch(put);
-        m_new.erase(m_new.begin(), m_new.begin() + static_cast<std::ptrdiff_t>(begun));
+        compute->writeBuffer(m_newBuffer, 0, m_sending.data(), m_sending.size() * sizeof(NewPiece));
+        // Two passes over the one list, so that a run is empty before a piece goes into it:
+        // mapSize.w is where a pass begins in the list and counts.y how many it takes.
+        const auto pass = [&](std::size_t first, std::size_t count) {
+            if (count == 0)
+            {
+                return;
+            }
+            Params those = params;
+            those.counts[1] = static_cast<float>(count);
+            those.mapSize[3] = static_cast<float>(first);
+            ComputeDispatch put;
+            put.program = spawnProgram;
+            put.buffers[0] = m_newBuffer;
+            put.buffers[1] = m_pieces;
+            put.buffers[2] = m_heapBuffer;
+            put.params = &those;
+            put.paramBytes = sizeof(those);
+            put.groupsX = static_cast<std::uint32_t>((count + 63) / 64);
+            compute->dispatch(put);
+        };
+        pass(0, wipes);
+        pass(wipes, begun);
     }
     if (slots <= 0)
     {
@@ -484,15 +635,24 @@ void Rubble::submit(RenderSystem& renderSystem, PhysicsWorld* physics, const std
     compute->dispatch(step);
     m_pendingDt = 0.f;
 
-    // Each run is a list of one shape, a draw for each of its materials. Once every piece
-    // has had the time to come to rest a shadow map may keep them.
-    const bool still = m_new.empty() && m_sinceSpawn > m_maxFlight + 0.5f;
+    // Each run is a list of one shape, and so are full runs of one shape in a row with the
+    // run after them: a draw for each of the shape's materials. Once every piece has had the
+    // time to come to rest a shadow map may keep them.
+    const bool still = waiting() == 0 && m_sinceSpawn > m_maxFlight + 0.5f;
     for (int i = 0; i <= highest; ++i)
     {
         const Run& run = m_runs[static_cast<std::size_t>(i)];
         if (run.used <= 0 || run.shape < 0 || run.shape >= shapeCount())
         {
             continue;
+        }
+        const int first = i;
+        int pieces = run.used;
+        while (i < highest && m_runs[static_cast<std::size_t>(i)].used == m_runSize && m_runs[static_cast<std::size_t>(i) + 1].shape == run.shape &&
+               m_runs[static_cast<std::size_t>(i) + 1].used > 0)
+        {
+            ++i;
+            pieces += m_runs[static_cast<std::size_t>(i)].used;
         }
         const RubbleShape& form = m_shapes[static_cast<std::size_t>(run.shape)];
         if (!form.mesh)
@@ -513,12 +673,12 @@ void Rubble::submit(RenderSystem& renderSystem, PhysicsWorld* physics, const std
             }
             InstancedMeshDraw draw;
             draw.instances = m_records;
-            draw.firstRecord = static_cast<std::uint32_t>(1 + i * m_runSize);
-            draw.count = static_cast<std::uint32_t>(run.used);
+            draw.firstRecord = static_cast<std::uint32_t>(1 + first * m_runSize);
+            draw.count = static_cast<std::uint32_t>(pieces);
             draw.indexOffset = form.ranges[part].offset;
             draw.indexCount = form.ranges[part].count;
-            draw.castShadows = true;
-            draw.stillKey = still ? (mix(mix(m_stillStamp, static_cast<std::uint64_t>(i) + 1), static_cast<std::uint64_t>(part) + 1) | 1u) : 0u;
+            draw.castShadows = m_castShadows;
+            draw.stillKey = still ? (mix(mix(m_stillStamp, static_cast<std::uint64_t>(first) + 1), static_cast<std::uint64_t>(part) + 1) | 1u) : 0u;
             renderSystem.drawMeshInstances(*form.mesh, *material, draw);
         }
     }

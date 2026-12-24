@@ -163,9 +163,10 @@ public:
     void stepRunningPhysics(float dt);
     // Caller-clocked variants (PhysicsWorld::sync / tick) over the same roots. Each call
     // re-reads the startup scene and its roots, so a fixed tick may load or unload scenes
-    // between them.
+    // between them. sameFrame: the tick follows another of the same frame, so the contacts
+    // the ticks before it told stay in PhysicsWorld::frameContacts.
     void syncRunningPhysics();
-    void tickRunningPhysics();
+    void tickRunningPhysics(bool sameFrame = false);
     // Interpolation fraction for the startup world after the frame's ticks.
     void setRunningPhysicsRemainder(float remainder);
 

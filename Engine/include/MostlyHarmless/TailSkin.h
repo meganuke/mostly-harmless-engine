@@ -38,8 +38,10 @@ MH_API bool chainSkinLine(const Mesh& mesh, const std::string& axis, vector3& fr
 // Makes `out` a copy of `source` with a chain of bones in it: its vertices, triangles,
 // materials and blend shapes, and a skin in which each vertex follows the bone it is nearest
 // to, and near a joint both. False, with `out` as it was and a word in `error`, when the
-// source has a skin already ("already_skinned") or no vertices ("empty_mesh"), or the line is
-// no line ("bad_line").
+// source has a skin already ("already_skinned") or no vertices ("empty_mesh"), the line is
+// no line ("bad_line"), or the last bone's path, which holds the names of all the bones
+// before it, is over the 1024 bytes a mesh file keeps ("bone_paths_too_long": fewer bones or
+// a shorter name).
 MH_API bool skinMeshToChain(const Mesh& source, const ChainSkinOptions& options, Mesh& out, std::string* error = nullptr);
 
 // Makes a node under `parent` for each node of a skin, in its bind pose, so that a

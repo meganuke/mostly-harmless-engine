@@ -168,6 +168,9 @@ public:
     float shatterSpeed() const { return m_shatterSpeed; }
     // A sphere round all its blocks as built, in the world. False until it is built.
     bool worldBounds(vector3& centre, float& radius) const;
+    // How high the underside of its lowest block is, in the world: the ground it was built
+    // on. False until it is built.
+    bool groundLevel(float& height) const;
     // What is seen and heard when something happens: a prefab of the project (a puff of
     // dust, a sound, both) put where a block broke, where a group came off, and where a
     // falling chunk hit something at 1.5 m/s or more. It is taken from the scene's pool of
@@ -517,6 +520,9 @@ private:
     std::weak_ptr<void> m_worldAlive;
     std::uint32_t m_body = 0;
     std::uint64_t m_bodyRevision = 0;
+
+    // The scene whose pools its effects came out of, to give them back when it goes.
+    Scene* m_effectScene = nullptr;
 };
 
 } // namespace mh

@@ -69,19 +69,37 @@ inline vector3 transformPoint(const Matrix4& m, const vector3& p)
         m.m[2] * p.x + m.m[6] * p.y + m.m[10] * p.z + m.m[14]};
 }
 
-// How long each axis of a node is in the world.
+// Whether a matrix mirrors: a scale below zero on one axis, or on all three.
+inline bool mirrors(const Matrix4& world)
+{
+    const vector3 x{world.m[0], world.m[1], world.m[2]};
+    const vector3 y{world.m[4], world.m[5], world.m[6]};
+    const vector3 z{world.m[8], world.m[9], world.m[10]};
+    return dot(cross(x, y), z) < 0.f;
+}
+
+// How long each axis of a node is in the world. Of a matrix that mirrors the first is below
+// zero: with rotationOf, which leaves the mirror out, it makes the matrix again.
 inline vector3 worldScaleOf(const Matrix4& world)
 {
+    const float x = vector3{world.m[0], world.m[1], world.m[2]}.length();
     return {
-        vector3{world.m[0], world.m[1], world.m[2]}.length(),
+        mirrors(world) ? -x : x,
         vector3{world.m[4], world.m[5], world.m[6]}.length(),
         vector3{world.m[8], world.m[9], world.m[10]}.length()};
 }
 
-// How a matrix turns, without its scale.
+// How a matrix turns, without its scale. Of one that mirrors, with its first axis the other
+// way round, which is the sign worldScaleOf gives it.
 inline quaternion rotationOf(const Matrix4& world)
 {
     Matrix4 frame = softBodyFrame(world);
+    if (mirrors(world))
+    {
+        frame.m[0] = -frame.m[0];
+        frame.m[1] = -frame.m[1];
+        frame.m[2] = -frame.m[2];
+    }
     frame.m[12] = 0.f;
     frame.m[13] = 0.f;
     frame.m[14] = 0.f;
@@ -92,6 +110,12 @@ inline quaternion rotationOf(const Matrix4& world)
 inline quaternion worldRotation(const Node& node)
 {
     return rotationOf(node.worldMatrix());
+}
+
+// A turn as it is seen under a parent whose first axis is mirrored, and back.
+inline quaternion mirroredTurn(const quaternion& turn)
+{
+    return {turn.x, -turn.y, -turn.z, turn.w};
 }
 
 inline Matrix4 matrixOf(const vector3& position, const quaternion& rotation, const vector3& scale)

@@ -1058,6 +1058,14 @@ void Editor::drawColliderInspector(mh::Collider& collider)
     {
         collider.setCcd(ccd);
     }
+    if (!ccdAllowed)
+    {
+        ImGui::EndDisabled();
+    }
+    if (!meshShape && collider.motionType() != mh::MotionType::Dynamic)
+    {
+        ImGui::TextDisabled("CCD applies to dynamic bodies.");
+    }
     bool reports = collider.contactReports();
     if (ImGui::Checkbox("Contact reports", &reports))
     {
@@ -1066,14 +1074,6 @@ void Editor::drawColliderInspector(mh::Collider& collider)
     if (ImGui::IsItemHovered())
     {
         ImGui::SetTooltip("The game is told what this body meets, where and how hard\n(PhysicsWorld::contacts). A trigger tells none.");
-    }
-    if (!ccdAllowed)
-    {
-        ImGui::EndDisabled();
-    }
-    if (!meshShape && collider.motionType() != mh::MotionType::Dynamic)
-    {
-        ImGui::TextDisabled("CCD applies to dynamic bodies.");
     }
 
     std::uint32_t layer = collider.layer();
@@ -8405,6 +8405,8 @@ void Editor::drawTailAnimatorInspector(mh::TailAnimator& tail)
             options.smoothness = smoothness;
             nlohmann::json made;
             std::string error;
+            // No name: the first one free in the character.
+            options.name.clear();
             skinNodeMeshToChain(*owner, options, kAxes[axis], made, error);
         }
         ImGui::TreePop();

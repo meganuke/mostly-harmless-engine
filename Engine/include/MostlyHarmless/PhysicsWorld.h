@@ -33,6 +33,9 @@ struct PhysicsHit
     // the part of it that was hit. 0 and 0 otherwise.
     std::uint32_t compound = 0;
     std::uint32_t part = 0;
+    // What a ray hit is a one-way platform (Collider::setOneWay), which stops only what
+    // comes down on it.
+    bool oneWay = false;
 };
 
 // A contact that began in the last step, between a body that asked to be told
@@ -151,8 +154,9 @@ public:
     // sync() binds and syncs the roots without integrating (a frame with no tick).
     // tick() syncs, then integrates exactly one kStepDt. It ignores the internal
     // accumulator; call setStepRemainder() after the frame's ticks for interpolation.
+    // sameFrame: the tick follows another of the same frame, which frameContacts() goes by.
     void sync(Node* const* roots, int rootCount, bool simulate);
-    void tick(Node* const* roots, int rootCount, bool simulate);
+    void tick(Node* const* roots, int rootCount, bool simulate, bool sameFrame = false);
     void setStepRemainder(float remainder);
 
     // step() leaves dynamic bodies and characters on the simulated pose.
@@ -220,6 +224,15 @@ public:
     bool raycastStatic(const vector3& origin, const vector3& direction,
                        float maxDistance, PhysicsHit& out,
                        std::uint32_t layerMask = kLayerAll);
+
+    // The same ray against what does not move and is no compound (createCompound) either:
+    // the ground under whatever stands on it as a compound, however thick that is. It is
+    // what a destructible's rubble lands on. below, when given, takes how far along the ray
+    // the next such thing is that is more than half a metre past the first (the floor under
+    // a roof), or -1 when there is none.
+    bool raycastGround(const vector3& origin, const vector3& direction,
+                       float maxDistance, PhysicsHit& out,
+                       std::uint32_t layerMask = kLayerAll, float* below = nullptr);
 
     // Ray on the plane z. Direction is XY. One-way platforms still register a hit.
     bool raycast2d(const vector2& origin, float z, const vector2& direction,
@@ -291,8 +304,13 @@ public:
     // The contacts that began in the ticks of the last step (or of the last tick), for the
     // bodies that ask. Read them after the step and before the next one: the list is made
     // again each time, and a step that runs no tick leaves it empty. The nodes are those of
-    // that moment.
+    // that moment. A caller that runs tick() has here the last tick's alone, whatever the
+    // frames do: what is read once for each tick.
     const std::vector<PhysicsContact>& contacts() const;
+    // The same for what is read once a frame: after step(), the same list; for a caller that
+    // runs tick() and sync(), the contacts of every tick of the last frame that had one
+    // (the ticks after the first say sameFrame), and none after a frame with no tick.
+    const std::vector<PhysicsContact>& frameContacts() const;
 
     // Compounds (CompoundDesc). An id is 0 for none, and stops being alive when the compound
     // is destroyed or the world is reset. 0 when the world is full or no part gives a shape.

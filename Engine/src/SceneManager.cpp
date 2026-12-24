@@ -902,7 +902,7 @@ void SceneManager::syncRunningPhysics()
     m_primary->localPhysics().sync(roots.data(), static_cast<int>(roots.size()), simulate);
 }
 
-void SceneManager::tickRunningPhysics()
+void SceneManager::tickRunningPhysics(bool sameFrame)
 {
     std::vector<Node*> roots;
     const bool simulate = collectPhysicsRoots(roots);
@@ -910,7 +910,7 @@ void SceneManager::tickRunningPhysics()
     {
         return;
     }
-    m_primary->localPhysics().tick(roots.data(), static_cast<int>(roots.size()), simulate);
+    m_primary->localPhysics().tick(roots.data(), static_cast<int>(roots.size()), simulate, sameFrame);
 }
 
 void SceneManager::setRunningPhysicsRemainder(float remainder)
@@ -1038,7 +1038,7 @@ void SceneManager::drawRunning(RenderSystem& renderSystem)
 
     for (Scene* scene : running)
     {
-        scene->submitGeometry(renderSystem, viewMatrix, cameraPosition);
+        scene->submitGeometry(renderSystem, viewMatrix, cameraPosition, &projection);
     }
 }
 

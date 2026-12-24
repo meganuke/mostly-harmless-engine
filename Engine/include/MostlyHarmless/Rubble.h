@@ -62,7 +62,10 @@ public:
     Rubble& operator=(const Rubble&) = delete;
 
     // How many pieces there is room for, 1024 to 262144: 65536 unless set. Changing it
-    // lets go of the pieces there are.
+    // lets go of the pieces there are. The room is in runs of slots, a run for one shape:
+    // 1024 runs at most, of 64 slots with 65536 pieces, and never under 8 slots. A shape
+    // takes as many runs as it has pieces for, so as many shapes as there are runs can have
+    // pieces at once.
     void setCapacity(int pieces);
     int capacity() const { return m_capacity; }
     // How much of its speed a piece keeps when it bounces (0.25 unless set), how much of
@@ -101,13 +104,18 @@ public:
     // been let go by the GPU still holds its place), and the pieces waiting for a frame.
     std::uint64_t spawned() const { return m_spawned; }
     int placesTaken() const;
-    int waiting() const { return static_cast<int>(m_new.size()); }
+    int waiting() const { return static_cast<int>(m_new.size() - m_newHead); }
     // Seconds since a piece last began: after maxFlight of them every piece is at rest.
     float sinceLastSpawn() const { return m_sinceSpawn; }
 
     // Where the ground is known: the box the map covers, set by the scene from where its
-    // destructibles stand. Changing it bakes the map again.
+    // destructibles stand. The map covers it out to a grid of 16 m and only grows: it is
+    // baked again, and the heap on it starts again, when a box reaches outside it.
     void setRegion(const vector3& low, const vector3& high);
+    // How high the ground is taken to be where the map does not say: with no physics world
+    // to ask, everywhere. The scene gives the lowest ground its destructibles stand on. 0
+    // unless set.
+    void setFloor(float height);
     // Called by the scene: time passes, and the frame's work is given to the renderer.
     // materialOf gives the material of a library id.
     void update(float dt);
@@ -117,7 +125,15 @@ public:
 
     // How many slots of pieces a run is, and how many runs there are: for whoever tests it.
     int runSize() const { return m_runSize; }
-    static constexpr int kRuns = 128;
+    // The most runs there are, and how many runs a shape first grows through before it has
+    // to take one elsewhere: runs in a row are one draw.
+    static constexpr int kRuns = 1024;
+    static constexpr int kRunsInRow = 8;
+    int runCount() const { return static_cast<int>(m_runs.size()); }
+    // Whether the rubble is drawn into the shadow maps: on unless set. With many shapes
+    // lying, the shadow passes are most of what rubble costs to draw.
+    void setCastShadows(bool casts) { m_castShadows = casts; }
+    bool castShadows() const { return m_castShadows; }
 
 private:
     // A run of slots, all of one shape, drawn as one list.
@@ -184,6 +200,32 @@ private:
     bool m_noComputeSaid = false;
     // Changes when a piece begins: a shadow map may keep rubble that is all at rest.
     std::uint64_t m_stillStamp = 1;
+
+    // The pieces waiting are those of m_new from here on: what has been sent is dropped from
+    // the front in one go when the list empties, not moved down every frame.
+    std::size_t m_newHead = 0;
+    // How many times each run has been given to another shape, and what that number was
+    // for the run of each waiting piece when it was queued: a piece whose run has since gone
+    // to another shape is not sent.
+    std::vector<std::uint32_t> m_runTimes;
+    std::vector<std::uint32_t> m_newTimes;
+    // The runs given to another shape since the last frame: the GPU empties each, whole,
+    // before the frame's new pieces go in.
+    std::vector<int> m_emptied;
+    std::vector<NewPiece> m_sending;
+    // setFloor, and the level the GPU's one-cell map was last written with.
+    float m_floor = 0.f;
+    float m_floorWritten = 0.f;
+    // The runs each shape holds, in the order it took them, and which of them its next
+    // piece goes over once every run is taken; the run a shape with none takes next.
+    std::vector<std::vector<int>> m_shapeRuns;
+    std::vector<int> m_shapeOver;
+    int m_nextTaken = 0;
+    // How many runs nobody has: with none there is nothing to look for.
+    int m_freeRuns = 0;
+    bool m_castShadows = true;
+    void startRuns();
+    int freeRunFor(int shape) const;
 };
 
 } // namespace mh

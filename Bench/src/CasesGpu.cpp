@@ -12355,4 +12355,220 @@ CaseResult runT59(Session* session)
     return result;
 }
 
+// T60: a post broken over one spot. Twenty-four blocks stood one on another, 0.4 m wide, in
+// the middle of one cell of the rubble's map of the ground (the map's cells are half a metre
+// and begin on a grid of 16 m, so a quarter of a metre from a whole one is the middle of a
+// cell), and all of them break at once with nothing to throw their pieces: 384 pieces fall
+// on one cell. Rubble does not stand steeper than it heaps at,
+// so they have to end as a mound some metres wide and about one high. A heap that looks only
+// at the cells round a piece, and not at the piece's own, leaves a tower of fifteen metres.
+CaseResult runT60(Session* session)
+{
+    CaseResult result;
+    result.id = "T60";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    if (!renderer.compute())
+    {
+        result.check(true, "heap", "this renderer does not compute: there is no rubble to heap");
+        return result;
+    }
+    constexpr float kDt = 1.f / 60.f;
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mh-bench-t60";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    constexpr int kBlocks = 24;
+    constexpr int kPieces = 16;
+    constexpr float kHalf = 0.2f;
+    {
+        // A block of the post: 0.4 by 1 by 0.4, a solid, about its middle.
+        std::vector<mh::Vertex> corners;
+        std::vector<std::uint32_t> triangles;
+        const auto face = [&](const mh::vector3& a, const mh::vector3& b, const mh::vector3& c, const mh::vector3& d) {
+            const std::uint32_t first = static_cast<std::uint32_t>(corners.size());
+            const mh::vector3 normal = mh::cross(b - a, c - a).normalized();
+            for (const mh::vector3& at : {a, b, c, d})
+            {
+                mh::Vertex vertex;
+                vertex.position = at;
+                vertex.normal = normal;
+                vertex.tangent = (b - a).normalized();
+                vertex.bitangentSign = 1.f;
+                corners.push_back(vertex);
+            }
+            for (const std::uint32_t index : {0u, 1u, 2u, 0u, 2u, 3u})
+            {
+                triangles.push_back(first + index);
+            }
+        };
+        const float x = kHalf;
+        const float y = 0.5f;
+        const float z = kHalf;
+        face({-x, -y, z}, {x, -y, z}, {x, y, z}, {-x, y, z});
+        face({x, -y, -z}, {-x, -y, -z}, {-x, y, -z}, {x, y, -z});
+        face({x, -y, z}, {x, -y, -z}, {x, y, -z}, {x, y, z});
+        face({-x, -y, -z}, {-x, -y, z}, {-x, y, z}, {-x, y, -z});
+        face({-x, -y, -z}, {x, -y, -z}, {x, -y, z}, {-x, -y, z});
+        face({-x, y, z}, {x, y, z}, {x, y, -z}, {-x, y, -z});
+        mh::Mesh mesh;
+        mesh.setVertices(corners);
+        mesh.setIndices(triangles);
+        mesh.addSubMesh({"", 0, static_cast<std::uint32_t>(triangles.size())});
+        if (!mh::writeMeshBinary(mesh, dir / "block.mhmesh"))
+        {
+            result.check(false, "files", "could not write the block's mesh");
+            return result;
+        }
+    }
+    constexpr float kCell = 0.5f;
+    constexpr float kAt = 0.25f;
+    const fs::path scenePath = dir / "post.json";
+    {
+        std::ofstream out(scenePath, std::ios::binary | std::ios::trunc);
+        out << R"({"name": "post", "kind": "world3d", "assets": [
+            {"id": "Block", "type": "mesh", "file": "block.mhmesh"},
+            {"id": "Concrete", "type": "material", "shader": "gbuffer", "albedoColor": [0.62, 0.6, 0.56], "roughness": 0.9},
+            {"id": "Red", "type": "material", "shader": "gbuffer", "albedoColor": [0.8, 0.15, 0.1], "roughness": 0.9}], "nodes": [)";
+        const auto post = [&](const char* name, float x, float z, const char* material) {
+            out << "{\"name\": \"" << name << "\", \"position\": [" << x << ", 0, " << z
+                << "], \"objects\": [{\"type\": \"destructible\", \"fragments\": " << kPieces
+                << ", \"insideMaterial\": \"Red\", \"rubbleSpeed\": 0, \"warning\": 0, \"maxSpan\": 0}], \"children\": [";
+            for (int i = 0; i < kBlocks; ++i)
+            {
+                out << (i > 0 ? ", " : "") << "{\"position\": [0, " << static_cast<float>(i) + 0.5f
+                    << ", 0], \"objects\": [{\"type\": \"mesh\", \"id\": \"Block\", \"materials\": [\"" << material << "\"]}]}";
+            }
+            out << "]}";
+        };
+        post("Post", kAt, kAt, "Red");
+        out << "]}";
+    }
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    if (!scene.load(scenePath, renderer, 16.f / 9.f))
+    {
+        result.check(false, "scene", "the post's scene did not load");
+        return result;
+    }
+    scene.setPhysicsEnabled(true);
+    scene.lighting().ambient = {0.3f, 0.3f, 0.3f};
+    addSun(scene, true);
+    if (mh::Node* sunNode = scene.root().find("Sun"))
+    {
+        sunNode->setEulerDegrees({-55.f, 25.f, 0.f});
+    }
+    // Level with the ground two metres up and fourteen away: a metre is a known share of
+    // the picture where the post stood.
+    constexpr float kEye = 2.f;
+    constexpr float kAway = 14.f;
+    constexpr float kFov = 60.f;
+    mh::Camera* camera = addCamera(scene, {kAt, kEye, kAt + kAway}, kFov, 300.f);
+    if (camera)
+    {
+        camera->setBackground({0.45f, 0.6f, 0.85f});
+    }
+    mh::Node* ground = scene.createEmptyNode(&scene.root(), "Ground");
+    ground->setPosition({0.f, -0.5f, 0.f});
+    scene.addCollider(ground)->setHalfExtents({100.f, 0.5f, 100.f});
+    mh::Material groundMaterial;
+    prepareLit(groundMaterial);
+    groundMaterial.setAlbedoColor({0.2f, 0.3f, 0.2f});
+    auto box = makeBox(0.f);
+    {
+        std::vector<std::uint32_t> outward(box->indices(), box->indices() + box->indexCount());
+        for (std::size_t at = 0; at + 2 < outward.size(); at += 3)
+        {
+            std::swap(outward[at + 1], outward[at + 2]);
+        }
+        box->setIndices(std::move(outward));
+    }
+    const mh::Matrix4 groundWorld = mh::Matrix4::translation({0.f, -0.5f, 0.f}) * mh::Matrix4::scale({200.f, 1.f, 200.f});
+    session->onDraw = [&]() { renderer.drawMesh(*box, groundMaterial, groundWorld, 0, box->indexCount()); };
+    mh::Destructible* post = nullptr;
+    for (const auto& child : scene.root().children())
+    {
+        for (const auto& object : child->objects())
+        {
+            post = object && object->asDestructible() ? object->asDestructible() : post;
+        }
+    }
+    for (int i = 0; i < 20; ++i)
+    {
+        session->frame(scene, kDt, true, nullptr);
+    }
+    // Where the post is in its cell, from what it says it reaches.
+    mh::vector3 postMiddle;
+    float postReach = 0.f;
+    const bool built = post && post->worldBounds(postMiddle, postReach);
+    const float low = built ? std::floor((postMiddle.x - postReach - 20.f) / 16.f) * 16.f : 0.f;
+    const float inCell = built ? (postMiddle.x - low) / kCell - std::floor((postMiddle.x - low) / kCell) : 0.f;
+    result.check(
+        built && post->blockCount() == kBlocks && std::fabs(inCell - 0.5f) < 0.08f,
+        "standing",
+        "a post of " + std::to_string(built ? post->blockCount() : 0) + " blocks stands " + num(inCell) + " of the way across a cell of the map");
+    const int broken = post ? post->damage({kAt, 0.5f * static_cast<float>(kBlocks), kAt}, 3.f * static_cast<float>(kBlocks), 1.0e6f) : 0;
+    // The top falls 24 m; twelve seconds after the last piece began, every one lies.
+    for (int i = 0; i < 900; ++i)
+    {
+        session->frame(scene, kDt, true, nullptr);
+    }
+    mh::Rubble& rubble = scene.rubble();
+    mh::Image shot;
+    const bool wanted = renderer.requestPresentedCapture();
+    session->frame(scene, kDt, true, nullptr);
+    const bool taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+    if (const char* dump = std::getenv("MH_BENCH_DUMP"); dump && taken)
+    {
+        const fs::path file = fs::path(dump) /
+            (std::string(session->rendererName()) + "-t60-heap-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+        if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+        {
+            std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+            std::fclose(out);
+        }
+    }
+    // The heap is what is red in the picture: its highest row and its widest reach.
+    int top = -1;
+    int left = taken ? shot.width : 0;
+    int right = -1;
+    std::size_t reds = 0;
+    for (int y = 0; taken && y < shot.height; ++y)
+    {
+        int inRow = 0;
+        for (int x = 0; x < shot.width; ++x)
+        {
+            const std::uint8_t* pixel = &shot.pixels[(static_cast<std::size_t>(y) * shot.width + x) * 4];
+            if (static_cast<int>(pixel[0]) - std::max(static_cast<int>(pixel[1]), static_cast<int>(pixel[2])) > 35)
+            {
+                ++inRow;
+                left = std::min(left, x);
+                right = std::max(right, x);
+            }
+        }
+        reds += static_cast<std::size_t>(inRow);
+        if (top < 0 && inRow >= 3)
+        {
+            top = y;
+        }
+    }
+    const float metresTall = 2.f * std::tan(kFov * 0.5f * 3.14159265f / 180.f) * kAway;
+    const float height = taken && top >= 0 ? kEye - (static_cast<float>(top) / static_cast<float>(shot.height) - 0.5f) * metresTall : 0.f;
+    const float width = taken && right >= left ? static_cast<float>(right - left + 1) / static_cast<float>(shot.height) * metresTall : 0.f;
+    result.extra["heapHeight"] = height;
+    result.extra["heapWidth"] = width;
+    result.check(
+        taken && broken == kBlocks && rubble.spawned() == static_cast<std::uint64_t>(kBlocks) * kPieces && reds > 200 && height < 3.f && width > 2.f,
+        "heap",
+        std::to_string(broken) + " blocks broke into " + std::to_string(rubble.spawned()) + " pieces over one cell: they lie " + num(height) +
+            " m high and " + num(width) + " m wide");
+    session->onDraw = nullptr;
+    fs::remove_all(dir, ec);
+    return result;
+}
+
 } // namespace bench

@@ -404,6 +404,10 @@ public:
 
     // Every point back on its bone: the next update starts from the animated pose.
     void resetSimulation();
+    // Gives the bones back to the animation: what it last wrote on the nodes is taken back
+    // and the Animator is no longer told, until the next update. The scene calls it for one
+    // whose node was made inactive.
+    void rest();
 
     // After the last update: the chains whose bones were found, the bones of all of them,
     // and the colliders whose node was found.

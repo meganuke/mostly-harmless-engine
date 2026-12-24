@@ -726,6 +726,8 @@ struct TailAnimator::Impl
     struct Bone
     {
         Node* node = nullptr;
+        // The node's name when it was found: the node may be gone when someone asks by name.
+        std::string name;
         // How it was when it was first found.
         quaternion bind;
         vector3 bindPosition{};
@@ -848,9 +850,14 @@ struct TailAnimator::Impl
         bool tipSet = false;
         // The wavingCycle its wave was started with.
         float cycle = 0.f;
-        // How long each bone is at rest in the world ([j] from point j-1 to j), and all of them.
+        // How long each bone is at rest in the world ([j] from point j-1 to j), and all of them,
+        // at the scale the first bone's parent had in the world when they were measured.
         std::vector<float> restLength;
         float length = 0.f;
+        vector3 measuredScale{1.f, 1.f, 1.f};
+        // The first bone's parent mirrors (a scale below zero): the bones' turns are kept as
+        // they are in the world, the mirror of what the nodes hold.
+        bool mirrored = false;
 
         // The chain of this object its first bone hangs from, the bone of it, the nodes
         // between, and how many chains there are above it. -1: from none.
@@ -1076,19 +1083,39 @@ bool TailAnimator::Impl::addChain(Node& character, const TailChain& entry, std::
         chain.tipLocal = settings.endOffset;
         chain.tipSet = true;
     }
-    else if (const Node* beyond = firstChild(last))
+    else
     {
-        chain.tipLocal = beyond->position();
-    }
-    else if (const Node* above = last.parent())
-    {
-        // As far as the bone before is long, the way that one points.
-        const vector3 along = originOf(last.worldMatrix()) - originOf(above->worldMatrix());
-        chain.tipLocal = unscaled(worldRotation(last).conjugated().rotate(along), worldScaleOf(last.worldMatrix()));
+        // A first child right on the bone (a node hung from it) says nothing of where it ends.
+        const Node* beyond = firstChild(last);
+        const Node* above = last.parent();
+        if (beyond && beyond->position().lengthSquared() >= 1.0e-12f)
+        {
+            chain.tipLocal = beyond->position();
+        }
+        else if (above)
+        {
+            // As far as the bone before is long, the way that one points.
+            const vector3 scale = worldScaleOf(last.worldMatrix());
+            if (std::min({std::fabs(scale.x), std::fabs(scale.y), std::fabs(scale.z)}) > 1.0e-6f)
+            {
+                const vector3 along = originOf(last.worldMatrix()) - originOf(above->worldMatrix());
+                chain.tipLocal = unscaled(worldRotation(last).conjugated().rotate(along), scale);
+            }
+            else
+            {
+                // With no size in the world there is nothing to measure there: the same from
+                // where the bone is under its parent.
+                chain.tipLocal = unscaled(last.rotation().conjugated().rotate(last.position()), last.scale());
+            }
+        }
     }
     if (chain.tipLocal.lengthSquared() < 1.0e-12f)
     {
         chain.tipLocal = {0.f, 0.05f, 0.f};
+    }
+    {
+        const Node* over = nodes.front()->parent();
+        chain.measuredScale = over ? worldScaleOf(over->worldMatrix()) : vector3{1.f, 1.f, 1.f};
     }
     chain.restLength.assign(count + 1, 0.f);
     for (std::size_t j = 1; j <= count; ++j)
@@ -1203,8 +1230,12 @@ void TailAnimator::Impl::bind(TailAnimator& owner)
     }
     // The character: the nearest node, from this one up, that has an Animator on it or on
     // one of its children. With none, the bones are looked for under this node's parent.
+    // Above this node's parent, a child with an Animator and a tree of its own is a creature
+    // by itself: it is another one's, and passed by, when the bones the chains start at are
+    // in the branch this node is in.
     Node* character = nullptr;
-    for (Node* level = own; level && !character; level = level->parent())
+    const Node* branch = nullptr;
+    for (Node* level = own; level && !character; branch = level, level = level->parent())
     {
         if (Animator* found = animatorOn(*level))
         {
@@ -1212,17 +1243,29 @@ void TailAnimator::Impl::bind(TailAnimator& owner)
             character = level;
             break;
         }
+        const bool beside = level == own || level == own->parent();
         for (const auto& child : level->children())
         {
-            if (child)
+            Animator* found = child ? animatorOn(*child) : nullptr;
+            if (!found)
             {
-                if (Animator* found = animatorOn(*child))
+                continue;
+            }
+            if (!beside && !child->children().empty())
+            {
+                bool ownBones = false;
+                for (const TailChain& entry : chainEntries)
                 {
-                    animator = found;
-                    character = level;
-                    break;
+                    ownBones = ownBones || (!entry.start.empty() && branch->find(entry.start));
+                }
+                if (ownBones)
+                {
+                    continue;
                 }
             }
+            animator = found;
+            character = level;
+            break;
         }
     }
     if (!character)
@@ -1300,6 +1343,16 @@ void TailAnimator::Impl::bind(TailAnimator& owner)
             kept.bones.clear();
             break;
         }
+        for (Bone& bone : fresh.bones)
+        {
+            bone.name = bone.node->name();
+        }
+    }
+    if (chains.empty() && handed)
+    {
+        // With no chain left the skin is the animation's again.
+        Animator::dropBonePoses(&owner);
+        handed = false;
     }
     hangChains();
 
@@ -1334,21 +1387,27 @@ void TailAnimator::Impl::bind(TailAnimator& owner)
     distanceNode = find(settings.distanceFrom);
     if (settings.collideWorld)
     {
-        // The body the character moves with may be on a node over the one with the Animator.
-        const Node* body = character;
-        for (const Node* above = character; above; above = above->parent())
+        // The body the character moves with may be on a node over the one with the Animator:
+        // the nearest character controller, or with none the nearest body that is not static.
+        // What is over that one (a lift, a vehicle it rides) is the world.
+        const Node* body = nullptr;
+        const Node* walker = nullptr;
+        for (const Node* above = character; above && !walker; above = above->parent())
         {
             for (const auto& object : above->objects())
             {
                 const Collider* collider = object ? object->asCollider() : nullptr;
-                if (object && (object->asCharacterController() ||
-                               (collider && collider->motionType() != MotionType::Static)))
+                if (object && object->asCharacterController())
+                {
+                    walker = above;
+                }
+                else if (!body && collider && collider->motionType() != MotionType::Static)
                 {
                     body = above;
                 }
             }
         }
-        ignored.push_back(body);
+        ignored.push_back(walker ? walker : (body ? body : character));
         for (const std::string& name : settings.worldIgnore)
         {
             if (const Node* found = find(name))
@@ -1603,7 +1662,8 @@ bool TailAnimator::Impl::pushOutOfWorld(const vector3* from, const vector3& was,
         PhysicsHit hit;
         if (physics->raycastStatic(was, moved, far, hit, settings.worldLayers))
         {
-            bool passes = false;
+            // A one-way platform is solid from above only, as capsuleContacts has it.
+            bool passes = hit.oneWay && hit.normal.y < 0.5f;
             for (const Node* above = hit.node; above && !passes; above = above->parent())
             {
                 passes = std::find(ignored.begin(), ignored.end(), above) != ignored.end();
@@ -2048,19 +2108,21 @@ void TailAnimator::Impl::begin(Chain& chain)
     chain.parentWorld = rotationOf(above);
     chain.parentOrigin = originOf(above);
     chain.parentScale = worldScaleOf(above);
+    chain.mirrored = mirrors(above);
     Matrix4 place = above;
     for (std::size_t i = 0; i < count; ++i)
     {
         Bone& bone = chain.bones[i];
-        bone.posed = bone.animated;
+        quaternion held = bone.animated;
         bone.posedPosition = bone.animatedPosition;
         if (settings.ignoreAnimation > 0.f)
         {
-            bone.posed = arc(bone.animated, bone.bind, settings.ignoreAnimation);
+            held = arc(bone.animated, bone.bind, settings.ignoreAnimation);
             bone.posedPosition = mix(bone.animatedPosition, bone.bindPosition, settings.ignoreAnimation);
         }
+        bone.posed = chain.mirrored ? mirroredTurn(held) : held;
         bone.local = bone.posed;
-        place = place * matrixOf(bone.posedPosition, bone.posed, bone.localScale);
+        place = place * matrixOf(bone.posedPosition, held, bone.localScale);
         bone.scale = worldScaleOf(place);
         if (i == 0)
         {
@@ -2070,6 +2132,21 @@ void TailAnimator::Impl::begin(Chain& chain)
     for (std::size_t j = 1; j <= count; ++j)
     {
         chain.span[j] = scaled(j < count ? chain.bones[j].posedPosition : chain.tipLocal, chain.bones[j - 1].scale);
+    }
+    // The lengths at rest are of the size the chain had when they were measured: at another
+    // (a character that grows, one found while it had no size) they are measured again.
+    const vector3 apart = chain.parentScale - chain.measuredScale;
+    if (apart.lengthSquared() > 1.0e-8f * std::max(chain.parentScale.lengthSquared(), 1.0e-8f))
+    {
+        chain.measuredScale = chain.parentScale;
+        chain.length = 0.f;
+        for (std::size_t j = 1; j <= count; ++j)
+        {
+            const vector3 local = j < count ? chain.bones[j].bindPosition : chain.tipLocal;
+            chain.restLength[j] = scaled(local, chain.bones[j - 1].scale).length();
+            chain.length += chain.restLength[j];
+        }
+        readValues(chain);
     }
 
     quaternion offset = quaternion::fromEulerYXZ(settings.rotationOffset);
@@ -2407,7 +2484,12 @@ void TailAnimator::Impl::step(
             {
                 state.position[0] = smoothPoint(state.previous[0], state.position[0], state.velocity[0], values.reaction);
             }
+            const bool touching = state.contact[0] != 0;
             state.contact[0] = 0;
+            if (!touching && state.contactTime[0] > 0.f)
+            {
+                state.contactTime[0] -= tick;
+            }
             if (collides)
             {
                 collide(index, state, 0, was);
@@ -2695,6 +2777,7 @@ void TailAnimator::Impl::write(Chain& chain) const
             shown = (quaternion::fromAxisAngle(way.normalized(), roll) * turned).normalized();
         }
         bone.out = (above.conjugated() * shown).normalized();
+        bone.out = chain.mirrored ? mirroredTurn(bone.out) : bone.out;
         bone.outPosition = bone.posedPosition;
         if (i > 0 && !settings.rotationOnly)
         {
@@ -2874,6 +2957,31 @@ void TailAnimator::resetSimulation()
     }
 }
 
+void TailAnimator::rest()
+{
+    Impl& m = *m_impl;
+    if (node())
+    {
+        // The nodes kept may be gone: they are found again first.
+        refresh();
+        for (Impl::Chain& chain : m.chains)
+        {
+            m.restore(chain);
+            chain.started = false;
+            chain.inherits = 0;
+            chain.goalStarted = false;
+            chain.bentStarted = false;
+        }
+    }
+    if (m.handed)
+    {
+        Animator::dropBonePoses(this);
+        m.handed = false;
+    }
+    m.working = false;
+    m.idle = true;
+}
+
 int TailAnimator::resolvedChainCount() const
 {
     return static_cast<int>(m_impl->chains.size());
@@ -2900,7 +3008,7 @@ bool TailAnimator::pointPosition(const std::string& name, vector3& out) const
     {
         for (std::size_t i = 0; i < chain.bones.size(); ++i)
         {
-            if (chain.started && chain.bones[i].node && chain.bones[i].node->name() == name)
+            if (chain.started && chain.bones[i].name == name)
             {
                 out = chain.shown[i];
                 return true;

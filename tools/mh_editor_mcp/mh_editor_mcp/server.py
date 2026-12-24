@@ -1536,12 +1536,15 @@ def skin_mesh_chain(
     the mesh's own space, both or neither) give the line in place of the axis; points (two or more [x, y, z])
     give a bent one, with a bone from each point to the next. smoothness: 0..1, how much two neighbouring
     bones share the mesh where they meet (0.8; 0 folds). boneName: what the bones are called before their
-    number (Tail).
+    number; left out, Tail, or the first of TailB, TailC... that the character has no bone of (a tail
+    animator finds its bones by name under the whole character).
 
     Returns meshId (the new mesh), bones, firstBone, lastBone and tailAnimator (the child's name). Errors:
-    no_mesh_on_node, already_skinned, bones_exist (the node has a bone of that name), bad_bones, bad_axis,
-    bad_line, bad_points, bad_smoothness, bad_bone_name, empty_mesh, no_scene_path, prefab_edit_active,
-    write_failed, library_failed. A refused call changes nothing.
+    no_mesh_on_node, already_skinned, bones_exist (the character has a bone of that name), bone_paths_too_long
+    (a bone's path holds the names of the bones before it and a mesh file keeps 1024 bytes of one: fewer
+    bones or a shorter name), bad_bones, bad_axis, bad_line, bad_points, bad_smoothness, bad_bone_name,
+    empty_mesh, no_scene_path, prefab_edit_active, write_failed, library_failed. A refused call changes
+    nothing.
     """
     params: dict[str, Any] = {"name": name}
     for key, val in (

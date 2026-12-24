@@ -12166,7 +12166,14 @@ TailFrame Scene::tailFrame()
     TailFrame frame;
     frame.scene = this;
     frame.physics = m_physicsEnabled ? &physics() : nullptr;
-    if (const Camera* eye = camera())
+    if (m_givenView)
+    {
+        // Drawn by another scene's camera: that is the one that sees it, not one of its own.
+        frame.hasCamera = true;
+        frame.eye = m_givenEye;
+        frame.view = extractFrustum(m_givenViewProj);
+    }
+    else if (const Camera* eye = camera())
     {
         frame.hasCamera = true;
         frame.eye = eye->worldPosition();
@@ -12272,14 +12279,42 @@ void Scene::updateTails(float dt)
                 now.push_back(tail);
             }
         }
-        // One that is not active any more gives the skin back to the animation. It may be
-        // gone: only its address is used.
+        // One that is not active any more gives the bones and the skin back to the animation.
+        // It may be gone: only its address is used, until it is found in the tree again.
+        std::vector<const TailAnimator*> stopped;
         for (const TailAnimator* before : m_tails)
         {
             if (std::find(now.begin(), now.end(), before) == now.end())
             {
-                Animator::dropBonePoses(before);
+                stopped.push_back(before);
             }
+        }
+        if (!stopped.empty() && m_root)
+        {
+            const std::function<void(Node&)> rest = [&](Node& node) {
+                for (const auto& object : node.objects())
+                {
+                    TailAnimator* tail = object ? object->asTailAnimator() : nullptr;
+                    const auto found = tail ? std::find(stopped.begin(), stopped.end(), tail) : stopped.end();
+                    if (found != stopped.end())
+                    {
+                        stopped.erase(found);
+                        tail->rest();
+                    }
+                }
+                for (const auto& child : node.children())
+                {
+                    if (child && !stopped.empty())
+                    {
+                        rest(*child);
+                    }
+                }
+            };
+            rest(*m_root);
+        }
+        for (const TailAnimator* gone : stopped)
+        {
+            Animator::dropBonePoses(gone);
         }
         m_tails = std::move(now);
         m_tailsVersion = m_structureVersion;
@@ -12889,6 +12924,11 @@ void Scene::submitEffects(RenderSystem& renderSystem)
         {
             m_pieceBatches->submit(renderSystem);
         }
+        // What broke is still lying there when what it broke off is gone.
+        if (m_rubbleSystem)
+        {
+            m_rubbleSystem->submit(renderSystem, m_physicsEnabled ? &physics() : nullptr, [this](const std::string& id) { return &softBodyMaterial(*this, id); });
+        }
         return;
     }
     VirtualGeometryTarget virtualTarget;
@@ -12896,6 +12936,9 @@ void Scene::submitEffects(RenderSystem& renderSystem)
     vector3 rubbleLow;
     vector3 rubbleHigh;
     bool rubbleAny = false;
+    // The lowest ground a destructible stands on: where rubble lies when nothing says more.
+    float rubbleFloor = 0.f;
+    bool rubbleFloorAny = false;
     Mesh* defaultQuad = defaultParticleQuad(renderSystem);
     Texture* defaultSprite = defaultParticleTexture(renderSystem);
     const std::uint64_t removals = m_removalVersion;
@@ -13049,6 +13092,12 @@ void Scene::submitEffects(RenderSystem& renderSystem)
                   rubbleLow = rubbleAny ? vector3{std::min(rubbleLow.x, low.x), std::min(rubbleLow.y, low.y), std::min(rubbleLow.z, low.z)} : low;
                   rubbleHigh = rubbleAny ? vector3{std::max(rubbleHigh.x, high.x), std::max(rubbleHigh.y, high.y), std::max(rubbleHigh.z, high.z)} : high;
                   rubbleAny = true;
+                  float stoodOn = 0.f;
+                  if (destructible->groundLevel(stoodOn))
+                  {
+                      rubbleFloor = rubbleFloorAny ? std::min(rubbleFloor, stoodOn) : stoodOn;
+                      rubbleFloorAny = true;
+                  }
               }
           }
           if (destructible && destructible->source() == DestructibleSource::Cut)
@@ -13168,6 +13217,10 @@ void Scene::submitEffects(RenderSystem& renderSystem)
         {
             all.setRegion(rubbleLow, rubbleHigh);
         }
+        if (rubbleFloorAny)
+        {
+            all.setFloor(rubbleFloor);
+        }
         all.submit(renderSystem, m_physicsEnabled ? &physics() : nullptr, [this](const std::string& id) { return &softBodyMaterial(*this, id); });
     }
     if (m_virtualPass && virtualDrawn && !m_virtualPass->empty())
@@ -13262,11 +13315,18 @@ void Scene::appendLights(std::vector<LightData>& lights, std::vector<std::uint64
     }
 }
 
-void Scene::submitGeometry(RenderSystem& renderSystem, const Matrix4& view, const vector3& cameraPosition)
+void Scene::submitGeometry(
+    RenderSystem& renderSystem, const Matrix4& view, const vector3& cameraPosition, const Matrix4* projection)
 {
     m_renderSystem = &renderSystem;
     m_drawView = view;
     m_drawCameraPos = cameraPosition;
+    m_givenView = projection != nullptr;
+    if (projection)
+    {
+        m_givenViewProj = (*projection) * view;
+        m_givenEye = cameraPosition;
+    }
     if (!m_root)
     {
         return;
@@ -14539,6 +14599,10 @@ bool Scene::load(const nlohmann::json& json, const std::filesystem::path& source
     {
         m_root->setScene(this);
     }
+    // The rubble of the scene that was there, its map of that scene's ground and the shapes
+    // of that scene's meshes, and the lists of its destructibles' pieces, go with it.
+    m_rubbleSystem.reset();
+    m_pieceBatches.reset();
     m_meshAssets = std::move(pending.meshAssets);
     m_materials = std::move(pending.materials);
     m_textures = std::move(pending.textures);
@@ -14805,6 +14869,7 @@ void Scene::destroyGpu(RenderSystem& renderSystem)
 void Scene::draw(RenderSystem& renderSystem)
 {
     m_renderSystem = &renderSystem;
+    m_givenView = false;
     if (Camera* active = Scene::camera())
     {
         const int fbWidth = renderSystem.framebufferWidth();
@@ -14841,6 +14906,9 @@ void Scene::draw(
     m_renderSystem = &renderSystem;
     m_drawView = view;
     m_drawCameraPos = cameraPosition;
+    m_givenView = true;
+    m_givenViewProj = projection * view;
+    m_givenEye = cameraPosition;
     renderSystem.setViewProjection(view, projection);
     renderSystem.setCameraPosition(cameraPosition);
     renderSystem.setCullingMask(kLayerAll);

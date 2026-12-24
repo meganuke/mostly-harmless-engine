@@ -7,7 +7,10 @@
 // The ground is a map of heights (what the scene's colliders are from above, baked on the
 // CPU) with a heap over it: a piece that comes to rest raises the heap of its cell by what
 // it holds, so the pieces that come after lie on those that came before without any piece
-// knowing of another. Rubble is for the eye: it pushes nothing.
+// knowing of another. A cell whose ground stands more than a step over a piece is a wall to
+// it, not ground: the piece stays on its side of it. A piece that is under the ground of its
+// own cell is under a roof, and lies on the map's second height, what is under the first.
+// Rubble is for the eye: it pushes nothing.
 
 layout(local_size_x = 64) in;
 
@@ -30,6 +33,7 @@ layout(std430, set = 0, binding = 2) buffer Instances
     Instance instances[];
 } uInstances;
 
+// Two heights a cell: the cells' first, then their second (what is under the first).
 layout(std430, set = 0, binding = 3) buffer Heights
 {
     float heights[];
@@ -59,16 +63,31 @@ float heapAt(ivec2 cell)
     return float(uHeap.counts[cell.y * int(uRubble.mapSize.x) + cell.x]) * uRubble.mapSize.z;
 }
 
-// The ground under a point, between the middles of the four cells round it.
-float groundUnder(vec3 point)
+// What is under the ground of a cell: the floor under a roof, far below where there is none.
+float underAt(ivec2 cell)
 {
-    vec2 at = (point.xz - uRubble.mapLow.xz) / uRubble.mapLow.w - vec2(0.5);
+    int cells = int(uRubble.mapSize.x) * int(uRubble.mapSize.y);
+    return uHeights.heights[cells + cell.y * int(uRubble.mapSize.x) + cell.x];
+}
+
+// The ground under a point, between the middles of the four cells round it. A cell that
+// stands more than a step over or under the point's own counts as level with it: a wall
+// is a wall and an edge an edge, and neither is a ramp.
+float groundUnder(vec3 point, float stepHigh)
+{
+    vec2 inMap = (point.xz - uRubble.mapLow.xz) / uRubble.mapLow.w;
+    float own = groundAt(cellOf(inMap));
+    vec2 at = inMap - vec2(0.5);
     vec2 part = fract(at);
     ivec2 base = ivec2(floor(at));
     float a = groundAt(cellOf(vec2(base)));
     float b = groundAt(cellOf(vec2(base + ivec2(1, 0))));
     float c = groundAt(cellOf(vec2(base + ivec2(0, 1))));
     float d = groundAt(cellOf(vec2(base + ivec2(1, 1))));
+    a = abs(a - own) > stepHigh ? own : a;
+    b = abs(b - own) > stepHigh ? own : b;
+    c = abs(c - own) > stepHigh ? own : c;
+    d = abs(d - own) > stepHigh ? own : d;
     return mix(mix(a, b, part.x), mix(c, d, part.x), part.y);
 }
 
@@ -107,6 +126,7 @@ void main()
         vec3 spin = piece.spin.xyz;
         float radius = piece.velocity.w;
         float age = piece.spin.w + dt;
+        vec3 before = position;
         velocity.y += uRubble.step.y * dt;
         position += velocity * dt;
         // Turned by its spin: the quaternion's own rate.
@@ -117,7 +137,29 @@ void main()
             spin.z * q.w + spin.x * q.y - spin.y * q.x,
             -spin.x * q.x - spin.y * q.y - spin.z * q.z);
         q = normalize(q + rate * (0.5 * dt));
-        float ground = groundUnder(position);
+        // Into a cell whose ground stands more than a step over it: a wall. It stays in the
+        // cell it came from.
+        float stepHigh = max(0.6, 2.0 * radius);
+        ivec2 cellNow = cellOf((position.xz - uRubble.mapLow.xz) / uRubble.mapLow.w);
+        if (groundAt(cellNow) - (position.y - radius) > stepHigh)
+        {
+            ivec2 cellWas = cellOf((before.xz - uRubble.mapLow.xz) / uRubble.mapLow.w);
+            if (cellWas != cellNow && groundAt(cellWas) - (before.y - radius) <= stepHigh)
+            {
+                position.xz = before.xz;
+                velocity.xz *= -0.3;
+                cellNow = cellWas;
+            }
+        }
+        // Still under the ground of its own cell: it is under a roof, and what holds it is
+        // what is under that, if it is not under that as well.
+        bool covered = groundAt(cellNow) - (position.y - radius) > stepHigh;
+        float ground = groundUnder(position, stepHigh);
+        if (covered)
+        {
+            float lower = underAt(cellNow);
+            ground = lower - (position.y - radius) > stepHigh ? uRubble.mapLow.y - 1000.0 : lower;
+        }
         if (position.y - radius < ground)
         {
             position.y = ground + radius;
@@ -125,21 +167,52 @@ void main()
             {
                 velocity.y = -velocity.y * uRubble.step.z;
             }
-            velocity.xz *= max(1.0 - uRubble.step.w, 0.0);
             spin *= 0.7;
-            // Rubble does not lie on a slope of rubble steeper than it heaps at: a piece
-            // that lands on a peak of the heap is pushed down its side, and comes to rest
-            // where the heap is flatter. The slope of the ground itself holds it as any
-            // ground does.
-            ivec2 here = cellOf((position.xz - uRubble.mapLow.xz) / uRubble.mapLow.w);
-            vec2 slope = vec2(
-                heapAt(cellOf(vec2(here + ivec2(1, 0)))) - heapAt(cellOf(vec2(here - ivec2(1, 0)))),
-                heapAt(cellOf(vec2(here + ivec2(0, 1)))) - heapAt(cellOf(vec2(here - ivec2(0, 1))))) / (2.0 * uRubble.mapLow.w);
-            float steep = length(slope);
-            bool slides = steep > 0.7;
+            // Rubble does not lie on rubble that stands steeper than it heaps at. The heap of
+            // the piece's own cell is set against each of the eight round it: where it is
+            // that much higher than one of them the piece is not held, and goes down, to come
+            // to rest where the heap is flatter. Its own cell is in the sum, so a heap one
+            // cell wide is seen as well as a ridge. The slope of the ground itself holds a
+            // piece as any ground does.
+            vec2 inMap = (position.xz - uRubble.mapLow.xz) / uRubble.mapLow.w;
+            ivec2 here = cellOf(inMap);
+            float own = heapAt(here);
+            vec2 lean = vec2(0.0);
+            float steep = 0.0;
+            for (int dz = -1; dz <= 1; ++dz)
+            {
+                for (int dx = -1; dx <= 1; ++dx)
+                {
+                    ivec2 there = here + ivec2(dx, dz);
+                    // Off the map there is nowhere to go down to.
+                    if ((dx == 0 && dz == 0) || there != cellOf(vec2(there)))
+                    {
+                        continue;
+                    }
+                    vec2 toward = vec2(float(dx), float(dz));
+                    float drop = (own - heapAt(there)) / (length(toward) * uRubble.mapLow.w);
+                    if (drop > 0.0)
+                    {
+                        lean += normalize(toward) * drop;
+                        steep = max(steep, drop);
+                    }
+                }
+            }
+            bool slides = steep > 0.7 && !covered;
             if (slides)
             {
-                velocity.xz -= slope / steep * (-uRubble.step.y) * min(steep, 2.0) * 0.6 * dt;
+                // Down is toward the lower cells, each by how far it drops; on a peak with
+                // the same drop all round, away from the middle of the cell, so that what
+                // lands on it goes every way and not all one way.
+                vec2 down = lean + (fract(inMap) - vec2(0.5)) * steep;
+                float pull = length(down);
+                down = pull > 1.0e-4 ? down / pull : vec2(1.0, 0.0);
+                // Nothing holds it there: the heap takes none of its speed.
+                velocity.xz += down * (-uRubble.step.y) * min(steep, 2.0) * 0.6 * dt;
+            }
+            else
+            {
+                velocity.xz *= max(1.0 - uRubble.step.w, 0.0);
             }
             // Slow enough on the ground: it lies there, and the heap is that much higher.
             if (!slides && length(velocity) < uRubble.counts.z && age > 0.25)
@@ -150,7 +223,13 @@ void main()
                 ivec2 cell = here;
                 // No more than its own height: a piece is not taller for the cell being small.
                 float raised = min(piece.extra.x / (uRubble.mapLow.w * uRubble.mapLow.w), 2.0 * radius);
-                atomicAdd(uHeap.counts[cell.y * int(uRubble.mapSize.x) + cell.x], uint(max(raised / uRubble.mapSize.z, 0.0) + 0.5));
+                // Under a roof it lies on what is under the heap's ground, and raises nothing.
+                uint added = covered ? 0u : uint(max(raised / uRubble.mapSize.z, 0.0) + 0.5);
+                if (added > 0u)
+                {
+                    atomicAdd(uHeap.counts[cell.y * int(uRubble.mapSize.x) + cell.x], added);
+                }
+                piece.extra.y = float(added);
             }
         }
         // One that has moved too long lies where it is, if it is on the ground, and goes

@@ -246,7 +246,9 @@ void Destructible::runEffects(Scene& scene, float dt)
     constexpr std::size_t kOut = 24;
     for (const EffectRequest& request : m_effectRequests)
     {
-        if (m_effects.size() >= kOut || request.kind < 0 || request.kind > 2 || m_effectIds[request.kind].empty())
+        // A group that comes off is seen and heard whatever else is out: there is one of
+        // them for many blocks.
+        if ((m_effects.size() >= kOut && request.kind != 1) || request.kind < 0 || request.kind > 2 || m_effectIds[request.kind].empty())
         {
             continue;
         }
@@ -255,6 +257,7 @@ void Destructible::runEffects(Scene& scene, float dt)
         {
             startEffectSounds(*made);
             m_effects.push_back({made, made->generation(), m_effectSeconds});
+            m_effectScene = &scene;
         }
     }
     m_effectRequests.clear();
@@ -279,6 +282,16 @@ bool Destructible::worldBounds(vector3& centre, float& radius) const
     }
     centre = worldPoint(m_middle);
     radius = m_reach * lengthScale(owner->worldMatrix());
+    return true;
+}
+
+bool Destructible::groundLevel(float& height) const
+{
+    if (!node() || !m_built || m_blocks.empty())
+    {
+        return false;
+    }
+    height = worldPoint({m_middle.x, m_baseY, m_middle.z}).y;
     return true;
 }
 
@@ -339,6 +352,8 @@ void Destructible::setBlocks(std::vector<DestructibleBlock> blocks)
     dropBody();
     m_doomed.clear();
     m_placed.clear();
+    // What had gone and was waiting to be thrown was of the blocks there were.
+    m_scattered.clear();
     for (Kind& kind : m_kinds)
     {
         if (kind.copies)
@@ -1973,12 +1988,13 @@ void Destructible::updateChunks()
     const bool world = m_world && !m_worldAlive.expired();
     const Matrix4 placed = owner->worldMatrix();
     // What the falling chunks hit in the last step. What they hit of their own building is
-    // not told.
+    // not told, but it breaks them up as anything else does: a storey that drops on the one
+    // under it is the fall shatterSpeed is for.
     if (world)
     {
-        for (const PhysicsContact& contact : m_world->contacts())
+        for (const PhysicsContact& contact : m_world->frameContacts())
         {
-            if (contact.compound == 0 || contact.other == owner)
+            if (contact.compound == 0)
             {
                 continue;
             }
@@ -1990,6 +2006,10 @@ void Destructible::updateChunks()
                 }
                 // Hard enough, and it breaks up: after the frame's hits are told.
                 chunk.shatter = chunk.shatter || (m_shatterSpeed > 0.f && chunk.moving && contact.speed >= m_shatterSpeed);
+                if (contact.other == owner)
+                {
+                    break;
+                }
                 DestructibleEvent event;
                 event.type = DestructibleEventType::Impact;
                 event.block = contact.part > 0 ? static_cast<int>(contact.part) - 1 : (chunk.blocks.empty() ? -1 : chunk.blocks.front());
@@ -2203,27 +2223,32 @@ void Destructible::update(Scene& scene, float dt, bool stepping)
     }
     // What this frame's events are seen and heard as: asked for here, begun by the scene
     // once it has walked its objects (runEffects).
+    // No more than six begin in a frame. A blast breaks many blocks and brings one group
+    // down: the group and what lands are asked for first, the blocks with what is left.
     constexpr std::size_t kBegun = 6;
-    for (const DestructibleEvent& event : m_events)
+    for (const bool blocks : {false, true})
     {
-        int kind = -1;
-        switch (event.type)
+        for (const DestructibleEvent& event : m_events)
         {
-        case DestructibleEventType::BlockBroken:
-            kind = 0;
-            break;
-        case DestructibleEventType::Collapse:
-            kind = 1;
-            break;
-        case DestructibleEventType::Impact:
-            kind = event.speed >= 1.5f ? 2 : -1;
-            break;
-        default:
-            break;
-        }
-        if (kind >= 0 && !m_effectIds[kind].empty() && m_effectRequests.size() < kBegun)
-        {
-            m_effectRequests.push_back({kind, event.point});
+            int kind = -1;
+            switch (event.type)
+            {
+            case DestructibleEventType::BlockBroken:
+                kind = 0;
+                break;
+            case DestructibleEventType::Collapse:
+                kind = 1;
+                break;
+            case DestructibleEventType::Impact:
+                kind = event.speed >= 1.5f ? 2 : -1;
+                break;
+            default:
+                break;
+            }
+            if (kind >= 0 && (kind == 0) == blocks && !m_effectIds[kind].empty() && m_effectRequests.size() < kBegun)
+            {
+                m_effectRequests.push_back({kind, event.point});
+            }
         }
     }
     if (!m_built && !m_buildFailed)
@@ -2289,10 +2314,18 @@ void Destructible::scatter(Scene& scene)
             // its rubble is the pieces of a box of the block's size, of the inside
             // material, the same for every block of that size, where the block's box is.
             const DestructibleBlock& block = m_blocks[static_cast<std::size_t>(gone.block)];
-            half = {std::max(block.halfExtents.x, 0.02f), std::max(block.halfExtents.y, 0.02f), std::max(block.halfExtents.z, 0.02f)};
-            const auto centimetres = [](float value) { return std::min(std::lround(value * 100.f), 1048575l); };
-            name = "box|" + std::to_string(centimetres(half.x)) + "x" + std::to_string(centimetres(half.y)) + "x" + std::to_string(centimetres(half.z)) +
-                   settingsName;
+            // The box of a block is as tight as its share of the mesh, so nearly every block
+            // has a size of its own. A shape is a draw and a fracture: the size is taken to
+            // the nearest of a ladder of sizes a quarter apart, which the eye does not tell
+            // in rubble, and the blocks of a mesh share a few shapes.
+            const auto rung = [](float value) { return static_cast<int>(std::lround(std::log(std::clamp(value, 0.02f, 1000.f) / 0.02f) / std::log(1.25f))); };
+            const int rungs[3] = {rung(block.halfExtents.x), rung(block.halfExtents.y), rung(block.halfExtents.z)};
+            half = {0.02f * std::pow(1.25f, static_cast<float>(rungs[0])), 0.02f * std::pow(1.25f, static_cast<float>(rungs[1])),
+                    0.02f * std::pow(1.25f, static_cast<float>(rungs[2]))};
+            // The material is in the name: with no inside material the pieces are of the
+            // destructible's own first one, which another destructible need not share.
+            const std::string& drawnWith = !m_insideMaterialId.empty() ? m_insideMaterialId : (m_materialIds.empty() ? none : m_materialIds[0]);
+            name = "box|" + std::to_string(rungs[0]) + "x" + std::to_string(rungs[1]) + "x" + std::to_string(rungs[2]) + "|" + drawnWith + settingsName;
             allInside = true;
             world = gone.world * placeOf(block.position, block.rotation);
         }
@@ -2442,6 +2475,21 @@ void Destructible::releaseGpu()
 
 void Destructible::onDetached()
 {
+    // The effects it has out go back to their pools: nothing else would give them back, and
+    // a pool with a limit would run dry.
+    if (m_effectScene)
+    {
+        for (const LiveEffect& effect : m_effects)
+        {
+            if (m_effectScene->isLive(effect.node, effect.generation))
+            {
+                m_effectScene->release(effect.node);
+            }
+        }
+    }
+    m_effects.clear();
+    m_effectRequests.clear();
+    m_effectScene = nullptr;
     releaseGpu();
     dropChunks();
     dropBody();

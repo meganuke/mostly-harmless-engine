@@ -27,7 +27,7 @@ This topic covers physics through MCP: colliders, the character controller, coll
 
 The editor also accepts mass, ccd, the centre and the rotation of the collider. The tool schema does not declare them.
 
-`contactReports` (false by default) makes the game hear of what the body meets: each contact that begins is in `PhysicsWorld::contacts()` for one step, with the two nodes, the place, the way from this body toward the other, how fast they came together and the impulse that stopped them. A behaviour reads the list in `onUpdate` or `onFixedUpdate`. A trigger tells none; what is inside it is `overlappingTriggers`.
+`contactReports` (false by default) makes the game hear of what the body meets: each contact that begins is in `PhysicsWorld::contacts()` for one step, with the two nodes, the place, the way from this body toward the other, how fast they came together and the impulse that stopped them. A behaviour reads `PhysicsWorld::contacts()` in `onFixedUpdate`, where it is the last tick's, or `PhysicsWorld::frameContacts()` in `onUpdate`, which holds those of every tick of the last frame. A trigger tells none; what is inside it is `overlappingTriggers`.
 
 ### Planar bodies
 
@@ -439,7 +439,9 @@ The answer has `missing`: the names in `bones` and `colliders` that have no node
 - Each bone follows the bone before it, so a turn of the first bone travels down the chain. Spring bones are for bones that only swing each by itself; a tail animator is for a chain that moves as one thing.
 - The result shows on the character's own mesh. Nothing new is drawn.
 - It works in the game, without physics. In the editor it does not move.
-- The node goes as a child of the character, next to its Animator. The bones are found by name under the character. A chain of plain nodes with no Animator works too.
+- The node goes as a child of the character, next to its Animator. The bones are found by name under the character. A chain of plain nodes with no Animator works too: its bones are looked for under the tail animator's parent, and another creature's Animator further up the tree is not taken.
+- A character mirrored with a negative scale has the mirror of the tail.
+- While the tail animator's node is not active, the bones are the animation's.
 
 ### Chains and colliders
 
@@ -449,7 +451,7 @@ The answer has `missing`: the names in `bones` and `colliders` that have no node
 - `colliders` are shapes the bones do not pass through: `{"node", "shape", "offset", "radius", "height", "halfSize"}`. `shape` is `sphere`, `capsule`, `box` or `plane`. A `plane` on a node at floor height keeps a tail from going through the floor.
 - A collider's node is looked for under the character and then in the whole scene.
 - Both lists replace the previous ones.
-- `collideWorld: true` also keeps the bones out of the solid colliders the scene already has (`set_collider`, tile maps, terrain, characters), so a tail lies on the level with no collider of its own. The character's own colliders are passed through; `worldIgnore` names more nodes to pass through and `worldLayers` is a mask of collision layers. The scene's `physicsEnabled` has to be on.
+- `collideWorld: true` also keeps the bones out of the solid colliders the scene already has (`set_collider`, tile maps, terrain, characters), so a tail lies on the level with no collider of its own. The character's own colliders are passed through (the nearest character controller over the character, or with none the nearest body that is not static), not those of a lift or a vehicle it rides; a one-way platform holds the tail from above only; `worldIgnore` names more nodes to pass through and `worldLayers` is a mask of collision layers. The scene's `physicsEnabled` has to be on.
 - In a 2D game set `collide2D: true`, and `axis2D` to the axis that points at the camera.
 - `collisionShape: "chain"` holds the whole bones out of the colliders, not only their origins: use it when a thin collider slips between two bones. `collideChains: true` keeps the chains of the node apart.
 
@@ -484,6 +486,7 @@ The answer has `missing`: the names in `chains`, `colliders` and `ikTarget` that
 
 - `axis` is the side of the mesh the chain runs along (`auto` is its longest), and its sign where the chain starts: start it where the mesh is attached.
 - It makes a new mesh in the library and bone nodes under the node. Save the scene before calling it.
+- Without `boneName` the bones take the first name the character has no bone of: `Tail0`..., then `TailB0`..., `TailC0`... A name the character already has is refused (`bones_exist`), and so is a chain whose names are too long for the mesh file (`bone_paths_too_long`: fewer bones or a shorter name).
 - Then configure the `Tail Animator` child it made with `set_tail_animator`.
 
 ## Wind

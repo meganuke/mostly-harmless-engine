@@ -127,6 +127,13 @@ bool skinMeshToChain(const Mesh& source, const ChainSkinOptions& options, Mesh& 
     end.parent = static_cast<std::int32_t>(bones) - 1;
     end.position = joints[bones] - joints[bones - 1];
     end.scale = {1.f, 1.f, 1.f};
+    // Each bone's path holds those of the bones before it, and a mesh file keeps 1024 bytes
+    // of one: past that the bones would not be found again.
+    constexpr std::size_t kMostPath = 1024;
+    if (end.path.size() > kMostPath)
+    {
+        return refuse(error, "bone_paths_too_long");
+    }
     skin.nodes.push_back(std::move(end));
 
     const Vertex* vertices = source.vertices();

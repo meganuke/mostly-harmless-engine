@@ -498,6 +498,24 @@ struct CompoundOwner
 };
 using CompoundOwners = std::unordered_map<std::uintptr_t, CompoundOwner>;
 
+// What does not move and is no compound: the ground under what stands on it as one.
+class GroundBodyFilter final : public JPH::BodyFilter
+{
+public:
+    explicit GroundBodyFilter(const CompoundOwners& compounds)
+        : m_compounds(compounds)
+    {
+    }
+
+    bool ShouldCollideLocked(const JPH::Body& body) const override
+    {
+        return body.IsStatic() && !body.IsSensor() && m_compounds.find(static_cast<std::uintptr_t>(body.GetUserData())) == m_compounds.end();
+    }
+
+private:
+    const CompoundOwners& m_compounds;
+};
+
 // How many bodies the next world is made for (PhysicsWorld::setCapacity).
 int g_worldCapacity = 4096;
 
@@ -588,15 +606,23 @@ public:
     Node* node = nullptr;
     std::uint32_t compound = 0;
     std::uint32_t part = 0;
+    bool oneWay = false;
 
     void OnBody(const JPH::Body& body) override
     {
         m_accept = false;
         m_pendingNode = nullptr;
         m_pendingCompound = 0;
+        m_pendingOneWay = false;
         if (!acceptQueryBody(body, owners, m_pendingNode))
         {
             return;
+        }
+        if (owners.bodies)
+        {
+            auto* collider = reinterpret_cast<Collider*>(static_cast<std::uintptr_t>(body.GetUserData()));
+            m_pendingOneWay =
+                owners.bodies->find(collider) != owners.bodies->end() && collider->oneWay() && !collider->isTrigger();
         }
         if (owners.compounds)
         {
@@ -624,6 +650,7 @@ public:
         normal = hitNormal;
         node = m_pendingNode;
         compound = m_pendingCompound;
+        oneWay = m_pendingOneWay;
         part = 0;
         if (compound != 0)
         {
@@ -640,6 +667,7 @@ private:
     bool m_accept = false;
     Node* m_pendingNode = nullptr;
     std::uint32_t m_pendingCompound = 0;
+    bool m_pendingOneWay = false;
 };
 
 void eachCollider(Node& node, const std::function<void(Collider&)>& visit)
@@ -4171,8 +4199,10 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
     std::mutex m_triggerMutex;
     std::unordered_map<std::uint64_t, TriggerContact> m_triggers;
     // The contacts of the last step (PhysicsWorld::contacts): added to by the jobs of a tick.
+    // And those of all the ticks of the last frame (PhysicsWorld::frameContacts).
     std::mutex m_contactMutex;
     std::vector<PhysicsContact> m_contacts;
+    std::vector<PhysicsContact> m_frameContacts;
     bool m_fullLogged = false;
     bool m_broadPhaseDirty = false;
     float m_stepRemainder = 0.f;
@@ -4289,6 +4319,7 @@ void PhysicsWorld::reset()
         m_impl->destroyCompoundRecord(m_impl->m_compounds.begin()->first);
     }
     m_impl->m_contacts.clear();
+    m_impl->m_frameContacts.clear();
     while (!m_impl->m_soft.empty())
     {
         m_impl->destroySoft(m_impl->m_soft.begin()->first);
@@ -4775,6 +4806,8 @@ void PhysicsWorld::step(float dt, Node* const* roots, int rootCount, bool simula
         integrateTick();
         ++ticks;
     }
+    // A step is a frame's ticks: the two lists are the same.
+    m_impl->m_frameContacts = m_impl->m_contacts;
     // The tick cap leaves the rest of a long frame unsimulated. Keeping it as debt would
     // run every later frame at the cap (fast-forward) until it drained. Drop whole ticks
     // and keep only the fraction for interpolation.
@@ -4790,14 +4823,20 @@ void PhysicsWorld::sync(Node* const* roots, int rootCount, bool simulate)
     {
         return;
     }
+    // A frame with no tick has no contacts of its own.
+    m_impl->m_frameContacts.clear();
     prepareStep(roots, rootCount, simulate);
 }
 
-void PhysicsWorld::tick(Node* const* roots, int rootCount, bool simulate)
+void PhysicsWorld::tick(Node* const* roots, int rootCount, bool simulate, bool sameFrame)
 {
     if (!m_impl)
     {
         return;
+    }
+    if (!sameFrame)
+    {
+        m_impl->m_frameContacts.clear();
     }
     if (!prepareStep(roots, rootCount, simulate))
     {
@@ -4809,6 +4848,7 @@ void PhysicsWorld::tick(Node* const* roots, int rootCount, bool simulate)
     // As in step: the game may have moved a character's node since the last tick.
     m_impl->m_characterWroteBack.clear();
     integrateTick();
+    m_impl->m_frameContacts.insert(m_impl->m_frameContacts.end(), m_impl->m_contacts.begin(), m_impl->m_contacts.end());
 }
 
 void PhysicsWorld::setStepRemainder(float remainder)
@@ -4834,6 +4874,12 @@ const std::vector<PhysicsContact>& PhysicsWorld::contacts() const
 {
     static const std::vector<PhysicsContact> none;
     return m_impl ? m_impl->m_contacts : none;
+}
+
+const std::vector<PhysicsContact>& PhysicsWorld::frameContacts() const
+{
+    static const std::vector<PhysicsContact> none;
+    return m_impl ? m_impl->m_frameContacts : none;
 }
 
 std::uint32_t PhysicsWorld::createCompound(const CompoundDesc& desc)
@@ -5476,6 +5522,7 @@ bool PhysicsWorld::raycast(const vector3& origin, const vector3& direction,
     out.node = collector.node;
     out.compound = collector.compound;
     out.part = collector.part;
+    out.oneWay = collector.oneWay;
     return true;
 }
 
@@ -5509,6 +5556,90 @@ bool PhysicsWorld::raycastStatic(const vector3& origin, const vector3& direction
     out.node = collector.node;
     out.compound = collector.compound;
     out.part = collector.part;
+    out.oneWay = collector.oneWay;
+    return true;
+}
+
+namespace
+{
+
+// Every place a ray enters something, in no order.
+class EveryHitCollector final : public JPH::CastRayCollector
+{
+public:
+    QueryOwners owners;
+    std::vector<float> fractions;
+
+    void OnBody(const JPH::Body& body) override
+    {
+        Node* node = nullptr;
+        m_accept = acceptQueryBody(body, owners, node);
+    }
+
+    void AddHit(const JPH::RayCastResult& result) override
+    {
+        if (m_accept)
+        {
+            fractions.push_back(result.mFraction);
+        }
+    }
+
+private:
+    bool m_accept = false;
+};
+
+} // namespace
+
+bool PhysicsWorld::raycastGround(const vector3& origin, const vector3& direction,
+    float maxDistance, PhysicsHit& out, std::uint32_t layerMask, float* below)
+{
+    out = {};
+    if (below)
+    {
+        *below = -1.f;
+    }
+    if (!m_impl || maxDistance <= 0.f || direction.lengthSquared() <= 1.0e-12f)
+    {
+        return false;
+    }
+    m_impl->ensureBroadPhase();
+    const vector3 dir = direction.normalized();
+    MaskedRayCollector collector;
+    collector.owners.bodies = &m_impl->m_bodies;
+    collector.owners.compounds = &m_impl->m_compoundOwners;
+    collector.owners.characters = &m_impl->m_characters;
+    collector.owners.mask = layerMask;
+    collector.ray = JPH::RRayCast(physics::toJoltR(origin), physics::toJolt(dir * maxDistance));
+    JPH::RayCastSettings settings;
+    GroundBodyFilter ground(m_impl->m_compoundOwners);
+    m_impl->m_system.GetNarrowPhaseQueryNoLock().CastRay(collector.ray, settings, collector, {}, {}, ground);
+    if (!collector.hit)
+    {
+        return false;
+    }
+    out.hit = true;
+    out.t = collector.fraction * maxDistance;
+    out.point = collector.point;
+    out.normal = collector.normal;
+    out.node = collector.node;
+    if (below)
+    {
+        // The same ray again for everything it enters: the nearest of those that is past
+        // the first by more than half a metre.
+        EveryHitCollector every;
+        every.owners = collector.owners;
+        m_impl->m_system.GetNarrowPhaseQueryNoLock().CastRay(collector.ray, settings, every, {}, {}, ground);
+        float next = -1.f;
+        for (const float fraction : every.fractions)
+        {
+            const float along = fraction * maxDistance;
+            if (along > out.t + 0.5f && (next < 0.f || along < next))
+            {
+                next = along;
+            }
+        }
+        *below = next;
+    }
     return true;
 }
 
@@ -5780,6 +5911,8 @@ void PhysicsWorld::capsuleContacts(const vector3& a, const vector3& b, float rad
 
     ContactCollector collector;
     collector.owners.bodies = &m_impl->m_bodies;
+    // Compounds too: what a destructible stands as and what falls off it.
+    collector.owners.compounds = &m_impl->m_compoundOwners;
     collector.owners.characters = &m_impl->m_characters;
     collector.owners.mask = layerMask;
     collector.ignore = ignore && !ignore->empty() ? ignore : nullptr;

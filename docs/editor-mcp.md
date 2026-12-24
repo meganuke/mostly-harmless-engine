@@ -939,7 +939,7 @@ A number out of its range, or a value that is not a number, answers `bad_` and t
 Returns every setting, with the layers by name, and:
 
 - `pieces`: how many meshes under the node will be blocks with `source` at `pieces`.
-- `cells`: how many cells the grid has over the mesh's box, the most blocks a cut can make. 0 with no mesh.
+- `cells`: how many cells the grid has over the mesh's box, the most blocks a cut can make: as the engine cuts, with no more than 64 cells along an axis. 0 with no mesh.
 
 Errors: `no_destructible_on_node`, `bad_source`, `like_not_found`, `like_has_no_mesh`, `bad_mesh`, `bad_materials`, `bad_cell`, `bad_maxSpan`, `bad_fragments`, `bad_insideMaterial`, `mesh_not_found`, `material_not_found`, and those above. Nothing changes on an error.
 
@@ -2180,7 +2180,7 @@ Errors: `no_wind_on_node`, `bad_<setting>` for a value that is not a number. A r
 Gives the mesh a node draws a chain of bones, so a tail animator can move it: for a tail, a tentacle, a rope or a blade of grass modelled as one mesh with no skeleton.
 
 - It cooks a copy of the mesh with the bones into the library and draws it on the node in place of the other.
-- It makes the bones' nodes under the node: `Tail0`, `Tail1`... each the parent of the next, and `TailEnd`, which marks where the last bone ends.
+- It makes the bones' nodes under the node: `Tail0`, `Tail1`... each the parent of the next, and `TailEnd`, which marks where the last bone ends. A tail animator finds its bones by name under the whole character, so the names are new to the character: without `boneName`, the first of `Tail`, `TailB`, `TailC`... that the character has no bone of.
 - It puts an Animator on the node when there is none on it or over it, and adds a `Tail Animator` child with the chain already set. Configure the motion with `set_tail_animator` on that child.
 - The scene has to be saved first.
 
@@ -2192,11 +2192,11 @@ Gives the mesh a node draws a chain of bones, so a tail animator can move it: fo
 | `start`, `end` | `[x, y, z]` | The line in the mesh's own space, in place of `axis`. Both or neither. |
 | `points` | list of `[x, y, z]` | A bent line, in place of the others: a bone from each point to the next. |
 | `smoothness` | number, default 0.8 | 0 to 1: how much two neighbouring bones share the mesh where they meet. 0 folds. |
-| `boneName` | string, default `Tail` | What the bones are called before their number. |
+| `boneName` | string | What the bones are called before their number. Left out: `Tail`, or the first of `TailB`, `TailC`... that is free. |
 
 Returns `meshId` (the new mesh), `bones`, `firstBone`, `lastBone` and `tailAnimator` (the child's name).
 
-Errors: `no_mesh_on_node`, `already_skinned`, `bones_exist` (the node already has a bone of that name), `bad_bones`, `bad_axis`, `bad_line`, `bad_points`, `bad_smoothness`, `bad_bone_name`, `empty_mesh`, `no_scene_path`, `prefab_edit_active`, `write_failed`, `library_failed`. A refused call changes nothing.
+Errors: `no_mesh_on_node`, `already_skinned`, `bones_exist` (the character already has a bone of that name: the node, or a node over it that has an Animator on it or on a child), `bone_paths_too_long` (a bone's path holds the names of the bones before it and a mesh file keeps 1024 bytes of one: fewer bones or a shorter name), `bad_bones`, `bad_axis`, `bad_line`, `bad_points`, `bad_smoothness`, `bad_bone_name`, `empty_mesh`, `no_scene_path`, `prefab_edit_active`, `write_failed`, `library_failed`. A refused call changes nothing.
 
 ## Liquids
 

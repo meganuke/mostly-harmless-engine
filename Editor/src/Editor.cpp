@@ -12156,13 +12156,42 @@ bool Editor::skinNodeMeshToChain(
     {
         return fail("no_mesh_on_node", "The node draws no mesh");
     }
+    // A tail animator finds its bones by name under the character, which may be a node over
+    // this one: the highest that has an Animator on it or on a child. Two meshes of one
+    // character cannot both have a Tail0.
+    mh::Node* character = &node;
+    for (mh::Node* above = &node; above; above = above->parent())
+    {
+        bool animated = false;
+        for (const auto& object : above->objects())
+        {
+            animated = animated || (object && object->asAnimator());
+        }
+        for (const auto& child : above->children())
+        {
+            if (!child)
+            {
+                continue;
+            }
+            for (const auto& object : child->objects())
+            {
+                animated = animated || (object && object->asAnimator());
+            }
+        }
+        character = animated ? above : character;
+    }
     if (options.name.empty())
     {
+        // The first that is free: Tail, TailB, TailC...
         options.name = "Tail";
+        for (char letter = 'B'; letter <= 'Z' && character->find(options.name + "0"); ++letter)
+        {
+            options.name = std::string("Tail") + letter;
+        }
     }
-    if (node.find(options.name + "0"))
+    if (character->find(options.name + "0"))
     {
-        return fail("bones_exist", "The node already has a bone called " + options.name + "0");
+        return fail("bones_exist", "The character already has a bone called " + options.name + "0");
     }
     if (options.points.empty() && (options.from - options.to).lengthSquared() < 1.0e-12f &&
         !mh::chainSkinLine(*source, axis.empty() ? std::string("auto") : axis, options.from, options.to))

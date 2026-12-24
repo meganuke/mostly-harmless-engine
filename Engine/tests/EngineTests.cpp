@@ -120,6 +120,9 @@
 #include <functional>
 #include <set>
 #include <cmath>
+#if defined(_MSC_VER) && defined(_DEBUG)
+#include <crtdbg.h>
+#endif
 #include <limits>
 #include <cstdio>
 #include <cstring>
@@ -10756,6 +10759,8 @@ void testRubble()
         std::vector<Write> writes;
         std::vector<mh::ComputeDispatch> dispatches;
         std::vector<float> counts;
+        // mapSize.w of each dispatch: where a pass of rubble_spawn begins in the list.
+        std::vector<float> firsts;
         std::uint32_t createBuffer(std::size_t bytes) override
         {
             sizes.push_back(bytes);
@@ -10786,6 +10791,7 @@ void testRubble()
             }
             counts.push_back(params[20]);
             counts.push_back(params[21]);
+            firsts.push_back(params[31]);
             mh::ComputeDispatch kept = run;
             kept.params = nullptr;
             dispatches.push_back(kept);
@@ -10837,14 +10843,89 @@ void testRubble()
         return shape;
     };
 
+    // ---- More shapes than runs.
+    {
+        // The renderer outlives the rubble, which gives its buffers back when it goes.
+        Drawer renderer;
+        Gpu& gpu = renderer.gpu;
+        mh::Rubble rubble;
+        rubble.setCapacity(1024);
+        const mh::Matrix4 where = mh::Matrix4::translation({0.f, 5.f, 0.f});
+        std::vector<int> shapes;
+        for (int i = 0; i < 400; ++i)
+        {
+            shapes.push_back(rubble.addShape(shapeOf(static_cast<float>(i))));
+        }
+        // A piece of each of 128 shapes: every run has one, none sent yet (the first sixteen
+        // shapes have the first run of a row each, the rest the runs between). Two shapes
+        // more take runs 0 and 1, of the first shape and of the seventeenth, whose pieces
+        // were still waiting.
+        for (int i = 0; i < 130; ++i)
+        {
+            rubble.spawn(shapes[static_cast<std::size_t>(i)], where, {}, {});
+        }
+        CHECK(rubble.waiting() == 130 && rubble.placesTaken() == 128);
+        rubble.update(1.f / 60.f);
+        rubble.submit(renderer, nullptr, materialOf);
+        std::vector<NewPiece> sent;
+        for (const Write& write : gpu.writes)
+        {
+            if (write.buffer == 3)
+            {
+                sent = newPieces(write);
+            }
+        }
+        // Two records that empty runs 0 and 1, then 128 pieces: the two that waited for
+        // those runs are not among them, and the two new shapes have the runs' first places.
+        CHECK(sent.size() == 130 && rubble.waiting() == 0);
+        if (sent.size() == 130)
+        {
+            CHECK(sent[0].slot[1] == 8u && sent[0].slot[0] == 0u && sent[1].slot[1] == 8u && sent[1].slot[0] == 8u);
+            int stale = 0;
+            int inFirst = 0;
+            int inSecond = 0;
+            for (std::size_t i = 2; i < sent.size(); ++i)
+            {
+                stale += sent[i].slot[1] != 0u || near(sent[i].centre[0], 0.f) || near(sent[i].centre[0], 16.f) ? 1 : 0;
+                inFirst += sent[i].slot[0] == 0u && near(sent[i].centre[0], 128.f) ? 1 : 0;
+                inSecond += sent[i].slot[0] == 8u && near(sent[i].centre[0], 129.f) ? 1 : 0;
+            }
+            CHECK(stale == 0 && inFirst == 1 && inSecond == 1);
+            CHECK(gpu.dispatches.size() == 3 && gpu.dispatches[0].program == 11u && gpu.dispatches[1].program == 11u && gpu.dispatches[2].program == 12u);
+            CHECK(gpu.firsts.size() == 3 && near(gpu.counts[1], 2.f) && near(gpu.firsts[0], 0.f) && near(gpu.counts[3], 128.f) && near(gpu.firsts[1], 2.f));
+        }
+        // Twenty thousand pieces of 400 shapes turn about: each takes a run from another.
+        // What waits is never more than was asked for, and a few frames send it all.
+        for (int i = 0; i < 20000; ++i)
+        {
+            rubble.spawn(shapes[static_cast<std::size_t>(i % 400)], where, {}, {});
+        }
+        CHECK(rubble.waiting() <= 20000 && rubble.placesTaken() <= 1024);
+        int frames = 0;
+        std::size_t most = 0;
+        while (rubble.waiting() > 0 && frames < 100)
+        {
+            gpu.writes.clear();
+            rubble.submit(renderer, nullptr, materialOf);
+            for (const Write& write : gpu.writes)
+            {
+                most = write.buffer == 3 ? std::max(most, write.bytes.size() / sizeof(NewPiece)) : most;
+            }
+            ++frames;
+        }
+        CHECK(rubble.waiting() == 0 && frames <= 6 && most <= 4096u + 128u);
+    }
+
     // ---- Places.
     {
         mh::Rubble rubble;
-        CHECK(rubble.capacity() == 65536 && rubble.runSize() == 512 && rubble.placesTaken() == 0 && rubble.spawned() == 0);
+        // 1024 runs of 64 slots; the least there is, 128 runs of 8; the most, 1024 of 256.
+        CHECK(rubble.capacity() == 65536 && rubble.runSize() == 64 && rubble.runCount() == 1024 && rubble.placesTaken() == 0 && rubble.spawned() == 0);
         rubble.setCapacity(10);
-        CHECK(rubble.capacity() == 1024 && rubble.runSize() == 8);
+        CHECK(rubble.capacity() == 1024 && rubble.runSize() == 8 && rubble.runCount() == 128);
         rubble.setCapacity(1 << 24);
-        CHECK(rubble.capacity() == 262144);
+        CHECK(rubble.capacity() == 262144 && rubble.runSize() == 256 && rubble.runCount() == 1024);
+        CHECK(rubble.castShadows());
         rubble.setCapacity(1024);
         const mh::RubbleShape first = shapeOf(1.f);
         const int a = rubble.addShape(first);
@@ -10901,25 +10982,32 @@ void testRubble()
             CHECK(near(begun[0].velocity[1], 2.f) && near(begun[0].velocity[3], 0.2f) && near(begun[0].spin[1], 4.f) && near(begun[0].centre[3], 2.f));
             CHECK(begun[0].extra[0] > 0.02f * 8.f && begun[0].extra[0] < 0.02f * 8.f * 2.f);
         }
-        // Each run is a list for each of the shape's two materials, after the record that
-        // is no piece; while a piece may still move no shadow map keeps them.
-        CHECK(renderer.runs.size() == 6);
-        if (renderer.runs.size() == 6)
+        // Its three runs are in a row, and so one list for each of the shape's two materials,
+        // after the record that is no piece; while a piece may still move no shadow map
+        // keeps them.
+        CHECK(renderer.runs.size() == 2);
+        if (renderer.runs.size() == 2)
         {
-            CHECK(renderer.runs[0].firstRecord == 1 && renderer.runs[0].count == 8 && renderer.runs[0].indexOffset == 0 && renderer.runs[1].indexOffset == 3);
-            CHECK(renderer.runs[2].firstRecord == 9 && renderer.runs[4].firstRecord == 17 && renderer.runs[4].count == 4);
+            CHECK(renderer.runs[0].firstRecord == 1 && renderer.runs[0].count == 20 && renderer.runs[0].indexOffset == 0 && renderer.runs[1].indexOffset == 3);
+            CHECK(renderer.runs[1].firstRecord == 1 && renderer.runs[1].count == 20);
             CHECK(renderer.runs[0].castShadows && renderer.runs[0].stillKey == 0);
         }
         // After as long as a piece may move, they are all at rest, and one may.
         renderer.runs.clear();
         rubble.update(13.f);
         rubble.submit(renderer, nullptr, materialOf);
-        CHECK(renderer.runs.size() == 6 && renderer.runs[0].stillKey != 0 && renderer.runs[0].stillKey != renderer.runs[2].stillKey);
+        CHECK(renderer.runs.size() == 2 && renderer.runs[0].stillKey != 0 && renderer.runs[0].stillKey != renderer.runs[1].stillKey);
         // Until another begins.
         renderer.runs.clear();
         rubble.spawn(a, where, {}, {});
         rubble.submit(renderer, nullptr, materialOf);
-        CHECK(renderer.runs.size() == 6 && renderer.runs[0].stillKey == 0 && rubble.placesTaken() == 21);
+        CHECK(renderer.runs.size() == 2 && renderer.runs[0].stillKey == 0 && rubble.placesTaken() == 21);
+        // Rubble that casts no shadow says so on every list.
+        renderer.runs.clear();
+        rubble.setCastShadows(false);
+        rubble.submit(renderer, nullptr, materialOf);
+        CHECK(!renderer.runs.empty() && !renderer.runs[0].castShadows && !rubble.castShadows());
+        rubble.setCastShadows(true);
 
         // Every place taken by the one shape: its next piece takes the place of its oldest.
         for (int i = 21; i < 1024; ++i)
@@ -10943,8 +11031,11 @@ void testRubble()
             }
         }
         CHECK(rubble.placesTaken() == 1024 && begun.size() == 1 && begun[0].slot[0] == 0);
-        // Another shape has no run: it takes the oldest, whose other pieces go.
+        // Another shape has no run: it takes the oldest, whose pieces go.
         gpu.writes.clear();
+        gpu.dispatches.clear();
+        gpu.counts.clear();
+        gpu.firsts.clear();
         rubble.spawn(b, where, {}, {});
         rubble.submit(renderer, nullptr, materialOf);
         begun.clear();
@@ -10955,21 +11046,15 @@ void testRubble()
                 begun = newPieces(write);
             }
         }
-        CHECK(begun.size() == 8 && rubble.placesTaken() == 1024 - 7);
-        if (begun.size() == 8)
+        CHECK(begun.size() == 2 && rubble.placesTaken() == 1024 - 7);
+        if (begun.size() == 2)
         {
-            // Seven places emptied and the new piece in the first of the run, all in one run.
-            int emptied = 0;
-            int filled = 0;
-            const std::uint32_t run = begun[7].slot[0] / 8u;
-            bool oneRun = true;
-            for (const NewPiece& piece : begun)
-            {
-                emptied += piece.position[3] == 0.f ? 1 : 0;
-                filled += piece.position[3] == 1.f ? 1 : 0;
-                oneRun = oneRun && piece.slot[0] / 8u == run;
-            }
-            CHECK(emptied == 7 && filled == 1 && oneRun && begun[7].slot[0] % 8u == 0 && near(begun[7].centre[0], 2.f));
+            // One record empties the run, all eight places of it, and the new piece goes into
+            // its first: two passes of the program over the one list, the emptying first.
+            CHECK(begun[0].slot[1] == 8u && begun[0].slot[0] % 8u == 0 && begun[0].position[3] == 0.f);
+            CHECK(begun[1].slot[1] == 0u && begun[1].slot[0] == begun[0].slot[0] && begun[1].position[3] == 1.f && near(begun[1].centre[0], 2.f));
+            CHECK(gpu.dispatches.size() == 3 && gpu.dispatches[0].program == 11u && gpu.dispatches[1].program == 11u && gpu.dispatches[2].program == 12u);
+            CHECK(gpu.firsts.size() == 3 && near(gpu.counts[1], 1.f) && near(gpu.firsts[0], 0.f) && near(gpu.counts[3], 1.f) && near(gpu.firsts[1], 1.f));
         }
         // Let go of: every place is free, and the GPU's are emptied with the heap.
         gpu.writes.clear();
@@ -11001,13 +11086,20 @@ void testRubble()
         mh::Node* step = scene.createEmptyNode(&scene.root(), "Step");
         step->setPosition({6.f, 1.f, 0.f});
         scene.addCollider(step)->setHalfExtents({2.f, 1.f, 8.f});
-        // And a slab 5 up over the middle that is a compound, as a building's body is.
-        mh::CompoundPart slab;
-        slab.position = {0.f, 5.f, 0.f};
-        slab.halfExtents = {3.f, 0.2f, 3.f};
+        // A canopy 4 up that is a collider too: a roof with the ground under it.
+        mh::Node* canopy = scene.createEmptyNode(&scene.root(), "Canopy");
+        canopy->setPosition({-6.f, 4.f, -6.f});
+        scene.addCollider(canopy)->setHalfExtents({1.f, 0.1f, 1.f});
+        // And a compound, as a building's body is: a slab 5 up over the middle and a block
+        // four metres tall that stands on the ground beside it.
+        mh::CompoundPart slab[2];
+        slab[0].position = {0.f, 5.f, 0.f};
+        slab[0].halfExtents = {3.f, 0.2f, 3.f};
+        slab[1].position = {-3.f, 2.f, 5.f};
+        slab[1].halfExtents = {0.5f, 2.f, 0.5f};
         mh::CompoundDesc roof;
-        roof.parts = &slab;
-        roof.partCount = 1;
+        roof.parts = slab;
+        roof.partCount = 2;
         // With a node behind it, as a destructible's has: a ray finds no body that has none.
         roof.owner = scene.createEmptyNode(&scene.root(), "Building");
         const std::uint32_t roofBody = scene.physics().createCompound(roof);
@@ -11022,26 +11114,52 @@ void testRubble()
         rubble.setRegion({-8.f, -2.f, -8.f}, {8.f, 10.f, 8.f});
         rubble.spawn(shape, mh::Matrix4::identity(), {}, {});
         rubble.submit(renderer, &scene.physics(), materialOf);
-        // The map: 32 by 32 cells of half a metre, written to the fourth buffer.
+        // The map: the box out to a grid of 16 m, 64 by 64 cells of half a metre, two heights
+        // a cell, written to the fourth buffer.
         std::vector<float> heights;
+        int mapWrites = 0;
         for (const Write& write : renderer.gpu.writes)
         {
             if (write.buffer == 4)
             {
                 heights.resize(write.bytes.size() / sizeof(float));
                 std::memcpy(heights.data(), write.bytes.data(), heights.size() * sizeof(float));
+                ++mapWrites;
             }
         }
-        CHECK(heights.size() == 32u * 32u);
-        if (heights.size() == 32u * 32u)
+        CHECK(heights.size() == 2u * 64u * 64u && mapWrites == 1);
+        if (heights.size() == 2u * 64u * 64u)
         {
-            const auto at = [&heights](float x, float z) {
-                return heights[static_cast<std::size_t>((z + 8.f) / 0.5f) * 32u + static_cast<std::size_t>((x + 8.f) / 0.5f)];
+            const auto cellOf = [](float x, float z) {
+                return static_cast<std::size_t>((z + 16.f) / 0.5f) * 64u + static_cast<std::size_t>((x + 16.f) / 0.5f);
             };
+            const auto at = [&](float x, float z) { return heights[cellOf(x, z)]; };
+            const auto under = [&](float x, float z) { return heights[64u * 64u + cellOf(x, z)]; };
             // The ground at 0 under the slab, which is passed through, and beside it; the
             // step at 2.
             CHECK(near(at(0.2f, 0.2f), 0.f, 0.05f) && near(at(-6.f, 3.f), 0.f, 0.05f) && near(at(6.2f, 0.2f), 2.f, 0.05f));
+            // Under the block of four metres too: a ray is not stopped inside a compound.
+            CHECK(near(at(-2.8f, 5.2f), 0.f, 0.05f));
+            // The canopy is ground to what falls on it, and the ground under it is the
+            // map's second height; so is the ground the step stands on. Where nothing is
+            // over the ground, nothing is under it.
+            CHECK(near(at(-5.8f, -5.8f), 4.1f, 0.05f));
+            CHECK(near(under(-5.8f, -5.8f), 0.f, 0.05f));
+            CHECK(under(0.2f, 0.2f) < -500.f && near(under(6.2f, 0.2f), 0.f, 0.05f));
         }
+        // A box inside the map, as when a destructible goes or moves: the map stays, and the
+        // heap on it.
+        renderer.gpu.writes.clear();
+        rubble.setRegion({-4.f, 0.f, -4.f}, {5.f, 6.f, 5.f});
+        rubble.submit(renderer, &scene.physics(), materialOf);
+        mapWrites = 0;
+        bool heapStartedAgain = false;
+        for (const Write& write : renderer.gpu.writes)
+        {
+            mapWrites += write.buffer == 4 ? 1 : 0;
+            heapStartedAgain = heapStartedAgain || write.buffer == 5;
+        }
+        CHECK(mapWrites == 0 && !heapStartedAgain && renderer.gpu.made == 5);
     }
 
     // ---- What a destructible turns into rubble.
@@ -11132,7 +11250,91 @@ void testRubble()
             CHECK(hit && !post->chunkMoving(0) && whole == (shatter == 0.f || shatter > 10.f));
             CHECK(mh::Destructible::movingChunks() == 0);
         }
+        // What it lands on may be its own building: a block held a metre over a wide base by
+        // a prop that is broken. It lands on the base at over 4 m/s, which nobody is told of,
+        // and with a speed set under that it breaks up there as it would on the ground.
+        for (const float shatter : {0.f, 2.f})
+        {
+            mh::Scene scene;
+            scene.physics().setSingleThreaded(true);
+            mh::Node* ground = scene.createEmptyNode(&scene.root(), "Ground");
+            ground->setPosition({0.f, -0.5f, 0.f});
+            scene.addCollider(ground)->setHalfExtents({20.f, 0.5f, 20.f});
+            mh::Node* node = scene.createDestructibleNode(&scene.root(), "House");
+            mh::Destructible* house = nullptr;
+            for (const auto& object : node->objects())
+            {
+                house = object && object->asDestructible() ? object->asDestructible() : house;
+            }
+            if (!house)
+            {
+                CHECK(false);
+                continue;
+            }
+            std::vector<mh::DestructibleBlock> blocks(3);
+            blocks[0].position = {0.f, 0.5f, 0.f};
+            blocks[0].halfExtents = {1.5f, 0.5f, 1.5f};
+            blocks[1].position = {0.f, 1.5f, 0.f};
+            blocks[1].halfExtents = {0.25f, 0.5f, 0.25f};
+            blocks[2].position = {0.f, 3.f, 0.f};
+            blocks[2].halfExtents = {0.5f, 1.f, 0.5f};
+            house->setBlocks(blocks);
+            house->setWarning(0.f);
+            house->setShatterSpeed(shatter);
+            for (int i = 0; i < 3; ++i)
+            {
+                scene.update(1.f / 60.f);
+            }
+            CHECK(house->breakBlock(1) && house->chunkCount() == 1 && house->chunkMoving(0));
+            bool told = false;
+            for (int i = 0; i < 240; ++i)
+            {
+                scene.update(1.f / 60.f);
+                for (const mh::DestructibleEvent& event : house->events())
+                {
+                    told = told || event.type == mh::DestructibleEventType::Impact;
+                }
+            }
+            mh::Matrix4 where;
+            const bool whole = house->chunkPlace(0, where);
+            CHECK(!told && !house->chunkMoving(0) && whole == (shatter == 0.f) && house->block(0).standing);
+        }
         mh::Destructible::setMaxMovingChunks(limit);
+    }
+
+    // ---- Where nothing says how high the ground is, it is as high as the scene says.
+    {
+        Drawer renderer;
+        mh::Rubble rubble;
+        const int shape = rubble.addShape(shapeOf(0.f));
+        rubble.setFloor(3.f);
+        rubble.spawn(shape, mh::Matrix4::identity(), {}, {});
+        rubble.submit(renderer, nullptr, materialOf);
+        std::vector<float> level;
+        for (const Write& write : renderer.gpu.writes)
+        {
+            if (write.buffer == 4)
+            {
+                level.resize(write.bytes.size() / sizeof(float));
+                std::memcpy(level.data(), write.bytes.data(), level.size() * sizeof(float));
+            }
+        }
+        CHECK(level.size() == 2 && near(level[0], 3.f) && level[1] < -500.f);
+        // And when the scene says another height, the one cell is written again.
+        renderer.gpu.writes.clear();
+        rubble.setFloor(-2.f);
+        rubble.submit(renderer, nullptr, materialOf);
+        bool again = false;
+        for (const Write& write : renderer.gpu.writes)
+        {
+            if (write.buffer == 4 && write.bytes.size() == 2 * sizeof(float))
+            {
+                float first = 0.f;
+                std::memcpy(&first, write.bytes.data(), sizeof(float));
+                again = near(first, -2.f);
+            }
+        }
+        CHECK(again);
     }
 }
 
@@ -11245,6 +11447,63 @@ void testDestructibleEffects()
             }
             CHECK(kept);
         }
+    }
+    {
+        // A blast that breaks eight blocks and brings a ninth down: six effects begin in a
+        // frame, and the one of the group that came off is among them, before the blocks'.
+        write(
+            "project.json",
+            R"({"assets": [{"id": "Dust", "type": "prefab", "file": "prefabs/Dust.json"}, {"id": "Thud", "type": "prefab", "file": "prefabs/Thud.json"}]})");
+        NullRenderSystem renderer;
+        mh::Scene scene;
+        CHECK(scene.load(
+            nlohmann::json::parse(R"({"name": "row", "kind": "world3d", "nodes": [{"name": "Row", "objects": [{"type": "destructible",
+                "warning": 0, "breakEffect": "Dust", "collapseEffect": "Thud", "effectSeconds": 5}]}]})"),
+            "row.json", renderer, 1.f));
+        scene.physics().setSingleThreaded(true);
+        mh::Node* ground = scene.createEmptyNode(&scene.root(), "Ground");
+        ground->setPosition({0.f, -0.5f, 0.f});
+        scene.addCollider(ground)->setHalfExtents({40.f, 0.5f, 40.f});
+        mh::Node* rowNode = scene.root().find("Row");
+        mh::Destructible* row = nullptr;
+        if (rowNode)
+        {
+            for (const auto& object : rowNode->objects())
+            {
+                row = object && object->asDestructible() ? object->asDestructible() : row;
+            }
+        }
+        CHECK(row);
+        if (row)
+        {
+            // Eight blocks in a row on the ground and one on the first of them.
+            std::vector<mh::DestructibleBlock> blocks(9);
+            for (int i = 0; i < 8; ++i)
+            {
+                blocks[static_cast<std::size_t>(i)].position = {static_cast<float>(i), 0.5f, 0.f};
+                blocks[static_cast<std::size_t>(i)].halfExtents = {0.5f, 0.5f, 0.5f};
+            }
+            blocks[8].position = {0.f, 1.5f, 0.f};
+            blocks[8].halfExtents = {0.5f, 0.5f, 0.5f};
+            row->setBlocks(blocks);
+            scene.update(1.f / 60.f);
+            // A blast that reaches the eight on the ground, 3 m away at most, and not the one
+            // on top, 3.1 m away.
+            CHECK(row->damage({3.5f, 0.2f, 0.f}, 3.05f, 1.0e6f) == 8);
+            scene.update(1.f / 60.f);
+            scene.update(1.f / 60.f);
+            CHECK(scene.poolLive("Thud") == 1 && scene.poolLive("Dust") >= 1 && scene.poolLive("Thud") + scene.poolLive("Dust") <= 6);
+            // The destructible goes: what it had out goes back to its pools.
+            scene.destroy(rowNode);
+            scene.flushDestroyed();
+            CHECK(scene.poolLive("Thud") == 0 && scene.poolLive("Dust") == 0);
+        }
+        // Another scene read into this one has rubble of its own: not the map of this
+        // one's ground, nor the shapes of its meshes.
+        scene.rubble().setCapacity(2048);
+        CHECK(scene.rubble().capacity() == 2048);
+        CHECK(scene.load(nlohmann::json::parse(R"({"name": "next", "kind": "world3d", "nodes": []})"), "next.json", renderer, 1.f));
+        CHECK(scene.rubble().capacity() == 65536 && scene.rubble().shapeCount() == 0);
     }
     {
         // An effect with a sound is heard every time it comes out of its pool, not only the
@@ -11898,6 +12157,123 @@ void testFracture()
         CHECK(near(surfaceOf(broken, 0), 4.f, 1.0e-3f) && near(surfaceOf(broken, 1), 0.f, 1.0e-6f));
         Soup none;
         CHECK(!mh::fracture(none.source(), settings, broken) && broken.pieces.empty());
+        // A box with no lid and a small closed thing in its middle, a bolt: the faces inside
+        // are still the box's, as much of them as with no bolt, and not the bolt's alone on
+        // the planes that cross it.
+        mh::Fractured plain;
+        CHECK(mh::fracture(open.source(), settings, plain));
+        const float plainInside = surfaceOf(plain, 1);
+        box(open, {0.f, 0.f, 0.f}, {0.1f, 0.1f, 0.1f});
+        CHECK(mh::fracture(open.source(), settings, broken) && !broken.solid && broken.pieces.size() == 8);
+        CHECK(plainInside > 1.f && surfaceOf(broken, 1) > 0.95f * plainInside);
+    }
+    {
+        std::vector<mh::Vertex> cut;
+        bool up = false;
+        // Rooms on a grid: four hollows whose sides are in line, in a slab 6 by 6. The face
+        // of the cut is the slab less the four, and none of it is over a room. The same with
+        // two rooms in a row whose sides are one line.
+        Soup rooms;
+        box(rooms, {0.f, 0.f, 0.f}, {3.f, 1.f, 3.f});
+        for (const float x : {-1.5f, 1.5f})
+        {
+            for (const float z : {-1.5f, 1.5f})
+            {
+                box(rooms, {x, 0.f, z}, {0.5f, 0.5f, 0.5f}, true);
+            }
+        }
+        mh::meshSection(rooms.source(), {0.f, 1.f, 0.f}, 0.f, 1.f, cut);
+        CHECK(near(areaOf(cut, {0.f, 1.f, 0.f}, up), 32.f, 1.0e-3f) && up);
+        bool overRoom = false;
+        for (std::size_t i = 0; i + 2 < cut.size(); i += 3)
+        {
+            const mh::vector3 middle = (cut[i].position + cut[i + 1].position + cut[i + 2].position) * (1.f / 3.f);
+            overRoom = overRoom || (std::fabs(std::fabs(middle.x) - 1.5f) < 0.49f && std::fabs(std::fabs(middle.z) - 1.5f) < 0.49f);
+        }
+        CHECK(!overRoom);
+        Soup row;
+        box(row, {0.f, 0.f, 0.f}, {1.f, 1.f, 3.f});
+        box(row, {0.f, 0.f, -1.5f}, {0.5f, 0.5f, 0.5f}, true);
+        box(row, {0.f, 0.f, 1.5f}, {0.5f, 0.5f, 0.5f}, true);
+        cut.clear();
+        mh::meshSection(row.source(), {0.f, 1.f, 0.f}, 0.f, 1.f, cut);
+        CHECK(near(areaOf(cut, {0.f, 1.f, 0.f}, up), 10.f, 1.0e-3f) && up);
+        cut.clear();
+        mh::meshSection(row.source(), {1.f, 0.f, 0.f}, 0.f, 1.f, cut);
+        CHECK(near(areaOf(cut, {1.f, 0.f, 0.f}, up), 10.f, 1.0e-3f) && up);
+        // A step at the height of the cut, in one closed surface: a slab 2 by 2 with a block
+        // on half of it. The step's own face closes its half; the cut's face is what the
+        // block stands on, 1 by 2.
+        Soup step;
+        box(step, {1.f, -0.5f, 1.f}, {1.f, 0.5f, 1.f}, false, 4u | 1u | 2u);
+        for (const float z : {0.f, 2.f})
+        {
+            // The slab's long sides in two, so that no edge ends part of the way along another.
+            const bool near0 = z == 0.f;
+            for (const float x : {0.f, 1.f})
+            {
+                if (near0)
+                {
+                    face(step, {x + 1.f, -1.f, z}, {x, -1.f, z}, {x, 0.f, z}, {x + 1.f, 0.f, z}, false);
+                }
+                else
+                {
+                    face(step, {x, -1.f, z}, {x + 1.f, -1.f, z}, {x + 1.f, 0.f, z}, {x, 0.f, z}, false);
+                }
+            }
+        }
+        face(step, {1.f, 0.f, 2.f}, {2.f, 0.f, 2.f}, {2.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, false);
+        box(step, {0.5f, 0.5f, 1.f}, {0.5f, 0.5f, 1.f}, false, 63u & ~4u);
+        cut.clear();
+        mh::meshSection(step.source(), {0.f, 1.f, 0.f}, 0.f, 1.f, cut);
+        bool onBlock = true;
+        for (const mh::Vertex& vertex : cut)
+        {
+            onBlock = onBlock && vertex.position.x < 1.001f;
+        }
+        CHECK(near(areaOf(cut, {0.f, 1.f, 0.f}, up), 2.f, 1.0e-3f) && up && onBlock);
+        // Three lines in a row, each too short to count: the loop still closes over them.
+        Soup notched;
+        const float tiny = 1.9e-5f;
+        const mh::vector3 outline[7] = {{0.f, 0.f, 0.f}, {2.f, 0.f, 0.f}, {2.f, 0.f, 1.f}, {2.f - tiny, 0.f, 1.f}, {2.f - 2.f * tiny, 0.f, 1.f},
+                                        {2.f - 3.f * tiny, 0.f, 1.f}, {0.f, 0.f, 1.f}};
+        for (int i = 0; i < 7; ++i)
+        {
+            const mh::vector3 a = outline[i];
+            const mh::vector3 b = outline[(i + 1) % 7];
+            face(notched, {b.x, -1.f, b.z}, {a.x, -1.f, a.z}, {a.x, 1.f, a.z}, {b.x, 1.f, b.z}, false);
+        }
+        cut.clear();
+        mh::meshSection(notched.source(), {0.f, 1.f, 0.f}, 0.f, 1.f, cut);
+        CHECK(near(areaOf(cut, {0.f, 1.f, 0.f}, up), 2.f, 1.0e-3f) && up);
+        // Far from the origin a small solid is cut as it is near it.
+        Soup far;
+        box(far, {2000.25f, 0.f, 1500.75f}, {0.25f, 0.25f, 0.25f});
+        cut.clear();
+        mh::meshSection(far.source(), {0.f, 1.f, 0.f}, 0.f, 1.f, cut);
+        CHECK(near(areaOf(cut, {0.f, 1.f, 0.f}, up), 0.25f, 1.0e-3f) && up);
+        // A box all inside a solid breaks into pieces of the box, of the inside all over.
+        Soup rock;
+        box(rock, {0.f, 0.f, 0.f}, {5.f, 5.f, 5.f});
+        mh::FractureSettings settings;
+        settings.pieces = 4;
+        settings.within = true;
+        settings.withinMin = {0.f, 0.f, 0.f};
+        settings.withinMax = {1.f, 1.f, 1.f};
+        mh::Fractured broken;
+        CHECK(mh::fracture(rock.source(), settings, broken) && broken.pieces.size() == 4);
+        float volume = 0.f;
+        float widest = 0.f;
+        for (const mh::FracturePiece& piece : broken.pieces)
+        {
+            volume += piece.volume;
+            widest = std::max(widest, opening(broken, piece));
+        }
+        CHECK(near(volume, 1.f, 2.0e-3f) && widest < 1.0e-3f && near(surfaceOf(broken, 0), 0.f, 1.0e-6f));
+        // And one all outside it is nothing.
+        settings.withinMin = {10.f, 10.f, 10.f};
+        settings.withinMax = {11.f, 11.f, 11.f};
+        CHECK(!mh::fracture(rock.source(), settings, broken));
     }
 }
 
@@ -32231,6 +32607,556 @@ void testTailAnimatorExtras()
     }
 }
 
+// TailAnimator, what a review found: whose bones a tail with no Animator of its own takes, the
+// skin given back when the chains go, the body it rides, a one-way platform, a bone asked for
+// by name once the nodes are gone, the first bone after a touch, the camera of another scene,
+// a tip with a node hung on the last bone, bone paths a mesh file cannot hold, a mirrored
+// character, a node turned off, a character found with no size, and the contacts of a
+// frame's ticks.
+void testTailAnimatorReview()
+{
+    const float stepDt = 1.f / 60.f;
+    const auto originOf = [](const mh::Node& node) {
+        const mh::Matrix4& world = node.worldMatrix();
+        return mh::vector3{world.m[12], world.m[13], world.m[14]};
+    };
+    const auto tailOn = [](mh::Node* holder) -> mh::TailAnimator* {
+        mh::TailAnimator* tail = nullptr;
+        for (const auto& object : holder->objects())
+        {
+            tail = object && object->asTailAnimator() ? object->asTailAnimator() : tail;
+        }
+        return tail;
+    };
+    const auto animatorOn = [](mh::Node* holder) -> mh::Animator* {
+        mh::Animator* animator = nullptr;
+        for (const auto& object : holder->objects())
+        {
+            animator = object && object->asAnimator() ? object->asAnimator() : animator;
+        }
+        return animator;
+    };
+    // T0 .. T3 under `body`, each the parent of the next.
+    const auto addBones = [](mh::Scene& scene, mh::Node* body, mh::Node** out, const mh::vector3& first, const mh::vector3& next) {
+        mh::Node* above = body;
+        for (int i = 0; i < 4; ++i)
+        {
+            mh::Node* bone = scene.createEmptyNode(above, "T" + std::to_string(i));
+            bone->setPosition(i == 0 ? first : next);
+            above = bone;
+            out[i] = bone;
+        }
+    };
+    // Character / Body / T0 .. T3 along -Z, as in testTailAnimator, under `parent`.
+    struct Rig
+    {
+        mh::Scene scene;
+        mh::Node* character = nullptr;
+        mh::Node* body = nullptr;
+        mh::Node* bones[4] = {};
+        mh::TailAnimator* tail = nullptr;
+    };
+    const auto build = [&](Rig& rig, bool animated, mh::Node* parent = nullptr, const mh::vector3& first = {0.f, 0.f, -0.2f},
+                           const mh::vector3& next = {0.f, 0.f, -0.5f}) {
+        rig.character = rig.scene.createEmptyNode(parent ? parent : &rig.scene.root(), "Character");
+        if (animated)
+        {
+            rig.character->attach(std::make_unique<mh::Animator>());
+        }
+        rig.body = rig.scene.createEmptyNode(rig.character, "Body");
+        rig.body->setPosition({0.f, 1.f, 0.f});
+        addBones(rig.scene, rig.body, rig.bones, first, next);
+        rig.tail = tailOn(rig.scene.createTailAnimatorNode(rig.character, "Tail Animator"));
+        mh::TailAnimatorSettings settings = rig.tail->settings();
+        settings.waving = false;
+        rig.tail->setSettings(settings);
+        rig.tail->setChains({{"T0", ""}});
+    };
+    const auto run = [&](Rig& rig, int updates) {
+        for (int i = 0; i < updates; ++i)
+        {
+            rig.scene.update(stepDt);
+        }
+    };
+    const auto walk = [&](Rig& rig, float from, int updates, float pace) {
+        for (int i = 1; i <= updates; ++i)
+        {
+            rig.character->setPosition({from + pace * static_cast<float>(i), 0.f, 0.f});
+            rig.scene.update(stepDt);
+        }
+    };
+    const auto set = [](Rig& rig, const std::function<void(mh::TailAnimatorSettings&)>& change) {
+        mh::TailAnimatorSettings settings = rig.tail->settings();
+        change(settings);
+        rig.tail->setSettings(settings);
+    };
+    // A skin whose one bone is T1, as the Animator poses it.
+    const auto skinOfT1 = [](mh::Mesh& mesh) {
+        mh::MeshSkin skin;
+        skin.nodes.resize(3);
+        skin.nodes[0].path = "Body";
+        skin.nodes[1].path = "Body/T0";
+        skin.nodes[1].parent = 0;
+        skin.nodes[2].path = "Body/T0/T1";
+        skin.nodes[2].parent = 1;
+        skin.nodes[2].position = {0.f, 0.f, -0.5f};
+        skin.bindings.resize(1);
+        skin.bindings[0].node = 2;
+        skin.bindings[0].offset = mh::Matrix4::identity();
+        mesh.setSkin(std::move(skin));
+    };
+
+    // Two creatures with bones of the same names, side by side. The first has its Animator
+    // on itself; the second has none, and its tail keeps to the second's bones.
+    {
+        mh::Scene scene;
+        mh::Node* group = scene.createEmptyNode(&scene.root(), "Creatures");
+        mh::Node* first = scene.createEmptyNode(group, "First");
+        first->attach(std::make_unique<mh::Animator>());
+        mh::Node* firstBones[4] = {};
+        addBones(scene, first, firstBones, {0.f, 1.f, -0.2f}, {0.f, 0.f, -0.5f});
+        mh::Node* second = scene.createEmptyNode(group, "Second");
+        second->setPosition({5.f, 0.f, 0.f});
+        mh::Node* secondBones[4] = {};
+        addBones(scene, second, secondBones, {0.f, 1.f, -0.2f}, {0.f, 0.f, -0.5f});
+        mh::TailAnimator* tail = tailOn(scene.createTailAnimatorNode(second, "Tail Animator"));
+        mh::TailAnimatorSettings settings = tail->settings();
+        settings.waving = false;
+        tail->setSettings(settings);
+        tail->setChains({{"T0", ""}});
+        scene.update(stepDt);
+        scene.update(stepDt);
+        mh::vector3 tip;
+        CHECK(tail->tipPosition("T0", tip) && near(tip.x, 5.f, 0.01f));
+        for (int i = 1; i <= 10; ++i)
+        {
+            second->setPosition({5.f + 0.1f * static_cast<float>(i), 0.f, 0.f});
+            scene.update(stepDt);
+        }
+        CHECK(originOf(*secondBones[3]).x < 5.95f);
+        const mh::quaternion still = firstBones[0]->rotation();
+        CHECK(near(still.x, 0.f) && near(still.y, 0.f) && near(still.z, 0.f) && near(originOf(*firstBones[3]).x, 0.f));
+    }
+
+    // A character whose Animator is on a model beside the tail's own branch, the bones under
+    // the model: that Animator is still the tail's. And with no chain left, the skin is the
+    // clip's again.
+    {
+        mh::Scene scene;
+        mh::Node* character = scene.createEmptyNode(&scene.root(), "Character");
+        mh::Node* model = scene.createEmptyNode(character, "Model");
+        model->attach(std::make_unique<mh::Animator>());
+        mh::Animator* animator = animatorOn(model);
+        mh::Node* body = scene.createEmptyNode(model, "Body");
+        body->setPosition({0.f, 1.f, 0.f});
+        mh::Node* bones[4] = {};
+        addBones(scene, body, bones, {0.f, 0.f, -0.2f}, {0.f, 0.f, -0.5f});
+        mh::Node* extras = scene.createEmptyNode(character, "Extras");
+        mh::TailAnimator* tail = tailOn(scene.createTailAnimatorNode(extras, "Tail Animator"));
+        mh::TailAnimatorSettings settings = tail->settings();
+        settings.waving = false;
+        tail->setSettings(settings);
+        tail->setChains({{"T0", ""}});
+        mh::Mesh mesh;
+        skinOfT1(mesh);
+        scene.update(stepDt);
+        scene.update(stepDt);
+        for (int i = 1; i <= 10; ++i)
+        {
+            character->setPosition({0.1f * static_cast<float>(i), 0.f, 0.f});
+            scene.update(stepDt);
+        }
+        const std::vector<mh::Matrix4>* palette = animator ? animator->skinPalette(mesh) : nullptr;
+        CHECK(palette && (*palette)[0].m[12] < -0.02f);
+        tail->setChains({});
+        scene.update(stepDt);
+        palette = animator ? animator->skinPalette(mesh) : nullptr;
+        CHECK(tail->resolvedChainCount() == 0 && palette && near((*palette)[0].m[12], 0.f, 0.001f));
+        const mh::quaternion back = bones[0]->rotation();
+        CHECK(near(back.x, 0.f) && near(back.y, 0.f) && near(back.z, 0.f));
+    }
+
+    // A character that rides a lift: the lift is the world, the character's own body is not.
+    {
+        Rig rig;
+        mh::Node* lift = rig.scene.createEmptyNode(&rig.scene.root(), "Lift");
+        lift->setPosition({0.f, 0.3f, 0.f});
+        mh::Collider* deck = rig.scene.addCollider(lift);
+        deck->setShape(mh::ColliderShape::Box);
+        deck->setHalfExtents({10.f, 0.3f, 10.f});
+        deck->setMotionType(mh::MotionType::Kinematic);
+        deck->setLayer(mh::kLayerEnvironment);
+        build(rig, false, lift);
+        rig.character->setPosition({0.f, -0.3f, 0.f});
+        rig.scene.setPhysicsEnabled(true);
+        mh::Collider* own = rig.scene.addCollider(rig.character);
+        own->setShape(mh::ColliderShape::Sphere);
+        own->setRadius(0.6f);
+        own->setCenter({0.f, 1.f, 0.f});
+        own->setMotionType(mh::MotionType::Kinematic);
+        own->setLayer(mh::kLayerCharacters);
+        set(rig, [](mh::TailAnimatorSettings& s) {
+            s.gravity = {0.f, -4.f, 0.f};
+            s.collideWorld = true;
+            s.radius = 0.05f;
+        });
+        run(rig, 300);
+        mh::vector3 tip;
+        bool above = rig.tail->tipPosition("T0", tip) && tip.y >= 0.65f - 0.01f;
+        for (int b = 1; b < 4; ++b)
+        {
+            above = above && originOf(*rig.bones[b]).y >= 0.65f - 0.01f;
+        }
+        CHECK(above);
+        CHECK((originOf(*rig.bones[1]) - originOf(*rig.body)).length() < 0.75f);
+    }
+    // A character controller is the body, whatever the nodes under it carry.
+    {
+        Rig rig;
+        mh::Node* walker = rig.scene.createEmptyNode(&rig.scene.root(), "Walker");
+        mh::CharacterController* legs = rig.scene.addCharacter(walker);
+        CHECK(legs != nullptr);
+        if (legs)
+        {
+            legs->setHeight(3.f);
+            legs->setRadius(0.9f);
+        }
+        build(rig, false, walker);
+        rig.scene.setPhysicsEnabled(true);
+        mh::Collider* hit = rig.scene.addCollider(rig.character);
+        hit->setShape(mh::ColliderShape::Sphere);
+        hit->setRadius(0.3f);
+        hit->setCenter({0.f, 1.f, 0.f});
+        hit->setMotionType(mh::MotionType::Kinematic);
+        set(rig, [](mh::TailAnimatorSettings& s) {
+            s.collideWorld = true;
+            s.radius = 0.05f;
+        });
+        run(rig, 120);
+        // T1 is 0.7 m from the body, inside the walker's capsule: it is not put out of it.
+        CHECK((originOf(*rig.bones[1]) - originOf(*rig.body)).length() < 0.75f);
+    }
+
+    // A one-way platform lets the tail come up through it with its character, and holds it
+    // from above.
+    {
+        Rig rig;
+        build(rig, false);
+        rig.scene.setPhysicsEnabled(true);
+        mh::Node* shelf = rig.scene.createEmptyNode(&rig.scene.root(), "Shelf");
+        shelf->setPosition({0.f, 1.55f, 0.f});
+        mh::Collider* deck = rig.scene.addCollider(shelf);
+        deck->setShape(mh::ColliderShape::Box);
+        deck->setHalfExtents({10.f, 0.05f, 10.f});
+        deck->setOneWay(true);
+        deck->setLayer(mh::kLayerEnvironment);
+        set(rig, [](mh::TailAnimatorSettings& s) {
+            s.gravity = {0.f, -4.f, 0.f};
+            s.collideWorld = true;
+            s.radius = 0.05f;
+        });
+        run(rig, 60);
+        mh::vector3 tip;
+        const auto over = [&]() {
+            bool all = rig.tail->tipPosition("T0", tip) && tip.y >= 1.65f - 0.02f;
+            for (int b = 1; b < 4; ++b)
+            {
+                all = all && originOf(*rig.bones[b]).y >= 1.65f - 0.02f;
+            }
+            return all;
+        };
+        // Up through it, well over it.
+        for (int i = 1; i <= 8; ++i)
+        {
+            rig.character->setPosition({0.f, 0.25f * static_cast<float>(i), 0.f});
+            rig.scene.update(stepDt);
+        }
+        run(rig, 120);
+        CHECK(over() && tip.y > 2.f);
+        // Down again to just over it: the tail lies on the shelf.
+        for (int i = 1; i <= 5; ++i)
+        {
+            rig.character->setPosition({0.f, 2.f - 0.25f * static_cast<float>(i), 0.f});
+            rig.scene.update(stepDt);
+        }
+        run(rig, 300);
+        CHECK(over());
+        // Loose, it would hang under the shelf.
+        set(rig, [](mh::TailAnimatorSettings& s) { s.collideWorld = false; });
+        run(rig, 300);
+        CHECK(rig.tail->tipPosition("T0", tip) && tip.y < 1.5f);
+    }
+
+    // A bone asked for by name between the nodes going and the next update.
+    {
+        Rig rig;
+        build(rig, false);
+        run(rig, 2);
+        mh::vector3 point;
+        CHECK(rig.tail->pointPosition("T2", point) && near(point.z, -1.2f, 0.01f));
+        rig.scene.destroyNode(rig.bones[0]);
+        CHECK(rig.tail->pointPosition("T2", point) && near(point.z, -1.2f, 0.01f));
+        rig.scene.update(stepDt);
+        CHECK(!rig.tail->pointPosition("T2", point) && rig.tail->resolvedChainCount() == 0);
+    }
+
+    // A loose first bone that touched a collider comes back as fast as one that never did.
+    {
+        float lag[2] = {};
+        for (int which = 0; which < 2; ++which)
+        {
+            Rig rig;
+            build(rig, false);
+            mh::Node* ball = rig.scene.createEmptyNode(&rig.scene.root(), "Ball");
+            ball->setPosition(which == 0 ? mh::vector3{0.f, 1.f, -0.2f} : mh::vector3{0.f, 100.f, 0.f});
+            mh::TailCollider collider;
+            collider.node = "Ball";
+            collider.radius = 0.3f;
+            rig.tail->setColliders({collider});
+            set(rig, [](mh::TailAnimatorSettings& s) {
+                s.firstBone = mh::TailFirstBone::Free;
+                s.collisionDamping = 1.f;
+                s.radius = 0.05f;
+            });
+            run(rig, 30);
+            ball->setPosition({0.f, 100.f, 0.f});
+            run(rig, 300);
+            walk(rig, 0.f, 10, 0.1f);
+            lag[which] = 1.f - originOf(*rig.bones[0]).x;
+        }
+        CHECK(lag[1] > 0.01f && near(lag[0], lag[1], 0.01f));
+    }
+
+    // Drawn by another scene's camera, that camera is the one the distance is measured from.
+    {
+        Rig rig;
+        build(rig, false);
+        mh::Node* eye = rig.scene.createCameraNode(&rig.scene.root(), "Eye");
+        eye->setPosition({0.f, 1.f, 100.f});
+        set(rig, [](mh::TailAnimatorSettings& s) {
+            s.maxDistance = 5.f;
+            s.fadeTime = 0.f;
+        });
+        const auto trails = [&](float pace) {
+            rig.tail->resetSimulation();
+            run(rig, 2);
+            const float from = rig.character->position().x;
+            walk(rig, from, 10, pace);
+            const bool trailed = std::fabs(originOf(*rig.bones[3]).x - (from + pace * 10.f)) > 0.02f;
+            rig.character->setPosition({from, 0.f, 0.f});
+            run(rig, 2);
+            return trailed;
+        };
+        NullRenderSystem renderer;
+        CHECK(!trails(0.1f));
+        rig.scene.draw(renderer, mh::Matrix4::identity(), mh::Matrix4::identity(), {0.f, 1.f, 3.f});
+        CHECK(trails(0.1f));
+        rig.scene.draw(renderer);
+        CHECK(!trails(0.1f));
+    }
+
+    // A node hung right on the last bone says nothing of where the bone ends: it ends as far
+    // on as the bone before is long.
+    {
+        Rig rig;
+        build(rig, false);
+        rig.scene.createEmptyNode(rig.bones[3], "Hung");
+        rig.tail->setChains({{"T0", "T3"}});
+        run(rig, 60);
+        mh::vector3 tip;
+        CHECK(rig.tail->tipPosition("T0", tip) && near(tip.y, 1.f, 0.001f) && near(tip.z, -2.2f, 0.001f));
+    }
+
+    // A chain whose bone paths a mesh file cannot hold is refused.
+    {
+        mh::Mesh strip;
+        std::vector<mh::Vertex> vertices;
+        std::vector<std::uint32_t> indices;
+        for (int i = 0; i <= 8; ++i)
+        {
+            for (int side = 0; side < 2; ++side)
+            {
+                mh::Vertex vertex;
+                vertex.position = {side == 0 ? -0.1f : 0.1f, 0.f, -0.25f * static_cast<float>(i)};
+                vertex.normal = {0.f, 1.f, 0.f};
+                vertices.push_back(vertex);
+            }
+            if (i > 0)
+            {
+                const std::uint32_t a = static_cast<std::uint32_t>(i * 2 - 2);
+                indices.insert(indices.end(), {a, a + 1, a + 2, a + 1, a + 3, a + 2});
+            }
+        }
+        strip.setVertices(vertices);
+        strip.setIndices(indices);
+        strip.addSubMesh({"hide", 0, static_cast<std::uint32_t>(indices.size())});
+        mh::ChainSkinOptions options;
+        CHECK(mh::chainSkinLine(strip, "-z", options.from, options.to));
+        options.bones = 128;
+        options.name = "TailSegment";
+        mh::Mesh made;
+        std::string why;
+        CHECK(!mh::skinMeshToChain(strip, options, made, &why) && why == "bone_paths_too_long" && !made.hasSkin());
+        options.name = "Tail";
+        CHECK(mh::skinMeshToChain(strip, options, made, &why) && made.skin() && made.skin()->nodes.size() == 129);
+        CHECK(made.skin() && made.skin()->nodes.back().path.size() <= 1024);
+    }
+
+    // A character mirrored by a scale of -1 has the mirror of the other's tail, at rest and
+    // moving.
+    {
+        Rig plain;
+        Rig flipped;
+        for (Rig* rig : {&plain, &flipped})
+        {
+            build(*rig, false, nullptr, {0.3f, 0.f, -0.2f}, {0.2f, 0.f, -0.5f});
+            rig->bones[1]->setRotation(mh::quaternion::fromAxisAngle({0.f, 1.f, 0.f}, 25.f));
+            set(*rig, [](mh::TailAnimatorSettings& s) { s.gravity = {0.f, -2.f, 0.f}; });
+        }
+        flipped.character->setScale({-1.f, 1.f, 1.f});
+        const auto mirrored = [&]() {
+            const auto same = [](const mh::vector3& a, const mh::vector3& b) {
+                return near(a.x, -b.x, 0.003f) && near(a.y, b.y, 0.003f) && near(a.z, b.z, 0.003f);
+            };
+            bool all = true;
+            for (int b = 0; b < 4; ++b)
+            {
+                all = all && same(originOf(*plain.bones[b]), originOf(*flipped.bones[b]));
+            }
+            mh::vector3 a;
+            mh::vector3 b;
+            return all && plain.tail->tipPosition("T0", a) && flipped.tail->tipPosition("T0", b) && same(a, b);
+        };
+        // Before anything moves: where the pose alone puts the last bone.
+        plain.scene.update(stepDt);
+        flipped.scene.update(stepDt);
+        const mh::vector3 posed = originOf(*plain.bones[3]);
+        CHECK(posed.x > 0.3f);
+        CHECK(mirrored());
+        bool kept = true;
+        for (int i = 1; i <= 30; ++i)
+        {
+            plain.character->setPosition({0.f, 0.f, 0.1f * static_cast<float>(i)});
+            flipped.character->setPosition({0.f, 0.f, 0.1f * static_cast<float>(i)});
+            plain.scene.update(stepDt);
+            flipped.scene.update(stepDt);
+            kept = kept && mirrored();
+        }
+        for (int i = 1; i <= 30; ++i)
+        {
+            plain.character->setPosition({0.1f * static_cast<float>(i), 0.f, 3.f});
+            flipped.character->setPosition({-0.1f * static_cast<float>(i), 0.f, 3.f});
+            plain.scene.update(stepDt);
+            flipped.scene.update(stepDt);
+            kept = kept && mirrored();
+        }
+        CHECK(kept);
+        // It did move: the last bone is not where the pose alone would have it.
+        CHECK((originOf(*plain.bones[3]) - (posed + mh::vector3{3.f, 0.f, 3.f})).length() > 0.05f);
+    }
+
+    // The tail's node turned off: the bones are the animation's again, and it goes on when
+    // the node is turned back on.
+    {
+        Rig rig;
+        build(rig, false);
+        run(rig, 2);
+        walk(rig, 0.f, 10, 0.1f);
+        const auto turned = [&]() {
+            float sum = 0.f;
+            for (int b = 0; b < 4; ++b)
+            {
+                const mh::quaternion q = rig.bones[b]->rotation();
+                const mh::vector3 at = rig.bones[b]->position();
+                sum += std::fabs(q.x) + std::fabs(q.y) + std::fabs(q.z) + std::fabs(at.x) + std::fabs(at.y) +
+                       std::fabs(at.z - (b == 0 ? -0.2f : -0.5f));
+            }
+            return sum;
+        };
+        CHECK(turned() > 0.01f);
+        mh::Node* holder = rig.character->find("Tail Animator");
+        holder->setActive(false);
+        rig.scene.update(stepDt);
+        CHECK(turned() < 1.0e-5f);
+        holder->setActive(true);
+        run(rig, 2);
+        walk(rig, 1.f, 10, 0.1f);
+        CHECK(turned() > 0.01f);
+    }
+
+    // A character found while it has no size (it grows in) moves as one that always had it.
+    {
+        mh::vector3 tips[2];
+        for (int which = 0; which < 2; ++which)
+        {
+            Rig rig;
+            build(rig, false);
+            set(rig, [](mh::TailAnimatorSettings& s) { s.unifyBendiness = 1.f; });
+            if (which == 0)
+            {
+                rig.character->setScale({0.f, 0.f, 0.f});
+            }
+            run(rig, 3);
+            rig.character->setScale({1.f, 1.f, 1.f});
+            rig.tail->resetSimulation();
+            run(rig, 60);
+            mh::vector3 rest;
+            CHECK(rig.tail->tipPosition("T0", rest) && near(rest.y, 1.f, 0.001f) && near(rest.z, -2.2f, 0.001f));
+            walk(rig, 0.f, 10, 0.1f);
+            CHECK(rig.tail->tipPosition("T0", tips[which]));
+        }
+        CHECK(std::isfinite(tips[0].x) && tips[1].x < 0.9f && (tips[0] - tips[1]).length() < 0.01f);
+    }
+
+    // The contacts of a frame's ticks: frameContacts has those of every tick of the frame,
+    // and none after a frame with no tick; contacts has the last tick's, as it had.
+    {
+        int told[2] = {};
+        int byTick[2] = {};
+        bool emptied = true;
+        for (int offset = 0; offset < 2; ++offset)
+        {
+            mh::Scene scene;
+            scene.physics().setSingleThreaded(true);
+            mh::PhysicsWorld& world = scene.physics();
+            mh::Node* floor = scene.createEmptyNode(&scene.root(), "Floor");
+            floor->setPosition({0.f, -0.5f, 0.f});
+            mh::Collider* ground = scene.addCollider(floor);
+            ground->setHalfExtents({20.f, 0.5f, 20.f});
+            ground->setContactReports(true);
+            mh::Node* ball = scene.createEmptyNode(&scene.root(), "Ball");
+            ball->setPosition({0.f, 1.5f, 0.f});
+            mh::Collider* body = scene.addCollider(ball);
+            body->setShape(mh::ColliderShape::Sphere);
+            body->setRadius(0.5f);
+            body->setMotionType(mh::MotionType::Dynamic);
+            body->setRestitution(0.f);
+            mh::Node* roots[1] = {&scene.root()};
+            // A frame of one tick first, or none: the ball lands in the first tick of a later
+            // frame in one run and in the second in the other.
+            for (int i = 0; i < offset; ++i)
+            {
+                world.tick(roots, 1, true);
+                told[offset] += static_cast<int>(world.frameContacts().size());
+                byTick[offset] += static_cast<int>(world.contacts().size());
+            }
+            for (int frame = 0; frame < 45; ++frame)
+            {
+                world.tick(roots, 1, true);
+                byTick[offset] += static_cast<int>(world.contacts().size());
+                world.tick(roots, 1, true, true);
+                byTick[offset] += static_cast<int>(world.contacts().size());
+                told[offset] += static_cast<int>(world.frameContacts().size());
+                world.sync(roots, 1, true);
+                emptied = emptied && world.frameContacts().empty();
+            }
+            CHECK(near(ball->position().y, 0.5f, 0.04f));
+        }
+        CHECK(told[0] == 1 && told[1] == 1 && emptied);
+        CHECK(byTick[0] == 1 && byTick[1] == 1);
+    }
+}
+
 // parallelFor: every item once, worker indices that are never shared, and calls from inside
 // a body or from another thread while the pool is busy.
 void testJobs()
@@ -41591,6 +42517,16 @@ void testAnimatorLod()
 
 int main()
 {
+#if defined(_MSC_VER) && defined(_DEBUG)
+    // A check of the debug runtime that fails (an index past the end of a vector) is printed
+    // and ends the run. Its dialog would wait for somebody to press a button.
+    for (const int kind : {_CRT_ASSERT, _CRT_ERROR})
+    {
+        _CrtSetReportMode(kind, _CRTDBG_MODE_FILE);
+        _CrtSetReportFile(kind, _CRTDBG_FILE_STDERR);
+    }
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
     // MH_VIRTUAL_BALL="<file> <passes>" writes the bumpy ball of the tests as a mesh file, of
     // 20 * 4^passes triangles (7 by default): a dense mesh to try virtualized geometry with.
     if (const char* asked = std::getenv("MH_VIRTUAL_BALL"); asked && asked[0])
@@ -41830,6 +42766,7 @@ int main()
     {
         testTailAnimator();
         testTailAnimatorExtras();
+        testTailAnimatorReview();
         std::printf(g_failed ? "%d check(s) failed\n" : "tail checks passed\n", g_failed);
         return g_failed ? 1 : 0;
     }
@@ -41864,6 +42801,7 @@ int main()
     testSpringBones();
     testTailAnimator();
     testTailAnimatorExtras();
+    testTailAnimatorReview();
     testFrustumAndShadowSlots();
     testSelectFrameLights();
     testDirectionalCascades();

@@ -1457,7 +1457,8 @@ void Game::onAfterSceneUpdate(float dt)
         runFixedTick(paused);
         if (!paused && m_scenes)
         {
-            m_scenes->tickRunningPhysics();
+            // The frame's ticks tell their contacts in one list (PhysicsWorld::frameContacts).
+            m_scenes->tickRunningPhysics(i > 0);
         }
     }
     if (!paused && m_scenes)

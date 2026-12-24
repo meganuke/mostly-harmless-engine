@@ -145,7 +145,7 @@ void reset();
 
 - `step` binds and syncs every collider, character and joint under the roots, accumulates `dt` and runs the fixed steps that fit.
 - `sync` binds and syncs without integrating.
-- `tick` syncs, then integrates exactly one 1/60 s step, ignoring the accumulator. Call `setStepRemainder` after the frame's ticks so interpolation has its fraction.
+- `tick` syncs, then integrates exactly one 1/60 s step, ignoring the accumulator. Call `setStepRemainder` after the frame's ticks so interpolation has its fraction. Its last argument, `sameFrame`, is true for a tick that follows another of the same frame, which `frameContacts` goes by.
 - `resetStepClock` drops a partial step.
 - `setSingleThreaded(true)` runs the solver's jobs on one thread. Normal play uses a thread pool; the web build is always single-threaded.
 - `reset` removes every body, character, joint, vehicle, ragdoll and soft body.
@@ -384,7 +384,8 @@ for (const mh::PhysicsContact& contact : scene.physics().contacts())
 | `speed` | How fast they came together along the normal, in metres a second. |
 | `impulse` | The impulse that stops them, in newton seconds: about the mass that hit times the speed it lost. 250 kg landing at 6.3 m/s give about 1570. |
 
-- The list holds the contacts that began in the ticks of the last `step` (or `tick`), and is made again by the next one. A step that runs no tick leaves it empty, so a game that reads it once a frame sees each contact once.
+- `contacts()` holds the contacts that began in the ticks of the last `step`, or in the last `tick`, and is made again by the next one. The player runs `tick`, none, one or several a frame, so there the list is the last tick's: a behaviour that reads it in `onFixedUpdate` sees each contact once.
+- `frameContacts()` is the list for what reads once a frame, such as `onUpdate`: the contacts of every tick of the last frame, and none after a frame that ran no tick. After a `step` it is the same list as `contacts()`.
 - Only the beginning of a contact is told: a body that rests on another tells once.
 - When both bodies ask there are two entries, each with itself first and the normal its own way.
 - A character is not a body: when one meets a body that asks, the entry has the body first and the character's node as `other`, with the impulse of the body's mass against the character's.
@@ -427,7 +428,7 @@ const std::uint32_t id = scene.physics().createCompound(desc);
 
 ### One-way platforms
 
-A `oneWay` collider is solid from above. A body or a character that comes from below passes through; a contact on its side stays solid. Triggers ignore `oneWay`. Ray casts still hit a one-way collider.
+A `oneWay` collider is solid from above. A body or a character that comes from below passes through; a contact on its side stays solid. Triggers ignore `oneWay`. Ray casts still hit a one-way collider; `raycast` and `raycastStatic` say so in `PhysicsHit::oneWay`.
 
 ### Velocity and damping of a body
 
@@ -1184,6 +1185,10 @@ It differs from `SpringBones` in what a bone follows. There each bone is a pendu
 
 It goes on a node of the character: the node that has the `Animator`, or a child of the character beside it. The bones are found by name under the character. A chain of plain nodes with no `Animator` works the same.
 
+The character is the nearest node, from the tail animator's node up, that has an `Animator` on it or on one of its children. Above the tail animator's parent, a child that has an `Animator` and children of its own is taken for another creature, and passed by, when the first bone of a chain is found in the branch the tail animator is in. With no `Animator` found, the bones are looked for under the tail animator's parent.
+
+Under a parent that mirrors (a scale below zero, as a 2D character turned the other way has) the tail is the mirror of what it is under the same parent not mirrored. The rest lengths of the bones follow the size the character has in the world, so one that is found while it has no size and grows moves as any other.
+
 ### How it runs
 
 - A chain is a line of bones, each the parent of the next. It has a point for each bone's origin and one for the tip of the last bone.
@@ -1194,14 +1199,16 @@ It goes on a node of the character: the node that has the `Animator`, or a child
 - It runs after the animation, in ticks of 1 / `updateRate` s (at most 4 a frame), and shows the points part of the way between the last two ticks. The points are kept as places from the first bone, so a character that moves steadily carries its tail with no extra lag.
 - A character that moves more than 1 m in one update takes its points along.
 - With a `weight` of 0, faded out (`setFaded`), or further than `maxDistance` from the camera, the bones are the animation's and nothing is worked out. The motion starts over from the animated pose when it comes back. With `onlyWhenVisible` it also does nothing while the chain is out of the camera's view, and then goes on from the shape it had.
-- A chain that is given fewer or more bones while it moves (`setChains`) goes on with the bones it keeps.
+- A chain that is given fewer or more bones while it moves (`setChains`) goes on with the bones it keeps. With no chain left, the bones and the skin are the animation's again.
+- While its node is not active the bones are the animation's, on the nodes and in the skin. It starts over from the animated pose when the node is active again.
+- With several scenes running, the camera that `maxDistance` and `onlyWhenVisible` go by is the one the scene is drawn with, which may be another scene's.
 - It runs while the scene runs. In the editor nothing moves.
 - The scene updates all of its tail animators together, after the animation and before the spring bones: the poses are read on the frame's thread, the motion of each is worked out on the job pool (`Jobs.h`) when there are enough of them, and the bones are written on the frame's thread. One that moves a bone another one's chain hangs from, or a node that carries another one's collider or target, is done before it.
 
 Colliders:
 
 - `colliders` are shapes of its own, carried by nodes. `radius` is how far a bone's origin stays from them; with `collisionShape` `"chain"` the whole bone is held out, as a capsule from each origin to the next, so nothing thin passes between two origins.
-- With `collideWorld` the bones also stay out of the solid colliders of the scene's physics (`Collider`, tile maps, terrain, character controllers) of the layers in `worldLayers`. Triggers are passed through, and so are the colliders of the node the character's own body is on and of the nodes in `worldIgnore`, with what is under them. A point that would cross a static collider in one tick is stopped at it. The scene's physics has to be enabled.
+- With `collideWorld` the bones also stay out of the solid colliders of the scene's physics (`Collider`, tile maps, terrain, character controllers) of the layers in `worldLayers`. Triggers are passed through, and so are the colliders of the node the character's own body is on and of the nodes in `worldIgnore`, with what is under them. The character's own body is the nearest character controller from the character up, or with none the nearest body that is not static; what is over that node, such as a lift or a vehicle the character rides, is held out of like anything else. A point that would cross a static collider in one tick is stopped at it. A one-way platform holds the bones from above and lets them through from below. The scene's physics has to be enabled.
 - With `collide2D` every collider is taken by its outline on the world's XY plane, whatever its depth, and the bones are pushed along that plane only: for a 2D game.
 - With `collideChains` the chains of one object stay out of one another, each giving way by half.
 - A point that touches takes `reflect` as its `slithery` for a few ticks and keeps `slippery` of its speed. With `collisionDamping` the touch comes and goes slowly, the push is not taken for speed, and the point comes back slowly when let go: a chain that shakes against a collider stops shaking.
@@ -1241,7 +1248,7 @@ What the animation wants of a bone is what is found on its node each frame, unle
 | `curving` | `[x, y, z]` | `[0, 0, 0]` | Turns each bone a little more than the one before, in degrees: a curl. |
 | `gravity` | `[x, y, z]` | `[0, 0, 0]` | A pull in the world. `[0, -1, 0]` bends a slack tail a little, `[0, -10, 0]` lets it hang. |
 | `lengthMultiplier` | number | `1` | 1 is the length the bones have. |
-| `endOffset` | `[x, y, z]` | `[0, 0, 0]` | Where the last bone ends, from its origin and along its own axes. Zero: where its first child is, or as far as the bone before is long. |
+| `endOffset` | `[x, y, z]` | `[0, 0, 0]` | Where the last bone ends, from its origin and along its own axes. Zero: where its first child is, or, with no child or one right on the bone, as far as the bone before is long. |
 | `waving` | bool | `true` | The first bone swings by itself. |
 | `wave` | string | `"noise"` | `"sine"`, or `"noise"`, which never repeats. |
 | `wavingSpeed` | number | `3` | |
@@ -1333,6 +1340,7 @@ void setFaded(bool faded);
 bool faded() const;
 void update(float dt);
 void resetSimulation();
+void rest();
 int resolvedChainCount() const;
 int simulatedBoneCount() const;
 int resolvedColliderCount() const;
@@ -1346,8 +1354,9 @@ bool tipPosition(const std::string& start, vector3& out) const;
 - `setFaded(true)` fades the motion out to the animation in `fadeTime`, and `setFaded(false)` back in.
 - `update(dt)` is one update by itself, for a tail animator in a scene that is not being updated. The scene calls `refresh`, `prepare`, `simulate` and `apply` in its place, for all of its tail animators together.
 - `resetSimulation()` puts every point back on its bone; the next update starts from the animated pose.
+- `rest()` gives the bones back to the animation, on the nodes and in the skin, until the next update. The scene calls it when the node is made inactive.
 - `resolvedChainCount()` counts the chains whose bones were found at the last update, `simulatedBoneCount()` the bones of all of them, `resolvedColliderCount()` the colliders whose node was found.
-- `pointPosition(name, out)` gives where the point that carries that bone is shown, in the world, and false when no chain has the bone. `tipPosition(start, out)` gives where the chain that starts at that bone ends.
+- `pointPosition(name, out)` gives where the point that carries that bone is shown, in the world, and false when no chain has the bone. The bone is known by the name it had when the chains were last found. `tipPosition(start, out)` gives where the chain that starts at that bone ends.
 - `readTailAnimatorSettings`, `writeTailAnimatorSettings`, `readTailChains`, `writeTailChains`, `readTailColliders` and `writeTailColliders` (`TailAnimator.h`) turn the settings and the two lists into the JSON above and back.
 
 ## Wind
@@ -1391,7 +1400,7 @@ Node* addSkinNodes(Node& parent, const MeshSkin& skin);
 ```
 
 - `chainSkinLine` gives the line through the middle of the mesh's box along an axis: `"x"`, `"-x"`, `"y"`, `"-y"`, `"z"`, `"-z"`, the sign being the way the chain goes, or `"auto"`, the longest side.
-- `skinMeshToChain` makes `out` a copy of `source` with `options.bones` bones (1 to 128) of the same length from `options.from` to `options.to`, or with a bone from each of `options.points` to the next. Each vertex follows the bone it is nearest to; within `options.smoothness` (0 to 1) of a joint it follows both. The bones are named `options.name` and a number (`Tail0`, `Tail1`...), each the parent of the next, and a last node `TailEnd` marks where the last bone ends. It refuses a mesh that has a skin (`"already_skinned"`), one with no vertices (`"empty_mesh"`) and a line with no length (`"bad_line"`).
+- `skinMeshToChain` makes `out` a copy of `source` with `options.bones` bones (1 to 128) of the same length from `options.from` to `options.to`, or with a bone from each of `options.points` to the next. Each vertex follows the bone it is nearest to; within `options.smoothness` (0 to 1) of a joint it follows both. The bones are named `options.name` and a number (`Tail0`, `Tail1`...), each the parent of the next, and a last node `TailEnd` marks where the last bone ends. It refuses a mesh that has a skin (`"already_skinned"`), one with no vertices (`"empty_mesh"`), a line with no length (`"bad_line"`), and a chain whose last bone's path is over 1024 bytes (`"bone_paths_too_long"`): a bone's path holds the names of all the bones before it, and that is what a mesh file keeps of one. Fewer bones or a shorter name fit.
 - `addSkinNodes` makes a node under `parent` for each node of a skin, in its bind pose. The mesh is drawn by an object of `parent`, with an `Animator` on it; a tail animator under `parent` takes the chain `{ "start": "Tail0", "end": "Tail7" }`.
 
 ## Queries
@@ -1406,12 +1415,17 @@ struct PhysicsHit
     vector3 point;
     vector3 normal;
     Node* node = nullptr;
+    std::uint32_t compound = 0;
+    std::uint32_t part = 0;
+    bool oneWay = false;
 };
 ```
 
 - `t` is the distance along the cast in metres, not a 0 to 1 fraction.
 - `point` and `normal` are in the world.
 - `node` is the node of the collider or character that was hit.
+- `compound` and `part` are the id of a compound that was hit and the tag of the part of it, 0 otherwise.
+- `oneWay` is true when a ray of `raycast` or `raycastStatic` hit a one-way platform.
 
 Common rules:
 
@@ -1442,6 +1456,7 @@ bool raycastStatic(const vector3& origin, const vector3& direction,
 
 - `raycast` returns the closest hit.
 - `raycastStatic` returns the closest hit among static bodies that are not triggers. The ray passes through every dynamic or kinematic body, character and soft body.
+- `raycastGround(origin, direction, maxDistance, out, layerMask, below)` is the same ray against the static bodies that are not compounds either: the ground under whatever stands on it as a compound, as a destructible does, however thick that is. `below`, when given, takes how far along the ray the next such thing is that is more than half a metre past the first (the floor under a roof), or -1.
 - `ignore` leaves out that node and everything under it. Pass the character's own node for a ray that starts inside the character.
 - `ignoreSensors` leaves triggers out. By default a ray hits them.
 - `raycast2d` casts on the plane `z` with an XY direction. One-way platforms register a hit from any side.

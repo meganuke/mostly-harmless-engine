@@ -11,7 +11,9 @@ layout(local_size_x = 64) in;
 struct RubbleNew
 {
     RubblePiece piece;
-    uvec4 slot; // x: where it goes
+    // x: where it goes. y: when it is over 0, that many slots from x are emptied and no
+    // piece is written: a run that has gone to another shape.
+    uvec4 slot;
 };
 
 layout(std430, set = 0, binding = 1) buffer New
@@ -24,6 +26,33 @@ layout(std430, set = 0, binding = 2) buffer Pieces
     RubblePiece pieces[];
 } uPieces;
 
+// How much rubble lies in each cell (rubble_step.comp).
+layout(std430, set = 0, binding = 3) buffer Heap
+{
+    uint counts[];
+} uHeap;
+
+// A piece that lay at rest goes: what it added to the heap of its cell comes off it, so
+// what lands there after does not lie on what is no longer there.
+void leave(uint slot)
+{
+    RubblePiece old = uPieces.pieces[slot];
+    uint held = uint(max(old.extra.y, 0.0) + 0.5);
+    if (old.position.w < 1.5 || held == 0u)
+    {
+        return;
+    }
+    ivec2 size = ivec2(uRubble.mapSize.xy);
+    ivec2 cell = clamp(ivec2(floor((old.position.xz - uRubble.mapLow.xz) / uRubble.mapLow.w)), ivec2(0), size - ivec2(1));
+    int index = cell.y * size.x + cell.x;
+    uint before = atomicAdd(uHeap.counts[index], uint(-int(held)));
+    if (before < held)
+    {
+        // The heap was started again since: it does not go under nothing.
+        atomicAdd(uHeap.counts[index], held - before);
+    }
+}
+
 void main()
 {
     uint index = gl_GlobalInvocationID.x;
@@ -31,9 +60,26 @@ void main()
     {
         return;
     }
+    // A pass takes counts.y records of the list from mapSize.w on.
+    index += uint(uRubble.mapSize.w);
     uint slot = uNew.list[index].slot.x;
+    uint emptied = uNew.list[index].slot.y;
+    if (emptied > 0u)
+    {
+        for (uint i = 0u; i < emptied; ++i)
+        {
+            if (slot + i < uint(uRubble.counts.x))
+            {
+                leave(slot + i);
+                uPieces.pieces[slot + i].position = vec4(0.0);
+                uPieces.pieces[slot + i].extra = vec4(0.0);
+            }
+        }
+        return;
+    }
     if (slot < uint(uRubble.counts.x))
     {
+        leave(slot);
         uPieces.pieces[slot] = uNew.list[index].piece;
     }
 }
