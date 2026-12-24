@@ -309,7 +309,9 @@ void mhLightShafts(vec3 dir, float rayLength, vec2 pixel, out vec3 light, out ve
     float end = min(rayLength, MH_SHAFTS(2).x);
     float cover = mhFogOn() && end > 0.0 ? mhFogOpacity(MH_SHAFTS(3).xyz + dir * end, false) : 0.0;
     fogPicture = vec4(ofFog, cover);
-    // A background the fog leaves clear was given no fog: there is none to change.
+    // A background the fog leaves clear was given no fog: there is none to take the shade
+    // from. What the fog before it takes of the lamps is light all the same, and is added
+    // there as it is before a surface: a lamp's glow does not end at the edge of a wall.
     bool clear = rayLength >= kShaftOpenRay && MH_FOG(0).x < 3.5;
-    light = air + (clear ? vec3(0.0) : ofFog);
+    light = air + (clear ? taken : ofFog);
 }

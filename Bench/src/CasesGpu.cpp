@@ -10501,8 +10501,28 @@ CaseResult runT55(Session* session)
         mist.lightGlow = 0.f;
         taken = shootScene(scene, paneDark, "fog-lamp-pane-off") && taken;
         pane = false;
+        // And with a fog that leaves the background clear of its own colour (Exponential):
+        // the lamp is seen against the background, and its light in the fog is there all
+        // the same.
+        mh::Image clearDark;
+        mh::Image clearLit;
+        mist.mode = mh::FogMode::Exponential;
+        taken = shootScene(scene, clearDark, "fog-lamp-clear-off") && taken;
+        mist.lightGlow = 1.f;
+        taken = shootScene(scene, clearLit, "fog-lamp-clear-on") && taken;
+        mist.lightGlow = 0.f;
+        mist.mode = mh::FogMode::Height;
         if (taken)
         {
+            const double clearOff = bright(clearDark, 47, 53, 44, 52);
+            const double clearOn = bright(clearLit, 47, 53, 44, 52);
+            result.extra["fogLampClearOff"] = static_cast<float>(clearOff);
+            result.extra["fogLampClearOn"] = static_cast<float>(clearOn);
+            result.check(
+                clearOn > clearOff + 6.0,
+                "fog lamp glow before a clear background",
+                "with an Exponential fog, which leaves the background clear, the fog round the point light seen against the background is " +
+                    num(static_cast<float>(clearOff)) + " of 255 bright with lightGlow at 0 and " + num(static_cast<float>(clearOn)) + " at 1");
             const double nearOff = bright(fogDark, 47, 53, 44, 52);
             const double nearOn = bright(fogLit, 47, 53, 44, 52);
             const double farOff = bright(fogDark, 88, 96, 20, 30);

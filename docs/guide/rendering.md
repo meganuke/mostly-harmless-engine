@@ -185,7 +185,8 @@ A scene can have fog (`globalLighting.fog`, off by default): what is far away fa
 
 - It follows the fog's own density, so it thins with the height as a height fog does. A light's own `shafts` lights the air instead, and needs the scene's light shafts on; `lightGlow` needs neither.
 - A light that casts a shadow lights the fog in beams, cut by what stands in its light. One that casts none lights the fog all round it.
-- The six nearest lights of a frame light the fog; the rest do not.
+- Six lights of a frame light the fog: the nearest that light the air with their own `shafts`, and then the nearest of the others. The rest do not, so turning `lightGlow` on takes no light's shafts away.
+- A lamp's glow shows against the background too, in every mode: the modes that leave the background clear of the fog's colour do not cut the glow at the edge of a wall.
 - It reaches as far from the camera as the light shafts' `distance`, and shows over transparent materials, particles and water as the shade does.
 - With `shadow` at 1 inside a building the fog is dark, and `lightGlow` puts the lamps' light back in it.
 

@@ -697,7 +697,18 @@ private:
     // to the layout a shader reads it in.
     std::array<std::unique_ptr<Texture>, kMaxFrames> m_shaftsFog{};
     std::array<bool, kMaxFrames> m_shaftsFogReadable{};
+    // Stale: the frame's picture is of another size than the targets, because one of their
+    // size could not be made. The march is left out for that frame, and beginFrame asks for
+    // the picture again every kFogPictureRetryFrames frames.
+    std::array<bool, kMaxFrames> m_shaftsFogStale{};
+    static constexpr std::uint32_t kFogPictureRetryFrames = 64;
+    std::uint32_t m_shaftsFogRetry = 0;
+    bool m_shaftsFogLogged = false;
+    // False when a frame is left with no picture at all, which only the first call can do.
     bool ensureFogPictures();
+    // A picture of the targets' size for one frame, in place of the one it has. False, with
+    // nothing changed, when it cannot be made.
+    bool makeFogPicture(uint32_t frame);
     bool m_shaftsLogged = false;
     // Image last copied into the normal sample. A new image starts UNDEFINED.
     std::array<VkImage, kMaxFrames> m_normalCopyImage{};

@@ -3496,7 +3496,8 @@ def set_scene_settings(
     which needs a sun that casts a shadow, and the rest of its colour where the sky is
     blocked, which needs the sky's occlusion) and lightGlow (0 to 8, default 0: how much
     of the light of the point and spot lights the fog takes round them, each with its
-    own shadow, for the six nearest lights). shadow and lightGlow reach as far from the
+    own shadow, for six lights of a frame: the nearest that light the air with their own
+    shafts, then the nearest of the others). shadow and lightGlow reach as far from the
     camera as the light shafts' distance, with the shafts on or off; the fog over a
     transparent material, a particle or water takes them by the share of its ray's fog
     that is in front of it. Unity's three modes use Unity's formulas and numbers, so

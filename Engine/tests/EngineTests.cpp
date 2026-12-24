@@ -9530,6 +9530,23 @@ void testFog()
     std::filesystem::remove(plainPath, ec);
     plain.draw(renderer);
     CHECK(!renderer.fog().enabled);
+
+    // A fog that is off keeps what was set of it, each value alone: its shade, and the
+    // light it takes of the lamps.
+    for (int which = 0; which < 2; ++which)
+    {
+        mh::Scene tuned;
+        CHECK(tuned.load(
+            nlohmann::json::parse(R"({ "name": "tuned", "kind": "world3d", "nodes": [] })"), "tuned-fog-scene.json", renderer, 1.6f));
+        (which == 0 ? tuned.lighting().fog.shadow : tuned.lighting().fog.lightGlow) = 0.75f;
+        const auto tunedPath = dir / "tuned-fog.json";
+        CHECK(tuned.save(tunedPath));
+        mh::Scene back;
+        CHECK(back.load(nlohmann::json::parse(readText(tunedPath)), "tuned-fog-scene.json", renderer, 1.6f));
+        CHECK(!back.lighting().fog.enabled);
+        CHECK(near(back.lighting().fog.shadow, which == 0 ? 0.75f : 0.f) && near(back.lighting().fog.lightGlow, which == 1 ? 0.75f : 0.f));
+        std::filesystem::remove(tunedPath, ec);
+    }
 }
 
 // The sun's light shafts (LightShafts.h): limits, the block the shaders read, and the scene file.
@@ -9684,8 +9701,37 @@ void testLightShafts()
         on.intensity = 0.5f;
         on.density = 0.02f;
         const mh::LightShaftBlock both = mh::buildLightShaftBlock(on, mist, lamps, 9, -1, -1, -1, camera, 0.f);
-        CHECK(near(both.v[4][1], 2.f) && near(both.v[6][1], 1.5f) && near(both.v[6][0], 0.f) && near(both.v[7][2], 1.5f) &&
-              near(both.v[1][3], 0.02f));
+        // The one that lights the air first, and the nearest of the others after it.
+        CHECK(near(both.v[4][0], 2.f) && near(both.v[6][0], 1.5f) && near(both.v[4][1], 1.f) && near(both.v[6][1], 0.f) &&
+              near(both.v[4][2], 5.f) && near(both.v[4][3], 6.f) && near(both.v[5][0], 7.f) && near(both.v[5][1], 8.f) &&
+              near(both.v[7][2], 1.5f) && near(both.v[1][3], 0.02f));
+        // Lights that light the air keep their places however many nearer ones light the
+        // fog alone: the same ones are walked with the fog's lightGlow and without it.
+        {
+            mh::LightData crowd[12];
+            for (mh::LightData& one : crowd)
+            {
+                one.type = mh::LightType::Point;
+            }
+            crowd[8].shafts = 2.f;
+            crowd[11].shafts = 1.f;
+            const mh::LightShaftBlock without = mh::buildLightShaftBlock(on, mh::FogSettings{}, crowd, 12, -1, -1, -1, camera, 0.f);
+            const mh::LightShaftBlock with = mh::buildLightShaftBlock(on, mist, crowd, 12, -1, -1, -1, camera, 0.f);
+            CHECK(near(without.v[4][0], 8.f) && near(without.v[4][1], 11.f) && near(without.v[4][2], -1.f) && near(without.v[6][0], 1.f) &&
+                  near(without.v[6][1], 0.5f));
+            CHECK(near(with.v[4][0], 8.f) && near(with.v[4][1], 11.f) && near(with.v[6][0], 1.f) && near(with.v[6][1], 0.5f));
+            CHECK(near(with.v[4][2], 0.f) && near(with.v[4][3], 1.f) && near(with.v[5][0], 2.f) && near(with.v[5][1], 3.f) &&
+                  near(with.v[6][2], 0.f) && near(with.v[7][0], 0.f));
+            // More that light the air than there are places: the nearest six, and no other.
+            for (int i = 0; i < 9; ++i)
+            {
+                crowd[i].shafts = 1.f;
+            }
+            crowd[0].shafts = 0.f;
+            const mh::LightShaftBlock full = mh::buildLightShaftBlock(on, mist, crowd, 12, -1, -1, -1, camera, 0.f);
+            CHECK(near(full.v[4][0], 1.f) && near(full.v[4][3], 4.f) && near(full.v[5][0], 5.f) && near(full.v[5][1], 6.f) &&
+                  near(full.v[7][1], 0.5f));
+        }
         // No lamp: nothing to walk for it.
         CHECK(!mh::lightShaftsOn(mh::buildLightShaftBlock(off, mist, lamps, 1, -1, -1, -1, camera, 0.f)));
         // The fog off: its lightGlow asks for nothing.

@@ -37,7 +37,9 @@ namespace mh
 // (FogSettings::shadow): the fog's pass has already added the fog in full, so the march
 // subtracts, and the pass that adds the shafts never takes more than the fog gave. And it
 // gives the fog the light of the point and spot lights round them (FogSettings::lightGlow),
-// each with its shadow, walked as the lights that light the air are.
+// each with its shadow, walked as the lights that light the air are: the lights that light
+// the air, and the nearest of the others in the places of the kLightShaftLights those
+// leave. A light that lights the air is walked whether the fog asks for its glow or not.
 //
 // The march writes a second picture, the fog's own: what it took from the fog and gave it
 // along each ray, and how much of the ray's end the fog covered there. The transparent
@@ -93,7 +95,7 @@ constexpr int kLightShaftGlowShade = 64;
 //   3  xyz = the camera's position, w = the number of the frame that turns the step noise
 //      (shadowFilterPhase: 0 while nothing averages frames)
 //   4  the indices, in the frame's lights, of the first four point and spot lights that
-//      light the air or the fog, -1 where there is none
+//      light the air or the fog (those that light the air first), -1 where there is none
 //   5  xy = the indices of the fifth and sixth, z = 1 + the index of the sky occluder's map
 //      (0 with none, or when the fog takes no shade), w = FogSettings::shadow when the fog
 //      is on and something can shade it, else 0
@@ -155,23 +157,32 @@ inline LightShaftBlock buildLightShaftBlock(
     const bool skyShade = fog.enabled && mist.shadow > 0.f && skyMap >= 0;
     const bool shade = glowShade || skyShade;
 
-    // The point and spot lights the march walks: those that light the air, and with the
-    // fog's lightGlow every one, the nearest first as the frame has them.
+    // The point and spot lights the march walks, the nearest first as the frame has them:
+    // those that light the air, and then, with the fog's lightGlow, the others in the places
+    // the first leave. So the lights that light the air are the same ones whatever the fog
+    // asks for.
     const float fogGlow = fog.enabled ? mist.lightGlow : 0.f;
     int local[kLightShaftLights];
     int locals = 0;
-    for (int i = 0; (air || fogGlow > 0.f) && i < count && locals < kLightShaftLights; ++i)
+    for (int pass = 0; pass < 2; ++pass)
     {
-        const LightData& light = lights[i];
-        if (light.type == LightType::Directional || light.skyOccluder || !(light.intensity > 0.f) || !(light.range > 0.f))
+        if (pass == 0 ? !air : !(fogGlow > 0.f))
         {
             continue;
         }
-        if (!(fogGlow > 0.f) && !(air && clampLightShafts(light.shafts) > 0.f))
+        for (int i = 0; i < count && locals < kLightShaftLights; ++i)
         {
-            continue;
+            const LightData& light = lights[i];
+            if (light.type == LightType::Directional || light.skyOccluder || !(light.intensity > 0.f) || !(light.range > 0.f))
+            {
+                continue;
+            }
+            const bool lightsAir = air && clampLightShafts(light.shafts) > 0.f;
+            if (lightsAir == (pass == 0))
+            {
+                local[locals++] = i;
+            }
         }
-        local[locals++] = i;
     }
 
     const bool sunShafts = air && sunCasts;

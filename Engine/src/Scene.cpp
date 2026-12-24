@@ -4462,7 +4462,8 @@ void writeFog(nlohmann::json& lighting, const FogSettings& settings)
                            same(fog.start, defaults.start) && same(fog.end, defaults.end) &&
                            same(fog.height, defaults.height) && same(fog.heightFalloff, defaults.heightFalloff) &&
                            same(fog.maxOpacity, defaults.maxOpacity) && same(fog.sunGlow, defaults.sunGlow) &&
-                           same(fog.sunGlowFocus, defaults.sunGlowFocus) && same(fog.shadow, defaults.shadow);
+                           same(fog.sunGlowFocus, defaults.sunGlowFocus) && same(fog.shadow, defaults.shadow) &&
+                           same(fog.lightGlow, defaults.lightGlow);
     if (!fog.enabled && untouched)
     {
         return;

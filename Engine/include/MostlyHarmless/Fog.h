@@ -104,9 +104,10 @@ struct FogSettings
     // with its own shadow: a lamp in the fog has a glow about it, and what stands between
     // the lamp and the fog leaves its shade in it. 0, the default: none. 1: what a fog
     // that sends the light on the same every way would show, a quarter of what a white
-    // surface facing the lamp shows where the fog covers all. The same march adds it, for
-    // the kLightShaftLights nearest lights of the frame and as far from the camera as the
-    // shafts' `distance`.
+    // surface facing the lamp shows where the fog covers all. The same march adds it, as far
+    // from the camera as the shafts' `distance`, for kLightShaftLights lights of the frame:
+    // the nearest that light the air, and then the nearest of the others. It shows before
+    // a background too, which a fog that is not Height leaves clear of its own colour.
     float lightGlow = 0.f;
 };
 

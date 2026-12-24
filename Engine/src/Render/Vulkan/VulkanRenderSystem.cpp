@@ -559,57 +559,83 @@ bool VulkanRenderSystem::recreateSwapchain(int width, int height)
     }
     m_descriptors.writeGBuffer(m_targets);
     m_descriptors.writeBloom(m_targets);
-    if (!ensureFogPictures())
+    // Not a reason to stop here, with the targets made and the present pipelines not: a
+    // frame whose fog picture cannot be made at the new size keeps the one it had and draws
+    // without the march until one can be.
+    ensureFogPictures();
+    return m_pipelines.recreatePresent(m_swapchain.renderPass());
+}
+
+bool VulkanRenderSystem::makeFogPicture(uint32_t frame)
+{
+    if (frame >= kMaxFrames || !m_textureFactory || !m_device.device())
     {
         return false;
     }
-    return m_pipelines.recreatePresent(m_swapchain.renderPass());
+    // Half the lit picture, as the march's own target is.
+    const int width = halfExtent(static_cast<int>(m_renderExtent.width));
+    const int height = halfExtent(static_cast<int>(m_renderExtent.height));
+    // The new one first: the one the frame has stays its own, in its set and in the march's
+    // framebuffer, until there is another to take its place.
+    std::unique_ptr<GpuTexture> gpu(m_textureFactory->create(GpuTextureUsage::ColorTarget, GpuTextureAccess::Dynamic));
+    if (!gpu || !gpu->allocate(width, height, GpuTextureFormat::RGBA16F, nullptr, GpuSamplerMode::ClampNearest))
+    {
+        return false;
+    }
+    std::unique_ptr<Texture> made = std::make_unique<Texture>(std::move(gpu), PixelFormat::RGBA8Unorm);
+    auto* target = static_cast<VulkanGpuTexture*>(made->gpu());
+    if (!target || !target->view())
+    {
+        return false;
+    }
+    // The march's framebuffer holds the old one.
+    if (m_shaftsFb[frame])
+    {
+        vkDestroyFramebuffer(m_device.device(), m_shaftsFb[frame], nullptr);
+        m_shaftsFb[frame] = VK_NULL_HANDLE;
+    }
+    if (m_shaftsFog[frame])
+    {
+        forgetTexture(m_shaftsFog[frame].get());
+    }
+    m_shaftsFog[frame] = std::move(made);
+    m_shaftsFogReadable[frame] = false;
+    m_descriptors.writeFrameFogPicture(frame, target->view());
+    return true;
 }
 
 bool VulkanRenderSystem::ensureFogPictures()
 {
-    // Half the lit picture, as the march's own target is. Called with the device idle: the
-    // frame sets are written here.
+    // Called with the device idle: the frame sets are written here.
     if (!m_textureFactory || !m_device.device())
     {
         return false;
     }
     const int width = halfExtent(static_cast<int>(m_renderExtent.width));
     const int height = halfExtent(static_cast<int>(m_renderExtent.height));
+    bool every = true;
     for (uint32_t i = 0; i < kMaxFrames; ++i)
     {
         Texture* current = m_shaftsFog[i].get();
-        if (current && current->width() == width && current->height() == height)
+        m_shaftsFogStale[i] = false;
+        if ((current && current->width() == width && current->height() == height) || makeFogPicture(i))
         {
             continue;
         }
-        // The march's framebuffer holds the old one.
-        if (m_shaftsFb[i])
+        // None of this size could be made. A frame that has one of another size keeps it:
+        // its set still names a picture, the march wants one of its own size
+        // (ensureShaftTargets) and is left out, so the scene draws without the shafts and
+        // its fog without the shade and the lamps' light, and beginFrame asks again. A
+        // frame that has none at all has nothing to put in its set.
+        m_shaftsFogStale[i] = current != nullptr;
+        every = every && current != nullptr;
+        if (!m_shaftsFogLogged)
         {
-            vkDestroyFramebuffer(m_device.device(), m_shaftsFb[i], nullptr);
-            m_shaftsFb[i] = VK_NULL_HANDLE;
+            m_shaftsFogLogged = true;
+            logError("Vulkan: the fog's picture could not be made at %dx%d; the scene draws without light shafts and the fog's shade for now", width, height);
         }
-        if (current)
-        {
-            forgetTexture(current);
-            m_shaftsFog[i].reset();
-        }
-        m_shaftsFogReadable[i] = false;
-        std::unique_ptr<GpuTexture> gpu(m_textureFactory->create(GpuTextureUsage::ColorTarget, GpuTextureAccess::Dynamic));
-        if (!gpu || !gpu->allocate(width, height, GpuTextureFormat::RGBA16F, nullptr, GpuSamplerMode::ClampNearest))
-        {
-            return false;
-        }
-        m_shaftsFog[i] = std::make_unique<Texture>(std::move(gpu), PixelFormat::RGBA8Unorm);
-        auto* target = static_cast<VulkanGpuTexture*>(m_shaftsFog[i]->gpu());
-        if (!target || !target->view())
-        {
-            m_shaftsFog[i].reset();
-            return false;
-        }
-        m_descriptors.writeFrameFogPicture(i, target->view());
     }
-    return true;
+    return every;
 }
 
 void VulkanRenderSystem::resize(int width, int height)
@@ -704,6 +730,19 @@ void VulkanRenderSystem::beginFrame()
     // This frame's command buffer is done. Sets retired into it can return to the pool.
     m_descriptors.recycleFrame(m_frameIndex);
     m_device.collectRetiredImages();
+    // A fog picture that could not be made at the targets' size (ensureFogPictures) is asked
+    // for again now and then. Nothing in flight reads this frame's set or its picture: its
+    // commands are done, and the other frame has its own.
+    if (m_shaftsFogStale[m_frameIndex] && (++m_shaftsFogRetry % kFogPictureRetryFrames) == 0u && makeFogPicture(m_frameIndex))
+    {
+        m_shaftsFogStale[m_frameIndex] = false;
+        if (std::none_of(m_shaftsFogStale.begin(), m_shaftsFogStale.end(), [](bool stale) { return stale; }))
+        {
+            logInfo("Vulkan: the fog's picture is made again; light shafts and the fog's shade are back");
+            // Said again the next time it happens.
+            m_shaftsFogLogged = false;
+        }
+    }
     m_device.tickPipelineCache();
     m_compute.beginFrame(m_frameIndex);
     frame.skinCursor = 1;
