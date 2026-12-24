@@ -619,6 +619,7 @@ bool VulkanRenderSystem::ensureFogPictures()
     {
         Texture* current = m_shaftsFog[i].get();
         m_shaftsFogStale[i] = false;
+        m_shaftsFogRetry[i] = 0;
         if ((current && current->width() == width && current->height() == height) || makeFogPicture(i))
         {
             continue;
@@ -733,8 +734,10 @@ void VulkanRenderSystem::beginFrame()
     m_device.collectRetiredImages();
     // A fog picture that could not be made at the targets' size (ensureFogPictures) is asked
     // for again now and then. Nothing in flight reads this frame's set or its picture: its
-    // commands are done, and the other frame has its own.
-    if (m_shaftsFogStale[m_frameIndex] && (++m_shaftsFogRetry % kFogPictureRetryFrames) == 0u && makeFogPicture(m_frameIndex))
+    // commands are done, and the other frame has its own. Each frame counts its own turns:
+    // with one count for all, the turn to ask would always fall on the same frame.
+    if (m_shaftsFogStale[m_frameIndex] && (++m_shaftsFogRetry[m_frameIndex] % (kFogPictureRetryFrames / kMaxFrames)) == 0u &&
+        makeFogPicture(m_frameIndex))
     {
         m_shaftsFogStale[m_frameIndex] = false;
         if (std::none_of(m_shaftsFogStale.begin(), m_shaftsFogStale.end(), [](bool stale) { return stale; }))
@@ -1362,7 +1365,10 @@ void VulkanRenderSystem::beginGeometryPass()
     VkClearValue clears[3]{};
     clears[0].color = {{0.12f, 0.12f, 0.14f, 1.f}};
     clears[1].color = {{0.f, 0.f, 0.f, 0.f}};
-    clears[2].depthStencil = {0.f, 0};
+    // A camera that draws to its far plane leaves out what is past it by the depth test
+    // (kDrawnClearDepth). The pass begins before the scene names this frame's camera, so
+    // the answer is the last frame's: a camera that changes its mind is a frame late.
+    clears[2].depthStencil = {sceneClearDepth(drawToFarPlane()), 0};
 
     VkRenderPassBeginInfo pass{};
     pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
@@ -4346,6 +4352,12 @@ bool VulkanRenderSystem::ensureShaftTargets()
     }
     const int width = halfExtent(hdr->width());
     const int height = halfExtent(hdr->height());
+    // No frame marches while one of them is without its picture: the frames in flight take
+    // turns, and what one drew and the next did not would flicker.
+    if (std::any_of(m_shaftsFogStale.begin(), m_shaftsFogStale.end(), [](bool stale) { return stale; }))
+    {
+        return false;
+    }
     // The fog's own picture is made with the targets (ensureFogPictures), at this size.
     auto* fogPicture = static_cast<VulkanGpuTexture*>(m_shaftsFog[m_frameIndex] ? m_shaftsFog[m_frameIndex]->gpu() : nullptr);
     if (!fogPicture || !fogPicture->view() || m_shaftsFog[m_frameIndex]->width() != width ||
@@ -5896,7 +5908,7 @@ void VulkanRenderSystem::drawOverdraw(VkCommandBuffer commandBuffer)
 
     VkClearValue clears[2]{};
     clears[0].color = {{0.f, 0.f, 0.f, 0.f}};
-    clears[1].depthStencil = {0.f, 0};
+    clears[1].depthStencil = {sceneClearDepth(drawToFarPlane()), 0};
     VkRenderPassBeginInfo pass{};
     pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     pass.renderPass = m_targets.overdrawPass();
@@ -6333,7 +6345,7 @@ void VulkanRenderSystem::drawMotion(VkCommandBuffer commandBuffer)
 
     VkClearValue clears[2]{};
     clears[0].color = {{-1.f, -1.f, -1.f, -1.f}};
-    clears[1].depthStencil = {0.f, 0};
+    clears[1].depthStencil = {sceneClearDepth(drawToFarPlane()), 0};
     VkRenderPassBeginInfo pass{};
     pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     pass.renderPass = m_targets.motionPass();
@@ -6601,7 +6613,7 @@ void VulkanRenderSystem::drawOutlineMask(VkCommandBuffer commandBuffer)
 
     VkClearValue clears[2]{};
     clears[0].color = {{0.f, 0.f, 0.f, 0.f}};
-    clears[1].depthStencil = {0.f, 0};
+    clears[1].depthStencil = {sceneClearDepth(drawToFarPlane()), 0};
     VkRenderPassBeginInfo pass{};
     pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     pass.renderPass = m_targets.outlinePass();

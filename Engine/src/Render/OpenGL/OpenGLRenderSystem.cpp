@@ -357,7 +357,10 @@ void OpenGLRenderSystem::beginFrame()
     // albedo and normal were left there; lighting returns before reading them.
     glStencilMask(0xFF);
     glClearStencil(0);
-    glClearDepth(0.0);
+    // A camera that draws to its far plane leaves out what is past it by the depth test
+    // (kDrawnClearDepth). The scene names this frame's camera after this, so the answer is
+    // the last frame's: a camera that changes its mind is a frame late.
+    glClearDepth(static_cast<double>(sceneClearDepth(drawToFarPlane())));
     glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     glClearDepth(1.0);
 }
@@ -5188,7 +5191,7 @@ void OpenGLRenderSystem::drawOverdraw()
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glDepthMask(GL_TRUE);
     glClearColor(0.f, 0.f, 0.f, 0.f);
-    glClearDepth(0.0);
+    glClearDepth(static_cast<double>(sceneClearDepth(drawToFarPlane())));
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glClearDepth(1.0);
     glClearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);

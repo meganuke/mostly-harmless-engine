@@ -76,9 +76,11 @@ public:
     bool waveRefraction() const { return m_waveRefraction; }
     // How much it mirrors what stands round it, 0 to 1: at 1 as water does, a mirror where it
     // is seen at a low angle and clear where it is looked into from above. What it mirrors
-    // is what the picture shows: a wall, a flame, a window that are on the screen, and for
-    // what is not there the light from all round. At 0, as it starts, it has a sheen of that
-    // light and mirrors nothing.
+    // is the lit picture as it is before anything transparent is drawn: a wall, a floor, a
+    // window that are on the screen, the sky and the fog, and for what is not there the
+    // light from all round. Not what is drawn after them: particles (a flame), the glow of
+    // an emissive material, sprites and transparent materials. At 0, as it starts, it has a
+    // sheen of that light and mirrors nothing.
     void setReflection(float reflection) { m_reflection = reflection < 0.f ? 0.f : (reflection > 1.f ? 1.f : reflection); }
     float reflection() const { return m_reflection; }
     // The point and spot lights light it one by one: each where it reaches the liquid, as

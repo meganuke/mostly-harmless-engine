@@ -698,11 +698,14 @@ private:
     std::array<std::unique_ptr<Texture>, kMaxFrames> m_shaftsFog{};
     std::array<bool, kMaxFrames> m_shaftsFogReadable{};
     // Stale: the frame's picture is of another size than the targets, because one of their
-    // size could not be made. The march is left out for that frame, and beginFrame asks for
-    // the picture again every kFogPictureRetryFrames frames.
+    // size could not be made. While any frame's is, the march is left out of every frame:
+    // done in the frames that have their picture and not in the others, the shafts and the
+    // fog's shade would come and go from one frame to the next. beginFrame asks for a stale
+    // frame's picture again every kFogPictureRetryFrames frames, counted for each frame by
+    // itself, so that each of them is asked for.
     std::array<bool, kMaxFrames> m_shaftsFogStale{};
     static constexpr std::uint32_t kFogPictureRetryFrames = 64;
-    std::uint32_t m_shaftsFogRetry = 0;
+    std::array<std::uint32_t, kMaxFrames> m_shaftsFogRetry{};
     bool m_shaftsFogLogged = false;
     // False when a frame is left with no picture at all, which only the first call can do.
     bool ensureFogPictures();

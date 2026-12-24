@@ -5856,15 +5856,18 @@ void WebGpuRenderSystem::geometryPass(wgpu::CommandEncoder& encoder)
     colors[1].loadOp = wgpu::LoadOp::Clear;
     colors[1].storeOp = wgpu::StoreOp::Store;
     colors[1].clearValue = {0.0, 0.0, 0.0, 1.0};
+    // A camera that draws to its far plane leaves out what is past it by the depth test
+    // (kDrawnClearDepth): the depths and the copy of them the shaders read start there.
+    const float nothingDrawn = sceneClearDepth(drawToFarPlane());
     colors[2].view = m_depthColorView;
     colors[2].loadOp = wgpu::LoadOp::Clear;
     colors[2].storeOp = wgpu::StoreOp::Store;
-    colors[2].clearValue = {0.0, 0.0, 0.0, 1.0};
+    colors[2].clearValue = {static_cast<double>(nothingDrawn), 0.0, 0.0, 1.0};
     wgpu::RenderPassDepthStencilAttachment depth;
     depth.view = m_depthView;
     depth.depthLoadOp = wgpu::LoadOp::Clear;
     depth.depthStoreOp = wgpu::StoreOp::Store;
-    depth.depthClearValue = 0.f;
+    depth.depthClearValue = nothingDrawn;
     depth.depthReadOnly = false;
     wgpu::RenderPassDescriptor pass;
     pass.colorAttachmentCount = 3;
@@ -12861,7 +12864,7 @@ bool WebGpuRenderSystem::mirrorTransparentDepth(wgpu::CommandEncoder& encoder)
     depth.view = m_depthMirrorView;
     depth.depthLoadOp = wgpu::LoadOp::Clear;
     depth.depthStoreOp = wgpu::StoreOp::Store;
-    depth.depthClearValue = 0.f;
+    depth.depthClearValue = sceneClearDepth(drawToFarPlane());
     depth.depthReadOnly = false;
     wgpu::RenderPassDescriptor pass;
     pass.colorAttachmentCount = 0;

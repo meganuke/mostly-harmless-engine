@@ -8796,6 +8796,109 @@ nlohmann::json prefabOverrides(const nlohmann::json& prefab, const nlohmann::jso
     return ops;
 }
 
+// The overrides of an instance that was saved when a tile map's layers were written with
+// `name` and `hidden` (renameTilemapLayerKeys), for a prefab whose keys have been renamed:
+// a path into a layer's entry names the key as it is written now, and so does a value that
+// is an entry, a list of them or a whole tile map. Without it a change of a layer's name or
+// of whether it is drawn would find nothing to change, and the next save would lose it.
+nlohmann::json renamedTilemapOverrides(const nlohmann::json& overrides, const nlohmann::json& prefab)
+{
+    nlohmann::json out = overrides;
+    if (!out.is_array() || !prefab.is_object())
+    {
+        return out;
+    }
+    const auto tilemapAt = [&prefab](const nlohmann::json::json_pointer& at) {
+        if (!prefab.contains(at))
+        {
+            return false;
+        }
+        const nlohmann::json& found = prefab[at];
+        return found.is_object() && found.contains("type") && found["type"].is_string() && found["type"].get<std::string>() == "tilemap";
+    };
+    const auto renameEntry = [](nlohmann::json& entry) {
+        if (!entry.is_object())
+        {
+            return;
+        }
+        for (const auto& keys : {std::pair<const char*, const char*>{"name", "layerName"}, {"hidden", "layerHidden"}})
+        {
+            if (!entry.contains(keys.first))
+            {
+                continue;
+            }
+            if (!entry.contains(keys.second))
+            {
+                entry[keys.second] = entry[keys.first];
+            }
+            entry.erase(keys.first);
+        }
+    };
+    for (auto& op : out)
+    {
+        if (!op.is_object() || !op.contains("path") || !op["path"].is_string())
+        {
+            continue;
+        }
+        const bool valued = op.contains("value");
+        // A whole tile map, or something that holds one.
+        if (valued)
+        {
+            renameTilemapLayerKeys(op["value"]);
+        }
+        try
+        {
+            const nlohmann::json::json_pointer at(op["path"].get<std::string>());
+            if (at.empty())
+            {
+                continue;
+            }
+            const nlohmann::json::json_pointer above = at.parent_pointer();
+            // .../<tile map>/layers: the list of entries.
+            if (at.back() == "layers" && tilemapAt(above))
+            {
+                if (valued && op["value"].is_array())
+                {
+                    for (auto& entry : op["value"])
+                    {
+                        renameEntry(entry);
+                    }
+                }
+                continue;
+            }
+            if (above.empty())
+            {
+                continue;
+            }
+            // .../<tile map>/layers/<n>: one entry.
+            if (above.back() == "layers" && tilemapAt(above.parent_pointer()))
+            {
+                if (valued)
+                {
+                    renameEntry(op["value"]);
+                }
+                continue;
+            }
+            // .../<tile map>/layers/<n>/<key>.
+            const nlohmann::json::json_pointer list = above.parent_pointer();
+            if (list.empty() || list.back() != "layers" || !tilemapAt(list.parent_pointer()))
+            {
+                continue;
+            }
+            const std::string key = at.back();
+            if (key == "name" || key == "hidden")
+            {
+                op["path"] = (above / std::string(key == "name" ? "layerName" : "layerHidden")).to_string();
+            }
+        }
+        catch (const std::exception&)
+        {
+            // A path that is no path is left to applyPrefabOverrides, which skips it.
+        }
+    }
+    return out;
+}
+
 void applyPrefabOverrides(nlohmann::json& node, const nlohmann::json& overrides)
 {
     if (!overrides.is_array() || !node.is_object())
@@ -9173,7 +9276,7 @@ Node* Scene::fillPrefabInstance(Node* stub)
         return stub;
     }
     nlohmann::json content = *base;
-    applyPrefabOverrides(content, stub->prefabOverrides());
+    applyPrefabOverrides(content, renamedTilemapOverrides(stub->prefabOverrides(), content));
     for (const char* key : {"name", "position", "rotation", "scale", "active"})
     {
         content.erase(key);

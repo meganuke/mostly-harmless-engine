@@ -9754,6 +9754,19 @@ CaseResult runT54(Session* session)
             mh::Matrix4::translation({0.f, 160.f, -891.f}) * mh::Matrix4::scale({800.f, 320.f, 5.f})};
         const float farPlanes[2] = {100.f, 1000.f};
         int farWall = -1;
+        // A green pane drawn with the transparent draws, square to the view and wide enough
+        // to fill it, this far from the camera: 0 for none. Only the depth test hides a
+        // transparent draw, so one past the far plane shows what is left out there.
+        mh::Image paneWhite;
+        paneWhite.width = 1;
+        paneWhite.height = 1;
+        paneWhite.format = mh::PixelFormat::RGBA8Unorm;
+        paneWhite.pixels = {255, 255, 255, 255};
+        const std::unique_ptr<mh::Texture> paneTexture = renderer.createTexture(paneWhite, mh::GpuSamplerMode::ClampNearest);
+        const float paneColor[4] = {0.f, 1.f, 0.f, 1.f};
+        float paneAway = 0.f;
+        const mh::Matrix4 viewTurn = mh::quaternion::fromEulerYXZ({-10.f, 0.f, 0.f}).toMatrix();
+        const mh::vector3 viewForward{-viewTurn.m[8], -viewTurn.m[9], -viewTurn.m[10]};
         // A roof over the whole lake, put up for the last pictures.
         const mh::Matrix4 roofWorld = mh::Matrix4::translation({0.f, 7.f, 0.f}) * mh::Matrix4::scale({40.f, 0.5f, 40.f});
         bool roofed = false;
@@ -9763,6 +9776,12 @@ CaseResult runT54(Session* session)
             if (roofed)
             {
                 renderer.drawMesh(*box, bedMaterial, roofWorld, 0, box->indexCount());
+            }
+            if (paneAway > 0.f && paneTexture)
+            {
+                const mh::Matrix4 paneWorld = mh::Matrix4::translation(mh::vector3{0.f, 2.f, 9.f} + viewForward * paneAway) * viewTurn *
+                                              mh::Matrix4::scale({4.f * paneAway, 4.f * paneAway, 0.01f * paneAway});
+                renderer.drawTransparent(*box, paneTexture.get(), paneWorld, 0, box->indexCount(), mh::TransparentBlend::Alpha, paneColor);
             }
         };
         const auto shoot = [&](mh::Image& shot, const char* name) {
@@ -9919,6 +9938,11 @@ CaseResult runT54(Session* session)
         mh::Image farOff[2];
         mh::Image farOn[2];
         mh::Image farMirror[2];
+        // With the camera drawing to its far plane: a transparent pane just before that
+        // plane, and one past it (6 % past the near one, twice as far as the other).
+        mh::Image paneBefore[2];
+        mh::Image panePast[2];
+        const float panePastAway[2] = {106.f, 2000.f};
         bool farTaken = camera != nullptr;
         for (int i = 0; camera && i < 2; ++i)
         {
@@ -9928,6 +9952,11 @@ CaseResult runT54(Session* session)
             farTaken = shoot(farOff[i], i == 0 ? "far-off" : "farther-off") && farTaken;
             camera->setDrawToFarPlane(true);
             farTaken = shoot(farOn[i], i == 0 ? "far-on" : "farther-on") && farTaken;
+            paneAway = 0.99f * farPlanes[i];
+            farTaken = shoot(paneBefore[i], i == 0 ? "far-pane-before" : "farther-pane-before") && farTaken;
+            paneAway = panePastAway[i];
+            farTaken = shoot(panePast[i], i == 0 ? "far-pane-past" : "farther-pane-past") && farTaken;
+            paneAway = 0.f;
             water->setReflection(1.f);
             farTaken = shoot(farMirror[i], i == 0 ? "far-mirror" : "farther-mirror") && farTaken;
             camera->setDrawToFarPlane(false);
@@ -10069,6 +10098,19 @@ CaseResult runT54(Session* session)
                 planes + " is " + num(static_cast<float>(wallOff)) + " of 255 bright as a camera starts (the background is black) and " +
                     num(static_cast<float>(wallOn)) + " redder than green or blue when the camera draws to its far plane, the same within " +
                     num(static_cast<float>(uneven)) + " from its top to its foot");
+            // The sky beside the wall, over the horizon: green where the pane is drawn.
+            meanOver(paneBefore[i], 5, 20, 5, 25, r, g, b);
+            const double paneIn = g - std::max(r, b);
+            meanOver(panePast[i], 5, 20, 5, 25, r, g, b);
+            const double paneOut = g - std::max(r, b);
+            result.extra[i == 0 ? "farPanePast" : "fartherPanePast"] = static_cast<float>(paneOut);
+            result.check(
+                paneIn > 20.0 && paneOut < 2.0,
+                i == 0 ? "transparent past the far plane" : "transparent past the far plane at 1000 m",
+                std::string("with the camera drawing to its far plane a green transparent pane ") +
+                    (i == 0 ? "99 m away leaves the sky " : "990 m away leaves the sky ") + num(static_cast<float>(paneIn)) +
+                    " of 255 greener than red or blue, and one " + (i == 0 ? "106 m away, 6 m past the far plane, " : "2000 m away, 1000 m past the far plane, ") +
+                    num(static_cast<float>(paneOut)));
             result.check(
                 lakeMirror > lakeOn + 12.0 && lakeMirror > 4.0,
                 i == 0 ? "mirror of what is far" : "mirror of what is far at 1000 m",

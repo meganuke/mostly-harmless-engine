@@ -83,7 +83,7 @@ With a `near` of 0.1 it never passes 1000 m, whatever the far plane.
 `drawToFarPlane` (false by default) makes the camera draw everything between its planes: `set_camera` with `drawToFarPlane=true`, the "Draw to the far plane" box of the camera in the Inspector, or `Camera::setDrawToFarPlane(true)`.
 
 - Turn it on for a scene with scenery far away: hills on the horizon, a city seen from a tower, a far shore a lake should mirror.
-- What is behind the far plane is still left out, as always. Of a thing that crosses the far plane, the part behind it shows a little farther: 1 % with planes of 0.1 and 1000.
+- What is behind the far plane is still left out, as always, whether it is opaque or transparent (a transparent mesh, particles, a liquid's surface). Of a thing that crosses the far plane, the part behind it shows a little farther: 0.1 % with planes of 0.1 and 100, 1 % with planes of 0.1 and 1000.
 - It costs what lighting those pixels costs. They were the background before.
 - The editor's view draws as far as the scene's camera does.
 - The scene JSON has `drawToFarPlane` only when it is on.

@@ -25624,6 +25624,93 @@ void testLinkedPrefabOlderLayerKeys()
             CHECK(!named->layerVisible(1) && named->layerName(2) == "Roofs" && named->tileAt(2, 2, 1) == 8);
         }
     }
+    // The same scene as it was written when the layers had the keys of before: its changes
+    // name `name` and `hidden` in their paths. They are still the changes they were, and the
+    // scene writes them again with the keys of now.
+    {
+        nlohmann::json old = readJson(scenePath);
+        int renamed = 0;
+        if (old.is_object() && old.contains("nodes"))
+        {
+            for (auto& node : old["nodes"])
+            {
+                if (!node.contains("overrides"))
+                {
+                    continue;
+                }
+                for (auto& op : node["overrides"])
+                {
+                    std::string at = op.value("path", "");
+                    for (const auto& keys : {std::pair<const char*, const char*>{"/layerName", "/name"}, {"/layerHidden", "/hidden"}})
+                    {
+                        const std::string now = keys.first;
+                        if (at.size() > now.size() && at.compare(at.size() - now.size(), now.size(), now) == 0)
+                        {
+                            at = at.substr(0, at.size() - now.size()) + keys.second;
+                            ++renamed;
+                        }
+                    }
+                    op["path"] = at;
+                }
+            }
+        }
+        CHECK(renamed == 2);
+        const fs::path oldPath = dir / "level-old.json";
+        write("level-old.json", old.dump());
+        mh::Scene loaded;
+        CHECK(loaded.load(oldPath, renderer, 1.f));
+        mh::Tilemap* plain = mapOf(loaded.root().find("Plain"));
+        mh::Tilemap* shown = mapOf(loaded.root().find("Shown"));
+        mh::Tilemap* named = mapOf(loaded.root().find("Named"));
+        CHECK(plain && shown && named);
+        if (plain && shown && named)
+        {
+            CHECK(!plain->layerVisible(1) && plain->layerName(2) == "Front");
+            CHECK(shown->layerVisible(1) && shown->layerName(2) == "Front" && shown->tileAt(2, 2, 1) == 8);
+            CHECK(!named->layerVisible(1) && named->layerName(2) == "Roofs");
+        }
+        const fs::path again = dir / "level-again.json";
+        CHECK(loaded.save(again));
+        const nlohmann::json saved = readJson(again);
+        CHECK(saved.is_object() && saved["nodes"].size() == 3);
+        if (saved.is_object() && saved["nodes"].size() == 3)
+        {
+            CHECK(!saved["nodes"][0].contains("overrides"));
+            for (int i = 1; i < 3; ++i)
+            {
+                const nlohmann::json ops = saved["nodes"][i].value("overrides", nlohmann::json::array());
+                CHECK(ops.size() == 1);
+                for (const auto& op : ops)
+                {
+                    const std::string at = op.value("path", "");
+                    CHECK(at.find(i == 1 ? "/layerHidden" : "/layerName") != std::string::npos);
+                }
+            }
+        }
+        // A whole entry, and a whole list of them, given with the keys of before.
+        nlohmann::json whole = readJson(scenePath);
+        if (whole.is_object() && whole.contains("nodes") && whole["nodes"].size() == 3)
+        {
+            const std::string hiddenPath = whole["nodes"][1]["overrides"][0].value("path", "");
+            const std::string entryPath = hiddenPath.substr(0, hiddenPath.rfind('/'));
+            const std::string listPath = entryPath.substr(0, entryPath.rfind('/'));
+            whole["nodes"][1]["overrides"] = nlohmann::json::array({{{"path", entryPath}, {"value", {{"name", "Middle"}, {"hidden", false}}}}});
+            whole["nodes"][2]["overrides"] = nlohmann::json::array(
+                {{{"path", listPath}, {"value", nlohmann::json::array({{{"name", "Only"}, {"hidden", true}}})}}});
+            write("level-whole.json", whole.dump());
+            mh::Scene replaced;
+            CHECK(replaced.load(dir / "level-whole.json", renderer, 1.f));
+            mh::Tilemap* entry = mapOf(replaced.root().find("Shown"));
+            mh::Tilemap* list = mapOf(replaced.root().find("Named"));
+            CHECK(entry && list);
+            if (entry && list)
+            {
+                CHECK(entry->layerCount() == 3 && entry->layerName(1) == "Middle" && entry->layerVisible(1));
+                // The base layer is the tile map's own; the list holds the layers after it.
+                CHECK(list->layerCount() == 2 && list->layerName(1) == "Only" && !list->layerVisible(1));
+            }
+        }
+    }
     if (hadContent)
     {
         mh::setContentDir(previousContent);
