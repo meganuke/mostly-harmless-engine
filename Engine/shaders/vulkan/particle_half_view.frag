@@ -17,6 +17,8 @@ layout(location = 0) out vec4 fragColor;
 #include "transparent_block.glsl"
 // The sprite vertex shader (sprite_fx_view.vert) writes it.
 layout(location = 2) in vec3 vFogPos;
+// This pass is drawn at half size, as the fog's own picture is (fog.glsl).
+#define MH_FOG_SHADE_SCALE 1.0
 #include "fog.glsl"
 
 layout(set = 1, binding = 0) uniform sampler2D uAlbedo;

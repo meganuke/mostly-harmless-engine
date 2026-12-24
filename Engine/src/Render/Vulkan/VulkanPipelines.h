@@ -78,7 +78,8 @@ public:
     bool createIndirect(const VulkanDescriptors& descriptors, VkRenderPass halfPass, VkRenderPass loadPass);
     // The light shafts (LightShafts.h): the march at half size into halfPass, the upsample
     // added to the HDR through loadPass.
-    bool createLightShafts(const VulkanDescriptors& descriptors, VkRenderPass halfPass, VkRenderPass loadPass);
+    // halfPairPass: the half-size pass of two colours, the light and the fog's own picture.
+    bool createLightShafts(const VulkanDescriptors& descriptors, VkRenderPass halfPairPass, VkRenderPass loadPass);
     bool createHalf(VkRenderPass halfPass);
     bool recreatePresent(VkRenderPass swapchainPass);
     // Tonemap into the sRGB edge target. Failure leaves tonemap on the swapchain.

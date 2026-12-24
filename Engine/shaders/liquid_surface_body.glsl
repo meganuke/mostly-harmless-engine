@@ -577,7 +577,7 @@ bool liquidSurface(vec2 uv, out vec3 color)
     }
     if (uSurface.camera.w > 0.5)
     {
-        vec4 dust = mhFog(world, false);
+        vec4 dust = mhFogLit(world, gl_FragCoord.xy);
         color = mix(liquidSolid(world, normal, dir), dust.rgb, dust.a);
         return true;
     }
@@ -681,7 +681,7 @@ bool liquidSurface(vec2 uv, out vec3 color)
         lit += uSurface.sunColor.rgb * spark * uSurface.sunDir.w * sunlit * (inside ? 0.0 : 1.0);
         lit += lampSpark;
     }
-    vec4 haze = mhFog(world, false);
+    vec4 haze = mhFogLit(world, gl_FragCoord.xy);
     color = mix(lit, haze.rgb, haze.a);
     return true;
 }

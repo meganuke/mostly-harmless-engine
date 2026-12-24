@@ -972,6 +972,26 @@ bool VulkanDeferredTargets::createPasses(VkDevice device)
             m_halfPass = VK_NULL_HANDLE;
             logError("Half-res color pass failed; large particles stay full resolution");
         }
+        // The same with a second colour beside the first, both cleared and left readable.
+        const VkAttachmentDescription pairAtt[2] = {halfAtt, halfAtt};
+        VkAttachmentReference pairRefs[2]{};
+        pairRefs[0].attachment = 0;
+        pairRefs[0].layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        pairRefs[1].attachment = 1;
+        pairRefs[1].layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        VkSubpassDescription pairSub = halfSub;
+        pairSub.colorAttachmentCount = 2;
+        pairSub.pColorAttachments = pairRefs;
+        VkRenderPassCreateInfo pairInfo = halfInfo;
+        pairInfo.attachmentCount = 2;
+        pairInfo.pAttachments = pairAtt;
+        pairInfo.pSubpasses = &pairSub;
+        m_halfPairPass = VK_NULL_HANDLE;
+        if (!vkCheck(vkCreateRenderPass(device, &pairInfo, nullptr, &m_halfPairPass), "vkCreateRenderPass(halfPair)"))
+        {
+            m_halfPairPass = VK_NULL_HANDLE;
+            logError("The light shafts' pass failed; the scene draws without them");
+        }
     }
 
     // Tonemap writes this, then the present pass samples it. sRGB matches the swapchain.
@@ -2649,6 +2669,11 @@ void VulkanDeferredTargets::destroy(VkDevice device)
     {
         vkDestroyRenderPass(device, m_halfPass, nullptr);
         m_halfPass = VK_NULL_HANDLE;
+    }
+    if (m_halfPairPass)
+    {
+        vkDestroyRenderPass(device, m_halfPairPass, nullptr);
+        m_halfPairPass = VK_NULL_HANDLE;
     }
     if (m_aaPass)
     {

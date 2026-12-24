@@ -2641,12 +2641,13 @@ bool VulkanPipelines::createIndirect(
 }
 
 bool VulkanPipelines::createLightShafts(
-    const VulkanDescriptors& descriptors, VkRenderPass halfPass, VkRenderPass loadPass)
+    const VulkanDescriptors& descriptors, VkRenderPass halfPairPass, VkRenderPass loadPass)
 {
     if (!m_device || !m_device->device())
     {
         return false;
     }
+    const VkRenderPass halfPass = halfPairPass;
     const VkDevice device = m_device->device();
     auto destroyPipeline = [&](VkPipeline& pipeline) {
         if (pipeline)
@@ -2708,7 +2709,7 @@ bool VulkanPipelines::createLightShafts(
     }
 
     if (!createFullscreen(
-            "indirect_apply.vert.spv", "light_shafts.frag.spv", halfPass, m_shaftsMarchLayout, 1, &m_shaftsMarch) ||
+            "indirect_apply.vert.spv", "light_shafts.frag.spv", halfPass, m_shaftsMarchLayout, 2, &m_shaftsMarch) ||
         !createFullscreen(
             "indirect_apply.vert.spv",
             "light_shafts_apply.frag.spv",

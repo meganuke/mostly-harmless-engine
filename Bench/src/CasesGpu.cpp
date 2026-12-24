@@ -10301,6 +10301,20 @@ CaseResult runT55(Session* session)
     prepareLit(floorMaterial);
     floorMaterial.setAlbedoColor({0.2f, 0.2f, 0.2f});
     floorMaterial.setDoubleSided(true);
+    // A pane drawn with the transparent draws, black and whole: what shows on it is the fog
+    // in front of it, which it puts there itself (fog.glsl), and nothing of what is behind.
+    mh::Image whitePixel;
+    whitePixel.width = 1;
+    whitePixel.height = 1;
+    whitePixel.format = mh::PixelFormat::RGBA8Unorm;
+    whitePixel.pixels = {255, 255, 255, 255};
+    const std::unique_ptr<mh::Texture> paneTexture = renderer.createTexture(whitePixel, mh::GpuSamplerMode::ClampNearest);
+    const float paneColor[4] = {0.f, 0.f, 0.f, 1.f};
+    if (!paneTexture)
+    {
+        result.check(false, "pane", "could not create the pane's texture");
+        return result;
+    }
 
     // The lamps: a camera at 12 m, level with the middle of the picture, a black background,
     // a floor that ends before the horizon so the air is seen against black.
@@ -10339,7 +10353,10 @@ CaseResult runT55(Session* session)
         // In the spot's cone, 2 m under it; and beside the point light, a metre from it.
         const mh::Matrix4 underWorld = mh::Matrix4::translation({0.f, 4.f, 0.f}) * mh::Matrix4::scale({1.f, 0.2f, 1.f});
         const mh::Matrix4 besideWorld = mh::Matrix4::translation({1.f, 3.f, 0.f}) * mh::Matrix4::scale({0.1f, 2.f, 2.f});
+        // Behind the point light, 2 m past it, across the middle of the view.
+        const mh::Matrix4 paneWorld = mh::Matrix4::translation({0.f, 3.f, -2.f}) * mh::Matrix4::scale({8.f, 5.f, 0.1f});
         int blocker = 0;
+        bool pane = false;
         session->onDraw = [&]() {
             renderer.drawMesh(*box, floorMaterial, floorWorld, 0, box->indexCount());
             if (blocker == 1)
@@ -10349,6 +10366,11 @@ CaseResult runT55(Session* session)
             if (blocker == 2)
             {
                 renderer.drawMesh(*box, floorMaterial, besideWorld, 0, box->indexCount());
+            }
+            if (pane)
+            {
+                renderer.drawTransparent(
+                    *box, paneTexture.get(), paneWorld, 0, box->indexCount(), mh::TransparentBlend::Alpha, paneColor);
             }
         };
         mh::Image dark;
@@ -10440,6 +10462,82 @@ CaseResult runT55(Session* session)
         {
             result.check(false, "point glow", "the pictures of the point light were not taken");
         }
+
+        // The fog lit by the same point light, with the light shafts off and the light's own
+        // shafts at 0: a fog of no colour of its own, so all it shows is the lamp's light.
+        blocker = 0;
+        scene.lighting().lightShafts.enabled = false;
+        lamp->setShafts(0.f);
+        lamp->setCastShadows(true);
+        mh::FogSettings& mist = scene.lighting().fog;
+        mist.enabled = true;
+        mist.mode = mh::FogMode::Height;
+        mist.density = 0.05f;
+        mist.heightFalloff = 0.f;
+        mist.maxOpacity = 1.f;
+        mist.skyColor = false;
+        mist.color = {0.f, 0.f, 0.f};
+        mist.sunGlow = 0.f;
+        mist.shadow = 0.f;
+        mist.lightGlow = 0.f;
+        mh::Image fogDark;
+        mh::Image fogLit;
+        mh::Image fogCut;
+        mh::Image fogUncut;
+        mh::Image paneDark;
+        mh::Image paneLit;
+        taken = shootScene(scene, fogDark, "fog-lamp-off");
+        mist.lightGlow = 1.f;
+        taken = shootScene(scene, fogLit, "fog-lamp-on") && taken;
+        blocker = 2;
+        taken = shootScene(scene, fogCut, "fog-lamp-shadow") && taken;
+        lamp->setCastShadows(false);
+        taken = shootScene(scene, fogUncut, "fog-lamp-no-shadow") && taken;
+        // And over the pane behind the lamp: the fog in front of it is the pane's own to draw.
+        blocker = 0;
+        pane = true;
+        lamp->setCastShadows(true);
+        taken = shootScene(scene, paneLit, "fog-lamp-pane") && taken;
+        mist.lightGlow = 0.f;
+        taken = shootScene(scene, paneDark, "fog-lamp-pane-off") && taken;
+        pane = false;
+        if (taken)
+        {
+            const double nearOff = bright(fogDark, 47, 53, 44, 52);
+            const double nearOn = bright(fogLit, 47, 53, 44, 52);
+            const double farOff = bright(fogDark, 88, 96, 20, 30);
+            const double farOn = bright(fogLit, 88, 96, 20, 30);
+            const double pastCut = bright(fogCut, 57, 60, 46, 54);
+            const double pastUncut = bright(fogUncut, 57, 60, 46, 54);
+            const double paneOff = bright(paneDark, 47, 53, 44, 52);
+            const double paneOn = bright(paneLit, 47, 53, 44, 52);
+            result.extra["fogLampOff"] = static_cast<float>(nearOff);
+            result.extra["fogLampOn"] = static_cast<float>(nearOn);
+            result.extra["fogLampPastShadow"] = static_cast<float>(pastCut);
+            result.extra["fogLampPastNoShadow"] = static_cast<float>(pastUncut);
+            result.extra["fogLampPaneOff"] = static_cast<float>(paneOff);
+            result.extra["fogLampPaneOn"] = static_cast<float>(paneOn);
+            result.check(
+                nearOn > nearOff + 6.0 && std::fabs(farOn - farOff) < 2.0,
+                "fog lamp glow",
+                "the fog round the point light is " + num(static_cast<float>(nearOff)) + " of 255 bright with the fog's lightGlow at 0 and " +
+                    num(static_cast<float>(nearOn)) + " at 1; the fog out of the light's reach " + num(static_cast<float>(farOff)) + " and " +
+                    num(static_cast<float>(farOn)));
+            result.check(
+                pastUncut > 4.0 && pastCut < pastUncut * 0.7,
+                "fog lamp shadow",
+                "past a slab beside the light the fog is " + num(static_cast<float>(pastCut)) + " of 255 bright when the light casts a shadow and " +
+                    num(static_cast<float>(pastUncut)) + " when it does not");
+            result.check(
+                paneOn > paneOff + 6.0,
+                "fog lamp over a pane",
+                "over a black pane drawn with the transparent draws behind the light, the fog in front of it is " +
+                    num(static_cast<float>(paneOff)) + " of 255 bright with lightGlow at 0 and " + num(static_cast<float>(paneOn)) + " at 1");
+        }
+        else
+        {
+            result.check(false, "fog lamp glow", "the pictures of the fog round the lamp were not taken");
+        }
         session->onDraw = nullptr;
     }
 
@@ -10463,10 +10561,23 @@ CaseResult runT55(Session* session)
         const mh::Matrix4 floorWorld = mh::Matrix4::translation({0.f, -0.5f, -10.f}) * mh::Matrix4::scale({80.f, 1.f, 80.f});
         const mh::Matrix4 wallWorld = mh::Matrix4::translation({0.f, 8.f, -30.5f}) * mh::Matrix4::scale({80.f, 16.f, 1.f});
         const mh::Matrix4 roofWorld = mh::Matrix4::translation({-20.f, 5.f, -10.f}) * mh::Matrix4::scale({40.f, 0.4f, 60.f});
+        // Panes 12 m from the camera, at the sides of the view: two under the roof, one over
+        // the other, the lower one asked to be drawn at half size as large soft draws are;
+        // and one in the open. Clear of the stretches of wall the checks above them read,
+        // and off the middle row of the picture, so one read upside down would show.
+        const mh::Matrix4 paneUnderWorld = mh::Matrix4::translation({-9.5f, 2.9f, 0.f}) * mh::Matrix4::scale({3.f, 1.6f, 0.1f});
+        const mh::Matrix4 paneHalfWorld = mh::Matrix4::translation({-9.5f, 0.9f, 0.f}) * mh::Matrix4::scale({3.f, 1.4f, 0.1f});
+        const mh::Matrix4 paneOpenWorld = mh::Matrix4::translation({9.5f, 2.9f, 0.f}) * mh::Matrix4::scale({3.f, 1.6f, 0.1f});
         session->onDraw = [&]() {
             renderer.drawMesh(*box, floorMaterial, floorWorld, 0, box->indexCount());
             renderer.drawMesh(*box, floorMaterial, wallWorld, 0, box->indexCount());
             renderer.drawMesh(*box, floorMaterial, roofWorld, 0, box->indexCount());
+            renderer.drawTransparent(
+                *box, paneTexture.get(), paneUnderWorld, 0, box->indexCount(), mh::TransparentBlend::Alpha, paneColor);
+            renderer.drawTransparent(
+                *box, paneTexture.get(), paneHalfWorld, 0, box->indexCount(), mh::TransparentBlend::Alpha, paneColor, nullptr, nullptr, 0, true);
+            renderer.drawTransparent(
+                *box, paneTexture.get(), paneOpenWorld, 0, box->indexCount(), mh::TransparentBlend::Alpha, paneColor);
         };
         mh::FogSettings& fog = scene.lighting().fog;
         fog.enabled = true;
@@ -10523,10 +10634,140 @@ CaseResult runT55(Session* session)
                 "under the roof the fog's sun glow is " + num(static_cast<float>(glowUnder)) + " of 255 bright, and " +
                     num(static_cast<float>(glowUnderShaded)) + " with its shadow; in the open " + num(static_cast<float>(glowOpen)) + " and " +
                     num(static_cast<float>(glowOpenShaded)));
+            // The fog in front of the panes, which is theirs to draw: it takes the shade too.
+            // The upper pane under the roof is over the middle row of the picture and the
+            // lower one under it.
+            const double paneUnder = bright(skyPlain, 8, 15, 38, 46);
+            const double paneUnderShaded = bright(skyShaded, 8, 15, 38, 46);
+            const double paneOpen = bright(skyPlain, 85, 92, 38, 46);
+            const double paneOpenShaded = bright(skyShaded, 85, 92, 38, 46);
+            const double paneGlowUnder = bright(glowPlain, 8, 15, 38, 46);
+            const double paneGlowUnderShaded = bright(glowShaded, 8, 15, 38, 46);
+            const double paneHalf = bright(skyPlain, 8, 15, 55, 61);
+            const double paneHalfShaded = bright(skyShaded, 8, 15, 55, 61);
+            const double paneGlowHalf = bright(glowPlain, 8, 15, 55, 61);
+            const double paneGlowHalfShaded = bright(glowShaded, 8, 15, 55, 61);
+            result.extra["fogPaneUnder"] = static_cast<float>(paneUnder);
+            result.extra["fogPaneUnderShaded"] = static_cast<float>(paneUnderShaded);
+            result.extra["fogPaneOpen"] = static_cast<float>(paneOpen);
+            result.extra["fogPaneOpenShaded"] = static_cast<float>(paneOpenShaded);
+            result.extra["fogPaneHalf"] = static_cast<float>(paneHalf);
+            result.extra["fogPaneHalfShaded"] = static_cast<float>(paneHalfShaded);
+            result.check(
+                paneUnder > 12.0 && paneUnderShaded < paneUnder * 0.2 && std::fabs(paneOpenShaded - paneOpen) < 3.0 &&
+                    paneGlowUnderShaded < paneGlowUnder * 0.2,
+                "fog shade over a pane",
+                "over a black pane drawn with the transparent draws under the roof, the fog of the sky's colour is " +
+                    num(static_cast<float>(paneUnder)) + " of 255 bright, and " + num(static_cast<float>(paneUnderShaded)) +
+                    " with its shadow; over one in the open " + num(static_cast<float>(paneOpen)) + " and " +
+                    num(static_cast<float>(paneOpenShaded)) + "; the sun's glow over the first " +
+                    num(static_cast<float>(paneGlowUnder)) + " and " + num(static_cast<float>(paneGlowUnderShaded)));
+            result.check(
+                paneHalf > 12.0 && paneHalfShaded < paneHalf * 0.2 && paneGlowHalfShaded < paneGlowHalf * 0.2,
+                "fog shade over a half-size pane",
+                "over a pane under the roof asked to be drawn at half size, the fog of the sky's colour is " +
+                    num(static_cast<float>(paneHalf)) + " of 255 bright, and " + num(static_cast<float>(paneHalfShaded)) +
+                    " with its shadow; the sun's glow " + num(static_cast<float>(paneGlowHalf)) + " and " +
+                    num(static_cast<float>(paneGlowHalfShaded)));
         }
         else
         {
             result.check(false, "fog sky shade", "the pictures of the fog were not taken");
+        }
+    }
+
+    // The fog's shade over a liquid, which draws its own haze: a lake under the same roof
+    // and out from under it, of a colour that hides its bed.
+    if (renderer.compute())
+    {
+        mh::Scene scene;
+        SceneExit guard{&scene, &renderer};
+        scene.setPhysicsEnabled(true);
+        scene.lighting().sky.enabled = true;
+        addSun(scene, true);
+        if (mh::Node* sunNode = scene.root().find("Sun"))
+        {
+            sunNode->setEulerDegrees({-73.f, 180.f, 0.f});
+        }
+        mh::Camera* camera = addCamera(scene, {0.f, 3.f, 14.f}, 60.f, 300.f);
+        if (camera)
+        {
+            camera->node()->setEulerDegrees({-12.f, 0.f, 0.f});
+        }
+        {
+            mh::Node* bed = scene.createEmptyNode(&scene.root(), "bed");
+            bed->setPosition({0.f, -2.f, 0.f});
+            mh::Collider* collider = scene.addCollider(bed);
+            collider->setShape(mh::ColliderShape::Box);
+            collider->setHalfExtents({30.f, 0.5f, 30.f});
+        }
+        mh::Node* waterNode = scene.createLiquidSurfaceNode(&scene.root(), "lake");
+        mh::LiquidSurface* water = nullptr;
+        if (waterNode)
+        {
+            for (const auto& object : waterNode->objects())
+            {
+                water = object && object->asLiquidSurface() ? object->asLiquidSurface() : water;
+            }
+        }
+        if (!water || !camera)
+        {
+            result.check(false, "fog shade over a lake", "could not create the lake or the camera");
+            return result;
+        }
+        water->setExtents(12.f, 8.f);
+        water->setCellSize(0.25f);
+        water->setReflection(0.f);
+        water->setColor({0.2f, 0.5f, 0.6f});
+        water->setOpacity(20.f);
+        const mh::Matrix4 bedWorld = mh::Matrix4::translation({0.f, -2.f, 0.f}) * mh::Matrix4::scale({60.f, 1.f, 60.f});
+        const mh::Matrix4 roofWorld = mh::Matrix4::translation({-20.f, 6.f, 0.f}) * mh::Matrix4::scale({40.f, 0.4f, 60.f});
+        session->onDraw = [&]() {
+            renderer.drawMesh(*box, floorMaterial, bedWorld, 0, box->indexCount());
+            renderer.drawMesh(*box, floorMaterial, roofWorld, 0, box->indexCount());
+        };
+        mh::FogSettings& fog = scene.lighting().fog;
+        fog.enabled = true;
+        fog.mode = mh::FogMode::Height;
+        fog.density = 0.05f;
+        fog.heightFalloff = 0.f;
+        fog.maxOpacity = 1.f;
+        fog.skyColor = true;
+        fog.color = {1.f, 1.f, 1.f};
+        fog.sunGlow = 0.f;
+        fog.shadow = 0.f;
+        mh::Image lakePlain;
+        mh::Image lakeShaded;
+        // The lake fills first.
+        for (int i = 0; i < 60; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+        }
+        bool taken = shootScene(scene, lakePlain, "fog-lake");
+        fog.shadow = 1.f;
+        taken = shootScene(scene, lakeShaded, "fog-lake-shadow") && taken;
+        session->onDraw = nullptr;
+        if (taken)
+        {
+            // The lake's far half, under the roof and in the open.
+            const double under = bright(lakePlain, 30, 42, 60, 66);
+            const double underShaded = bright(lakeShaded, 30, 42, 60, 66);
+            const double open = bright(lakePlain, 58, 70, 60, 66);
+            const double openShaded = bright(lakeShaded, 58, 70, 60, 66);
+            result.extra["fogLakeUnder"] = static_cast<float>(under);
+            result.extra["fogLakeUnderShaded"] = static_cast<float>(underShaded);
+            result.extra["fogLakeOpen"] = static_cast<float>(open);
+            result.extra["fogLakeOpenShaded"] = static_cast<float>(openShaded);
+            result.check(
+                underShaded < under - 8.0 && std::fabs(openShaded - open) < 3.0,
+                "fog shade over a lake",
+                "under the roof the lake is " + num(static_cast<float>(under)) + " of 255 bright through the fog of the sky's colour, and " +
+                    num(static_cast<float>(underShaded)) + " with the fog's shadow; in the open " + num(static_cast<float>(open)) + " and " +
+                    num(static_cast<float>(openShaded)));
+        }
+        else
+        {
+            result.check(false, "fog shade over a lake", "the pictures of the lake were not taken");
         }
     }
     return result;

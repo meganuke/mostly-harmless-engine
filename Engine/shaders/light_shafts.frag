@@ -19,7 +19,9 @@ uniform vec4 uShafts[8];
 #define MH_SHAFT_LIGHT_SPOT(i) uLightSpot[i]
 #define MH_SHAFT_LIGHT_SHADOW(i) uLightShadow[i]
 
-out vec4 fragColor;
+layout(location = 0) out vec4 fragColor;
+// The fog's own picture (light_shafts.glsl, mhLightShafts).
+layout(location = 1) out vec4 fragFog;
 
 #include "world_from_depth.glsl"
 #include "light_block.glsl"
@@ -51,5 +53,9 @@ void main()
         rayLength = length(ray);
         dir = rayLength > 0.000001 ? ray / rayLength : vec3(0.0, 0.0, -1.0);
     }
-    fragColor = vec4(mhLightShafts(dir, rayLength, gl_FragCoord.xy), min(rayLength, kShaftOpenRay));
+    vec3 light;
+    vec4 fogPicture;
+    mhLightShafts(dir, rayLength, gl_FragCoord.xy, light, fogPicture);
+    fragColor = vec4(light, min(rayLength, kShaftOpenRay));
+    fragFog = fogPicture;
 }

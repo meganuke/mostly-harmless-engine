@@ -1085,8 +1085,10 @@ The scene's fog, saved as `globalLighting.fog`.
 | `sunGlow` | number, default 0.5 | How much the first directional light brightens the fog toward it. 0 is none. |
 | `sunGlowFocus` | number, 1 to 256 | How narrow that glow is. |
 | `shadow` | number, 0 to 1, default 0 | How much of its light the fog loses where that light does not reach: the sun's glow where the sun is hidden, and the rest of its colour where the sky is blocked. Saved in the scene when over 0. |
+| `lightGlow` | number, 0 to 8, default 0 | How much of the light of the point and spot lights the fog takes round them, each with its own shadow: a lamp in the fog has a glow about it. At 1, a quarter of what a white wall facing the lamp shows where the fog covers all. The six nearest lights of a frame. Saved in the scene when over 0. |
 
-- `shadow` works through the light shafts' march, with the shafts on or off, as far from the camera as their `distance`. The glow is shaded by the shadow maps of the sun, when the glow's light is the one that casts them; the rest of the colour by the scene sky's `occlusion`. Transparent draws keep the fog's whole colour.
+- `shadow` and `lightGlow` work through the light shafts' march, with the shafts on or off, as far from the camera as their `distance`. The glow is shaded by the shadow maps of the sun, when the glow's light is the one that casts them; the rest of the colour by the scene sky's `occlusion`; a lamp's light by the lamp's own shadow map.
+- The fog over a transparent material, a particle or water takes both: as much of what the march found behind that pixel as the fog in front of the draw is of the fog there.
 - Unity's three modes use Unity's formulas and numbers, so the fog of a Unity scene's RenderSettings comes in as it is. `fogColor` is gamma in Unity: give its linear value. Like Unity they measure the depth along the view and leave the background clear.
 - Height fog is integrated along each ray and reaches the background, so the horizon goes into it while the sky overhead stays clear.
 - The fog covers the lit surfaces, the background, transparent surfaces, particles, water and sprites, on OpenGL, Vulkan and WebGPU.

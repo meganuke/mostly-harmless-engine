@@ -264,6 +264,10 @@ bool VulkanRenderSystem::init(Window& window)
     }
     m_descriptors.writeGBuffer(m_targets);
     m_descriptors.writeBloom(m_targets);
+    if (!ensureFogPictures())
+    {
+        return false;
+    }
     if (!m_targets.createShadows(m_device, m_shadowAtlas.layout().width, m_shadowAtlas.layout().height))
     {
         return false;
@@ -299,7 +303,7 @@ bool VulkanRenderSystem::init(Window& window)
     m_pipelines.createMotionBlur(m_targets.halfPass());
     m_pipelines.createDepthOfField(m_targets.halfPass());
     m_pipelines.createIndirect(m_descriptors, m_targets.halfPass(), m_targets.bloomLoadPass());
-    m_pipelines.createLightShafts(m_descriptors, m_targets.halfPass(), m_targets.bloomLoadPass());
+    m_pipelines.createLightShafts(m_descriptors, m_targets.halfPairPass(), m_targets.bloomLoadPass());
     m_pipelines.createOverdraw(m_targets.overdrawPass());
     m_computeReady = m_compute.create(m_device, kMaxFrames);
     if (!m_computeReady)
@@ -555,7 +559,57 @@ bool VulkanRenderSystem::recreateSwapchain(int width, int height)
     }
     m_descriptors.writeGBuffer(m_targets);
     m_descriptors.writeBloom(m_targets);
+    if (!ensureFogPictures())
+    {
+        return false;
+    }
     return m_pipelines.recreatePresent(m_swapchain.renderPass());
+}
+
+bool VulkanRenderSystem::ensureFogPictures()
+{
+    // Half the lit picture, as the march's own target is. Called with the device idle: the
+    // frame sets are written here.
+    if (!m_textureFactory || !m_device.device())
+    {
+        return false;
+    }
+    const int width = halfExtent(static_cast<int>(m_renderExtent.width));
+    const int height = halfExtent(static_cast<int>(m_renderExtent.height));
+    for (uint32_t i = 0; i < kMaxFrames; ++i)
+    {
+        Texture* current = m_shaftsFog[i].get();
+        if (current && current->width() == width && current->height() == height)
+        {
+            continue;
+        }
+        // The march's framebuffer holds the old one.
+        if (m_shaftsFb[i])
+        {
+            vkDestroyFramebuffer(m_device.device(), m_shaftsFb[i], nullptr);
+            m_shaftsFb[i] = VK_NULL_HANDLE;
+        }
+        if (current)
+        {
+            forgetTexture(current);
+            m_shaftsFog[i].reset();
+        }
+        m_shaftsFogReadable[i] = false;
+        std::unique_ptr<GpuTexture> gpu(m_textureFactory->create(GpuTextureUsage::ColorTarget, GpuTextureAccess::Dynamic));
+        if (!gpu || !gpu->allocate(width, height, GpuTextureFormat::RGBA16F, nullptr, GpuSamplerMode::ClampNearest))
+        {
+            return false;
+        }
+        m_shaftsFog[i] = std::make_unique<Texture>(std::move(gpu), PixelFormat::RGBA8Unorm);
+        auto* target = static_cast<VulkanGpuTexture*>(m_shaftsFog[i]->gpu());
+        if (!target || !target->view())
+        {
+            m_shaftsFog[i].reset();
+            return false;
+        }
+        m_descriptors.writeFrameFogPicture(i, target->view());
+    }
+    return true;
 }
 
 void VulkanRenderSystem::resize(int width, int height)
@@ -753,6 +807,33 @@ void VulkanRenderSystem::beginFrame()
         m_meshes->beginFrame(m_frameIndex);
     }
     recordDynamicUploads(frame.commandBuffer);
+    // The fog's own picture is in this frame's set, and a transparent shader that declares
+    // it may draw before any march has written it: brought once to the layout a shader
+    // reads it in. What it holds until a march writes it is not read: the frame block says
+    // the frame has no picture. The march leaves it in that layout after that.
+    if (!m_shaftsFogReadable[m_frameIndex] && m_shaftsFog[m_frameIndex])
+    {
+        auto* picture = static_cast<VulkanGpuTexture*>(m_shaftsFog[m_frameIndex]->gpu());
+        if (picture && picture->image())
+        {
+            VkImageMemoryBarrier barrier{};
+            barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = picture->image();
+            barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            barrier.subresourceRange.levelCount = 1;
+            barrier.subresourceRange.layerCount = 1;
+            barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            barrier.srcAccessMask = 0;
+            barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(
+                frame.commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                &barrier);
+            m_shaftsFogReadable[m_frameIndex] = true;
+        }
+    }
     m_frameOpen = true;
 }
 
@@ -3335,6 +3416,7 @@ void VulkanRenderSystem::drawTransparentPass()
                 m_targets.depthSampleView(m_frameIndex),
                 m_targets.shadowAtlasView(),
                 m_descriptors.shadowSampler(),
+                m_shaftsFog[m_frameIndex] ? static_cast<VulkanGpuTexture*>(m_shaftsFog[m_frameIndex]->gpu())->view() : VK_NULL_HANDLE,
                 liquids);
             recordPassDraw();
         }
@@ -4211,7 +4293,7 @@ void VulkanRenderSystem::drawDistanceFog(VkCommandBuffer commandBuffer)
 
 bool VulkanRenderSystem::ensureShaftTargets()
 {
-    if (!m_frameOpen || !m_textureFactory || !m_targets.halfPass() || !m_device.device())
+    if (!m_frameOpen || !m_textureFactory || !m_targets.halfPairPass() || !m_device.device())
     {
         return false;
     }
@@ -4222,6 +4304,13 @@ bool VulkanRenderSystem::ensureShaftTargets()
     }
     const int width = halfExtent(hdr->width());
     const int height = halfExtent(hdr->height());
+    // The fog's own picture is made with the targets (ensureFogPictures), at this size.
+    auto* fogPicture = static_cast<VulkanGpuTexture*>(m_shaftsFog[m_frameIndex] ? m_shaftsFog[m_frameIndex]->gpu() : nullptr);
+    if (!fogPicture || !fogPicture->view() || m_shaftsFog[m_frameIndex]->width() != width ||
+        m_shaftsFog[m_frameIndex]->height() != height)
+    {
+        return false;
+    }
     Texture* current = m_shafts[m_frameIndex].get();
     if (current && current->width() == width && current->height() == height && m_shaftsFb[m_frameIndex])
     {
@@ -4250,12 +4339,12 @@ bool VulkanRenderSystem::ensureShaftTargets()
         m_shafts[m_frameIndex].reset();
         return false;
     }
-    VkImageView attachment = target->view();
+    const VkImageView attachments[2] = {target->view(), fogPicture->view()};
     VkFramebufferCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-    info.renderPass = m_targets.halfPass();
-    info.attachmentCount = 1;
-    info.pAttachments = &attachment;
+    info.renderPass = m_targets.halfPairPass();
+    info.attachmentCount = 2;
+    info.pAttachments = attachments;
     info.width = static_cast<uint32_t>(width);
     info.height = static_cast<uint32_t>(height);
     info.layers = 1;
@@ -4269,11 +4358,14 @@ bool VulkanRenderSystem::ensureShaftTargets()
     return true;
 }
 
-void VulkanRenderSystem::drawLightShafts(VkCommandBuffer commandBuffer)
+void VulkanRenderSystem::prepareLightShafts()
 {
-    // The fog's shade is this march's too: off or not, the block says whether there is
-    // anything to walk.
-    if ((!lightShafts().enabled && !(fog().enabled && fog().shadow > 0.f)) || !commandBuffer)
+    m_shaftsReady = false;
+    m_shaftsBlock = LightShaftBlock{};
+    m_frameUbo.fog[6][3] = 0.f;
+    // The fog's shade and the lamps' light in it are this march's too: off or not, the block
+    // says whether there is anything to walk.
+    if (!lightShaftsWanted(lightShafts(), fog()))
     {
         return;
     }
@@ -4282,7 +4374,7 @@ void VulkanRenderSystem::drawLightShafts(VkCommandBuffer commandBuffer)
     const int slot = sun >= 0 && sun < kMaxLights ? m_shadowSlot[sun] : -1;
     // The sky occluder's map: the frame's sky block holds its index plus one (setSkyOccluder).
     const int skyMap = static_cast<int>(m_frameUbo.sky[3][3] + 0.5f) - 1;
-    const LightShaftBlock block = buildLightShaftBlock(
+    m_shaftsBlock = buildLightShaftBlock(
         lightShafts(),
         fog(),
         m_lights,
@@ -4292,14 +4384,13 @@ void VulkanRenderSystem::drawLightShafts(VkCommandBuffer commandBuffer)
         skyMap,
         m_cameraPos,
         shadowFilterPhase(taaActive(), m_taaFrame));
-    if (!lightShaftsOn(block))
+    if (!lightShaftsOn(m_shaftsBlock))
     {
         return;
     }
-    const VkDescriptorSet frameSet = m_descriptors.frameSet(m_frameIndex);
-    const VkDescriptorSet debugSet = m_descriptors.debugSet(m_frameIndex);
-    if (!frameSet || !debugSet || !m_pipelines.shaftsMarch() || !m_pipelines.shaftsApply() ||
-        !m_targets.bloomHdrLoadFramebuffer(m_frameIndex) || !m_targets.bloomLoadPass() || !ensureShaftTargets())
+    if (!m_descriptors.frameSet(m_frameIndex) || !m_descriptors.debugSet(m_frameIndex) || !m_pipelines.shaftsMarch() ||
+        !m_pipelines.shaftsApply() || !m_targets.bloomHdrLoadFramebuffer(m_frameIndex) || !m_targets.bloomLoadPass() ||
+        !ensureShaftTargets())
     {
         if (!m_shaftsLogged)
         {
@@ -4308,6 +4399,31 @@ void VulkanRenderSystem::drawLightShafts(VkCommandBuffer commandBuffer)
         }
         return;
     }
+    m_shaftsReady = true;
+    // The march's second picture is the fog's own, for what is drawn in front after it: the
+    // frame block says the frame has one (Fog.h, setFogPicture).
+    m_frameUbo.fog[6][3] = lightShaftsFogPicture(m_shaftsBlock) && m_frameUbo.fog[0][0] > 0.5f ? 1.f : 0.f;
+}
+
+void VulkanRenderSystem::drawLightShafts(VkCommandBuffer commandBuffer)
+{
+    // Here and not sooner: the shadow pass has said where the sky occluder's map is.
+    const float sent = m_frameUbo.fog[6][3];
+    prepareLightShafts();
+    if (m_frameUbo.fog[6][3] != sent && m_frameIndex < kMaxFrames && m_frames[m_frameIndex].ubo)
+    {
+        // The frame block was sent before the passes, saying something else of the picture:
+        // again, for the transparent draws that follow. It is read when the frame's commands
+        // run.
+        m_frames[m_frameIndex].ubo->write(&m_frameUbo, sizeof(FrameUBO));
+    }
+    if (!m_shaftsReady || !commandBuffer)
+    {
+        return;
+    }
+    const LightShaftBlock& block = m_shaftsBlock;
+    const VkDescriptorSet frameSet = m_descriptors.frameSet(m_frameIndex);
+    const VkDescriptorSet debugSet = m_descriptors.debugSet(m_frameIndex);
     auto* target = static_cast<VulkanGpuTexture*>(m_shafts[m_frameIndex]->gpu());
     m_descriptors.writeShafts(m_frameIndex, target->view());
     const VkDescriptorSet shaftsSet = m_descriptors.shaftsSet(m_frameIndex);
@@ -4320,15 +4436,16 @@ void VulkanRenderSystem::drawLightShafts(VkCommandBuffer commandBuffer)
     // G-buffer read at the same uv).
     const int width = m_shafts[m_frameIndex]->width();
     const int height = m_shafts[m_frameIndex]->height();
-    VkClearValue clear{};
-    clear.color = {{0.f, 0.f, 0.f, 0.f}};
+    VkClearValue clear[2]{};
+    clear[0].color = {{0.f, 0.f, 0.f, 0.f}};
+    clear[1].color = {{0.f, 0.f, 0.f, 0.f}};
     VkRenderPassBeginInfo march{};
     march.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    march.renderPass = m_targets.halfPass();
+    march.renderPass = m_targets.halfPairPass();
     march.framebuffer = m_shaftsFb[m_frameIndex];
     march.renderArea.extent = {static_cast<uint32_t>(width), static_cast<uint32_t>(height)};
-    march.clearValueCount = 1;
-    march.pClearValues = &clear;
+    march.clearValueCount = 2;
+    march.pClearValues = clear;
     vkCmdBeginRenderPass(commandBuffer, &march, VK_SUBPASS_CONTENTS_INLINE);
     VkViewport viewport{};
     viewport.y = static_cast<float>(height);
@@ -4348,6 +4465,7 @@ void VulkanRenderSystem::drawLightShafts(VkCommandBuffer commandBuffer)
     vkCmdDraw(commandBuffer, 3, 1, 0, 0);
     recordPassDraw();
     vkCmdEndRenderPass(commandBuffer);
+    m_shaftsFogReadable[m_frameIndex] = true;
 
     // The upsample, added to the HDR.
     VkRenderPassBeginInfo apply{};
@@ -7689,6 +7807,12 @@ void VulkanRenderSystem::destroyGpuTextures()
             forgetTexture(m_shafts[i].get());
             m_shafts[i].reset();
         }
+        if (m_shaftsFog[i])
+        {
+            forgetTexture(m_shaftsFog[i].get());
+            m_shaftsFog[i].reset();
+        }
+        m_shaftsFogReadable[i] = false;
     }
     clearScalarTextures();
     forgetTexture(m_white.get());

@@ -8,7 +8,7 @@
 //   3      xyz = camera position, w = cosine of the sky picture's turn
 //   4      xyz = camera forward, w = sine of that turn
 //   5      xyz = toward the sun (zero without a glow), w = the glow's focus
-//   6      rgb = the sun glow's colour
+//   6      rgb = the sun glow's colour, a = 1 when the frame has the fog's own picture
 //   7..9   the sky's zenith, horizon and ground (the fog reads no ground: below the
 //          horizon it takes the sky's colour at the horizon)
 //   10..18 the sky picture's nine harmonics
@@ -151,6 +151,53 @@ vec4 mhFog(vec3 worldPos, bool background)
     return vec4(mhFogColor(dir), mhFogOpacity(worldPos, background));
 }
 
+// The fog over a point of a draw that is in front of what the frame's surfaces show: a
+// transparent surface, a particle, a liquid. The light shafts' march has changed the fog
+// along each pixel's ray, as far as its surface (its shade, the light of the lamps in it),
+// and kept what it changed as the fog's own picture, at half size: rgb what it took and
+// gave, a how much the fog covered where it stopped. This draw's fog is the part of that
+// ray's in front of it, so it takes as much of the change as its cover is of that one.
+// pixel is gl_FragCoord.xy. The parent defines MH_FOG_SHADE_TEXTURE, the picture (a
+// sampler2D, or on WebGPU a texture2D: texelFetch reads it with no sampler), and for a pass
+// drawn at half size MH_FOG_SHADE_SCALE 1.0, how many of the picture's texels a pixel of
+// the pass is across, and MH_FOG_SHADE_FLIP_Y where the pass's target runs its rows the
+// other way from the picture's (WebGPU's lit picture). With no picture defined, or none
+// this frame, the fog is whole.
+#ifdef MH_FOG_SHADE_TEXTURE
+#ifndef MH_FOG_SHADE_SCALE
+#define MH_FOG_SHADE_SCALE 0.5
+#endif
+#endif
+vec4 mhFogLit(vec3 worldPos, vec2 pixel)
+{
+    vec4 fog = mhFog(worldPos, false);
+#ifdef MH_FOG_SHADE_TEXTURE
+    if (MH_FOG(6).a > 0.5 && fog.a > 0.0001)
+    {
+        // Between the four texels round it: the picture is half the size of the frame.
+        ivec2 last = textureSize(MH_FOG_SHADE_TEXTURE, 0) - ivec2(1);
+        vec2 at = pixel * MH_FOG_SHADE_SCALE;
+#ifdef MH_FOG_SHADE_FLIP_Y
+        at.y = float(last.y + 1) - at.y;
+#endif
+        at -= 0.5;
+        ivec2 corner = ivec2(floor(at));
+        vec2 between = at - vec2(corner);
+        vec4 s00 = texelFetch(MH_FOG_SHADE_TEXTURE, clamp(corner, ivec2(0), last), 0);
+        vec4 s10 = texelFetch(MH_FOG_SHADE_TEXTURE, clamp(corner + ivec2(1, 0), ivec2(0), last), 0);
+        vec4 s01 = texelFetch(MH_FOG_SHADE_TEXTURE, clamp(corner + ivec2(0, 1), ivec2(0), last), 0);
+        vec4 s11 = texelFetch(MH_FOG_SHADE_TEXTURE, clamp(corner + ivec2(1, 1), ivec2(0), last), 0);
+        vec4 changed = mix(mix(s00, s10, between.x), mix(s01, s11, between.x), between.y);
+        float share = changed.a > 0.0001 ? min(fog.a / changed.a, 1.0) : 0.0;
+        fog.rgb = max(fog.rgb + changed.rgb * (share / fog.a), vec3(0.0));
+    }
+#else
+    // Not read without a picture.
+    pixel = pixel;
+#endif
+    return fog;
+}
+
 // A colour that ends the frame where it is drawn: a lit surface or the background.
 vec3 mhFogApply(vec3 color, vec3 worldPos, bool background)
 {
@@ -169,14 +216,15 @@ vec4 mhFogForward(vec4 color, vec3 worldPos, int blend)
     {
         return color;
     }
-    vec4 fog = mhFog(worldPos, false);
     if (blend == 1)
     {
-        return vec4(color.rgb * (1.0 - fog.a), color.a);
+        return vec4(color.rgb * (1.0 - mhFogOpacity(worldPos, false)), color.a);
     }
     if (blend == 2)
     {
-        return vec4(mix(color.rgb, vec3(1.0), fog.a), color.a);
+        return vec4(mix(color.rgb, vec3(1.0), mhFogOpacity(worldPos, false)), color.a);
     }
+    // Its own share of the fog, with the shade and the lamps' light the fog has there.
+    vec4 fog = mhFogLit(worldPos, gl_FragCoord.xy);
     return vec4(color.rgb * (1.0 - fog.a) + fog.rgb * (fog.a * color.a), color.a);
 }

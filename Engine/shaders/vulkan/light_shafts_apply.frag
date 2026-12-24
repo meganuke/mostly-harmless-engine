@@ -6,6 +6,7 @@
 // it (ONE, ONE) and leaves the alpha.
 
 #include "world_from_depth.glsl"
+#define MH_FOG_NO_PICTURE
 #include "fog_frame_vulkan.glsl"
 
 layout(location = 0) in vec2 vUv;

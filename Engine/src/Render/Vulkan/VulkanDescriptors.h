@@ -27,6 +27,10 @@ public:
     bool create(VulkanDevice& device);
     bool writeFrameUbo(uint32_t frame, GpuBuffer& ubo, VkDeviceSize size);
     bool writeFrameClusters(uint32_t frame, GpuBuffer& buffer, VkDeviceSize size);
+    // Binding 2 of the frame set: the fog's own picture (fog.glsl, mhFogLit), which every
+    // transparent shader declares. Not while the frame's commands are being recorded: the
+    // set is bound from the first pass on.
+    void writeFrameFogPicture(uint32_t frame, VkImageView view);
     bool writeSkinUbo(uint32_t frame, GpuBuffer& ubo, VkDeviceSize range);
     void writeGBuffer(const VulkanDeferredTargets& targets);
     // This frame's debug set. Binding 4 is the mask lighting reads. Binding 9 stays the cascade mask.

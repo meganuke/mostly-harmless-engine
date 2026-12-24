@@ -7,6 +7,7 @@
 // the fog.
 
 #include "world_from_depth.glsl"
+#define MH_FOG_NO_PICTURE
 #include "fog_frame_vulkan.glsl"
 #define MH_SHADOW_MATRIX(i) uFrame.shadowMatrix[i]
 #define MH_SHADOW_TILE(i) uFrame.shadowTile[i]
@@ -14,6 +15,8 @@
 
 layout(location = 0) in vec2 vUv;
 layout(location = 0) out vec4 fragColor;
+// The fog's own picture (light_shafts.glsl, mhLightShafts).
+layout(location = 1) out vec4 fragFog;
 
 layout(set = 1, binding = 2) uniform sampler2D uDepth;
 layout(set = 1, binding = 3) uniform sampler2DShadow uShadowAtlas;
@@ -58,5 +61,9 @@ void main()
         rayLength = length(ray);
         dir = rayLength > 0.000001 ? ray / rayLength : vec3(0.0, 0.0, -1.0);
     }
-    fragColor = vec4(mhLightShafts(dir, rayLength, gl_FragCoord.xy), min(rayLength, kShaftOpenRay));
+    vec3 light;
+    vec4 fogPicture;
+    mhLightShafts(dir, rayLength, gl_FragCoord.xy, light, fogPicture);
+    fragColor = vec4(light, min(rayLength, kShaftOpenRay));
+    fragFog = fogPicture;
 }

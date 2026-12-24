@@ -14077,7 +14077,8 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                     {"maxOpacity", &fog.maxOpacity},
                     {"sunGlow", &fog.sunGlow},
                     {"sunGlowFocus", &fog.sunGlowFocus},
-                    {"shadow", &fog.shadow}};
+                    {"shadow", &fog.shadow},
+                    {"lightGlow", &fog.lightGlow}};
                 for (const auto& entry : fogNumbers)
                 {
                     if (!fogJson.contains(entry.first))
@@ -14334,6 +14335,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             fogOut["sunGlow"] = live.sunGlow;
             fogOut["sunGlowFocus"] = live.sunGlowFocus;
             fogOut["shadow"] = live.shadow;
+            fogOut["lightGlow"] = live.lightGlow;
             result["fog"] = fogOut;
         }
         result["physicsEnabled"] = scene().physicsEnabled();

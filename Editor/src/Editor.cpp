@@ -576,7 +576,7 @@ bool sameFog(const mh::FogSettings& a, const mh::FogSettings& b)
     return a.enabled == b.enabled && a.mode == b.mode && sameVec3(a.color, b.color) && a.skyColor == b.skyColor &&
            a.density == b.density && a.start == b.start && a.end == b.end && a.height == b.height &&
            a.heightFalloff == b.heightFalloff && a.maxOpacity == b.maxOpacity && a.sunGlow == b.sunGlow &&
-           a.sunGlowFocus == b.sunGlowFocus && a.shadow == b.shadow;
+           a.sunGlowFocus == b.sunGlowFocus && a.shadow == b.shadow && a.lightGlow == b.lightGlow;
 }
 
 bool sameLightShafts(const mh::LightShaftSettings& a, const mh::LightShaftSettings& b)
@@ -7065,6 +7065,15 @@ void Editor::drawSceneSettingsModal()
                     "the rest where the sky is blocked (the sky's occlusion has to be on).\n"
                     "As far from the camera as the light shafts' distance. 0: the fog has its\n"
                     "colour everywhere.");
+            }
+            fogChanged |= ImGui::SliderFloat("Light glow##Fog", &fog.lightGlow, 0.f, 8.f, "%.2f");
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip(
+                    "How much of the light of the point and spot lights the fog takes round them,\n"
+                    "each with its own shadow: a lamp in the fog has a glow about it. The six\n"
+                    "nearest lights, as far from the camera as the light shafts' distance.\n"
+                    "0: none.");
             }
         }
         if (fogChanged)

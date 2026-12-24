@@ -28,7 +28,8 @@ bool VulkanDescriptors::create(VulkanDevice& device)
 bool VulkanDescriptors::createLayouts()
 {
     // Binding 0 is the frame block. Binding 1 is the clustered light grid (LightClusters.h).
-    VkDescriptorSetLayoutBinding frameBindings[2]{};
+    // Binding 2 is the fog's own picture (fog.glsl, mhFogLit), for the transparent shaders.
+    VkDescriptorSetLayoutBinding frameBindings[3]{};
     frameBindings[0].binding = 0;
     frameBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     frameBindings[0].descriptorCount = 1;
@@ -37,10 +38,14 @@ bool VulkanDescriptors::createLayouts()
     frameBindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     frameBindings[1].descriptorCount = 1;
     frameBindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    frameBindings[2].binding = 2;
+    frameBindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    frameBindings[2].descriptorCount = 1;
+    frameBindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo frameLayoutInfo{};
     frameLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    frameLayoutInfo.bindingCount = 2;
+    frameLayoutInfo.bindingCount = 3;
     frameLayoutInfo.pBindings = frameBindings;
     if (!vkCheck(vkCreateDescriptorSetLayout(m_device->device(), &frameLayoutInfo, nullptr, &m_frameLayout), "vkCreateDescriptorSetLayout(frame)"))
     {
@@ -382,6 +387,27 @@ bool VulkanDescriptors::writeFrameClusters(uint32_t frame, GpuBuffer& buffer, Vk
     write.pBufferInfo = &bufferInfo;
     vkUpdateDescriptorSets(m_device->device(), 1, &write, 0, nullptr);
     return true;
+}
+
+void VulkanDescriptors::writeFrameFogPicture(uint32_t frame, VkImageView view)
+{
+    if (frame >= kMaxFrames || !view || !m_frames[frame].frameSet || !m_bloomSampler)
+    {
+        return;
+    }
+    // Read by the texel (texelFetch): the sampler is not what filters it.
+    VkDescriptorImageInfo image{};
+    image.sampler = m_bloomSampler;
+    image.imageView = view;
+    image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkWriteDescriptorSet write{};
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = m_frames[frame].frameSet;
+    write.dstBinding = 2;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.pImageInfo = &image;
+    vkUpdateDescriptorSets(m_device->device(), 1, &write, 0, nullptr);
 }
 
 bool VulkanDescriptors::writeSkinUbo(uint32_t frame, GpuBuffer& ubo, VkDeviceSize range)

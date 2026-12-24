@@ -1714,7 +1714,7 @@ bool OpenGLRenderSystem::ensureShaftTargets()
     }
     const int width = halfExtent(hdr->width());
     const int height = halfExtent(hdr->height());
-    if (m_shafts && m_shafts->width() == width && m_shafts->height() == height && m_shaftsFbo != 0)
+    if (m_shafts && m_shaftsFog && m_shafts->width() == width && m_shafts->height() == height && m_shaftsFbo != 0)
     {
         return true;
     }
@@ -1723,23 +1723,33 @@ bool OpenGLRenderSystem::ensureShaftTargets()
         glDeleteFramebuffers(1, &m_shaftsFbo);
         m_shaftsFbo = 0;
     }
+    m_shaftsFog.reset();
     m_shafts.reset();
-    std::unique_ptr<GpuTexture> gpu(m_textureFactory->create(GpuTextureUsage::Sampled, GpuTextureAccess::Dynamic));
-    if (!gpu || !gpu->allocate(width, height, GpuTextureFormat::RGBA16F, nullptr, GpuSamplerMode::ClampNearest))
+    // Two pictures: the light the pass adds, and the fog's own (light_shafts.glsl).
+    for (std::unique_ptr<Texture>* picture : {&m_shafts, &m_shaftsFog})
     {
-        return false;
+        std::unique_ptr<GpuTexture> gpu(m_textureFactory->create(GpuTextureUsage::Sampled, GpuTextureAccess::Dynamic));
+        if (!gpu || !gpu->allocate(width, height, GpuTextureFormat::RGBA16F, nullptr, GpuSamplerMode::ClampNearest))
+        {
+            m_shaftsFog.reset();
+            m_shafts.reset();
+            return false;
+        }
+        *picture = std::make_unique<Texture>(std::move(gpu), PixelFormat::RGBA8Unorm);
     }
-    m_shafts = std::make_unique<Texture>(std::move(gpu), PixelFormat::RGBA8Unorm);
     glGenFramebuffers(1, &m_shaftsFbo);
     glBindFramebuffer(GL_FRAMEBUFFER, m_shaftsFbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textureId(m_shafts.get()), 0);
-    glDrawBuffer(GL_COLOR_ATTACHMENT0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, textureId(m_shaftsFog.get()), 0);
+    const GLenum both[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+    glDrawBuffers(2, both);
     const bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
     glBindFramebuffer(GL_FRAMEBUFFER, m_targets.hdrFbo());
     if (!complete)
     {
         glDeleteFramebuffers(1, &m_shaftsFbo);
         m_shaftsFbo = 0;
+        m_shaftsFog.reset();
         m_shafts.reset();
         return false;
     }
@@ -1748,9 +1758,10 @@ bool OpenGLRenderSystem::ensureShaftTargets()
 
 void OpenGLRenderSystem::drawLightShafts()
 {
-    // The fog's shade is this march's too: off or not, the block says whether there is
-    // anything to walk.
-    if (!lightShafts().enabled && !(fog().enabled && fog().shadow > 0.f))
+    // The fog's shade and the lamps' light in it are this march's too: off or not, the block
+    // says whether there is anything to walk.
+    m_fogPicture = false;
+    if (!lightShaftsWanted(lightShafts(), fog()))
     {
         return;
     }
@@ -1805,7 +1816,10 @@ void OpenGLRenderSystem::drawLightShafts()
     // lights it reads for the point and spot lights are bound here.
     bindLightBlock();
     glBindFramebuffer(GL_FRAMEBUFFER, m_shaftsFbo);
-    glDrawBuffer(GL_COLOR_ATTACHMENT0);
+    {
+        const GLenum both[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+        glDrawBuffers(2, both);
+    }
     glViewport(0, 0, m_shafts->width(), m_shafts->height());
     march->bind();
     glActiveTexture(GL_TEXTURE0);
@@ -1822,6 +1836,8 @@ void OpenGLRenderSystem::drawLightShafts()
     glBindVertexArray(m_fullscreenVao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     recordPassDraw();
+    // The second picture is the fog's own, for what is drawn in front after this.
+    m_fogPicture = lightShaftsFogPicture(block);
 
     // The upsample, added to the lit picture. Its alpha stays as the light pass left it.
     glBindFramebuffer(GL_FRAMEBUFFER, m_targets.hdrFbo());
@@ -2132,6 +2148,7 @@ bool OpenGLRenderSystem::drawHalfRes()
         program->setUniform("uModel", draw.world);
         program->setUniform4fv("uFog", &m_transparentFog.v[0][0], kFogBlockVectors);
         program->setUniform("uFogBlend", fogBlendCode(draw.opaque, draw.blend, draw.shader.c_str()));
+        program->setUniform("uFogShade", kFogShadeUnit);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, textureId(sprite));
         program->setUniform("uAlbedo", 0);
@@ -2415,7 +2432,9 @@ void OpenGLRenderSystem::drawLiquidPass()
         glBindBuffer(GL_UNIFORM_BUFFER, m_liquidBlock);
         glBufferData(GL_UNIFORM_BUFFER, sizeof(LiquidSurfaceBlock), nullptr, GL_DYNAMIC_DRAW);
     }
-    const FogBlock fogBlock = frameFogBlock();
+    FogBlock fogBlock = frameFogBlock();
+    // The fog's own picture: the liquid's haze takes its share of the fog's shade (fog.glsl).
+    setFogPicture(fogBlock, m_fogPicture && m_shaftsFog);
     glBindFramebuffer(GL_FRAMEBUFFER, m_targets.hdrFbo());
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
@@ -2429,6 +2448,10 @@ void OpenGLRenderSystem::drawLiquidPass()
     // The HDR alpha keeps what the lighting pass wrote there.
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
     program->bind();
+    glActiveTexture(GL_TEXTURE0 + kFogShadeUnit);
+    glBindTexture(GL_TEXTURE_2D, m_fogPicture && m_shaftsFog ? textureId(m_shaftsFog.get()) : 0);
+    glBindSampler(kFogShadeUnit, 0);
+    program->setUniform("uFogShade", kFogShadeUnit);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, textureId(m_sceneGrab.get()));
     program->setUniform("uScene", 0);
@@ -2679,6 +2702,12 @@ void OpenGLRenderSystem::drawTransparentPass()
         return;
     }
     m_transparentFog = frameFogBlock();
+    // The fog's own picture, for the share each draw takes of the fog's shade (fog.glsl).
+    setFogPicture(m_transparentFog, m_fogPicture && m_shaftsFog);
+    glActiveTexture(GL_TEXTURE0 + kFogShadeUnit);
+    glBindTexture(GL_TEXTURE_2D, m_fogPicture && m_shaftsFog ? textureId(m_shaftsFog.get()) : 0);
+    glBindSampler(kFogShadeUnit, 0);
+    glActiveTexture(GL_TEXTURE0);
 
     glBindFramebuffer(GL_FRAMEBUFFER, m_targets.hdrFbo());
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
@@ -2865,6 +2894,7 @@ void OpenGLRenderSystem::drawTransparentPass()
         program->setUniform("uModel", draw.world);
         program->setUniform4fv("uFog", &m_transparentFog.v[0][0], kFogBlockVectors);
         program->setUniform("uFogBlend", fogBlendCode(draw.opaque, draw.blend, draw.shader.c_str()));
+        program->setUniform("uFogShade", kFogShadeUnit);
         program->setUniform("uDissolve", draw.dissolve);
         program->setUniform("uDissolveStyle", draw.dissolveStyle);
         {
@@ -7199,6 +7229,7 @@ void OpenGLRenderSystem::destroyGpuTextures()
         m_shaftsFbo = 0;
     }
     m_shafts.reset();
+    m_shaftsFog.reset();
     clearScalarTextures();
     m_white.reset();
     m_occlusionWhite.reset();

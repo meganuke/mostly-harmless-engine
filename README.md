@@ -93,8 +93,9 @@ on an RTX 3070 at 1080p.*
   scene with a blend between two tables.
 - A sky from a picture (a panorama or six faces) that gives the background, the ambient light
   and the reflections.
-- Distance and height fog that can take the shade of roofs and walls, light shafts of the sun
-  and of point and spot lights, and fog volumes that react to what moves through them.
+- Distance and height fog that can take the shade of roofs and walls and the light of the
+  lamps in it, light shafts of the sun and of point and spot lights, and fog volumes that
+  react to what moves through them.
 - Ambient occlusion, cavity and contact shadows.
 - Occlusion and frustum culling, automatic instancing, `MeshInstances` for many copies of a
   mesh, and levels of detail.
@@ -176,7 +177,7 @@ What is not built yet. Nothing here is scheduled.
 - Shadows: a sun wider than about 6 degrees shows grain in its penumbra without TAA. WebGPU counts
   no shadow draws in its frame stats.
 - Fog:
-  - the fog's shade does not reach transparent draws, and point and spot lights do not shade it;
+  - light shafts are covered by the transparent draws in front of the air they light;
   - reactive fog volumes, the UI and distortion particles are not fogged;
   - an orthographic camera's height fog starts at the camera's position;
   - a fog colour from a Unity project in Gamma space is not converted.

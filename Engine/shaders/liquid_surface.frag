@@ -29,6 +29,9 @@ uniform sampler2DShadow uShadowAtlas;
 out vec4 fragColor;
 
 #define MH_FOG(i) uSurface.fog[i]
+// The fog's own picture (fog.glsl, mhFogLit).
+uniform sampler2D uFogShade;
+#define MH_FOG_SHADE_TEXTURE uFogShade
 #include "world_from_depth.glsl"
 #include "fog.glsl"
 #include "directional_cascade.glsl"

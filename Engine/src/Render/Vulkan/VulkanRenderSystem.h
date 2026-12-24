@@ -547,6 +547,11 @@ private:
     // the HDR. After the fog, before the transparent draws.
     void drawLightShafts(VkCommandBuffer commandBuffer);
     bool ensureShaftTargets();
+    // What the march of this frame is to walk, and whether it can (its pipelines, its
+    // targets); and in the frame block, whether the frame has the fog's own picture.
+    void prepareLightShafts();
+    LightShaftBlock m_shaftsBlock{};
+    bool m_shaftsReady = false;
     // Disney only, and only when a gbuffer_skin mesh was queued. Blurs diffuse light.
     void drawSkinScatter(VkCommandBuffer commandBuffer);
     // After lighting. Disney meters diffuse luminance. Other styles write exposure 1.
@@ -686,6 +691,13 @@ private:
     // length of each ray.
     std::array<std::unique_ptr<Texture>, kMaxFrames> m_shafts{};
     std::array<VkFramebuffer, kMaxFrames> m_shaftsFb{};
+    // The fog's own picture, the march's second (light_shafts.glsl), one for each frame in
+    // flight: binding 2 of that frame's set, which every transparent shader declares, so it
+    // is made with the targets and not with the first march. Readable: it has been brought
+    // to the layout a shader reads it in.
+    std::array<std::unique_ptr<Texture>, kMaxFrames> m_shaftsFog{};
+    std::array<bool, kMaxFrames> m_shaftsFogReadable{};
+    bool ensureFogPictures();
     bool m_shaftsLogged = false;
     // Image last copied into the normal sample. A new image starts UNDEFINED.
     std::array<VkImage, kMaxFrames> m_normalCopyImage{};

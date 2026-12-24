@@ -9486,7 +9486,7 @@ void testFog()
         "name": "fog", "kind": "world3d", "nodes": [],
         "globalLighting": {
             "fog": { "mode": "exponentialSquared", "color": [0.5, 0.6, 0.7], "density": 0.03,
-                     "skyColor": false, "maxOpacity": 0.9, "sunGlow": 0, "height": 4, "shadow": 0.6 }
+                     "skyColor": false, "maxOpacity": 0.9, "sunGlow": 0, "height": 4, "shadow": 0.6, "lightGlow": 2.5 }
         } })");
     NullRenderSystem renderer;
     mh::Scene scene;
@@ -9494,7 +9494,7 @@ void testFog()
     const mh::FogSettings loaded = scene.lighting().fog;
     CHECK(loaded.enabled && loaded.mode == mh::FogMode::ExponentialSquared && !loaded.skyColor);
     CHECK(near(loaded.color.y, 0.6f) && near(loaded.density, 0.03f) && near(loaded.maxOpacity, 0.9f));
-    CHECK(near(loaded.sunGlow, 0.f) && near(loaded.height, 4.f) && near(loaded.shadow, 0.6f));
+    CHECK(near(loaded.sunGlow, 0.f) && near(loaded.height, 4.f) && near(loaded.shadow, 0.6f) && near(loaded.lightGlow, 2.5f));
     CHECK(near(loaded.end, mh::FogSettings{}.end));
     scene.draw(renderer);
     CHECK(renderer.fog().enabled && renderer.fog().mode == mh::FogMode::ExponentialSquared);
@@ -9514,7 +9514,7 @@ void testFog()
     const mh::FogSettings again = reloaded.lighting().fog;
     CHECK(again.enabled && again.mode == loaded.mode && again.skyColor == loaded.skyColor);
     CHECK(near(again.density, loaded.density) && near(again.color.z, 0.7f) && near(again.height, 4.f));
-    CHECK(near(again.shadow, 0.6f));
+    CHECK(near(again.shadow, 0.6f) && near(again.lightGlow, 2.5f));
     std::filesystem::remove(fogPath, ec);
 
     mh::Scene plain;
@@ -9607,6 +9607,7 @@ void testLightShafts()
         CHECK(near(block.v[5][0], 6.f) && near(block.v[5][1], 7.f));
         CHECK(near(block.v[6][0], 0.5f) && near(block.v[6][2], 2.f) && near(block.v[7][1], 3.5f));
         CHECK(near(block.v[5][2], 0.f) && near(block.v[5][3], 0.f) && near(block.v[7][2], 0.f));
+        CHECK(!mh::lightShaftsFogPicture(block));
         // With the scene's shafts off no light lights the air.
         mh::LightShaftSettings off = shafts;
         off.enabled = false;
@@ -9623,11 +9624,16 @@ void testLightShafts()
         mist.enabled = true;
         mist.shadow = 0.75f;
         const mh::LightShaftBlock glow = mh::buildLightShaftBlock(off, mist, lights, 2, 1, 3, -1, camera, 0.f);
-        CHECK(mh::lightShaftsOn(glow) && near(glow.v[5][3], 0.75f) && near(glow.v[7][2], 1.f) && near(glow.v[5][2], 0.f));
+        // The last number is the lamps' steps, and more by kLightShaftGlowShade when the sun's
+        // maps shade the glow.
+        CHECK(mh::lightShaftsOn(glow) && near(glow.v[5][3], 0.75f) && near(glow.v[5][2], 0.f) &&
+              near(glow.v[7][3], static_cast<float>(mh::kLightShaftLocalSteps + mh::kLightShaftGlowShade)) && near(glow.v[7][2], 0.f));
+        CHECK(mh::lightShaftsFogPicture(glow) && mh::lightShaftsWanted(off, mist));
         // No beams: the shafts are off.
         CHECK(near(glow.v[1][0], 0.f) && near(glow.v[1][3], 0.f) && near(glow.v[0][3], 18.f));
         const mh::LightShaftBlock sky = mh::buildLightShaftBlock(off, mist, lights, 2, -1, -1, 14, camera, 0.f);
-        CHECK(mh::lightShaftsOn(sky) && near(sky.v[5][2], 15.f) && near(sky.v[7][2], 0.f) && near(sky.v[0][3], -1.f));
+        CHECK(mh::lightShaftsOn(sky) && near(sky.v[5][2], 15.f) && near(sky.v[0][3], -1.f) &&
+              near(sky.v[7][3], static_cast<float>(mh::kLightShaftLocalSteps)) && mh::lightShaftsFogPicture(sky));
         // Nothing can shade it: no sun that casts and no sky occluder.
         CHECK(!mh::lightShaftsOn(mh::buildLightShaftBlock(off, mist, lights, 2, -1, -1, -1, camera, 0.f)));
         // A glow that is another light's is not shaded by the sun's maps.
@@ -9644,6 +9650,61 @@ void testLightShafts()
         CHECK(near(mh::sanitizeFog(wild).shadow, 1.f));
         wild.shadow = std::nanf("");
         CHECK(near(mh::sanitizeFog(wild).shadow, 0.f));
+        CHECK(!mh::lightShaftsWanted(off, mh::FogSettings{}) && !mh::lightShaftsWanted(off, mist));
+    }
+    // The fog's lightGlow asks for the march with the shafts off too: the point and spot
+    // lights nearest are walked, whatever their own shafts, and light the fog and no air.
+    {
+        mh::LightShaftSettings off;
+        mh::LightData lamps[9];
+        lamps[0].type = mh::LightType::Directional;
+        for (int i = 1; i < 9; ++i)
+        {
+            lamps[i].type = i % 2 ? mh::LightType::Point : mh::LightType::Spot;
+            lamps[i].shafts = i == 2 ? 3.f : 0.f;
+        }
+        // One that is put out, and one with no reach, light nothing.
+        lamps[3].intensity = 0.f;
+        lamps[4].range = 0.f;
+        mh::FogSettings mist;
+        mist.enabled = true;
+        mist.lightGlow = 1.5f;
+        CHECK(mh::lightShaftsWanted(off, mist));
+        const mh::LightShaftBlock block = mh::buildLightShaftBlock(off, mist, lamps, 9, -1, -1, -1, camera, 0.f);
+        CHECK(mh::lightShaftsOn(block) && mh::lightShaftsFogPicture(block) && near(block.v[7][2], 1.5f));
+        CHECK(near(block.v[4][0], 1.f) && near(block.v[4][1], 2.f) && near(block.v[4][2], 5.f) && near(block.v[4][3], 6.f) &&
+              near(block.v[5][0], 7.f) && near(block.v[5][1], 8.f));
+        // No air: the shafts are off, so no light's own shafts count and there is no density.
+        CHECK(near(block.v[6][0], 0.f) && near(block.v[6][1], 0.f) && near(block.v[1][3], 0.f) && near(block.v[5][3], 0.f));
+        CHECK(near(block.v[7][3], static_cast<float>(mh::kLightShaftLocalSteps)));
+        // With the shafts on as well, the lights that light the air keep their amount, and
+        // those that light the fog alone have none.
+        mh::LightShaftSettings on;
+        on.enabled = true;
+        on.intensity = 0.5f;
+        on.density = 0.02f;
+        const mh::LightShaftBlock both = mh::buildLightShaftBlock(on, mist, lamps, 9, -1, -1, -1, camera, 0.f);
+        CHECK(near(both.v[4][1], 2.f) && near(both.v[6][1], 1.5f) && near(both.v[6][0], 0.f) && near(both.v[7][2], 1.5f) &&
+              near(both.v[1][3], 0.02f));
+        // No lamp: nothing to walk for it.
+        CHECK(!mh::lightShaftsOn(mh::buildLightShaftBlock(off, mist, lamps, 1, -1, -1, -1, camera, 0.f)));
+        // The fog off: its lightGlow asks for nothing.
+        mist.enabled = false;
+        CHECK(!mh::lightShaftsWanted(off, mist) && !mh::lightShaftsOn(mh::buildLightShaftBlock(off, mist, lamps, 9, -1, -1, -1, camera, 0.f)));
+        mh::FogSettings wild;
+        wild.lightGlow = 99.f;
+        CHECK(near(mh::sanitizeFog(wild).lightGlow, 8.f));
+        wild.lightGlow = -1.f;
+        CHECK(near(mh::sanitizeFog(wild).lightGlow, 0.f));
+        // The fog block says whether the frame has the fog's own picture, and never with the fog off.
+        mh::FogBlock fogBlock;
+        mh::setFogPicture(fogBlock, true);
+        CHECK(near(fogBlock.v[6][3], 0.f));
+        fogBlock.v[0][0] = 4.f;
+        mh::setFogPicture(fogBlock, true);
+        CHECK(near(fogBlock.v[6][3], 1.f));
+        mh::setFogPicture(fogBlock, false);
+        CHECK(near(fogBlock.v[6][3], 0.f));
     }
 
     // The scene file: an object without "enabled" is on, and a scene that never had shafts

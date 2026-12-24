@@ -81,15 +81,16 @@ bool VulkanLiquidSurface::create(
         return false;
     }
 
-    // The parameters, the picture, the depth, the grid, the shadow maps.
-    VkDescriptorSetLayoutBinding bindings[5]{};
-    const VkDescriptorType types[5] = {
+    // The parameters, the picture, the depth, the grid, the shadow maps, the fog's picture.
+    VkDescriptorSetLayoutBinding bindings[6]{};
+    const VkDescriptorType types[6] = {
         VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
-    for (std::uint32_t i = 0; i < 5; ++i)
+    for (std::uint32_t i = 0; i < 6; ++i)
     {
         bindings[i].binding = i;
         bindings[i].descriptorType = types[i];
@@ -98,7 +99,7 @@ bool VulkanLiquidSurface::create(
     }
     VkDescriptorSetLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    layoutInfo.bindingCount = 5;
+    layoutInfo.bindingCount = 6;
     layoutInfo.pBindings = bindings;
     if (!vkCheck(vkCreateDescriptorSetLayout(vk, &layoutInfo, nullptr, &m_setLayout), "vkCreateDescriptorSetLayout(liquid)"))
     {
@@ -129,7 +130,7 @@ bool VulkanLiquidSurface::create(
     const std::uint32_t sets = frameSlots * kMaxDraws;
     const VkDescriptorPoolSize sizes[4] = {
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, sets},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sets * 3},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sets * 4},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, sets * 2},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, sets}};
     VkDescriptorPoolCreateInfo poolInfo{};
@@ -375,9 +376,10 @@ void VulkanLiquidSurface::record(
     VkImageView depth,
     VkImageView shadowAtlas,
     VkSampler shadowSampler,
+    VkImageView fogPicture,
     const std::vector<Draw>& draws)
 {
-    if (!m_ready || !commands || !scene || !depth || !shadowAtlas || !shadowSampler || slotIndex >= m_slots.size() ||
+    if (!m_ready || !commands || !scene || !depth || !shadowAtlas || !shadowSampler || !fogPicture || slotIndex >= m_slots.size() ||
         draws.empty())
     {
         return;
@@ -412,8 +414,13 @@ void VulkanLiquidSurface::record(
         shadowInfo.sampler = shadowSampler;
         shadowInfo.imageView = shadowAtlas;
         shadowInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        VkWriteDescriptorSet writes[5]{};
-        for (std::uint32_t w = 0; w < 5; ++w)
+        // Read by the texel: the sampler is not what filters it.
+        VkDescriptorImageInfo fogInfo{};
+        fogInfo.sampler = m_nearest;
+        fogInfo.imageView = fogPicture;
+        fogInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        VkWriteDescriptorSet writes[6]{};
+        for (std::uint32_t w = 0; w < 6; ++w)
         {
             writes[w].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[w].dstSet = slot.sets[i];
@@ -430,7 +437,9 @@ void VulkanLiquidSurface::record(
         writes[3].pBufferInfo = &grid;
         writes[4].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         writes[4].pImageInfo = &shadowInfo;
-        vkUpdateDescriptorSets(m_device->device(), 5, writes, 0, nullptr);
+        writes[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[5].pImageInfo = &fogInfo;
+        vkUpdateDescriptorSets(m_device->device(), 6, writes, 0, nullptr);
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &slot.sets[i], 0, nullptr);
         vkCmdDraw(commands, 3, 1, 0, 0);
     }

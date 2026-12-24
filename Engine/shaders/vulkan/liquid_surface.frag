@@ -31,6 +31,9 @@ layout(set = 0, binding = 4) uniform sampler2DShadow uShadowAtlas;
 #define MH_LIQUID_VULKAN_DEPTH true
 
 #define MH_FOG(i) uSurface.fog[i]
+// The fog's own picture (fog.glsl, mhFogLit).
+layout(set = 0, binding = 5) uniform sampler2D uFogShade;
+#define MH_FOG_SHADE_TEXTURE uFogShade
 #include "world_from_depth.glsl"
 #include "fog.glsl"
 #include "directional_cascade.glsl"

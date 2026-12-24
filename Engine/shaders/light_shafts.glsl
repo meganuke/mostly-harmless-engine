@@ -12,12 +12,14 @@
 //   1  rgb = the sun's colour times its intensity and the shafts' intensity, w = density
 //   2  x = distance, y = anisotropy, z = steps, w = 1 when the air follows the fog's height
 //   3  xyz = the camera's position, w = the frame number that turns the step noise
-//   4  the indices of the first four point and spot lights that light the air, -1 for none
+//   4  the indices of the first four point and spot lights that light the air or the fog,
+//      -1 for none
 //   5  xy = the fifth and sixth, z = 1 + the sky occluder's map (0 for none), w = how much
 //      of its light the fog loses where that light does not reach (0: none)
 //   6  how much of each of the first four the air scatters
-//   7  xy = the same for the fifth and sixth, z = 1 when the sun's maps shade the fog's
-//      glow, w = the steps of a point or spot light
+//   7  xy = the same for the fifth and sixth, z = how much of those lights' light the fog
+//      takes (0: none), w = the steps of a point or spot light, plus 64 when the sun's maps
+//      shade the fog's glow
 
 // Whether the sun reaches p: one hardware compare in the finest of its cascades that holds
 // p, 1 outside all three. The point moves a texel toward the light, as a receiver facing
@@ -66,12 +68,13 @@ float mhShaftAir(vec3 p)
 }
 
 // The light of the sun the air scatters toward the camera along the ray from the camera
-// through dir, a unit vector, over rayLength metres (to the surface, or kShaftOpenRay), less
-// the light the fog was given along that ray and does not get. pixel turns the start of the
-// steps, so neighbouring pixels sample between each other's steps; the upsample and, under
-// TAA, the resolve average the grain away.
-vec3 mhSunShafts(vec3 dir, float rayLength, vec2 pixel)
+// through dir, a unit vector, over rayLength metres (to the surface, or kShaftOpenRay).
+// ofFog is what the fog along that ray loses: the light it was given and does not get, under
+// 0. pixel turns the start of the steps, so neighbouring pixels sample between each other's
+// steps; the upsample and, under TAA, the resolve average the grain away.
+vec3 mhSunShafts(vec3 dir, float rayLength, vec2 pixel, out vec3 ofFog)
 {
+    ofFog = vec3(0.0);
     vec3 L = MH_SHAFTS(0).xyz;
     int base = int(floor(MH_SHAFTS(0).w + 0.5));
     vec3 sunLight = MH_SHAFTS(1).rgb;
@@ -80,10 +83,9 @@ vec3 mhSunShafts(vec3 dir, float rayLength, vec2 pixel)
     // The fog's shade. The fog pass gave the fog its whole colour over the part of the ray
     // the fog covers; each step takes back the share of the part it stands for whose light
     // does not reach it: the glow where the sun is hidden, the rest where the sky is
-    // blocked. A background the fog leaves clear was given nothing.
+    // blocked.
     float shade = MH_SHAFTS(5).w;
-    bool background = rayLength >= kShaftOpenRay;
-    bool shaded = shade > 0.0 && mhFogOn() && !(background && MH_FOG(0).x < 3.5);
+    bool shaded = shade > 0.0 && mhFogOn();
     if (!beams && !shaded)
     {
         return vec3(0.0);
@@ -104,7 +106,7 @@ vec3 mhSunShafts(vec3 dir, float rayLength, vec2 pixel)
         {
             ambient = vec3(0.0);
         }
-        if (MH_SHAFTS(7).z < 0.5 || base < 0)
+        if (MH_SHAFTS(7).w < 63.5 || base < 0)
         {
             glow = vec3(0.0);
         }
@@ -139,7 +141,8 @@ vec3 mhSunShafts(vec3 dir, float rayLength, vec2 pixel)
             dark += part * (ambient * (1.0 - open) + glow * (1.0 - lit));
         }
     }
-    return sunLight * phase * scattered - shade * dark;
+    ofFog = -shade * dark;
+    return sunLight * phase * scattered;
 }
 
 // One of the six values two vectors of the block hold, four and two.
@@ -194,12 +197,17 @@ float mhShaftLocalLit(int i, int type, vec3 p, vec3 lightPos, float range, vec3 
 // The light of the point and spot lights the air scatters toward the camera along the same
 // ray. Each of them is walked over the part of the ray inside its reach alone, so a small
 // light gets all its steps: its sphere, and for a spot the smallest sphere that holds its
-// cone as well.
-vec3 mhLocalShafts(vec3 dir, float rayLength, vec2 pixel)
+// cone as well. ofFog is what the fog along the ray takes of the same lights: each step's
+// share of the fog (the rise of its cover since the step before), lit as a surface there
+// would be.
+vec3 mhLocalShafts(vec3 dir, float rayLength, vec2 pixel, out vec3 ofFog)
 {
-    int steps = int(MH_SHAFTS(7).w + 0.5);
+    ofFog = vec3(0.0);
+    int steps = int(mod(MH_SHAFTS(7).w, 64.0) + 0.5);
     float far = min(rayLength, MH_SHAFTS(2).x);
-    if (far <= 0.0 || steps <= 0 || MH_SHAFTS(1).w <= 0.0)
+    bool air = MH_SHAFTS(1).w > 0.0;
+    float fogGlow = mhFogOn() ? MH_SHAFTS(7).z : 0.0;
+    if (far <= 0.0 || steps <= 0 || (!air && fogGlow <= 0.0))
     {
         return vec3(0.0);
     }
@@ -208,12 +216,16 @@ vec3 mhLocalShafts(vec3 dir, float rayLength, vec2 pixel)
     vec3 total = vec3(0.0);
     for (int n = 0; n < 6; ++n)
     {
-        float amount = mhShaftPick(MH_SHAFTS(6), MH_SHAFTS(7), n);
+        float amount = air ? mhShaftPick(MH_SHAFTS(6), MH_SHAFTS(7), n) : 0.0;
         float index = mhShaftPick(MH_SHAFTS(4), MH_SHAFTS(5), n);
         // The list has no gaps.
-        if (amount <= 0.0 || index < 0.0)
+        if (index < 0.0)
         {
             break;
+        }
+        if (amount <= 0.0 && fogGlow <= 0.0)
+        {
+            continue;
         }
         int i = int(index + 0.5);
         vec4 posType = MH_SHAFT_LIGHT_POS_TYPE(i);
@@ -248,6 +260,9 @@ vec3 mhLocalShafts(vec3 dir, float rayLength, vec2 pixel)
         float stepLength = (t1 - t0) / float(steps);
         float jitter = shadowPixelNoise(pixel + 5.588238 * MH_SHAFTS(3).w + 17.0 * float(n + 1));
         float scattered = 0.0;
+        float glowed = 0.0;
+        // How much the fog covers where the walk begins: what a step adds to it is its share.
+        float covered = fogGlow > 0.0 ? mhFogOpacity(camera + dir * t0, false) : 0.0;
         for (int k = 0; k < 32; ++k)
         {
             if (k >= steps)
@@ -256,26 +271,45 @@ vec3 mhLocalShafts(vec3 dir, float rayLength, vec2 pixel)
             }
             vec3 p = camera + dir * (t0 + (float(k) + jitter) * stepLength);
             float here = mhShaftAir(p);
+            float fogged = mhFogOpacity(p, false);
+            float part = max(fogged - covered, 0.0);
+            covered = max(covered, fogged);
             vec3 L;
             float atten;
             mhLightVector(type, posType.xyz, dirRange.xyz, range, spot, p, L, atten);
             if (atten > 0.0)
             {
                 float lit = mhShaftLocalLit(i, type, p, posType.xyz, range, L);
-                scattered += lit * atten * mhShaftPhase(g, dot(dir, L)) * here * stepLength * exp(-optical) *
-                             (1.0 - mhFogOpacity(p, false));
+                scattered += lit * atten * mhShaftPhase(g, dot(dir, L)) * here * stepLength * exp(-optical) * (1.0 - fogged);
+                glowed += lit * atten * part;
             }
             optical += here * stepLength;
         }
         vec4 light = MH_SHAFT_LIGHT_COLOR(i);
         total += light.rgb * light.a * amount * scattered;
+        // A fog that sends the light it takes the same every way sends a quarter of what a
+        // white surface facing the lamp there would: that is a lightGlow of 1.
+        ofFog += light.rgb * light.a * (0.25 * fogGlow) * glowed;
     }
     return total;
 }
 
-// What the march writes for a pixel: the light the air scatters along its ray, the sun's
-// and the point and spot lights', less the fog's shade.
-vec3 mhLightShafts(vec3 dir, float rayLength, vec2 pixel)
+// What the march writes for a pixel. light: what the pass that follows adds to the lit
+// picture, the light the air scatters along the ray, the sun's and the point and spot
+// lights', and what the fog along it loses and takes. fogPicture: that last part alone in
+// rgb, and in alpha how much the fog covers where the march ends, for the draws in front of
+// what this pixel shows, which fog themselves and take their share of it (fog.glsl,
+// mhFogLit).
+void mhLightShafts(vec3 dir, float rayLength, vec2 pixel, out vec3 light, out vec4 fogPicture)
 {
-    return mhSunShafts(dir, rayLength, pixel) + mhLocalShafts(dir, rayLength, pixel);
+    vec3 lost;
+    vec3 taken;
+    vec3 air = mhSunShafts(dir, rayLength, pixel, lost) + mhLocalShafts(dir, rayLength, pixel, taken);
+    vec3 ofFog = lost + taken;
+    float end = min(rayLength, MH_SHAFTS(2).x);
+    float cover = mhFogOn() && end > 0.0 ? mhFogOpacity(MH_SHAFTS(3).xyz + dir * end, false) : 0.0;
+    fogPicture = vec4(ofFog, cover);
+    // A background the fog leaves clear was given no fog: there is none to change.
+    bool clear = rayLength >= kShaftOpenRay && MH_FOG(0).x < 3.5;
+    light = air + (clear ? vec3(0.0) : ofFog);
 }

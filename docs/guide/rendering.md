@@ -153,7 +153,7 @@ A point or a spot light lights the air too when its own `shafts` is over 0 (`set
 
 A scene can have fog (`globalLighting.fog`, off by default): what is far away fades into a colour.
 
-`set_scene_settings` and `set_environment` set it with `fog`, an object with any of `enabled`, `mode`, `color`, `skyColor`, `density`, `start`, `end`, `height`, `heightFalloff`, `maxOpacity`, `sunGlow`, `sunGlowFocus` and `shadow`. They also read the flat keys `fogEnabled`, `fogColor` and `fogDensity`. A wrong type answers `bad_fog` and writes nothing. The answer holds the whole fog. In the editor, Scene Settings has the Fog section.
+`set_scene_settings` and `set_environment` set it with `fog`, an object with any of `enabled`, `mode`, `color`, `skyColor`, `density`, `start`, `end`, `height`, `heightFalloff`, `maxOpacity`, `sunGlow`, `sunGlowFocus`, `shadow` and `lightGlow`. They also read the flat keys `fogEnabled`, `fogColor` and `fogDensity`. A wrong type answers `bad_fog` and writes nothing. The answer holds the whole fog. In the editor, Scene Settings has the Fog section.
 
 ### Modes
 
@@ -177,7 +177,21 @@ A scene can have fog (`globalLighting.fog`, off by default): what is far away fa
 - The sun's glow goes where the sun is hidden. The first directional light has to cast a shadow.
 - The rest of the colour goes where the sky is blocked. The scene's sky has to be on with its `occlusion`.
 - It reaches as far from the camera as the light shafts' `distance` (50 m by default), whether the light shafts are on or off. Past it the fog has its whole colour.
-- Transparent materials, particles and water keep the fog's whole colour.
+- The fog over a transparent material, a particle or water takes the shade too: as much of the shade of everything behind that pixel as the fog in front of the draw is of the fog there. So water inside a building is as dark as the floor beside it. A draw in the shade with a long stretch of lit fog behind it takes less shade than it should.
+
+### Lamps in the fog
+
+`lightGlow` (0 to 8, 0 by default) makes the fog take the light of the point and spot lights round them: a torch in the fog has a glow about it, and what stands between the torch and the fog leaves its shade in it. At 1 a fog thick enough to hide what is behind it is a quarter as bright, right by a lamp, as a white wall facing the lamp there; more makes the glow stronger.
+
+- It follows the fog's own density, so it thins with the height as a height fog does. A light's own `shafts` lights the air instead, and needs the scene's light shafts on; `lightGlow` needs neither.
+- A light that casts a shadow lights the fog in beams, cut by what stands in its light. One that casts none lights the fog all round it.
+- The six nearest lights of a frame light the fog; the rest do not.
+- It reaches as far from the camera as the light shafts' `distance`, and shows over transparent materials, particles and water as the shade does.
+- With `shadow` at 1 inside a building the fog is dark, and `lightGlow` puts the lamps' light back in it.
+
+```json
+{"fog": {"enabled": true, "density": 0.03, "shadow": 1, "lightGlow": 1.5}}
+```
 
 ### What it covers
 

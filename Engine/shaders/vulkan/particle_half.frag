@@ -10,6 +10,8 @@ layout(location = 4) flat in vec3 vEdge;
 layout(location = 5) flat in float vPacked;
 layout(location = 0) out vec4 fragColor;
 
+// This pass is drawn at half size, as the fog's own picture is (fog.glsl).
+#define MH_FOG_SHADE_SCALE 1.0
 #include "fog_frame_vulkan.glsl"
 layout(location = 2) in vec3 vFogPos;
 #include "fog.glsl"

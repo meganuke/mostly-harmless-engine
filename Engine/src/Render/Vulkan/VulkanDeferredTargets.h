@@ -104,6 +104,9 @@ public:
     uint32_t halfWidth() const { return m_halfW; }
     uint32_t halfHeight() const { return m_halfH; }
     VkRenderPass halfPass() const { return m_halfPass; }
+    // The same with two colours: the light shafts' march, which writes the fog's own picture
+    // beside the light (light_shafts.glsl).
+    VkRenderPass halfPairPass() const { return m_halfPairPass; }
     VkFramebuffer halfSceneFramebuffer(uint32_t frame) const;
     VkFramebuffer halfMinMaxFramebuffer(uint32_t frame) const;
     VkFramebuffer halfColorFramebuffer(uint32_t frame) const;
@@ -242,6 +245,7 @@ private:
     VkRenderPass m_bloomClearPass = VK_NULL_HANDLE;
     VkRenderPass m_bloomLoadPass = VK_NULL_HANDLE;
     VkRenderPass m_halfPass = VK_NULL_HANDLE;
+    VkRenderPass m_halfPairPass = VK_NULL_HANDLE;
     VkRenderPass m_aaPass = VK_NULL_HANDLE;
     VkRenderPass m_motionPass = VK_NULL_HANDLE;
     VkRenderPass m_motionLoadPass = VK_NULL_HANDLE;

@@ -38,6 +38,12 @@ layout(set = 0, binding = 7) uniform samplerShadow uShadowCompare;
 #define MH_LIQUID_VULKAN_DEPTH true
 
 #define MH_FOG(i) uSurface.fog[i]
+// The fog's own picture (fog.glsl, mhFogLit), read by the texel, so with no sampler.
+#extension GL_EXT_samplerless_texture_functions : require
+layout(set = 0, binding = 8) uniform texture2D uFogShade;
+#define MH_FOG_SHADE_TEXTURE uFogShade
+// The lit picture this is drawn onto runs its rows the other way from that picture's.
+#define MH_FOG_SHADE_FLIP_Y
 #include "world_from_depth.glsl"
 #include "fog.glsl"
 #include "directional_cascade.glsl"

@@ -6,6 +6,7 @@
 // of each pixel it covers (SRC_ALPHA, ONE_MINUS_SRC_ALPHA) and leaves the alpha channel.
 
 #include "world_from_depth.glsl"
+#define MH_FOG_NO_PICTURE
 #include "fog_frame_vulkan.glsl"
 #include "fog.glsl"
 

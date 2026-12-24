@@ -35,7 +35,14 @@ namespace mh
 //
 // The same march takes the light of the scene's fog away where that light does not reach
 // (FogSettings::shadow): the fog's pass has already added the fog in full, so the march
-// subtracts, and the pass that adds the shafts never takes more than the fog gave.
+// subtracts, and the pass that adds the shafts never takes more than the fog gave. And it
+// gives the fog the light of the point and spot lights round them (FogSettings::lightGlow),
+// each with its shadow, walked as the lights that light the air are.
+//
+// The march writes a second picture, the fog's own: what it took from the fog and gave it
+// along each ray, and how much of the ray's end the fog covered there. The transparent
+// draws and the liquids, which fog themselves, read it to take the share of the fog in
+// front of them (fog.glsl, mhFogLit).
 struct LightShaftSettings
 {
     bool enabled = false;
@@ -73,6 +80,9 @@ inline LightShaftSettings sanitizeLightShafts(LightShaftSettings settings)
 }
 
 constexpr int kLightShaftBlockVectors = 8;
+// Added to the steps of a point or spot light in the block's last number: the sun's maps
+// shade the fog's glow. More than the steps can be.
+constexpr int kLightShaftGlowShade = 64;
 
 // What the shaders read (light_shafts.glsl), eight vec4:
 //   0  xyz = unit vector toward the sun, w = the first map of its cascades (slot * 6), or
@@ -83,14 +93,16 @@ constexpr int kLightShaftBlockVectors = 8;
 //   3  xyz = the camera's position, w = the number of the frame that turns the step noise
 //      (shadowFilterPhase: 0 while nothing averages frames)
 //   4  the indices, in the frame's lights, of the first four point and spot lights that
-//      light the air, -1 where there is none
+//      light the air or the fog, -1 where there is none
 //   5  xy = the indices of the fifth and sixth, z = 1 + the index of the sky occluder's map
 //      (0 with none, or when the fog takes no shade), w = FogSettings::shadow when the fog
 //      is on and something can shade it, else 0
 //   6  how much of each of the first four the air scatters: LightData::shafts times the
-//      shafts' intensity
-//   7  xy = the same for the fifth and sixth, z = 1 when the sun's maps shade the fog's
-//      glow (the glow's light is that sun), w = the steps of a point or spot light
+//      shafts' intensity, 0 for a light that lights the fog alone
+//   7  xy = the same for the fifth and sixth, z = FogSettings::lightGlow when the fog is on
+//      and a light is listed, else 0, w = the steps of a point or spot light, plus
+//      kLightShaftGlowShade when the sun's maps shade the fog's glow (the glow's light is
+//      that sun)
 // With nothing to march the block is all zeros: the renderer skips the passes
 // (lightShaftsOn).
 struct LightShaftBlock
@@ -143,13 +155,19 @@ inline LightShaftBlock buildLightShaftBlock(
     const bool skyShade = fog.enabled && mist.shadow > 0.f && skyMap >= 0;
     const bool shade = glowShade || skyShade;
 
+    // The point and spot lights the march walks: those that light the air, and with the
+    // fog's lightGlow every one, the nearest first as the frame has them.
+    const float fogGlow = fog.enabled ? mist.lightGlow : 0.f;
     int local[kLightShaftLights];
     int locals = 0;
-    for (int i = 0; air && i < count && locals < kLightShaftLights; ++i)
+    for (int i = 0; (air || fogGlow > 0.f) && i < count && locals < kLightShaftLights; ++i)
     {
         const LightData& light = lights[i];
-        if (light.type == LightType::Directional || light.skyOccluder || !(clampLightShafts(light.shafts) > 0.f) ||
-            !(light.intensity > 0.f) || !(light.range > 0.f))
+        if (light.type == LightType::Directional || light.skyOccluder || !(light.intensity > 0.f) || !(light.range > 0.f))
+        {
+            continue;
+        }
+        if (!(fogGlow > 0.f) && !(air && clampLightShafts(light.shafts) > 0.f))
         {
             continue;
         }
@@ -193,12 +211,12 @@ inline LightShaftBlock buildLightShaftBlock(
         const int row = n < 4 ? 0 : 1;
         const int column = n < 4 ? n : n - 4;
         block.v[4 + row][column] = n < locals ? static_cast<float>(local[n]) : -1.f;
-        block.v[6 + row][column] = n < locals ? clampLightShafts(lights[local[n]].shafts) * shafts.intensity : 0.f;
+        block.v[6 + row][column] = n < locals && air ? clampLightShafts(lights[local[n]].shafts) * shafts.intensity : 0.f;
     }
     block.v[5][2] = skyShade ? static_cast<float>(skyMap + 1) : 0.f;
     block.v[5][3] = shade ? mist.shadow : 0.f;
-    block.v[7][2] = glowShade ? 1.f : 0.f;
-    block.v[7][3] = static_cast<float>(kLightShaftLocalSteps);
+    block.v[7][2] = locals > 0 ? fogGlow : 0.f;
+    block.v[7][3] = static_cast<float>(kLightShaftLocalSteps + (glowShade ? kLightShaftGlowShade : 0));
     return block;
 }
 
@@ -206,6 +224,19 @@ inline LightShaftBlock buildLightShaftBlock(
 inline bool lightShaftsOn(const LightShaftBlock& block)
 {
     return block.v[2][2] > 0.f;
+}
+
+// True when the march of this block changes the fog: the frame has the fog's own picture.
+inline bool lightShaftsFogPicture(const LightShaftBlock& block)
+{
+    return lightShaftsOn(block) && (block.v[5][3] > 0.f || block.v[7][2] > 0.f);
+}
+
+// False when neither the shafts nor the fog ask the march for anything: a renderer need
+// not build the block.
+inline bool lightShaftsWanted(const LightShaftSettings& settings, const FogSettings& fog)
+{
+    return settings.enabled || (fog.enabled && (fog.shadow > 0.f || fog.lightGlow > 0.f));
 }
 
 } // namespace mh

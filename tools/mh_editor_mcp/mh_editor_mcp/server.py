@@ -3491,12 +3491,15 @@ def set_scene_settings(
     density) and heightFalloff (per metre, default 0.1, how fast it thins upward; 0 the same
     everywhere), maxOpacity (0 to 1, the most it covers), sunGlow (default 0.5, how much of
     the first directional light brightens the fog toward it; 0 none), sunGlowFocus (1 to
-    256, how narrow that glow is) and shadow (0 to 1, default 0: how much of its light the
+    256, how narrow that glow is), shadow (0 to 1, default 0: how much of its light the
     fog loses where that light does not reach, the sun's glow where the sun is hidden,
     which needs a sun that casts a shadow, and the rest of its colour where the sky is
-    blocked, which needs the sky's occlusion; it reaches as far from the camera as the
-    light shafts' distance, with the shafts on or off, and transparent draws keep the
-    fog's whole colour). Unity's three modes use Unity's formulas and numbers, so
+    blocked, which needs the sky's occlusion) and lightGlow (0 to 8, default 0: how much
+    of the light of the point and spot lights the fog takes round them, each with its
+    own shadow, for the six nearest lights). shadow and lightGlow reach as far from the
+    camera as the light shafts' distance, with the shafts on or off; the fog over a
+    transparent material, a particle or water takes them by the share of its ray's fog
+    that is in front of it. Unity's three modes use Unity's formulas and numbers, so
     a Unity scene's RenderSettings fog comes in as it is (fogColor is gamma in Unity: give
     its linear value); like Unity they measure the depth along the view and leave the
     background clear. Height fog is integrated along each ray and reaches the background,
@@ -3702,7 +3705,7 @@ def set_environment(
 
     Same paths as set_scene_settings. background is [r, g, b] or [r, g, b, a]. fog is the
     object described there (enabled, mode, color, skyColor, density, start, end, height,
-    heightFalloff, maxOpacity, sunGlow, sunGlowFocus, shadow). sky is the
+    heightFalloff, maxOpacity, sunGlow, sunGlowFocus, shadow, lightGlow). sky is the
     object described there: enabled, zenith, horizon, ground, intensity, ambientIntensity,
     sunSize, occlusion, and the picture: panorama, faces (right, left, up, down, front,
     back), rotation. lightShafts is the object described there (enabled, intensity,

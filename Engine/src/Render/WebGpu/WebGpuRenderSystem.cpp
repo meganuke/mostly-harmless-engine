@@ -904,6 +904,12 @@ private:
         // The ink line's normals on location 8, on the slot after the skin's.
         bool hullNormals = false);
     wgpu::RenderPipeline pipelineForTransparent(const char* shader, TransparentBlend blend, bool opaque, bool skinned = false) const;
+    // The pipelines of makeTransparentPipeline whose fragment shader fogs its draw, so reads
+    // the fog's own picture and has its binding (transparent_block.glsl): all but the heat
+    // haze, the outline's mask and the ink line's depth. A bind group made for another must
+    // not name the picture.
+    std::vector<WGPURenderPipeline> m_foggedPipelines;
+    bool fogsItsDraw(const wgpu::RenderPipeline& pipeline) const;
     void queueTransparent(
         const Mesh& mesh,
         Texture* texture,
@@ -1848,6 +1854,16 @@ private:
     wgpu::RenderPipeline m_shaftsApplyPipeline;
     wgpu::Texture m_shafts;
     wgpu::TextureView m_shaftsView;
+    // The fog's own picture, the march's second (light_shafts.glsl): what the transparent
+    // draws and the liquids read for their share of the fog's shade and of the lamps' light
+    // in it. Asked: this frame's fog block says there is one, which the draws are queued
+    // with before the march runs. Dirty: a march wrote it and nothing has cleared it since.
+    wgpu::Texture m_shaftsFog;
+    wgpu::TextureView m_shaftsFogView;
+    bool m_fogPictureAsked = false;
+    bool m_shaftsFogDirty = false;
+    // The picture a draw binds: the fog's own, or with none the white texture's, never read.
+    wgpu::TextureView fogPictureView();
     int m_shaftsWidth = 0;
     int m_shaftsHeight = 0;
     wgpu::Buffer m_shaftsUniform;
@@ -4069,6 +4085,9 @@ void WebGpuRenderSystem::shutdown()
     m_bentNormal = nullptr;
     m_shaftsView = nullptr;
     m_shafts = nullptr;
+    m_shaftsFogView = nullptr;
+    m_shaftsFog = nullptr;
+    m_shaftsFogDirty = false;
     m_shaftsUniform = nullptr;
     m_indirectView = nullptr;
     m_indirect = nullptr;
@@ -4160,6 +4179,7 @@ void WebGpuRenderSystem::shutdown()
     m_ghostSkinPipe = nullptr;
     m_edgeSkinPipe = nullptr;
     m_outlineItems.clear();
+    m_foggedPipelines.clear();
     m_outlinePipe = nullptr;
     m_outlineSkinPipe = nullptr;
     m_outlineRingPipe = nullptr;
@@ -4669,6 +4689,9 @@ void WebGpuRenderSystem::recreateGBuffer(int width, int height)
     // the render size (ensureIndirectTargets, ensureShaftTargets, ensureHalfTargets).
     m_shaftsView = nullptr;
     m_shafts = nullptr;
+    m_shaftsFogView = nullptr;
+    m_shaftsFog = nullptr;
+    m_shaftsFogDirty = false;
     m_shaftsWidth = 0;
     m_shaftsHeight = 0;
     m_indirectView = nullptr;
@@ -8987,7 +9010,7 @@ void WebGpuRenderSystem::createDisneyPipelines()
     // The light pass's full-screen triangle (deferred_light.vert), so a pixel here is the
     // pixel there. blend 0 writes, 1 adds colour and alpha (the passes add an alpha of 0, as
     // the desktop's do), 2 is the fog's: its colour in by its alpha, the target's alpha left.
-    const auto fullScreen = [&](const wgpu::ShaderModule& fragment, int blend, const char* step) {
+    const auto fullScreen = [&](const wgpu::ShaderModule& fragment, int blend, const char* step, std::uint32_t pictures = 1) {
         if (!fragment)
         {
             return wgpu::RenderPipeline();
@@ -9017,11 +9040,13 @@ void WebGpuRenderSystem::createDisneyPipelines()
         {
             target.writeMask = wgpu::ColorWriteMask::Red | wgpu::ColorWriteMask::Green | wgpu::ColorWriteMask::Blue;
         }
+        // More than one picture: the same target for each.
+        const wgpu::ColorTargetState targets[2] = {target, target};
         wgpu::FragmentState fragmentState;
         fragmentState.module = fragment;
         fragmentState.entryPoint = "main";
-        fragmentState.targetCount = 1;
-        fragmentState.targets = &target;
+        fragmentState.targetCount = pictures;
+        fragmentState.targets = targets;
         wgpu::RenderPipelineDescriptor pipeline;
         pipeline.vertex.module = m_tonemapVert;
         pipeline.vertex.entryPoint = "main";
@@ -9048,7 +9073,8 @@ void WebGpuRenderSystem::createDisneyPipelines()
     m_distanceFogPipeline = fullScreen(m_distanceFogFrag, 2, "distance fog pipeline");
     m_shaftsFrag = moduleFrom("light_shafts_view.frag.wgsl", "light shafts fragment");
     m_shaftsApplyFrag = moduleFrom("light_shafts_apply_view.frag.wgsl", "light shafts apply fragment");
-    m_shaftsPipeline = fullScreen(m_shaftsFrag, 0, "light shafts pipeline");
+    // The march writes the light and, beside it, the fog's own picture.
+    m_shaftsPipeline = fullScreen(m_shaftsFrag, 0, "light shafts pipeline", 2);
     m_shaftsApplyPipeline = fullScreen(m_shaftsApplyFrag, 1, "light shafts apply pipeline");
     if (!m_shaftsPipeline || !m_shaftsApplyPipeline)
     {
@@ -9452,8 +9478,10 @@ void WebGpuRenderSystem::liquidPass(wgpu::CommandEncoder& encoder)
             bufferEntry(5, cells, m_compute.bufferBytes(draw.cells)),
             viewEntry(6, m_shadowAtlasView),
             samplerEntry(7, m_shadowCompare),
+            // The fog's own picture, for the liquid's haze (fog.glsl, mhFogLit).
+            viewEntry(8, fogPictureView()),
         };
-        const wgpu::BindGroup group = screenGroup(m_liquidPipeline, entries, 8, "liquid surface bind");
+        const wgpu::BindGroup group = screenGroup(m_liquidPipeline, entries, 9, "liquid surface bind");
         if (group)
         {
             drawOntoLit(encoder, m_liquidPipeline, group);
@@ -9485,12 +9513,15 @@ bool WebGpuRenderSystem::ensureShaftTargets()
 {
     const int width = halfExtent(m_renderWidth);
     const int height = halfExtent(m_renderHeight);
-    if (m_shaftsView && m_shaftsWidth == width && m_shaftsHeight == height)
+    if (m_shaftsView && m_shaftsFogView && m_shaftsWidth == width && m_shaftsHeight == height)
     {
         return true;
     }
     m_shaftsView = nullptr;
     m_shafts = nullptr;
+    m_shaftsFogView = nullptr;
+    m_shaftsFog = nullptr;
+    m_shaftsFogDirty = false;
     m_shaftsWidth = 0;
     m_shaftsHeight = 0;
     if (!m_device || m_renderWidth <= 0 || m_renderHeight <= 0)
@@ -9504,17 +9535,24 @@ bool WebGpuRenderSystem::ensureShaftTargets()
     desc.mipLevelCount = 1;
     desc.sampleCount = 1;
     desc.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding;
+    // Two pictures: the light the pass adds, and the fog's own.
     m_device.PushErrorScope(wgpu::ErrorFilter::Validation);
     m_shafts = m_device.CreateTexture(&desc);
-    if (!acceptShader("light shafts target") || !m_shafts)
+    m_shaftsFog = m_device.CreateTexture(&desc);
+    if (!acceptShader("light shafts target") || !m_shafts || !m_shaftsFog)
     {
         m_shafts = nullptr;
+        m_shaftsFog = nullptr;
         return false;
     }
     m_shaftsView = m_shafts.CreateView();
-    if (!m_shaftsView)
+    m_shaftsFogView = m_shaftsFog.CreateView();
+    if (!m_shaftsView || !m_shaftsFogView)
     {
+        m_shaftsView = nullptr;
+        m_shaftsFogView = nullptr;
         m_shafts = nullptr;
+        m_shaftsFog = nullptr;
         return false;
     }
     m_shaftsWidth = width;
@@ -9522,12 +9560,42 @@ bool WebGpuRenderSystem::ensureShaftTargets()
     return true;
 }
 
+wgpu::TextureView WebGpuRenderSystem::fogPictureView()
+{
+    if (m_shaftsFogView)
+    {
+        return m_shaftsFogView;
+    }
+    Texture* white = whiteTexture();
+    auto* gpu = white ? static_cast<WebGpuTexture*>(white->gpu()) : nullptr;
+    return gpu ? gpu->view() : wgpu::TextureView();
+}
+
 void WebGpuRenderSystem::lightShaftsPass(wgpu::CommandEncoder& encoder)
 {
-    // The fog's shade is this march's too: off or not, the block says whether there is
-    // anything to walk.
-    if (!lightShafts().enabled && !(fog().enabled && fog().shadow > 0.f))
+    // The draws in front were queued with a fog block that says the frame has the fog's own
+    // picture: when the march does not come to write it, it has to hold nothing.
+    const auto leaveFogPictureEmpty = [&]() {
+        if (!m_fogPictureAsked || !m_shaftsFogDirty || !m_shaftsFogView)
+        {
+            return;
+        }
+        wgpu::RenderPassColorAttachment color;
+        color.view = m_shaftsFogView;
+        color.loadOp = wgpu::LoadOp::Clear;
+        color.storeOp = wgpu::StoreOp::Store;
+        color.clearValue = {0.0, 0.0, 0.0, 0.0};
+        wgpu::RenderPassDescriptor pass;
+        pass.colorAttachmentCount = 1;
+        pass.colorAttachments = &color;
+        beginPass(encoder, pass, GpuBucket::Light).End();
+        m_shaftsFogDirty = false;
+    };
+    // The fog's shade and the lamps' light in it are this march's too: off or not, the block
+    // says whether there is anything to walk.
+    if (!lightShaftsWanted(lightShafts(), fog()))
     {
+        leaveFogPictureEmpty();
         return;
     }
     const int lightCount = static_cast<int>(m_tileLights.size());
@@ -9545,6 +9613,7 @@ void WebGpuRenderSystem::lightShaftsPass(wgpu::CommandEncoder& encoder)
         shadowFilterPhase(taaActive(), m_taaFrame));
     if (!lightShaftsOn(block))
     {
+        leaveFogPictureEmpty();
         return;
     }
     if (!m_shaftsPipeline || !m_shaftsApplyPipeline || !m_lightUniform || !m_depthColorView || !m_nearestSampler ||
@@ -9555,6 +9624,7 @@ void WebGpuRenderSystem::lightShaftsPass(wgpu::CommandEncoder& encoder)
             m_shaftsLogged = true;
             logError("WebGPU light shafts targets are missing; the scene draws without them");
         }
+        leaveFogPictureEmpty();
         return;
     }
     if (!m_shaftsUniform)
@@ -9566,6 +9636,7 @@ void WebGpuRenderSystem::lightShaftsPass(wgpu::CommandEncoder& encoder)
         if (!acceptFrameObject("light shafts uniform") || !m_shaftsUniform)
         {
             m_shaftsUniform = nullptr;
+            leaveFogPictureEmpty();
             return;
         }
     }
@@ -9584,22 +9655,29 @@ void WebGpuRenderSystem::lightShaftsPass(wgpu::CommandEncoder& encoder)
     const wgpu::BindGroup marchGroup = screenGroup(m_shaftsPipeline, marchEntries, 6, "light shafts bind");
     if (!marchGroup)
     {
+        leaveFogPictureEmpty();
         return;
     }
-    wgpu::RenderPassColorAttachment color;
-    color.view = m_shaftsView;
-    color.loadOp = wgpu::LoadOp::Clear;
-    color.storeOp = wgpu::StoreOp::Store;
-    color.clearValue = {0.0, 0.0, 0.0, 0.0};
+    // The light, and beside it the fog's own picture.
+    wgpu::RenderPassColorAttachment colors[2];
+    colors[0].view = m_shaftsView;
+    colors[1].view = m_shaftsFogView;
+    for (wgpu::RenderPassColorAttachment& color : colors)
+    {
+        color.loadOp = wgpu::LoadOp::Clear;
+        color.storeOp = wgpu::StoreOp::Store;
+        color.clearValue = {0.0, 0.0, 0.0, 0.0};
+    }
     wgpu::RenderPassDescriptor pass;
-    pass.colorAttachmentCount = 1;
-    pass.colorAttachments = &color;
+    pass.colorAttachmentCount = 2;
+    pass.colorAttachments = colors;
     wgpu::RenderPassEncoder renderPass = beginPass(encoder, pass, GpuBucket::Light);
     renderPass.SetPipeline(m_shaftsPipeline);
     renderPass.SetBindGroup(0, marchGroup);
     renderPass.Draw(3);
     recordPassDraw();
     renderPass.End();
+    m_shaftsFogDirty = lightShaftsFogPicture(block);
 
     // light_shafts_apply_view.frag: the scene frame (the camera), the depth colour, the
     // nearest sampler and the march's picture, read texel by texel.
@@ -10949,6 +11027,11 @@ void WebGpuRenderSystem::setLights(const LightData* lights, std::uint32_t count)
         fillSkyImage(fogSky, m_lightSky, picture ? &skyImage() : nullptr, 0.f);
         m_frameFog = buildFogBlock(
             fog(), fogSky, lights, static_cast<int>(count), m_cameraPos, fogForwardFromView(m_view.m));
+        // The fog's own picture (fog.glsl, mhFogLit). The transparent draws are queued with
+        // this block before the march runs, so it is said now, from what asks for one, and
+        // the march leaves the picture empty when it has nothing to write (lightShaftsPass).
+        m_fogPictureAsked = fog().enabled && (fog().shadow > 0.f || fog().lightGlow > 0.f) && m_shaftsPipeline && ensureShaftTargets();
+        setFogPicture(m_frameFog, m_fogPictureAsked);
     }
     m_cascadeLightValid = false;
     m_sceneLights.lightCount[0] = 0.f;
@@ -11870,7 +11953,24 @@ wgpu::RenderPipeline WebGpuRenderSystem::makeTransparentPipeline(
     {
         return nullptr;
     }
+    // Every fragment shader of these fogs its draw but three.
+    if (fragment.Get() != m_distortionFrag.Get() && fragment.Get() != m_outlineFrag.Get() && fragment.Get() != m_hullDepthFrag.Get())
+    {
+        m_foggedPipelines.push_back(created.Get());
+    }
     return created;
+}
+
+bool WebGpuRenderSystem::fogsItsDraw(const wgpu::RenderPipeline& pipeline) const
+{
+    for (WGPURenderPipeline fogged : m_foggedPipelines)
+    {
+        if (fogged == pipeline.Get())
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 wgpu::RenderPipeline WebGpuRenderSystem::pipelineForTransparent(
@@ -12019,6 +12119,7 @@ void WebGpuRenderSystem::createTransparentPipelines()
     m_ghostSkinPipe = nullptr;
     m_edgeSkinPipe = nullptr;
     m_outlineItems.clear();
+    m_foggedPipelines.clear();
     m_outlinePipe = nullptr;
     m_outlineSkinPipe = nullptr;
     m_outlineRingPipe = nullptr;
@@ -12504,18 +12605,39 @@ void WebGpuRenderSystem::queueTransparent(
     {
         palette = makeSkinPalette(skinPalette, skinCount);
     }
-    wgpu::BindGroupEntry blockEntries[2];
+    // The block, a posed mesh's palette, and the fog's own picture for the shaders that fog
+    // their draw (transparent_block.glsl, binding 6).
+    const bool fogged = fogsItsDraw(pipeline);
+    const wgpu::TextureView fogPicture = fogged ? fogPictureView() : wgpu::TextureView();
+    if (fogged && !fogPicture)
+    {
+        return;
+    }
+    wgpu::BindGroupEntry blockEntries[3];
     blockEntries[0].binding = 0;
     blockEntries[0].buffer = uniform;
     blockEntries[0].offset = 0;
     blockEntries[0].size = sizeof(block);
-    blockEntries[1].binding = 1;
-    blockEntries[1].buffer = palette;
-    blockEntries[1].offset = 0;
-    blockEntries[1].size = sizeof(SkinPaletteBlock);
+    std::uint32_t blockEntryCount = 1;
+    if (skinned)
+    {
+        blockEntries[blockEntryCount].binding = 1;
+        blockEntries[blockEntryCount].buffer = palette;
+        blockEntries[blockEntryCount].offset = 0;
+        blockEntries[blockEntryCount].size = sizeof(SkinPaletteBlock);
+        ++blockEntryCount;
+    }
+    // What the ink line's depth pipeline takes: it fogs nothing.
+    const std::uint32_t plainEntryCount = blockEntryCount;
+    if (fogged)
+    {
+        blockEntries[blockEntryCount].binding = 6;
+        blockEntries[blockEntryCount].textureView = fogPicture;
+        ++blockEntryCount;
+    }
     wgpu::BindGroupDescriptor blockDesc;
     blockDesc.layout = layoutOf(pipeline, 0);
-    blockDesc.entryCount = skinned ? 2 : 1;
+    blockDesc.entryCount = blockEntryCount;
     blockDesc.entries = blockEntries;
     wgpu::BindGroup blockGroup =
         (uniform && (!skinned || palette)) ? cachedGroup(blockDesc) : nullptr;
@@ -12594,6 +12716,7 @@ void WebGpuRenderSystem::queueTransparent(
         if (depthPipeline)
         {
             blockDesc.layout = layoutOf(depthPipeline, 0);
+            blockDesc.entryCount = plainEntryCount;
             depthGroup = cachedGroup(blockDesc);
             if (!acceptFrameObject("ink line depth bind") || !depthGroup)
             {
@@ -13826,7 +13949,13 @@ bool WebGpuRenderSystem::halfResPass(wgpu::CommandEncoder& encoder)
             continue;
         }
         m_queue.WriteBuffer(uniform, 0, &block, sizeof(block));
-        const wgpu::BindGroupEntry blockEntry = bufferEntry(0, uniform, sizeof(block));
+        // The block and, for what fogs its draw (all but the heat haze), the fog's own picture.
+        const wgpu::TextureView fogPicture = fogPictureView();
+        if (!distortion && !fogPicture)
+        {
+            continue;
+        }
+        const wgpu::BindGroupEntry blockEntries[2] = {bufferEntry(0, uniform, sizeof(block)), viewEntry(6, fogPicture)};
         // half_view.glsl: the albedo and its sampler, the half picture and its, the range.
         // A card's second texture and its sampler stand where the heat haze's picture
         // would (particle_half_view.frag: 5 and 6).
@@ -13844,8 +13973,8 @@ bool WebGpuRenderSystem::halfResPass(wgpu::CommandEncoder& encoder)
         };
         wgpu::BindGroupDescriptor blockDesc;
         blockDesc.layout = layoutOf(pipeline, 0);
-        blockDesc.entryCount = 1;
-        blockDesc.entries = &blockEntry;
+        blockDesc.entryCount = distortion ? 1 : 2;
+        blockDesc.entries = blockEntries;
         wgpu::BindGroupDescriptor textureDesc;
         textureDesc.layout = layoutOf(pipeline, 1);
         textureDesc.entryCount = (distortion || card) ? 5 : 3;

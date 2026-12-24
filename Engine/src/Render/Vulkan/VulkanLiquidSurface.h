@@ -38,7 +38,8 @@ public:
     };
     // Inside the transparent pass, its viewport set. scene is the copy of the lit picture
     // and depth the depth the lighting samples, both shader-readable; shadowAtlas is the
-    // shadow maps, with the sampler that compares them.
+    // shadow maps, with the sampler that compares them; fogPicture is the fog's own picture
+    // (fog.glsl, mhFogLit), shader-readable too.
     void record(
         VkCommandBuffer commands,
         std::uint32_t slot,
@@ -46,6 +47,7 @@ public:
         VkImageView depth,
         VkImageView shadowAtlas,
         VkSampler shadowSampler,
+        VkImageView fogPicture,
         const std::vector<Draw>& draws);
 
     // The shadows of the granular liquids (liquid_shadow.glsl), in three steps.

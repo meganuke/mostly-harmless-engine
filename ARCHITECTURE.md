@@ -801,12 +801,25 @@ The fog's shade (`FogSettings::shadow`, 0 by default) is the same march's:
 - So the march's picture can be under 0. The pass that adds it holds what it takes to what the fog gave that pixel (`mhShaftsOverFog`), since at the edge of something near the upsample may bring the shade of what is far.
 - It runs with the light shafts off too, to the shafts' `distance`. A background the fog leaves clear (Unity's three modes) takes no shade.
 
+The fog's light from point and spot lights (`FogSettings::lightGlow`, 0 by default) is the march of those lights: with it over 0 the block lists the six nearest point and spot lights whatever their own `shafts`, and each step gives the fog its share there (the same rise of `mhFogOpacity`) of the light as a surface would take it, by the light's shadow map, a quarter of it at a `lightGlow` of 1. A light that lights the fog alone has an air amount of 0.
+
+The fog's own picture. The march writes two pictures (`mhLightShafts`): the light the next pass adds, and beside it what it took from the fog and gave it along the ray, with how much the fog covers where the march ends in alpha. The transparent draws and the liquids fog themselves, after that pass, with the fog in front of them alone, so they read the second picture (`mhFogLit` in `fog.glsl`): a draw takes as much of the change as its own cover is of the ray's, by the four texels round its pixel. The fog block says whether the frame has one (`setFogPicture`, the alpha of vector 6).
+
+| Backend | The picture's binding |
+| --- | --- |
+| OpenGL | Texture unit 14 (`uFogShade`), bound for the transparent pass and the liquid pass. |
+| Vulkan | Binding 2 of the frame set, which every transparent shader has through `fog_frame_vulkan.glsl`, and binding 5 of the liquid's set. One picture for each frame in flight, made with the targets (`ensureFogPictures`) and brought to its readable layout the first time, since the set is bound before any march. The frame block is sent again from the march's pass, where the picture is known. |
+| WebGPU | Binding 6 of group 0 beside a draw's block (`transparent_block.glsl`), for the pipelines whose shader fogs its draw (`fogsItsDraw`), and binding 8 of the liquid's group. Its lit picture runs its rows the other way from the march's, so these shaders read the picture upside down (`MH_FOG_SHADE_FLIP_Y`). The draws are queued with their fog block before the march runs: the block says there is a picture from what asks for one, and the march's pass clears the picture when it has nothing to write. |
+
+A pass drawn at half size reads a texel for a pixel (`MH_FOG_SHADE_SCALE`).
+
 Limits:
 
 - The shafts add light and do not darken what is behind them.
 - The sun that casts them is the first directional light with shadow maps. A sun with no shadow has none.
 - Past the sun's cascades (256 m; 64 m at the global shadow quality Low) the air is evenly lit.
-- The transparent draws fog themselves and keep the fog's whole colour.
+- A transparent draw takes the fog's shade and the lamps' light in the fog by the share of its ray's fog that is in front of it, as if the shade lay evenly along the ray: one in the shade with lit fog behind it takes too little.
+- The light the air scatters (the shafts themselves) is added before the transparent draws, which cover it where they are in front of it.
 
 `RenderSystem::setLightShafts` takes the settings each frame, and each backend builds a `LightShaftBlock` of eight vectors with its sun, the sun's slot, the sky occluder's map and the camera (`buildLightShaftBlock`). All zeros, it skips the passes.
 

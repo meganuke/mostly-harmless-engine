@@ -22,6 +22,13 @@ layout(set = 0, binding = 0) uniform Frame
     vec4 fog[19];
 } uFrame;
 #define MH_FOG(i) uFrame.fog[i]
+// The fog's own picture (fog.glsl, mhFogLit): binding 2 of the frame set. A pass drawn at
+// half size defines MH_FOG_SHADE_SCALE 1.0 before this. The passes that make the picture or
+// fog the surfaces define MH_FOG_NO_PICTURE: they read the block alone.
+#ifndef MH_FOG_NO_PICTURE
+layout(set = 0, binding = 2) uniform sampler2D uFogShade;
+#define MH_FOG_SHADE_TEXTURE uFogShade
+#endif
 
 // How the pipeline blends this draw into what is behind it (fog.glsl, mhFogForward),
 // set per pipeline by VulkanPipelines::createUnlitMeshPipeline.

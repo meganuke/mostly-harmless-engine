@@ -427,7 +427,8 @@ void readFog(const nlohmann::json& lighting, FogSettings& fog)
         {"maxOpacity", &fog.maxOpacity},
         {"sunGlow", &fog.sunGlow},
         {"sunGlowFocus", &fog.sunGlowFocus},
-        {"shadow", &fog.shadow}};
+        {"shadow", &fog.shadow},
+        {"lightGlow", &fog.lightGlow}};
     for (const auto& entry : numbers)
     {
         if (json.contains(entry.first) && json[entry.first].is_number())
@@ -4473,6 +4474,10 @@ void writeFog(nlohmann::json& lighting, const FogSettings& settings)
     if (fog.shadow > 0.f)
     {
         json["shadow"] = jsonNumber(fog.shadow);
+    }
+    if (fog.lightGlow > 0.f)
+    {
+        json["lightGlow"] = jsonNumber(fog.lightGlow);
     }
     lighting["fog"] = json;
 }

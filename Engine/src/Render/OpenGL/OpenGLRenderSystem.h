@@ -508,6 +508,12 @@ private:
     // The light shafts' half-size picture: rgb the light, a the length of each ray.
     std::unique_ptr<Texture> m_shafts;
     GLuint m_shaftsFbo = 0;
+    // The fog's own picture, the march's second (light_shafts.glsl): what the transparent
+    // draws and the liquids read for their share of the fog's shade and of the lamps' light
+    // in it. m_fogPicture: this frame's march wrote it.
+    std::unique_ptr<Texture> m_shaftsFog;
+    bool m_fogPicture = false;
+    static constexpr int kFogShadeUnit = 14;
     bool m_shaftsLogged = false;
     bool m_halfLogged = false;
     Matrix4 m_view = Matrix4::identity();

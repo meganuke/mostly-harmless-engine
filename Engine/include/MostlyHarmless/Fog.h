@@ -100,6 +100,14 @@ struct FogSettings
     // default: the fog has its colour everywhere. The light shafts' march takes it away
     // (LightShafts.h), as far from the camera as the shafts' `distance`.
     float shadow = 0.f;
+    // How much of the light of the point and spot lights the fog takes round them, each
+    // with its own shadow: a lamp in the fog has a glow about it, and what stands between
+    // the lamp and the fog leaves its shade in it. 0, the default: none. 1: what a fog
+    // that sends the light on the same every way would show, a quarter of what a white
+    // surface facing the lamp shows where the fog covers all. The same march adds it, for
+    // the kLightShaftLights nearest lights of the frame and as far from the camera as the
+    // shafts' `distance`.
+    float lightGlow = 0.f;
 };
 
 // Limits every setter and the scene loader hold the settings to.
@@ -131,6 +139,7 @@ inline FogSettings sanitizeFog(FogSettings settings)
     settings.sunGlow = held(settings.sunGlow, 0.f, 16.f, defaults.sunGlow);
     settings.sunGlowFocus = held(settings.sunGlowFocus, 1.f, 256.f, defaults.sunGlowFocus);
     settings.shadow = held(settings.shadow, 0.f, 1.f, defaults.shadow);
+    settings.lightGlow = held(settings.lightGlow, 0.f, 8.f, defaults.lightGlow);
     return settings;
 }
 
@@ -144,7 +153,8 @@ constexpr int kFogBlockVectors = 19;
 //   3      xyz = the camera's position, w = cosine of the sky picture's turn
 //   4      xyz = the camera's forward, unit, w = sine of that turn
 //   5      xyz = unit vector toward the sun (zero without a sun or a glow), w = sunGlowFocus
-//   6      rgb = the sun glow's colour: the light's colour times its intensity and sunGlow
+//   6      rgb = the sun glow's colour: the light's colour times its intensity and sunGlow,
+//          a = 1 when the frame has the fog's own picture (setFogPicture), else 0
 //   7..9   the sky's zenith, horizon and ground (Sky.h, times its intensity)
 //   10..18 the sky picture's nine harmonics, times its intensity (SkyImageInfo)
 // A fog that is off is all zeros.
@@ -152,6 +162,15 @@ struct FogBlock
 {
     float v[kFogBlockVectors][4]{};
 };
+
+// The fog's own picture: what the light shafts' march took from the fog along each pixel's
+// ray, or gave it (its shade, and the light of the point and spot lights), which a draw in
+// front of what the march saw reads to take its share (fog.glsl, mhFogLit). A renderer says
+// here whether this frame has one, in the block its transparent draws and liquids read.
+inline void setFogPicture(FogBlock& block, bool has)
+{
+    block.v[6][3] = has && block.v[0][0] > 0.5f ? 1.f : 0.f;
+}
 
 // sky is this frame's sky block, filled for its picture (fillSkyImage). camera and forward
 // are the camera's position and unit view direction. lights is the frame's light list: the

@@ -21,6 +21,9 @@ out vec4 fragColor;
 uniform vec4 uFog[19];
 uniform int uFogBlend;
 #define MH_FOG(i) uFog[i]
+// The fog's own picture (fog.glsl, mhFogLit).
+uniform sampler2D uFogShade;
+#define MH_FOG_SHADE_TEXTURE uFogShade
 #define MH_FOG_BLEND uFogBlend
 in vec3 vFogPos;
 #include "fog.glsl"
