@@ -21863,8 +21863,32 @@ void testTilemapSlopesAndLayerNames()
             }
         };
         count(written);
-        // Only the map that has them.
-        CHECK(named == 1 && hidden == 1 && slopeLists == 1);
+        // Only the map that has them: its own for the first layer, and an entry of `layers`
+        // for the layer over it that is named and for the one that is not drawn.
+        CHECK(named == 2 && hidden == 2 && slopeLists == 1);
+        // An entry says nothing under `name`: to a linked instance of a prefab, an entry
+        // with another name is another thing.
+        {
+            int entriesNamed = 0;
+            const std::function<void(const nlohmann::json&)> look = [&](const nlohmann::json& value) {
+                if (value.is_object() && value.contains("layers") && value["layers"].is_array())
+                {
+                    for (const auto& entry : value["layers"])
+                    {
+                        entriesNamed += entry.is_object() && (entry.contains("name") || entry.contains("hidden")) ? 1 : 0;
+                    }
+                }
+                if (value.is_object() || value.is_array())
+                {
+                    for (const auto& child : value)
+                    {
+                        look(child);
+                    }
+                }
+            };
+            look(written);
+            CHECK(entriesNamed == 0);
+        }
         mh::Scene loaded;
         CHECK(loaded.load(path, renderer, 1.f));
         mh::Tilemap* read = loaded.root().find("Named") ? mapOf(loaded.root().find("Named")) : nullptr;
@@ -21878,6 +21902,93 @@ void testTilemapSlopesAndLayerNames()
                   near(read->slopes()[1].left, 0.25f, 1.0e-5f) && near(read->slopes()[0].right, 1.f, 1.0e-5f));
             CHECK(readPlain->layerCount() == 2 && readPlain->layerName(1).empty() && readPlain->layerVisible(0) && readPlain->layerVisible(1) &&
                   readPlain->slopes().empty());
+        }
+        // A file whose entries have them under `name` and `hidden` reads the same.
+        {
+            std::string older = text;
+            const auto swap = [&older](const std::string& from, const std::string& to, std::size_t after) {
+                const std::size_t at = older.find(from, after);
+                if (at != std::string::npos)
+                {
+                    older.replace(at, from.size(), to);
+                }
+                return at != std::string::npos;
+            };
+            const std::size_t entries = older.find("\"layers\"");
+            CHECK(entries != std::string::npos);
+            if (entries != std::string::npos)
+            {
+                CHECK(swap("\"layerName\"", "\"name\"", entries) && swap("\"layerHidden\"", "\"hidden\"", entries));
+                const std::filesystem::path olderPath = std::filesystem::temp_directory_path() / "mh-tilemap-layer-names-older.json";
+                {
+                    std::ofstream out(olderPath, std::ios::binary);
+                    out << older;
+                }
+                mh::Scene again;
+                CHECK(again.load(olderPath, renderer, 1.f));
+                mh::Tilemap* old = again.root().find("Named") ? mapOf(again.root().find("Named")) : nullptr;
+                CHECK(old && old->layerCount() == 3 && old->layerName(0) == "Collision" && old->layerName(2) == "Decor" && !old->layerVisible(1) &&
+                      old->layerVisible(2));
+                std::error_code gone;
+                std::filesystem::remove(olderPath, gone);
+            }
+        }
+        // A linked instance of a prefab that names a layer keeps the name, and not the layer
+        // with its cells: the prefab's cells still reach it.
+        {
+            const auto nodeOf = [](const nlohmann::json& file, const char* name) {
+                nlohmann::json found;
+                const std::function<void(const nlohmann::json&)> look = [&](const nlohmann::json& value) {
+                    if (value.is_object() && value.contains("objects") && value.value("name", std::string()) == name)
+                    {
+                        found = value;
+                        return;
+                    }
+                    if (value.is_object() || value.is_array())
+                    {
+                        for (const auto& child : value)
+                        {
+                            look(child);
+                        }
+                    }
+                };
+                look(file);
+                return found;
+            };
+            const std::filesystem::path prefabPath = std::filesystem::temp_directory_path() / "mh-tilemap-layer-prefab.json";
+            const auto written3 = [&](const char* layerName, bool hide, int tile) {
+                mh::Scene made;
+                mh::Tilemap* layered = mapOf(made.createTilemapNode(&made.root(), "Layered"));
+                layered->setMapSize(4, 2);
+                layered->setLayerCount(3);
+                layered->setTile(1, 1, 0, tile);
+                layered->setTile(2, 2, 1, 5);
+                layered->setLayerName(2, layerName);
+                layered->setLayerVisible(1, !hide);
+                CHECK(made.save(prefabPath));
+                std::ifstream in(prefabPath);
+                const std::string saved((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                return nodeOf(nlohmann::json::parse(saved, nullptr, false), "Layered");
+            };
+            const nlohmann::json prefab = written3("", false, 3);
+            const nlohmann::json instance = written3("Front", true, 3);
+            CHECK(prefab.is_object() && instance.is_object());
+            const nlohmann::json ops = mh::prefabOverrides(prefab, instance);
+            CHECK(ops.size() == 2);
+            for (const auto& op : ops)
+            {
+                const std::string at = op.value("path", "");
+                const bool name = at.size() > 10 && at.compare(at.size() - 10, 10, "/layerName") == 0;
+                const bool hidden = at.size() > 12 && at.compare(at.size() - 12, 12, "/layerHidden") == 0;
+                CHECK((name || hidden) && op.contains("value") && !op["value"].is_structured());
+            }
+            // The prefab's tile changes afterwards: the instance has it, and its own name.
+            nlohmann::json later = written3("", false, 9);
+            mh::applyPrefabOverrides(later, ops);
+            const nlohmann::json wanted = written3("Front", true, 9);
+            CHECK(later == wanted);
+            std::error_code gone;
+            std::filesystem::remove(prefabPath, gone);
         }
         std::error_code ec;
         std::filesystem::remove(path, ec);
@@ -22162,6 +22273,26 @@ void testTilemapSlopesAndLayerNames()
             CHECK(always && never && worst < 2.0e-3f);
             CHECK(step > 0.f ? at.x >= 7.f : at.x <= 1.f);
         }
+        // A box two tiles wide: its side comes to a column as its middle line comes to
+        // another, at every edge. It goes up and down all the same.
+        for (const float step : {0.07f, 0.25f, 0.31f, -0.07f, -0.25f, -0.31f})
+        {
+            mh::vector3 at{step > 0.f ? 1.f : 7.f, 1.f + halfHeight, 0.f};
+            bool always = true;
+            bool never = true;
+            float worst = 0.f;
+            for (int i = 0; i < 400 && (step > 0.f ? at.x < 7.f : at.x > 1.f); ++i)
+            {
+                bool hitX = false;
+                bool hitY = false;
+                at = map.moveBox(at, 1.f, halfHeight, {step, -0.02f, 0.f}, &hitX, &hitY);
+                always = always && hitY;
+                never = never && !hitX;
+                worst = std::max(worst, std::fabs((at.y - halfHeight) - ground(at.x)));
+            }
+            CHECK(always && never && worst < 2.0e-3f);
+            CHECK(step > 0.f ? at.x >= 7.f : at.x <= 1.f);
+        }
         // Standing still on the rise it stays where it is.
         bool hitX = false;
         bool hitY = false;
@@ -22285,7 +22416,7 @@ void testTilemapSlopesAndLayerNames()
         stairs.setTile(4, 3, 10);
         stairs.setCollision(mh::TilemapCollision::Solid);
         const auto ground = [](float x) { return x <= 2.f ? 1.f : (x >= 5.f ? 4.f : 1.f + (x - 2.f)); };
-        for (const float halfWidth : {0.2f, 0.45f, 0.8f})
+        for (const float halfWidth : {0.2f, 0.45f, 0.8f, 1.f})
         {
             for (const float step : {0.09f, 0.4f, -0.09f, -0.4f})
             {
@@ -22361,6 +22492,241 @@ void testTilemapSlopesAndLayerNames()
             CHECK(plain.boxOverlapsSolid(a, 0.35f, 0.55f) == listed.boxOverlapsSolid(b, 0.35f, 0.55f));
         }
         CHECK(different == 0 && stops > 300);
+    }
+
+    // ---- A slope laid, taken away or turned over changes what the map stops, as a solid
+    // tile does; a tile that is neither changes nothing.
+    {
+        mh::Tilemap map;
+        map.setMapSize(8, 6);
+        map.setSlopes({{10, 0.f, 1.f, false}});
+        map.setSolidTiles({1});
+        map.fillTiles(0, 0, 8, 1, 1);
+        map.setCollision(mh::TilemapCollision::Solid);
+        // Whether the collision mesh has a corner at a place.
+        const auto corner = [&map](float x, float y) {
+            const mh::Mesh& mesh = map.collisionMesh();
+            for (std::uint32_t i = 0; i < mesh.vertexCount(); ++i)
+            {
+                if (near(mesh.vertices()[i].position.x, x, 1.0e-4f) && near(mesh.vertices()[i].position.y, y, 1.0e-4f))
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+        const std::uint32_t flat = map.collisionMesh().indexCount();
+        std::uint32_t version = map.collisionVersion();
+        map.setTile(3, 1, 5);
+        CHECK(map.collisionVersion() == version && map.collisionMesh().indexCount() == flat);
+        map.setTile(3, 1, 10);
+        CHECK(map.collisionVersion() != version && map.collisionMesh().indexCount() > flat && corner(4.f, 2.f) && !corner(3.f, 2.f));
+        version = map.collisionVersion();
+        map.setTile(3, 1, 10 | mh::Tilemap::kFlipX);
+        CHECK(map.collisionVersion() != version && corner(3.f, 2.f) && !corner(4.f, 2.f));
+        // By a brush, which lays a rectangle of them.
+        version = map.collisionVersion();
+        map.fillTiles(5, 1, 2, 1, 10);
+        CHECK(map.collisionVersion() != version && corner(6.f, 2.f) && corner(7.f, 2.f));
+        version = map.collisionVersion();
+        map.fillTiles(3, 1, 4, 1, -1);
+        CHECK(map.collisionVersion() != version && map.collisionMesh().indexCount() == flat && !corner(3.f, 2.f));
+        // A slope under a solid tile of another layer is not the cell's: laying it there
+        // changes nothing.
+        map.setLayerCount(2);
+        map.setTile(1, 2, 1, 1);
+        version = map.collisionVersion();
+        map.setTile(0, 2, 1, 10);
+        CHECK(map.collisionVersion() == version);
+    }
+
+    // ---- The same in a physics world: a ray comes down onto a slope laid after the body
+    // was made, onto its other half once it is turned over, and onto the floor once it is gone.
+    {
+        mh::Scene scene;
+        mh::Node* node = scene.createTilemapNode(&scene.root(), "Laid");
+        mh::Tilemap* map = mapOf(node);
+        CHECK(map != nullptr);
+        if (!map)
+        {
+            return;
+        }
+        map->setMapSize(8, 6);
+        map->setSlopes({{10, 0.f, 1.f, false}});
+        map->fillTiles(0, 0, 8, 1, 1);
+        map->setCollision(mh::TilemapCollision::Solid);
+        scene.update(1.f / 60.f);
+        mh::PhysicsHit hit;
+        const auto down = [&](float x) {
+            return scene.physics().raycast({x, 10.f, 0.f}, {0.f, -1.f, 0.f}, 50.f, hit) ? 10.f - hit.t : -1.f;
+        };
+        CHECK(near(down(3.75f), 1.f, 0.02f));
+        map->setTile(3, 1, 10);
+        scene.update(1.f / 60.f);
+        CHECK(near(down(3.75f), 1.75f, 0.02f) && near(down(3.25f), 1.25f, 0.02f));
+        map->setTile(3, 1, 10 | mh::Tilemap::kFlipX);
+        scene.update(1.f / 60.f);
+        CHECK(near(down(3.75f), 1.25f, 0.02f) && near(down(3.25f), 1.75f, 0.02f));
+        map->setTile(3, 1, -1);
+        scene.update(1.f / 60.f);
+        CHECK(near(down(3.75f), 1.f, 0.02f));
+    }
+
+    // ---- A box stopped against a slope's upright side stays beside it, from either side and
+    // however often it is pushed: it is left a hair from the side, and one that begins a
+    // hair inside the side is put back beside it, not on top of the slope.
+    {
+        mh::Scene scene;
+        mh::Node* node = scene.createTilemapNode(&scene.root(), "Sides");
+        mh::Tilemap* map = mapOf(node);
+        CHECK(map != nullptr);
+        if (!map)
+        {
+            return;
+        }
+        map->setMapSize(12, 6);
+        map->setSlopes({{10, 0.f, 1.f, false}});
+        map->fillTiles(0, 0, 12, 1, 1);
+        // A rise with its upright side to the right at x 2, and one with it to the left at x 8.
+        map->setTile(2, 1, 10);
+        map->setTile(8, 1, 10 | mh::Tilemap::kFlipX);
+        map->setCollision(mh::TilemapCollision::Solid);
+        const float halfWidth = 0.3f;
+        const float halfHeight = 0.5f;
+        const float skin = 1.0e-4f;
+        bool hitX = false;
+        bool hitY = false;
+        // Left a hair from the side both ways.
+        mh::vector3 at{4.f, 1.f + halfHeight, 0.f};
+        for (int i = 0; i < 30; ++i)
+        {
+            at = map->moveBox(at, halfWidth, halfHeight, {-0.11f, -0.02f, 0.f}, &hitX, &hitY);
+        }
+        CHECK(hitX && at.x >= 3.f + skin * 0.5f && at.x < 3.f + skin * 2.f && near(at.y - halfHeight, 1.f, 1.0e-3f));
+        at = {6.f, 1.f + halfHeight, 0.f};
+        for (int i = 0; i < 30; ++i)
+        {
+            at = map->moveBox(at, halfWidth, halfHeight, {0.11f, -0.02f, 0.f}, &hitX, &hitY);
+        }
+        CHECK(hitX && at.x <= 8.f - skin * 0.5f && at.x > 8.f - skin * 2.f && near(at.y - halfHeight, 1.f, 1.0e-3f));
+        // Begun a hair inside the side, pushed on or let be.
+        for (const float push : {-0.1f, 0.f, 0.1f})
+        {
+            at = map->moveBox({3.f - skin * 0.5f, 1.f + halfHeight, 0.f}, halfWidth, halfHeight, {std::min(push, 0.f), -0.02f, 0.f}, &hitX, &hitY);
+            CHECK(near(at.y - halfHeight, 1.f, 1.0e-3f) && at.x > 3.f && at.x < 3.001f);
+            at = map->moveBox({8.f + skin * 0.5f, 1.f + halfHeight, 0.f}, halfWidth, halfHeight, {std::max(push, 0.f), -0.02f, 0.f}, &hitX, &hitY);
+            CHECK(near(at.y - halfHeight, 1.f, 1.0e-3f) && at.x < 8.f && at.x > 7.999f);
+        }
+        // The map anywhere in the world: the place a box is left at goes through the node's
+        // matrix and comes back each time it is pushed.
+        for (const mh::vector3 where : {mh::vector3{1234.567f, -876.543f, 0.f}, mh::vector3{-77.7777f, 33.3333f, 0.f}, mh::vector3{0.1f, 0.7f, 0.f}})
+        {
+            node->setPosition(where);
+            scene.update(1.f / 60.f);
+            for (const bool fromRight : {true, false})
+            {
+                at = {where.x + (fromRight ? 3.6f : 7.4f), where.y + 1.f + halfHeight, 0.f};
+                float highest = 0.f;
+                bool stopped = false;
+                for (int i = 0; i < 600; ++i)
+                {
+                    // Pushed at the side with every sort of step, and let go now and then.
+                    const float push = (i % 7 == 3) ? 0.f : 0.003f + 0.011f * static_cast<float>(i % 5);
+                    at = map->moveBox(at, halfWidth, halfHeight, {fromRight ? -push : push, -0.02f, 0.f}, &hitX, &hitY);
+                    stopped = stopped || hitX;
+                    highest = std::max(highest, at.y - halfHeight - where.y);
+                }
+                CHECK(stopped && highest < 1.01f && near(at.x - where.x, fromRight ? 3.f : 8.f, 0.01f));
+            }
+        }
+    }
+
+    // ---- An upright face inside a cell, and one steeper than the steepest ground, stop a
+    // box where its middle line meets them, as fast as it comes.
+    {
+        mh::Tilemap map;
+        map.setMapSize(12, 6);
+        // 14 is the lower half of its tile and 15 a gentle rise in its upper half. Laid across
+        // their diagonal the first is the right half of the cell, upright at its middle, and
+        // the second a face that goes up the whole cell between 0.5 and 0.6 across it.
+        map.setSlopes({{14, 0.5f, 0.5f, false}, {15, 0.4f, 0.5f, false}});
+        map.fillTiles(0, 0, 12, 1, 1);
+        map.setTile(4, 1, 14 | mh::Tilemap::kFlipDiagonal);
+        map.setTile(8, 1, 14 | mh::Tilemap::kFlipDiagonal | mh::Tilemap::kFlipX);
+        map.setCollision(mh::TilemapCollision::Solid);
+        mh::TilemapSlopeShape shape;
+        CHECK(map.slopeAt(4, 1, shape) && inside(shape, 0.75f, 0.9f) && !inside(shape, 0.25f, 0.1f));
+        CHECK(map.slopeAt(8, 1, shape) && inside(shape, 0.25f, 0.9f) && !inside(shape, 0.75f, 0.1f));
+        const float halfWidth = 0.3f;
+        const float halfHeight = 0.5f;
+        for (const float step : {0.02f, 0.1f, 0.26f, 0.45f, 0.6f, 0.9f, 1.7f})
+        {
+            // From the left into the face at x 4.5.
+            mh::vector3 at{2.2f, 1.f + halfHeight, 0.f};
+            bool hitX = false;
+            bool hitY = false;
+            float highest = 0.f;
+            for (int i = 0; i < 200; ++i)
+            {
+                at = map.moveBox(at, halfWidth, halfHeight, {step, -0.02f, 0.f}, &hitX, &hitY);
+                highest = std::max(highest, at.y - halfHeight);
+            }
+            CHECK(hitX && near(at.x, 4.5f, 2.0e-3f) && at.x < 4.5f && highest < 1.01f);
+            // From the right into the one at x 8.5.
+            at = {10.8f, 1.f + halfHeight, 0.f};
+            highest = 0.f;
+            for (int i = 0; i < 200; ++i)
+            {
+                at = map.moveBox(at, halfWidth, halfHeight, {-step, -0.02f, 0.f}, &hitX, &hitY);
+                highest = std::max(highest, at.y - halfHeight);
+            }
+            CHECK(hitX && near(at.x, 8.5f, 2.0e-3f) && at.x > 8.5f && highest < 1.01f);
+        }
+        // Onto the half from above it stands on its top, and walks off it either way.
+        bool hitX = false;
+        bool hitY = false;
+        mh::vector3 at{4.8f, 3.f, 0.f};
+        for (int i = 0; i < 40; ++i)
+        {
+            at = map.moveBox(at, halfWidth, halfHeight, {0.f, -0.1f, 0.f}, &hitX, &hitY);
+        }
+        CHECK(hitY && near(at.y - halfHeight, 2.f, 1.0e-3f));
+        for (int i = 0; i < 40; ++i)
+        {
+            at = map.moveBox(at, halfWidth, halfHeight, {-0.05f, -0.1f, 0.f}, &hitX, &hitY);
+        }
+        CHECK(at.x < 4.f && near(at.y - halfHeight, 1.f, 1.0e-3f));
+        // The steep face: a box on the floor stops at its foot, at x 4.5, slow or fast.
+        map.setTile(4, 1, 15 | mh::Tilemap::kFlipDiagonal);
+        for (const float step : {0.02f, 0.26f, 0.6f, 0.9f})
+        {
+            at = {2.2f, 1.f + halfHeight, 0.f};
+            float highest = 0.f;
+            for (int i = 0; i < 200; ++i)
+            {
+                at = map.moveBox(at, halfWidth, halfHeight, {step, -0.02f, 0.f}, &hitX, &hitY);
+                highest = std::max(highest, at.y - halfHeight);
+            }
+            CHECK(hitX && near(at.x, 4.5f, 3.0e-3f) && highest < 1.01f);
+        }
+        // And one that comes at it in the air, its foot 0.6 up, stops where the face is that
+        // high, at 4.56: it is not put on top.
+        for (const float step : {0.01f, 0.3f, 0.7f})
+        {
+            at = {3.9f, 1.6f + halfHeight, 0.f};
+            hitX = false;
+            for (int i = 0; i < 100 && !hitX; ++i)
+            {
+                at = map.moveBox(at, halfWidth, halfHeight, {step, 0.f, 0.f}, &hitX, &hitY);
+            }
+            CHECK(hitX && near(at.x, 4.56f, 3.0e-3f) && near(at.y - halfHeight, 1.6f, 1.0e-3f));
+            // Pushed at it for a while it does not creep up it.
+            for (int i = 0; i < 300; ++i)
+            {
+                at = map.moveBox(at, halfWidth, halfHeight, {step, 0.f, 0.f}, &hitX, &hitY);
+            }
+            CHECK(hitX && near(at.x, 4.56f, 3.0e-3f) && near(at.y - halfHeight, 1.6f, 1.0e-3f));
+        }
     }
 }
 

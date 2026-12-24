@@ -183,6 +183,9 @@ What is not built yet. Nothing here is scheduled.
   - a fog colour from a Unity project in Gamma space is not converted.
 - Sky picture: a cooked cube to shorten loading, BC7 compression (a 2048 cube takes 134 MB in
   RGBA8), and HDR pictures (`.hdr`, `.exr`).
+- Texture compression: the BC7 compressor writes one of the format's eight modes (mode 6), so
+  a normal map with fine grain loses precision, which may show under grazing light or on a
+  very glossy surface; more modes, or BC5 for normal maps.
 - Depth of field: depth for transparent draws, which are blurred as what is behind them.
 - Liquids: a liquid mirrored in another (the lit picture a mirror reads is copied once, before
   any liquid is drawn).

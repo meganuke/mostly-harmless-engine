@@ -198,6 +198,45 @@ bool slopeShelters(const Tilemap& map, int column, int row, float middleX)
     return slopeSide(shape, column > spine ? 1 : 0, lo, hi) && lo <= 1.0e-4f && hi >= 1.f - 1.0e-4f;
 }
 
+// The upright face a slope's solid part ends with across its cell: at the least of its reach
+// (`far` false) or at the most (`far` true). Where across, and from lo to hi. False when it
+// comes to a point there.
+bool slopeFace(const TilemapSlopeShape& shape, bool far, float& across, float& lo, float& hi)
+{
+    across = far ? -1.f : 2.f;
+    for (int i = 0; i < shape.count; ++i)
+    {
+        across = far ? std::max(across, shape.x[i]) : std::min(across, shape.x[i]);
+    }
+    lo = 2.f;
+    hi = -1.f;
+    for (int i = 0; i < shape.count; ++i)
+    {
+        if (shape.x[i] == across)
+        {
+            lo = std::min(lo, shape.y[i]);
+            hi = std::max(hi, shape.y[i]);
+        }
+    }
+    return hi > lo;
+}
+
+bool sameSlopeShape(const TilemapSlopeShape& a, const TilemapSlopeShape& b)
+{
+    if (a.count != b.count)
+    {
+        return false;
+    }
+    for (int i = 0; i < a.count; ++i)
+    {
+        if (a.x[i] != b.x[i] || a.y[i] != b.y[i])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 Tilemap::Tilemap()
@@ -539,15 +578,24 @@ bool Tilemap::setTile(int layer, int x, int y, int tile)
     {
         return true;
     }
-    // Only a cell that turns solid, or stops being it, changes what the map stops.
+    // Only a cell that turns solid or a platform, stops being it, or whose slope is another
+    // (one laid, taken away, or turned over) changes what the map stops.
     const bool tracked = m_collision != TilemapCollision::None;
     const bool wasSolid = tracked && solidAt(x, y);
     const bool wasOneWay = tracked && oneWayAt(x, y);
+    TilemapSlopeShape slopeBefore;
+    const bool wasSlope = tracked && slopeAt(x, y, slopeBefore);
     cell = tile;
     markCell(x, y);
-    if (tracked && (wasSolid != solidAt(x, y) || wasOneWay != oneWayAt(x, y)))
+    if (tracked)
     {
-        noteCollisionChanged(x, y);
+        TilemapSlopeShape slopeNow;
+        const bool isSlope = slopeAt(x, y, slopeNow);
+        if (wasSolid != solidAt(x, y) || wasOneWay != oneWayAt(x, y) || wasSlope != isSlope ||
+            (isSlope && !sameSlopeShape(slopeBefore, slopeNow)))
+        {
+            noteCollisionChanged(x, y);
+        }
     }
     return true;
 }
@@ -1909,22 +1957,25 @@ vector3 Tilemap::moveBoxOnSlopes(
     // Puts the foot on the slope under the box's middle line, when it is in one: the slope
     // of `column`, which is the one x is in but at the edge of a cell, where it is the cell
     // the box is leaving. `most` is how far it may be lifted. False when it cannot be there:
-    // a slope that comes down into the box, a lift past `most` (a slope's upright side), or
-    // no room over the head.
-    const auto rest = [&](int column, float x, float& y, float most) {
+    // a slope that comes down into the box, a lift past `most` (a slope's upright side), a
+    // lift onto a top steeper than the steepest ground (unless `anyTop`), or no room over
+    // the head.
+    const auto rest = [&](int column, float x, float& y, float most, bool anyTop) {
         float lifted = 0.f;
         for (int pass = 0; pass < 4; ++pass)
         {
             const float foot = y - halfHeight;
             const float head = y + halfHeight;
             float lift = 0.f;
+            float steep = 0.f;
             const int r0 = std::max(floorCell(foot + skin, size), 0);
             const int r1 = std::min(floorCell(head - skin, size), m_height - 1);
             for (int row = r0; row <= r1; ++row)
             {
                 float lo = 0.f;
                 float hi = 0.f;
-                if (!span(column, row, x, lo, hi) || hi <= foot + skin || lo >= head - skin)
+                float steepness = 0.f;
+                if (!span(column, row, x, lo, hi, &steepness) || hi <= foot + skin || lo >= head - skin)
                 {
                     continue;
                 }
@@ -1932,11 +1983,21 @@ vector3 Tilemap::moveBoxOnSlopes(
                 {
                     return false;
                 }
-                lift = std::max(lift, hi - foot);
+                if (hi - foot > lift)
+                {
+                    lift = hi - foot;
+                    steep = steepness;
+                }
             }
             if (lift <= 0.f)
             {
                 return true;
+            }
+            // No lift at all onto a top that is too steep: one of a hair at every move
+            // would take a box that is pushed at the face up it little by little.
+            if (!anyTop && steep > kSteepest * 1.001f)
+            {
+                return false;
             }
             lifted += lift;
             if (lifted > most)
@@ -1957,8 +2018,42 @@ vector3 Tilemap::moveBoxOnSlopes(
 
     float x = at.x;
     float y = at.y;
-    // A box that begins in a slope is put on it.
-    rest(floorCell(x, size), x, y, 1.0e30f);
+    // A box that begins in a slope is put on it. One that begins a hair inside a face it
+    // could not have gone up is not in the slope: it was stopped against that face, and the
+    // place it was left at has come back a hair off (through the node's matrix and back).
+    // It is put beside the face again.
+    {
+        const float hair = skin * 2.f + std::fabs(x) * 2.0e-6f;
+        const float little = hair * kSteepest + skin * 4.f;
+        float settled = y;
+        if (rest(floorCell(x, size), x, settled, little, true))
+        {
+            y = settled;
+        }
+        else
+        {
+            bool beside = false;
+            for (const float side : {-hair, hair})
+            {
+                // Not into a tile that would stop its side.
+                const float lead = side < 0.f ? skin - halfWidth : halfWidth - skin;
+                const int column = floorCell(x + side + lead, size);
+                float besideY = y;
+                if (rest(floorCell(x + side, size), x + side, besideY, little, true) &&
+                    (column == floorCell(x + lead, size) || column < 0 || column >= m_width || !blockedColumn(column, x + side, besideY)))
+                {
+                    x += side;
+                    y = besideY;
+                    beside = true;
+                    break;
+                }
+            }
+            if (!beside)
+            {
+                rest(floorCell(x, size), x, y, 1.0e30f, true);
+            }
+        }
+    }
 
     // Whether it stands on something as it begins, and how steep that is.
     bool grounded = false;
@@ -1999,6 +2094,10 @@ vector3 Tilemap::moveBoxOnSlopes(
             int column = 0;
             bool middle = false;
         };
+        // Sorted along the way. The middle line comes to a place before the leading side
+        // does, when both come to the same one (a box whose half width is a whole number of
+        // tiles): the slope the middle line leaves has lifted the box by the time its side
+        // is asked about.
         std::vector<Stop> stops;
         if (right)
         {
@@ -2012,7 +2111,9 @@ vector3 Tilemap::moveBoxOnSlopes(
             {
                 stops.push_back({static_cast<float>(column) * size, column, true});
             }
-            std::stable_sort(stops.begin(), stops.end(), [](const Stop& a, const Stop& b) { return a.at < b.at; });
+            std::stable_sort(stops.begin(), stops.end(), [](const Stop& a, const Stop& b) {
+                return a.at < b.at || (a.at == b.at && a.middle && !b.middle);
+            });
         }
         else
         {
@@ -2026,16 +2127,15 @@ vector3 Tilemap::moveBoxOnSlopes(
             {
                 stops.push_back({static_cast<float>(column + 1) * size, column, true});
             }
-            std::stable_sort(stops.begin(), stops.end(), [](const Stop& a, const Stop& b) { return a.at > b.at; });
+            std::stable_sort(stops.begin(), stops.end(), [](const Stop& a, const Stop& b) {
+                return a.at > b.at || (a.at == b.at && a.middle && !b.middle);
+            });
         }
-        // Goes on to a place, the slope under the foot lifting it. When it cannot be there,
-        // as far towards it as it can be. `leaving` is the column whose slope lifts it, for
-        // a place on the edge of that column; the column of each place otherwise.
-        constexpr int kOwnColumn = -2147483647;
-        const auto advance = [&](float to, int leaving) {
-            const auto columnOf = [&](float place) { return leaving == kOwnColumn ? floorCell(place, size) : leaving; };
+        // One step to a place of a column, the slope under the foot lifting it. When it
+        // cannot be there, as far towards it as it can be.
+        const auto step = [&](float to, int column) {
             float lifted = y;
-            if (rest(columnOf(to), to, lifted, std::fabs(to - x) * kSteepest + skin * 4.f))
+            if (rest(column, to, lifted, std::fabs(to - x) * kSteepest + skin * 4.f, false))
             {
                 x = to;
                 y = lifted;
@@ -2048,7 +2148,7 @@ vector3 Tilemap::moveBoxOnSlopes(
             {
                 const float middle = (reached + refused) * 0.5f;
                 float middleY = y;
-                if (rest(columnOf(middle), middle, middleY, std::fabs(middle - x) * kSteepest + skin * 4.f))
+                if (rest(column, middle, middleY, std::fabs(middle - x) * kSteepest + skin * 4.f, false))
                 {
                     reached = middle;
                     reachedY = middleY;
@@ -2062,13 +2162,94 @@ vector3 Tilemap::moveBoxOnSlopes(
             y = reachedY;
             return false;
         };
+        // Goes on to a place. `leaving` is the column whose slope lifts it, for a place on
+        // the edge of that column; the column the way there is in otherwise. The way is
+        // taken from one corner of that column's slopes to the next. Between two corners a
+        // slope's top is one straight line, so what stops the box is how steep the line is
+        // and not how long the step: a fast box stops where a slow one does. And at a
+        // corner where a slope begins with an upright face inside its cell, the face is a
+        // wall, as its side on the edge of the cell is.
+        constexpr int kOwnColumn = -2147483647;
+        std::vector<float> cuts;
+        const auto advance = [&](float to, int leaving) {
+            const int column = leaving == kOwnColumn ? floorCell((x + to) * 0.5f, size) : leaving;
+            const float base = static_cast<float>(column) * size;
+            const float low = std::min(x, to);
+            const float high = std::max(x, to);
+            cuts.clear();
+            {
+                const int r0 = std::max(floorCell(y - halfHeight + skin, size), 0);
+                const int r1 = std::min(floorCell(y + halfHeight + (high - low) * kSteepest + skin * 4.f, size), m_height - 1);
+                for (int row = r0; row <= r1; ++row)
+                {
+                    TilemapSlopeShape shape;
+                    if (!slopeAt(column, row, shape))
+                    {
+                        continue;
+                    }
+                    for (int i = 0; i < shape.count; ++i)
+                    {
+                        const float place = base + shape.x[i] * size;
+                        if (place > low && place < high)
+                        {
+                            cuts.push_back(place);
+                        }
+                    }
+                }
+            }
+            std::sort(cuts.begin(), cuts.end());
+            cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+            if (!right)
+            {
+                std::reverse(cuts.begin(), cuts.end());
+            }
+            for (const float cut : cuts)
+            {
+                // To a hair before the corner.
+                const float before = right ? cut - skin : cut + skin;
+                if ((right ? before > x : before < x) && !step(before, column))
+                {
+                    return false;
+                }
+                const float foot = y - halfHeight;
+                const float head = y + halfHeight;
+                for (int row = std::max(floorCell(foot + skin, size), 0); row <= std::min(floorCell(head - skin, size), m_height - 1); ++row)
+                {
+                    TilemapSlopeShape shape;
+                    float across = 0.f;
+                    float lo = 0.f;
+                    float hi = 0.f;
+                    if (!slopeAt(column, row, shape) || !slopeFace(shape, !right, across, lo, hi) || base + across * size != cut)
+                    {
+                        continue;
+                    }
+                    lo = (static_cast<float>(row) + lo) * size;
+                    hi = (static_cast<float>(row) + hi) * size;
+                    if (hi > foot + skin && lo < head - skin)
+                    {
+                        return false;
+                    }
+                }
+            }
+            return (right ? to > x : to < x) ? step(to, column) : true;
+        };
         for (const Stop& stop : stops)
         {
             if (!stop.middle)
             {
                 // The leading side at a column: the tiles of the rows the box is in stop it.
-                if (!advance(stop.at, kOwnColumn) || blockedColumn(stop.column, x, y))
+                const bool there = right ? x >= stop.at : x <= stop.at;
+                if (!there && !advance(stop.at, kOwnColumn))
                 {
+                    stoppedX = true;
+                    break;
+                }
+                if (blockedColumn(stop.column, x, y))
+                {
+                    if (there)
+                    {
+                        x = stop.at;
+                    }
                     stoppedX = true;
                     break;
                 }
@@ -2100,8 +2281,9 @@ vector3 Tilemap::moveBoxOnSlopes(
             }
             if (wall)
             {
-                // Still in the cell it was leaving.
-                x = right ? stop.at - skin : stop.at;
+                // Still in the cell it was leaving, a hair from the side either way: the
+                // place it is left at never reads as one inside the slope.
+                x = right ? stop.at - skin : stop.at + skin;
                 stoppedX = true;
                 break;
             }

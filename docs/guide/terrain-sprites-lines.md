@@ -226,7 +226,7 @@ A map has one layer or several (`layers`, 1 to 8): each is a grid of its own, dr
 - `layerName` names the layer that `layer` says, in 64 bytes at most. Nothing in the engine goes by a name: it is for whoever edits the map, and `findLayer(name)` gives a behaviour the layer's number. Another value answers `bad_layer_name`.
 - `layerVisible` false leaves that layer undrawn, in the editor and in the game. Its tiles stop what they stop all the same, so a layer of solid tiles that is not drawn is the collision drawn by hand. Another value answers `bad_layer_visible`.
 - The result has `layers` and `layerInfo`, a `{name, visible}` for each layer from the bottom one.
-- The scene JSON keeps the layers over the first under `layers`, and has none for a map of one. A name and a layer that is not drawn are written only when there is one: `layerName` and `layerHidden` on the map for the first layer, `name` and `hidden` in its entry of `layers` for another.
+- The scene JSON keeps the layers over the first under `layers`, and has none for a map of one. A name and a layer that is not drawn are written only when there is one, as `layerName` and `layerHidden`: on the map for the first layer, in its entry of `layers` for another.
 
 ```json
 {"name": "Level", "layers": 2, "layer": 1, "fill": [[4, 2, 3, 1, 12]]}
@@ -381,7 +381,7 @@ With slopes listed, the Collider on the tilemap's node is the outline of everyth
 `moveBox` meets a slope by the middle of the box, as platform games do:
 
 - The middle of the box's foot rides the slope. The box's sides hang over the slope and over the tile the slope leads onto, so a narrow box sits best.
-- Going across, the slope under the foot lifts the box. `hitX` is true where it cannot go on: at a slope's upright side, and where a slope overhead leaves no room to pass under.
+- Going across, the slope under the foot lifts the box, up ground no steeper than four up for one across. `hitX` is true where it cannot go on: at a slope's upright face (at the edge of its cell, or inside it for a slope laid across its diagonal), at a face steeper than that, and where a slope overhead leaves no room to pass under. It stops at the same place however fast it comes, a hair from an upright face.
 - Coming down, it lands on the slope under the middle of its foot (`hitY`). Going up, the middle of its head stops at a slope overhead.
 - A box that stood on the ground and is not moving up keeps to a slope that falls away under it, so it walks down a rise without leaving the ground and `hitY` is true at every step. It does not follow ground steeper than four up for one across.
 - `boxOverlapsSolid` takes the box the same way.

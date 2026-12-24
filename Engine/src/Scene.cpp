@@ -2494,11 +2494,21 @@ MH_SCENE_NOINLINE bool loadTilemapObject(
             }
             cells.resize(wanted, -1);
             map->setLayerCells(layer, cells);
-            if (entry.contains("name") && entry["name"].is_string())
+            // `name` and `hidden` are how an entry had them once.
+            for (const char* key : {"layerName", "name"})
             {
-                map->setLayerName(layer, entry["name"].get<std::string>());
+                if (entry.contains(key) && entry[key].is_string())
+                {
+                    map->setLayerName(layer, entry[key].get<std::string>());
+                    break;
+                }
             }
-            map->setLayerVisible(layer, !(entry.contains("hidden") && entry["hidden"].is_boolean() && entry["hidden"].get<bool>()));
+            bool hidden = false;
+            for (const char* key : {"layerHidden", "hidden"})
+            {
+                hidden = hidden || (entry.contains(key) && entry[key].is_boolean() && entry[key].get<bool>());
+            }
+            map->setLayerVisible(layer, !hidden);
         }
     }
     // The first layer's name and whether it is drawn are with the map's own fields.
@@ -5719,13 +5729,16 @@ nlohmann::json writeNodeObject(
             {
                 nlohmann::json entry = nlohmann::json::object();
                 writeCells(entry, map->layerCells(layer));
+                // Not under `name`: an entry of a list that has another name than the one
+                // at its place in a prefab is another thing to a linked instance, which
+                // would keep the whole layer, cells and all, in place of the name alone.
                 if (!map->layerName(layer).empty())
                 {
-                    entry["name"] = map->layerName(layer);
+                    entry["layerName"] = map->layerName(layer);
                 }
                 if (!map->layerVisible(layer))
                 {
-                    entry["hidden"] = true;
+                    entry["layerHidden"] = true;
                 }
                 layers.push_back(std::move(entry));
             }

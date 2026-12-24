@@ -2570,33 +2570,60 @@ void Editor::drawGrid2d(const ImVec2& origin, const ImVec2& size)
     }
     // The 2D view looks straight at the XY plane with m_target in its middle, so a place of
     // the plane is a place of the picture with no more than a scale.
-    const float halfHeight = editorHalfHeight2d();
-    const float halfWidth = halfHeight * size.x / size.y;
-    const float perPixel = 2.f * halfHeight / size.y;
-    const float left = m_target.x - halfWidth;
-    const float right = m_target.x + halfWidth;
-    const float bottom = m_target.y - halfHeight;
-    const float top = m_target.y + halfHeight;
-    // Lines no closer than eight pixels: every second one, every fourth and so on from far.
-    float step = std::max(m_grid2dSize, 1.0e-3f);
-    while (step / perPixel < 8.f)
+    const double halfHeight = editorHalfHeight2d();
+    const double halfWidth = halfHeight * size.x / size.y;
+    const double perPixel = 2.0 * halfHeight / size.y;
+    if (!(perPixel > 0.0) || !std::isfinite(perPixel))
     {
-        step *= 2.f;
+        return;
+    }
+    const double left = static_cast<double>(m_target.x) - halfWidth;
+    const double right = static_cast<double>(m_target.x) + halfWidth;
+    const double bottom = static_cast<double>(m_target.y) - halfHeight;
+    const double top = static_cast<double>(m_target.y) + halfHeight;
+    // Lines no closer than eight pixels: every second one, every fourth and so on from far.
+    double step = std::max(m_grid2dSize, 1.0e-3f);
+    while (step / perPixel < 8.0)
+    {
+        step *= 2.0;
+    }
+    if (!std::isfinite(step))
+    {
+        return;
     }
     const ImU32 line = IM_COL32(255, 255, 255, 26);
     const ImU32 axis = IM_COL32(255, 255, 255, 96);
     ImDrawList* draw = ImGui::GetWindowDrawList();
     draw->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
-    for (float k = std::ceil(left / step); k * step <= right; k += 1.f)
-    {
-        const float x = origin.x + (k * step - left) / perPixel;
-        draw->AddLine(ImVec2(x, origin.y), ImVec2(x, origin.y + size.y), k == 0.f ? axis : line);
-    }
-    for (float k = std::ceil(bottom / step); k * step <= top; k += 1.f)
-    {
-        const float y = origin.y + (top - k * step) / perPixel;
-        draw->AddLine(ImVec2(origin.x, y), ImVec2(origin.x + size.x, y), k == 0.f ? axis : line);
-    }
+    // The lines of a stretch are counted first and then drawn by their number: far from the
+    // origin one more does not change a line's number kept as a float, and a loop that waits
+    // for it to pass the far side never ends. A count that is no number, or more than any
+    // picture has room for, draws nothing.
+    const auto lines = [&](double from, double to, bool upright) {
+        const double first = std::ceil(from / step);
+        const double count = std::floor(to / step) - first + 1.0;
+        if (!(count >= 1.0) || !(count <= 8192.0))
+        {
+            return;
+        }
+        for (int i = 0; i < static_cast<int>(count); ++i)
+        {
+            const double k = first + static_cast<double>(i);
+            const ImU32 colour = k == 0.0 ? axis : line;
+            if (upright)
+            {
+                const float x = origin.x + static_cast<float>((k * step - left) / perPixel);
+                draw->AddLine(ImVec2(x, origin.y), ImVec2(x, origin.y + size.y), colour);
+            }
+            else
+            {
+                const float y = origin.y + static_cast<float>((top - k * step) / perPixel);
+                draw->AddLine(ImVec2(origin.x, y), ImVec2(origin.x + size.x, y), colour);
+            }
+        }
+    };
+    lines(left, right, true);
+    lines(bottom, top, false);
     draw->PopClipRect();
 }
 
