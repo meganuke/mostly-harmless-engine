@@ -23,6 +23,13 @@ public:
     void setFovY(float fovYDegrees) { m_fovY = fovYDegrees; }
     void setNearPlane(float zNear) { m_near = zNear; }
     void setFarPlane(float zFar) { m_far = zFar; }
+    // Off, as it starts: the picture ends before the far plane, where a surface's depth
+    // comes down to what the renderer takes for nothing drawn (kSkyDepth, FarDepth.h). That
+    // is 90.9 m from the camera with planes of 0.1 and 100 m and 500 m with a far plane of
+    // 1000 m, and what is farther gets the background. On: everything between the planes
+    // is drawn, to the far plane, and is lit, fogged and mirrored as what is near is.
+    void setDrawToFarPlane(bool on) { m_drawToFarPlane = on; }
+    bool drawToFarPlane() const { return m_drawToFarPlane; }
 
     // Orthographic size is half the vertical view, in world units. Width follows the aspect.
     void setOrthographic(bool enabled) { m_orthographic = enabled; }
@@ -121,6 +128,9 @@ public:
 
     vector3 worldPosition() const;
     Matrix4 viewMatrix() const;
+    // The planes as they are set, whatever drawToFarPlane says: the renderer gives the far
+    // plane its depth (RenderSystem::setDrawToFarPlane), and what is culled against the
+    // camera's planes is culled against these.
     Matrix4 projectionMatrix() const;
 
 private:
@@ -128,6 +138,7 @@ private:
     float m_aspect = 16.f / 9.f;
     float m_near = 0.1f;
     float m_far = 100.f;
+    bool m_drawToFarPlane = false;
     bool m_orthographic = false;
     float m_orthoSize = 5.f;
     float m_pixelsPerUnit = 0.f;

@@ -3,8 +3,10 @@
 
 // LiquidVolume, between the particles' passes and the grid's, when thin layers are asked to
 // run (LiquidVolume::setSpread): each column of the box adds up the liquid that lies on
-// its ground, in cells of liquid at rest. That is how deep the layer is there. A stream
-// that falls through the air higher up is not the layer and is not counted.
+// its ground, in cells of liquid at rest. That is how deep the liquid is there: a layer, or
+// a pool to its surface, which a thin layer beside it reads to know which way it falls. A
+// stream that falls through the air higher up is not the liquid on the ground and is not
+// counted.
 
 layout(local_size_x = 64) in;
 
@@ -39,10 +41,27 @@ void main()
     // the ground gives some to the cell under it too.
     int first = clamp(int(floor(uGround.heights[index])) - 1, 0, size.y - 1);
     int last = min(first + 6, size.y - 1);
+    float rest = max(uLiquid.step.w, 1.0e-3);
     float mass = 0.0;
+    float top = 0.0;
     for (int y = first; y <= last; ++y)
     {
-        mass += liquidDecode(uGrid.cells[liquidCellIndex(ivec3(x, y, z))].mass);
+        top = liquidDecode(uGrid.cells[liquidCellIndex(ivec3(x, y, z))].mass);
+        mass += top;
     }
-    uColumns.depths[index] = mass / max(uLiquid.step.w, 1.0e-3);
+    // A pool deeper than those cells: it goes on up while the cells are as full as liquid
+    // at rest is, and ends with the one that is not, which holds its surface, and what
+    // that one's particles give the cell over it. Counted to there, a full bowl has its
+    // surface where it is, and a thin layer on its rim does not take it for a drop.
+    if (top >= 0.5 * rest)
+    {
+        int spill = 2;
+        for (int y = last + 1; y < size.y && spill > 0; ++y)
+        {
+            float here = liquidDecode(uGrid.cells[liquidCellIndex(ivec3(x, y, z))].mass);
+            mass += here;
+            spill -= here < 0.5 * rest ? 1 : 0;
+        }
+    }
+    uColumns.depths[index] = mass / rest;
 }

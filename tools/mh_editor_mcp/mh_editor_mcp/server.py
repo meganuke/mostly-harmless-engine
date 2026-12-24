@@ -342,8 +342,14 @@ def set_camera(
     integerZoom: int | None = None,
     depthOfField: dict[str, Any] | None = None,
     vignette: dict[str, Any] | None = None,
+    drawToFarPlane: bool | None = None,
 ) -> str:
     """Set camera properties on a node that already has a Camera.
+
+    drawToFarPlane (false by default): off, the picture ends a little before the far plane,
+    where a surface's depth is next to nothing: 91 m away with near 0.1 and far 100, 500 m
+    with far 1000, never past 1000 m with near 0.1; what is farther gets the background. On,
+    everything up to the far plane is drawn, lit, fogged and mirrored. The reply carries it.
 
     projection is "perspective", "orthographic", or "ortho". Empty leaves it unchanged.
     orthoSize is half the vertical view in world units. Perspective stays the default.
@@ -394,6 +400,8 @@ def set_camera(
         params["depthOfField"] = depthOfField
     if vignette is not None:
         params["vignette"] = vignette
+    if drawToFarPlane is not None:
+        params["drawToFarPlane"] = drawToFarPlane
     return _call("set_camera", params)
 
 
@@ -1530,8 +1538,9 @@ def set_liquid_volume(
     bends what is seen through it, 0 none), waveRefraction (true, the default: only the waves bend it, so still liquid
     shows what is under it where it is and what floats leaves no outline of itself; false shifts the whole
     view through it as well), reflection (0 to 1, 0 by default: how much it mirrors what stands round it; 1 is
-    water, a mirror at a low angle and clear from above; it mirrors what the picture shows and, for the rest,
-    the light from all round), localLights (false by default: true, the point and spot lights light it one by
+    water, a mirror at a low angle and clear from above; it mirrors the lit surfaces, the sky and the fog the
+    picture shows, not particles, emissive glow, sprites or transparent materials, and, for the rest, the
+    light from all round), localLights (false by default: true, the point and spot lights light it one by
     one, each where it reaches the liquid, as bright as it is there, with its cone and kept off by what casts
     its shadow, the six nearest that reach the liquid's box; false, they are taken together at the middle of
     the box, the same over the whole liquid and through walls), surfaceLevel (0.05 to 0.9: lower is fatter and keeps thin

@@ -4,6 +4,7 @@
 #include "MostlyHarmless/BehaviourSystem.h"
 #include "MostlyHarmless/CharacterController.h"
 #include "MostlyHarmless/Collider.h"
+#include "MostlyHarmless/FarDepth.h"
 #include "MostlyHarmless/Files.h"
 #include "MostlyHarmless/Joint.h"
 #include "MostlyHarmless/Vehicle.h"
@@ -9547,6 +9548,125 @@ void testFog()
         CHECK(near(back.lighting().fog.shadow, which == 0 ? 0.75f : 0.f) && near(back.lighting().fog.lightGlow, which == 1 ? 0.75f : 0.f));
         std::filesystem::remove(tunedPath, ec);
     }
+}
+
+// A camera that draws to its far plane (FarDepth.h): the depth the far plane takes, what is
+// culled, the scene file, and the renderer being told.
+void testDrawToFarPlane()
+{
+    // The depth a renderer gives a point `metres` in front of a camera, 0 to 1: the clip z
+    // from w at the near plane to -w at the far one, brought to 1 and 0. In doubles, from
+    // the matrix as it is kept.
+    const auto depthAt = [](const mh::Matrix4& projection, double metres) {
+        const double z = static_cast<double>(projection.m[10]) * -metres + static_cast<double>(projection.m[14]);
+        const double w = static_cast<double>(projection.m[11]) * -metres + static_cast<double>(projection.m[15]);
+        return 0.5 * (z / w) + 0.5;
+    };
+    for (const float farPlane : {100.f, 1000.f, 10000.f})
+    {
+        const mh::Matrix4 plain = mh::Matrix4::perspectiveReversed(60.f, 16.f / 9.f, 0.1f, farPlane);
+        const mh::Matrix4 drawn = mh::drawnToFarPlane(plain);
+        const double far = static_cast<double>(farPlane);
+        // As it is: the near plane at 1, the far one at 0, and a surface gets the background
+        // from where its depth is kSkyDepth, well before the far plane.
+        const double lost = 0.1 * far / (0.1 + static_cast<double>(mh::kSkyDepth) * (far - 0.1));
+        CHECK(near(static_cast<float>(depthAt(plain, 0.1)), 1.f, 1.0e-5f) && std::fabs(depthAt(plain, far)) < 1.0e-6);
+        CHECK(depthAt(plain, lost * 0.99) > mh::kSkyDepth && depthAt(plain, lost * 1.01) < mh::kSkyDepth && lost < far * 0.92);
+        // Drawn to the far plane: the near plane still at 1, the far one over kSkyDepth by
+        // more than the floats are off by, and every depth between in the same order.
+        CHECK(near(static_cast<float>(depthAt(drawn, 0.1)), 1.f, 1.0e-5f));
+        const double atFar = depthAt(drawn, far);
+        CHECK(atFar > static_cast<double>(mh::kSkyDepth) + 5.0e-7 && atFar < static_cast<double>(mh::kDrawnFarDepth) + 5.0e-7);
+        CHECK(depthAt(drawn, far * 0.5) > depthAt(drawn, far * 0.95) && depthAt(drawn, far * 0.95) > atFar);
+        for (const double share : {0.01, 0.3, 0.9, 0.999})
+        {
+            const double d = depthAt(plain, far * share);
+            CHECK(std::fabs(depthAt(drawn, far * share) - (mh::kDrawnFarDepth + (1.0 - mh::kDrawnFarDepth) * d)) < 2.0e-7);
+        }
+        // Nothing else of the projection changes.
+        for (int i = 0; i < 16; ++i)
+        {
+            CHECK((i % 4 == 2) || drawn.m[i] == plain.m[i]);
+        }
+    }
+    // What crosses the far plane shows a little past it, and no farther: 1 % with planes of
+    // 0.1 and 1000 m.
+    {
+        const mh::Matrix4 drawn = mh::drawnToFarPlane(mh::Matrix4::perspectiveReversed(60.f, 16.f / 9.f, 0.1f, 1000.f));
+        CHECK(depthAt(drawn, 1005.0) > mh::kSkyDepth && depthAt(drawn, 1015.0) < mh::kSkyDepth);
+    }
+    // An orthographic camera: its depth runs evenly, and the same holds.
+    {
+        const mh::Matrix4 plain = mh::Matrix4::orthoReversed(-8.f, 8.f, -4.5f, 4.5f, 0.1f, 50.f);
+        const mh::Matrix4 drawn = mh::drawnToFarPlane(plain);
+        CHECK(std::fabs(depthAt(plain, 50.0)) < 1.0e-6 && near(static_cast<float>(depthAt(drawn, 0.1)), 1.f, 1.0e-5f));
+        CHECK(depthAt(drawn, 50.0) > static_cast<double>(mh::kSkyDepth) + 5.0e-7 && depthAt(drawn, 25.0) > depthAt(drawn, 40.0));
+    }
+
+    // The camera: off as it starts, and its own projection is the same either way, so what
+    // is culled against its planes is culled where they are.
+    mh::Camera camera;
+    camera.setPerspective(60.f, 16.f / 9.f, 0.1f, 1000.f);
+    CHECK(!camera.drawToFarPlane());
+    const mh::Matrix4 before = camera.projectionMatrix();
+    camera.setDrawToFarPlane(true);
+    CHECK(camera.drawToFarPlane());
+    const mh::Matrix4 after = camera.projectionMatrix();
+    for (int i = 0; i < 16; ++i)
+    {
+        CHECK(before.m[i] == after.m[i]);
+    }
+
+    // The scene file says it only when it is on, and the renderer is told each frame.
+    const auto dir = std::filesystem::temp_directory_path() / "mh-engine-tests";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const auto path = dir / "far-plane.json";
+    const auto cameraOf = [](mh::Node* node) {
+        mh::Camera* found = nullptr;
+        if (node)
+        {
+            for (const auto& object : node->objects())
+            {
+                found = object && object->asCamera() ? object->asCamera() : found;
+            }
+        }
+        return found;
+    };
+    NullRenderSystem renderer;
+    for (const bool on : {false, true})
+    {
+        mh::Scene scene;
+        mh::Camera* made = cameraOf(scene.createCameraNode(&scene.root(), "Cam"));
+        CHECK(made != nullptr);
+        if (!made)
+        {
+            return;
+        }
+        made->setDrawToFarPlane(on);
+        renderer.setDrawToFarPlane(!on);
+        scene.draw(renderer);
+        CHECK(renderer.drawToFarPlane() == on);
+        CHECK(scene.save(path));
+        std::string text;
+        {
+            std::ifstream in(path);
+            text.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        }
+        CHECK((text.find("\"drawToFarPlane\"") != std::string::npos) == on);
+        mh::Scene loaded;
+        CHECK(loaded.load(path, renderer, 16.f / 9.f));
+        mh::Camera* read = cameraOf(loaded.root().find("Cam"));
+        CHECK(read && read->drawToFarPlane() == on);
+    }
+    // A scene with no camera draws as a renderer starts.
+    {
+        mh::Scene bare;
+        renderer.setDrawToFarPlane(true);
+        bare.draw(renderer);
+        CHECK(!renderer.drawToFarPlane());
+    }
+    std::filesystem::remove(path, ec);
 }
 
 // The sun's light shafts (LightShafts.h): limits, the block the shaders read, and the scene file.
@@ -22540,6 +22660,111 @@ void testTilemapSlopesAndLayerNames()
         CHECK(different == 0 && stops > 300);
     }
 
+    // ---- What each cell stops is kept beside the cells while the map changes a tile at a
+    // time: after any run of changes, the meshes are the ones of a map made anew from the
+    // same cells, whole and in pieces, with slopes listed and without.
+    for (const bool sloped : {false, true})
+    {
+        const auto sameMesh = [](const mh::Mesh& a, const mh::Mesh& b) {
+            if (a.vertexCount() != b.vertexCount() || a.indexCount() != b.indexCount())
+            {
+                return false;
+            }
+            for (std::uint32_t i = 0; i < a.vertexCount(); ++i)
+            {
+                const mh::vector3& p = a.vertices()[i].position;
+                const mh::vector3& q = b.vertices()[i].position;
+                if (p.x != q.x || p.y != q.y || p.z != q.z)
+                {
+                    return false;
+                }
+            }
+            for (std::uint32_t i = 0; i < a.indexCount(); ++i)
+            {
+                if (a.indices()[i] != b.indices()[i])
+                {
+                    return false;
+                }
+            }
+            return true;
+        };
+        const auto listsOf = [sloped](mh::Tilemap& map, bool wider) {
+            map.setSolidTiles(wider ? std::vector<int>{1, 2, 5} : std::vector<int>{1, 2});
+            map.setOneWayTiles({7});
+            if (sloped)
+            {
+                map.setSlopes({{10, 0.f, 1.f, false}, {11, 0.f, 0.5f, false}});
+            }
+        };
+        mh::Tilemap live;
+        // More than 4096 cells: four pieces.
+        live.setMapSize(96, 80);
+        live.setLayerCount(3);
+        listsOf(live, false);
+        std::uint32_t seed = 777u;
+        const auto random = [&seed](int below) {
+            seed = seed * 1664525u + 1013904223u;
+            return static_cast<int>((seed >> 8) % static_cast<std::uint32_t>(below));
+        };
+        const int tiles[] = {-1, -1, 1, 1, 2, 5, 7, 10, 10 | mh::Tilemap::kFlipX, 11 | mh::Tilemap::kFlipDiagonal, 11};
+        live.fillTiles(0, 0, 0, 96, 12, 1);
+        live.setCollision(mh::TilemapCollision::Solid);
+        // Asked for once: from here the map keeps what it knows of each cell.
+        (void)live.collisionPartMesh(0);
+        (void)live.oneWayPartMesh(0);
+        int different = 0;
+        bool wider = false;
+        for (int round = 0; round < 40; ++round)
+        {
+            for (int i = 0; i < 40; ++i)
+            {
+                // Mostly near the ground, where tiles meet each other.
+                live.setTile(random(3), random(96), random(4) == 0 ? random(80) : 8 + random(10), tiles[random(11)]);
+            }
+            if (round % 9 == 4)
+            {
+                live.fillTiles(random(3), random(80), random(60), 1 + random(12), 1 + random(6), tiles[random(11)]);
+            }
+            if (round % 13 == 7)
+            {
+                // The lists change: every cell is asked again.
+                wider = !wider;
+                listsOf(live, wider);
+            }
+            mh::Tilemap fresh;
+            fresh.setMapSize(96, 80);
+            fresh.setLayerCount(3);
+            listsOf(fresh, wider);
+            for (int layer = 0; layer < 3; ++layer)
+            {
+                fresh.setLayerCells(layer, live.layerCells(layer));
+            }
+            fresh.setCollision(mh::TilemapCollision::Solid);
+            different += sameMesh(live.collisionMesh(), fresh.collisionMesh()) ? 0 : 1;
+            different += sameMesh(live.oneWayMesh(), fresh.oneWayMesh()) ? 0 : 1;
+            different += live.collisionPartCount() == fresh.collisionPartCount() ? 0 : 1;
+            for (int part = 0; part < std::min(live.collisionPartCount(), fresh.collisionPartCount()); ++part)
+            {
+                different += sameMesh(live.collisionPartMesh(part), fresh.collisionPartMesh(part)) ? 0 : 1;
+                different += sameMesh(live.oneWayPartMesh(part), fresh.oneWayPartMesh(part)) ? 0 : 1;
+            }
+            // And what the map answers of a cell is what it gives its meshes.
+            for (int i = 0; i < 60; ++i)
+            {
+                const int x = random(96);
+                const int y = random(80);
+                mh::TilemapSlopeShape a;
+                mh::TilemapSlopeShape b;
+                different += live.solidAt(x, y) == fresh.solidAt(x, y) && live.oneWayAt(x, y) == fresh.oneWayAt(x, y) &&
+                             live.slopeAt(x, y, a) == fresh.slopeAt(x, y, b)
+                                 ? 0
+                                 : 1;
+            }
+        }
+        CHECK(different == 0);
+        CHECK(live.collisionPartCount() == 4 && live.collisionMesh().indexCount() > 0 && live.oneWayMesh().indexCount() > 0);
+    }
+
     // ---- A slope laid, taken away or turned over changes what the map stops, as a solid
     // tile does; a tile that is neither changes nothing.
     {
@@ -22705,28 +22930,40 @@ void testTilemapSlopesAndLayerNames()
         CHECK(map.slopeAt(8, 1, shape) && inside(shape, 0.25f, 0.9f) && !inside(shape, 0.75f, 0.1f));
         const float halfWidth = 0.3f;
         const float halfHeight = 0.5f;
-        for (const float step : {0.02f, 0.1f, 0.26f, 0.45f, 0.6f, 0.9f, 1.7f})
+        // Boxes of several widths: one as wide as a tile, or three, has its side come to a
+        // column just as its middle line comes to the face.
+        for (const float wide : {0.3f, 0.5f, 1.5f, 0.50004f, 0.49996f})
         {
-            // From the left into the face at x 4.5.
-            mh::vector3 at{2.2f, 1.f + halfHeight, 0.f};
+            for (const float step : {0.02f, 0.1f, 0.26f, 0.45f, 0.6f, 0.9f, 1.7f})
+            {
+                // From the left into the face at x 4.5.
+                mh::vector3 at{2.2f, 1.f + halfHeight, 0.f};
+                bool hitX = false;
+                bool hitY = false;
+                float highest = 0.f;
+                for (int i = 0; i < 200; ++i)
+                {
+                    at = map.moveBox(at, wide, halfHeight, {step, -0.02f, 0.f}, &hitX, &hitY);
+                    highest = std::max(highest, at.y - halfHeight);
+                }
+                CHECK(hitX && near(at.x, 4.5f, 2.0e-3f) && at.x < 4.5f && highest < 1.01f);
+                // From the right into the one at x 8.5.
+                at = {10.8f, 1.f + halfHeight, 0.f};
+                highest = 0.f;
+                for (int i = 0; i < 200; ++i)
+                {
+                    at = map.moveBox(at, wide, halfHeight, {-step, -0.02f, 0.f}, &hitX, &hitY);
+                    highest = std::max(highest, at.y - halfHeight);
+                }
+                CHECK(hitX && near(at.x, 8.5f, 2.0e-3f) && at.x > 8.5f && highest < 1.01f);
+            }
+            // A move that ends on the face's own line, from near it.
             bool hitX = false;
             bool hitY = false;
-            float highest = 0.f;
-            for (int i = 0; i < 200; ++i)
-            {
-                at = map.moveBox(at, halfWidth, halfHeight, {step, -0.02f, 0.f}, &hitX, &hitY);
-                highest = std::max(highest, at.y - halfHeight);
-            }
-            CHECK(hitX && near(at.x, 4.5f, 2.0e-3f) && at.x < 4.5f && highest < 1.01f);
-            // From the right into the one at x 8.5.
-            at = {10.8f, 1.f + halfHeight, 0.f};
-            highest = 0.f;
-            for (int i = 0; i < 200; ++i)
-            {
-                at = map.moveBox(at, halfWidth, halfHeight, {-step, -0.02f, 0.f}, &hitX, &hitY);
-                highest = std::max(highest, at.y - halfHeight);
-            }
-            CHECK(hitX && near(at.x, 8.5f, 2.0e-3f) && at.x > 8.5f && highest < 1.01f);
+            mh::vector3 at = map.moveBox({4.2f, 1.f + halfHeight, 0.f}, wide, halfHeight, {0.3f, 0.f, 0.f}, &hitX, &hitY);
+            CHECK(hitX && at.x < 4.5f && near(at.x, 4.5f, 2.0e-3f) && near(at.y - halfHeight, 1.f, 1.0e-3f));
+            at = map.moveBox({8.8f, 1.f + halfHeight, 0.f}, wide, halfHeight, {-0.3f, 0.f, 0.f}, &hitX, &hitY);
+            CHECK(hitX && at.x > 8.5f && near(at.x, 8.5f, 2.0e-3f) && near(at.y - halfHeight, 1.f, 1.0e-3f));
         }
         // Onto the half from above it stands on its top, and walks off it either way.
         bool hitX = false;
@@ -22774,6 +23011,149 @@ void testTilemapSlopesAndLayerNames()
             CHECK(hitX && near(at.x, 4.56f, 3.0e-3f) && near(at.y - halfHeight, 1.6f, 1.0e-3f));
         }
     }
+}
+
+// A prefab whose file has its tile map's layers as they were written once, with the name and
+// the flag of a layer under `name` and `hidden`: a linked instance of it keeps what it
+// changes, and nothing else.
+void testLinkedPrefabOlderLayerKeys()
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mh-engine-tests" / "linked-tilemap-prefab";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "prefabs", ec);
+    const auto write = [&dir](const char* relative, const std::string& text) {
+        std::ofstream out(dir / relative, std::ios::binary | std::ios::trunc);
+        out << text;
+    };
+    const auto readJson = [](const fs::path& path) {
+        std::ifstream file(path);
+        return nlohmann::json::parse(file, nullptr, false);
+    };
+    const auto mapOf = [](mh::Node* node) {
+        mh::Tilemap* map = nullptr;
+        if (node)
+        {
+            for (const auto& object : node->objects())
+            {
+                map = object && object->asTilemap() ? object->asTilemap() : map;
+            }
+        }
+        return map;
+    };
+    write("project.json", R"({"assets": [{"id": "Level", "type": "prefab", "file": "prefabs/Level.json"}]})");
+    const bool hadContent = mh::contentDirOverridden();
+    const fs::path previousContent = mh::contentDir();
+    mh::setContentDir(dir);
+    NullRenderSystem renderer;
+    // The prefab: three layers, the second not drawn and the third named. Its file is given
+    // the keys of before, and a tile to tell which file an instance was built from.
+    const auto prefabFile = [&](int tile) {
+        mh::Scene maker;
+        mh::Node* node = maker.createTilemapNode(&maker.root(), "Level");
+        mh::Tilemap* map = mapOf(node);
+        map->setMapSize(4, 2);
+        map->setLayerCount(3);
+        map->setTile(1, 1, 0, tile);
+        map->setTile(2, 2, 1, tile + 1);
+        map->setLayerVisible(1, false);
+        map->setLayerName(2, "Front");
+        nlohmann::json whole = maker.exportNodeWhole(*node);
+        int renamed = 0;
+        for (auto& object : whole["objects"])
+        {
+            if (!object.contains("layers"))
+            {
+                continue;
+            }
+            for (auto& entry : object["layers"])
+            {
+                if (entry.contains("layerName"))
+                {
+                    entry["name"] = entry["layerName"];
+                    entry.erase("layerName");
+                    ++renamed;
+                }
+                if (entry.contains("layerHidden"))
+                {
+                    entry["hidden"] = entry["layerHidden"];
+                    entry.erase("layerHidden");
+                    ++renamed;
+                }
+            }
+        }
+        CHECK(renamed == 2);
+        write("prefabs/Level.json", whole.dump());
+    };
+    prefabFile(3);
+    const fs::path scenePath = dir / "level.json";
+    {
+        mh::Scene scene;
+        mh::Node* plain = scene.instantiate("Level", nullptr, {0.f, 0.f, 0.f});
+        mh::Node* shown = scene.instantiate("Level", nullptr, {10.f, 0.f, 0.f});
+        mh::Node* named = scene.instantiate("Level", nullptr, {20.f, 0.f, 0.f});
+        CHECK(plain && shown && named && mapOf(plain) && mapOf(shown) && mapOf(named));
+        if (!plain || !shown || !named || !mapOf(plain) || !mapOf(shown) || !mapOf(named))
+        {
+            return;
+        }
+        // Read as they are meant.
+        CHECK(mapOf(plain)->layerCount() == 3 && !mapOf(plain)->layerVisible(1) && mapOf(plain)->layerName(2) == "Front");
+        plain->setName("Plain");
+        plain->setPrefabLink("Level");
+        shown->setName("Shown");
+        shown->setPrefabLink("Level");
+        named->setName("Named");
+        named->setPrefabLink("Level");
+        // One draws the layer the prefab does not, and one gives its third layer another name.
+        mapOf(shown)->setLayerVisible(1, true);
+        mapOf(named)->setLayerName(2, "Roofs");
+        CHECK(scene.save(scenePath));
+        const nlohmann::json saved = readJson(scenePath);
+        CHECK(saved.is_object() && saved["nodes"].size() == 3);
+        if (saved.is_object() && saved["nodes"].size() == 3)
+        {
+            // Nothing of its own: the link alone.
+            CHECK(!saved["nodes"][0].contains("overrides"));
+            // What each changed, and no layer whole with its cells.
+            for (int i = 1; i < 3; ++i)
+            {
+                const nlohmann::json ops = saved["nodes"][i].value("overrides", nlohmann::json::array());
+                CHECK(ops.size() == 1);
+                for (const auto& op : ops)
+                {
+                    CHECK(!(op.contains("value") && op["value"].is_structured()));
+                }
+            }
+        }
+    }
+    // The prefab's tiles change afterwards.
+    prefabFile(7);
+    {
+        mh::Scene loaded;
+        CHECK(loaded.load(scenePath, renderer, 1.f));
+        mh::Tilemap* plain = mapOf(loaded.root().find("Plain"));
+        mh::Tilemap* shown = mapOf(loaded.root().find("Shown"));
+        mh::Tilemap* named = mapOf(loaded.root().find("Named"));
+        CHECK(plain && shown && named);
+        if (plain && shown && named)
+        {
+            CHECK(!plain->layerVisible(1) && plain->layerName(2) == "Front" && plain->tileAt(1, 1, 0) == 7);
+            // The change is kept, and the prefab's new tiles are there all the same.
+            CHECK(shown->layerVisible(1) && shown->layerName(2) == "Front" && shown->tileAt(1, 1, 0) == 7 && shown->tileAt(2, 2, 1) == 8);
+            CHECK(!named->layerVisible(1) && named->layerName(2) == "Roofs" && named->tileAt(2, 2, 1) == 8);
+        }
+    }
+    if (hadContent)
+    {
+        mh::setContentDir(previousContent);
+    }
+    else
+    {
+        mh::clearContentDirOverride();
+    }
+    fs::remove_all(dir, ec);
 }
 
 // Anchors against a parent, the stretch anchors and their margins, and the layouts.
@@ -37006,6 +37386,7 @@ int main()
     testSky();
     testSkyImage();
     testFog();
+    testDrawToFarPlane();
     testLightShafts();
     testGamepadInput();
     testGamepadInputMap();
@@ -37168,6 +37549,7 @@ int main()
     testSaveData();
     testUiLayout();
     testLinkedPrefabs();
+    testLinkedPrefabOlderLayerKeys();
     testProcessFolder();
     testPixelPresentation();
     testSceneCaptureRequest();

@@ -10706,6 +10706,18 @@ void Editor::drawCameraInspector(mh::Camera& camera)
     {
         camera.setFarPlane(zFar);
     }
+    bool toFar = camera.drawToFarPlane();
+    if (ImGui::Checkbox("Draw to the far plane", &toFar))
+    {
+        camera.setDrawToFarPlane(toFar);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip(
+            "Off, the picture ends a little before the far plane: with planes of 0.1 and 100 at 91,\n"
+            "with a far plane of 1000 at 500, and what is farther gets the background.\n"
+            "On, everything up to the far plane is drawn, lit, fogged and mirrored.");
+    }
     drawOrientationWidget(camera.node(), &camera);
 
     mh::vector3 background = camera.background();

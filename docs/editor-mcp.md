@@ -969,6 +969,7 @@ Sets the properties of a camera on a node that already has one. The editor view 
 | `name` | string | The node. |
 | `fov` | number | The field of view. |
 | `near`, `far` | number | The clip planes. |
+| `drawToFarPlane` | bool, default `false` | Draws everything between the planes. Off, the picture ends before the far plane, where a surface's depth is next to nothing: 91 m away with planes of 0.1 and 100, 500 m with a far plane of 1000, never past 1000 m with a near plane of 0.1; what is farther gets the background. The reply carries it. |
 | `priority` | int | The camera's priority. |
 | `enabled` | bool | Whether the camera is on. |
 | `cullingMask` | int | The layers the camera draws. |
@@ -2105,7 +2106,7 @@ Sets a Liquid volume on a node (`create_node(kind="liquidVolume")`): a liquid ma
 | `opacity` | number, 1 / metres | How fast it hides what is behind it. |
 | `refraction` | number | How far it bends what is seen through it. 0 is none. |
 | `waveRefraction` | bool, default `true` | Only the waves bend what is seen through it: the bend is measured against the one a level surface gives. Still liquid shows what is under it where it is, and what floats on it leaves no outline of itself on the surface. `false` shifts the whole view through it as well. |
-| `reflection` | number, 0 to 1, default 0 | How much it mirrors what stands round it. 1 is water: a mirror at a low angle, clear from above. It mirrors what the picture shows and, for the rest, the light from all round. 0 is a sheen of that light and no mirror. |
+| `reflection` | number, 0 to 1, default 0 | How much it mirrors what stands round it. 1 is water: a mirror at a low angle, clear from above. It mirrors the lit surfaces, the sky and the fog that the picture shows (not particles, the glow of emissive materials, sprites or transparent materials, which are drawn after it) and, for the rest, the light from all round. 0 is a sheen of that light and no mirror. |
 | `localLights` | bool, default `false` | The point and spot lights light it one by one: each where it reaches the liquid, as bright as it is there, with its cone, and kept off by what casts its shadow. The six nearest that reach the liquid's box do. `false`: they are taken together at the middle of the box, the same over the whole liquid. |
 | `surfaceLevel` | number, 0.05 to 0.9 | Lower is fatter and keeps thin sheets. |
 | `drawParticles` | bool | Shows the particles instead, with the library material `material`. |

@@ -1,6 +1,7 @@
 #include "Render/Vulkan/VulkanRenderSystem.h"
 #include "Render/TransparentSort.h"
 
+#include "MostlyHarmless/FarDepth.h"
 #include "MostlyHarmless/Image.h"
 #include "MostlyHarmless/Jobs.h"
 #include "Render/ParallelSort.h"
@@ -1014,7 +1015,9 @@ void VulkanRenderSystem::setViewProjection(const Matrix4& view, const Matrix4& p
     // Frustum planes use OpenGL clip z. The Vulkan remap would move the near and far planes.
     m_frustum = extractFrustum(projection * view);
     m_hasFrustum = true;
-    m_projection = glClipToVulkan(projection);
+    // A camera that draws to its far plane: the far plane takes a depth over the one the
+    // passes take for nothing drawn. The frustum above keeps the far plane where it is.
+    m_projection = glClipToVulkan(drawToFarPlane() ? drawnToFarPlane(projection) : projection);
     m_viewProjPlain = m_projection * m_view;
     m_invViewProjPlain = m_viewProjPlain.inverse();
     m_taaJitterNdc[0] = 0.f;

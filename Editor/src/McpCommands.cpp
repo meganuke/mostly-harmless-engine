@@ -2959,6 +2959,10 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             camera->setFarPlane(params["far"].get<float>());
         }
+        if (params.contains("drawToFarPlane") && params["drawToFarPlane"].is_boolean())
+        {
+            camera->setDrawToFarPlane(params["drawToFarPlane"].get<bool>());
+        }
         if (params.contains("priority") && params["priority"].is_number_integer())
         {
             camera->setPriority(params["priority"].get<int>());
@@ -3020,6 +3024,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 {"orthoSize", camera->orthoSize()},
                 {"pixelsPerUnit", camera->pixelsPerUnit()},
                 {"integerZoom", camera->integerZoom()},
+                {"drawToFarPlane", camera->drawToFarPlane()},
                 {"depthOfField",
                  {{"enabled", camera->postProcess().isPassEnabled("depthOfField")},
                   {"focusDistance", camera->depthOfField().focusDistance},

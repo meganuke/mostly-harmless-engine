@@ -188,7 +188,8 @@ What is not built yet. Nothing here is scheduled.
   very glossy surface; more modes, or BC5 for normal maps.
 - Depth of field: depth for transparent draws, which are blurred as what is behind them.
 - Liquids: a liquid mirrored in another (the lit picture a mirror reads is copied once, before
-  any liquid is drawn).
+  any liquid is drawn), and what the transparent pass draws in a liquid's mirror: particles,
+  the glow of emissive materials, sprites and transparent materials.
 - A `.blend` reader for Blender 5.x meshes, objects and actions.
 - Eyes and hair: a forward pass on the pixels the base pass marked.
 - Shaders: `UI/unlit/transparent`, `UI/lit/text`, `UI/lit/transparent`, `UI/lit/bumped`,

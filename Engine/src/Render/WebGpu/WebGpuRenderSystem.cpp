@@ -1,4 +1,5 @@
 #include "MostlyHarmless/Decal.h"
+#include "MostlyHarmless/FarDepth.h"
 #include "MostlyHarmless/Files.h"
 #include "MostlyHarmless/Frustum.h"
 #include "MostlyHarmless/HalfRes.h"
@@ -10133,12 +10134,15 @@ void WebGpuRenderSystem::smaaPass(wgpu::CommandEncoder& encoder, const wgpu::Bin
 void WebGpuRenderSystem::setViewProjection(const Matrix4& view, const Matrix4& projection)
 {
     m_view = view;
-    m_projection = projection;
     m_frustum = extractFrustum(projection * view);
     m_hasFrustum = true;
+    // A camera that draws to its far plane: the far plane takes a depth over the one the
+    // passes take for nothing drawn. The frustum above keeps the far plane where it is.
+    const Matrix4 drawn = drawToFarPlane() ? drawnToFarPlane(projection) : projection;
+    m_projection = drawn;
     // The camera without the jitter, in the clip the light pass rebuilds positions with: the
     // resolves reproject with it, so under a still camera a pixel reads its own history.
-    m_viewProjPlain = vulkanClip(projection) * view;
+    m_viewProjPlain = vulkanClip(drawn) * view;
     m_invViewProjPlain = m_viewProjPlain.inverse();
     m_taaJitterNdc[0] = 0.f;
     m_taaJitterNdc[1] = 0.f;
@@ -10153,7 +10157,7 @@ void WebGpuRenderSystem::setViewProjection(const Matrix4& view, const Matrix4& p
         taaJitterPixels(m_taaFrame, taaJitterCount(activeRenderScale()), x, y);
         m_taaJitterNdc[0] = 2.f * x / static_cast<float>(m_renderWidth);
         m_taaJitterNdc[1] = 2.f * y / static_cast<float>(m_renderHeight);
-        m_projection = jitteredClip(projection, m_taaJitterNdc[0], m_taaJitterNdc[1]);
+        m_projection = jitteredClip(drawn, m_taaJitterNdc[0], m_taaJitterNdc[1]);
     }
 }
 

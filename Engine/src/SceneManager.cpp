@@ -616,6 +616,8 @@ void SceneManager::drawAdditives(RenderSystem& renderSystem)
         projection = cam->projectionMatrix();
         cameraPos = cam->worldPosition();
         havePrimaryCam = true;
+        // The additives are drawn with the primary camera's matrices, as it draws.
+        renderSystem.setDrawToFarPlane(cam->drawToFarPlane());
     }
 
     for (auto& entry : m_worlds)
@@ -959,6 +961,7 @@ void SceneManager::drawRunning(RenderSystem& renderSystem)
     const Matrix4 viewMatrix = camera->viewMatrix();
     const vector3 cameraPosition = camera->worldPosition();
     const Matrix4 projection = camera->projectionMatrix();
+    renderSystem.setDrawToFarPlane(camera->drawToFarPlane());
     renderSystem.setViewProjection(viewMatrix, projection);
     renderSystem.setCameraPosition(cameraPosition);
 

@@ -9743,12 +9743,21 @@ CaseResult runT54(Session* session)
         water->setColor({0.02f, 0.05f, 0.06f});
         const mh::Matrix4 bedWorld = mh::Matrix4::translation({0.f, -2.f, 0.f}) * mh::Matrix4::scale({60.f, 1.f, 60.f});
         const mh::Matrix4 wallWorld = mh::Matrix4::translation({0.f, 3.f, -9.f}) * mh::Matrix4::scale({16.f, 6.f, 0.5f});
+        // Walls as wide in the picture far from the camera, tall enough for their image to
+        // cover the same part of the lake, each where a depth is under 0.0001 with its far
+        // plane. 98.5 m away, between 91.6 and 97.9 m deep in the view, for planes of 0.1 and
+        // 100 m; and 900 m away, over 830 m deep, for a far plane of 1000 m.
+        const mh::Matrix4 farWalls[2] = {
+            mh::Matrix4::translation({0.f, 16.5f, -89.75f}) * mh::Matrix4::scale({88.f, 33.f, 0.5f}),
+            mh::Matrix4::translation({0.f, 160.f, -891.f}) * mh::Matrix4::scale({800.f, 320.f, 5.f})};
+        const float farPlanes[2] = {100.f, 1000.f};
+        int farWall = -1;
         // A roof over the whole lake, put up for the last pictures.
         const mh::Matrix4 roofWorld = mh::Matrix4::translation({0.f, 7.f, 0.f}) * mh::Matrix4::scale({40.f, 0.5f, 40.f});
         bool roofed = false;
         session->onDraw = [&]() {
             renderer.drawMesh(*box, bedMaterial, bedWorld, 0, box->indexCount());
-            renderer.drawMesh(*box, wallMaterial, wallWorld, 0, box->indexCount());
+            renderer.drawMesh(*box, wallMaterial, farWall >= 0 ? farWalls[farWall] : wallWorld, 0, box->indexCount());
             if (roofed)
             {
                 renderer.drawMesh(*box, bedMaterial, roofWorld, 0, box->indexCount());
@@ -9901,6 +9910,28 @@ CaseResult runT54(Session* session)
             skyTaken = shoot(skyMirror, "sky-mirror") && skyTaken;
             camera->setBackground({0.f, 0.f, 0.f});
         }
+        // What is far: a wall before the far plane, with the planes a camera starts with
+        // and then with a far plane of 1000 m. As a camera starts the wall gets the
+        // background; asked to draw to its far plane the camera shows it, and the lake
+        // mirrors it.
+        mh::Image farOff[2];
+        mh::Image farOn[2];
+        mh::Image farMirror[2];
+        bool farTaken = camera != nullptr;
+        for (int i = 0; camera && i < 2; ++i)
+        {
+            farWall = i;
+            camera->setPerspective(60.f, 16.f / 9.f, 0.1f, farPlanes[i]);
+            water->setReflection(0.f);
+            farTaken = shoot(farOff[i], i == 0 ? "far-off" : "farther-off") && farTaken;
+            camera->setDrawToFarPlane(true);
+            farTaken = shoot(farOn[i], i == 0 ? "far-on" : "farther-on") && farTaken;
+            water->setReflection(1.f);
+            farTaken = shoot(farMirror[i], i == 0 ? "far-mirror" : "farther-mirror") && farTaken;
+            camera->setDrawToFarPlane(false);
+            camera->setPerspective(60.f, 16.f / 9.f, 0.1f, 200.f);
+            farWall = -1;
+        }
         // The sun kept off: a liquid of a light colour that hides what is under it, under a
         // sun that casts, in the open, then under a roof, then under the roof with shadows
         // of half strength.
@@ -10006,6 +10037,46 @@ CaseResult runT54(Session* session)
             levelRead && std::fabs(lowest) < 0.02f && std::fabs(std::max(corner, side) - water->level()) < 0.02f,
             "level",
             "after 1440 splashes the water far from them stands " + num(lowest * 100.f) + " cm from its level");
+        for (int i = 0; farTaken && i < 2; ++i)
+        {
+            double r = 0.0;
+            double g = 0.0;
+            double b = 0.0;
+            // Where the far wall is in the picture, over the far shore; and the part of the
+            // lake its image covers.
+            meanOver(farOff[i], 36, 64, 12, 30, r, g, b);
+            const double wallOff = (r + g + b) / 3.0;
+            meanOver(farOn[i], 36, 64, 12, 30, r, g, b);
+            const double wallOn = r - std::max(g, b);
+            // How even the wall is from top to bottom: a depth kept too coarsely shows in bands.
+            double top[3];
+            double low[3];
+            meanOver(farOn[i], 36, 64, 12, 16, top[0], top[1], top[2]);
+            meanOver(farOn[i], 36, 64, 26, 30, low[0], low[1], low[2]);
+            const double uneven = std::fabs(top[0] - low[0]);
+            meanOver(farOn[i], 35, 65, 48, 60, r, g, b);
+            const double lakeOn = r - std::max(g, b);
+            meanOver(farMirror[i], 35, 65, 48, 60, r, g, b);
+            const double lakeMirror = r - std::max(g, b);
+            const std::string planes = i == 0 ? "a red wall 98 m away, with planes of 0.1 and 100 m," : "a red wall 900 m away, with planes of 0.1 and 1000 m,";
+            result.extra[i == 0 ? "farWallOn" : "fartherWallOn"] = static_cast<float>(wallOn);
+            result.extra[i == 0 ? "farMirrorRedness" : "fartherMirrorRedness"] = static_cast<float>(lakeMirror);
+            result.check(
+                wallOff < 3.0 && wallOn > 20.0 && uneven < 4.0,
+                i == 0 ? "far plane" : "far plane at 1000 m",
+                planes + " is " + num(static_cast<float>(wallOff)) + " of 255 bright as a camera starts (the background is black) and " +
+                    num(static_cast<float>(wallOn)) + " redder than green or blue when the camera draws to its far plane, the same within " +
+                    num(static_cast<float>(uneven)) + " from its top to its foot");
+            result.check(
+                lakeMirror > lakeOn + 12.0 && lakeMirror > 4.0,
+                i == 0 ? "mirror of what is far" : "mirror of what is far at 1000 m",
+                "with the camera drawing to its far plane the lake before " + planes + " is " + num(static_cast<float>(lakeMirror)) +
+                    " of 255 redder than green or blue with its mirror, " + num(static_cast<float>(lakeOn)) + " without");
+        }
+        if (!farTaken)
+        {
+            result.check(false, "far plane", "the pictures of the far walls were not taken");
+        }
         const double plain = redness(plainShot);
         const double mirror = redness(mirrorShot);
         result.extra["plainRedness"] = static_cast<float>(plain);
@@ -10231,6 +10302,73 @@ CaseResult runT54(Session* session)
             "thin layer",
             num(left * 100.f) + " % of the space over the stone holds liquid when a thin layer is left as it lands, " + num(ran * 100.f) +
                 " % when it runs");
+    }
+
+    // A thin layer beside a deep pool: a tank 11 cells deep, and beside it a shelf a cell
+    // under the tank's surface, with the same water over it. The water is level, so made
+    // to run the layer on the shelf is not drawn off into the tank or driven away from it.
+    {
+        mh::Scene scene;
+        SceneExit guard{&scene, &renderer};
+        scene.setPhysicsEnabled(true);
+        addSun(scene, false);
+        addCamera(scene, {0.f, 3.f, 6.f}, 60.f, 100.f);
+        addStatic(scene, "ground", {0.f, -0.5f, 0.f}, {10.f, 0.5f, 10.f});
+        // The shelf: the right half of the box, its top a metre up.
+        addStatic(scene, "shelf", {0.9f, 0.5f, 0.f}, {0.9f, 0.5f, 2.f});
+        mh::Node* liquidNode = scene.createLiquidVolumeNode(&scene.root(), "tank");
+        liquidNode->setPosition({0.f, 1.5f, 0.f});
+        mh::LiquidVolume* liquid = nullptr;
+        for (const auto& object : liquidNode->objects())
+        {
+            liquid = object && object->asLiquidVolume() ? object->asLiquidVolume() : liquid;
+        }
+        if (!liquid)
+        {
+            result.check(false, "tank", "could not create the node");
+            return result;
+        }
+        liquid->setExtents({1.2f, 1.5f, 0.6f});
+        liquid->setCellSize(0.1f);
+        liquid->setCapacity(60000);
+        liquid->setBuoyancy(false);
+        // The tank, from the ground to 1.1 m, and a cell of water over the shelf.
+        mh::LiquidFill deep;
+        deep.center = {-0.5f, 0.55f, 0.f};
+        deep.halfSize = {0.5f, 0.55f, 0.4f};
+        mh::LiquidFill layer;
+        layer.center = {0.5f, 1.05f, 0.f};
+        layer.halfSize = {0.5f, 0.05f, 0.4f};
+        // What is over the shelf, away from the tank's edge and the box's sides, up to two cells.
+        const mh::vector3 overCenter{0.55f, 1.1f, 0.f};
+        const mh::vector3 overHalf{0.3f, 0.1f, 0.3f};
+        const auto settle = [&](float spread, float& kept) {
+            liquid->setSpread(spread);
+            liquid->clear();
+            for (int i = 0; i < 20; ++i)
+            {
+                session->frame(scene, kDt, true, nullptr);
+            }
+            liquid->fill(deep);
+            liquid->fill(layer);
+            for (int i = 0; i < 400; ++i)
+            {
+                session->frame(scene, kDt, true, nullptr);
+            }
+            kept = liquid->fillIn(overCenter, overHalf);
+            return liquid->reportReady();
+        };
+        float left = 0.f;
+        float ran = 0.f;
+        const bool leftRead = settle(0.f, left);
+        const bool ranRead = settle(1.f, ran);
+        result.extra["shelfAsItLands"] = left;
+        result.extra["shelfWhenItRuns"] = ran;
+        result.check(
+            leftRead && ranRead && left > 0.03f && ran > left * 0.4f,
+            "thin layer beside a deep pool",
+            num(left * 100.f) + " % of the space over a shelf level with a tank's water holds liquid when thin layers are left as they land, " +
+                num(ran * 100.f) + " % when they run");
     }
     return result;
 }

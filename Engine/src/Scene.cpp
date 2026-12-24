@@ -1377,6 +1377,7 @@ MH_SCENE_NOINLINE bool loadCameraObject(
     {
         camera->setIntegerZoom(static_cast<int>(json["integerZoom"].get<double>()));
     }
+    camera->setDrawToFarPlane(json.contains("drawToFarPlane") && json["drawToFarPlane"].is_boolean() && json["drawToFarPlane"].get<bool>());
     camera->setEnabled(json.value("enabled", true));
     camera->setPriority(json.value("priority", 0));
     camera->setCullingMask(json.value("cullingMask", kLayerAll));
@@ -4882,6 +4883,11 @@ nlohmann::json writeNodeObject(
         json["fov"] = jsonNumber(camera->fovY());
         json["near"] = jsonNumber(camera->nearPlane());
         json["far"] = jsonNumber(camera->farPlane());
+        // Written only when asked for: a scene that never set it stays as it was.
+        if (camera->drawToFarPlane())
+        {
+            json["drawToFarPlane"] = true;
+        }
         json["enabled"] = camera->enabled();
         json["priority"] = camera->priority();
         json["cullingMask"] = camera->cullingMask();
@@ -7799,6 +7805,49 @@ void Scene::ensureInstantiateLookup()
 
 nlohmann::json readPrefabFile(const std::string& file);
 
+namespace
+{
+
+// A tile map's layers as they are written now, in a prefab's file that has them as they were
+// once: the name and the flag of a layer under `name` and `hidden` in its entry. A prefab's
+// file is compared, as it is, with what its instances write (Scene::collapsePrefabLinks),
+// so the keys the loader would read either way have to be the ones that are written.
+void renameTilemapLayerKeys(nlohmann::json& value)
+{
+    if (value.is_object() && value.contains("type") && value["type"].is_string() && value["type"].get<std::string>() == "tilemap" &&
+        value.contains("layers") && value["layers"].is_array())
+    {
+        for (auto& entry : value["layers"])
+        {
+            if (!entry.is_object())
+            {
+                continue;
+            }
+            for (const auto& keys : {std::pair<const char*, const char*>{"name", "layerName"}, {"hidden", "layerHidden"}})
+            {
+                if (!entry.contains(keys.first))
+                {
+                    continue;
+                }
+                if (!entry.contains(keys.second))
+                {
+                    entry[keys.second] = entry[keys.first];
+                }
+                entry.erase(keys.first);
+            }
+        }
+    }
+    if (value.is_structured())
+    {
+        for (auto& child : value)
+        {
+            renameTilemapLayerKeys(child);
+        }
+    }
+}
+
+} // namespace
+
 const nlohmann::json& Scene::cachedPrefabJson(const std::string& file)
 {
     const auto found = m_prefabJson.find(file);
@@ -7806,7 +7855,9 @@ const nlohmann::json& Scene::cachedPrefabJson(const std::string& file)
     {
         return found->second;
     }
-    const auto inserted = m_prefabJson.emplace(file, readPrefabFile(file));
+    nlohmann::json read = readPrefabFile(file);
+    renameTilemapLayerKeys(read);
+    const auto inserted = m_prefabJson.emplace(file, std::move(read));
     return inserted.first->second;
 }
 
@@ -14013,11 +14064,13 @@ void Scene::draw(RenderSystem& renderSystem)
         m_drawView = active->viewMatrix();
         m_drawCameraPos = active->worldPosition();
         const Matrix4 projection = active->projectionMatrix();
+        renderSystem.setDrawToFarPlane(active->drawToFarPlane());
         renderSystem.setViewProjection(m_drawView, projection);
         renderSystem.setCameraPosition(m_drawCameraPos);
         submitFrame(renderSystem, &projection);
         return;
     }
+    renderSystem.setDrawToFarPlane(false);
     renderSystem.setCullingMask(kLayerAll);
     renderSystem.setVisualStyle(m_visualStyle);
     submitFrame(renderSystem, nullptr);

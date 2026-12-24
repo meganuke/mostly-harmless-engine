@@ -656,6 +656,11 @@ public:
     // makes its targets again.
     void setRenderScale(float scale) { m_renderScale = clampRenderScale(scale); }
     float renderScale() const { return m_renderScale; }
+    // The camera of the frame draws to its far plane (Camera::setDrawToFarPlane). Set before
+    // setViewProjection, which then gives the far plane a depth that the passes take for a
+    // surface (FarDepth.h, drawnToFarPlane). Off until set.
+    void setDrawToFarPlane(bool on) { m_drawToFarPlane = on; }
+    bool drawToFarPlane() const { return m_drawToFarPlane; }
     // The global shadow quality (graphics.shadowQuality, Render/ShadowAtlas.h): Low, Medium or
     // High, the size of the shadow atlas and the number of cascades. It can change between
     // frames: the renderer makes its atlas again and draws every map anew. High until set.
@@ -848,6 +853,8 @@ protected:
     ComicSettings m_comic{};
     // Appended. Plain data: see Internals above.
     ToonSettings m_toon{};
+    // Appended.
+    bool m_drawToFarPlane = false;
 };
 
 MH_API std::unique_ptr<RenderSystem> createRenderSystem(RendererType type);

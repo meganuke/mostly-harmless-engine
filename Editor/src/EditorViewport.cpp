@@ -3161,6 +3161,10 @@ void Editor::drawScene()
     // puts the near plane at window depth 0, so the far side wins and near
     // fragments are treated as sky.
     const mh::Matrix4 projection = editorProjectionReversed(aspect);
+    // The view has the planes of the scene's camera (initEditorCamera), and draws to the
+    // far one when that camera does.
+    const mh::Camera* sceneCamera = scene().camera();
+    renderer().setDrawToFarPlane(sceneCamera && sceneCamera->drawToFarPlane());
     scene().draw(renderer(), view, projection, eye);
 }
 

@@ -396,6 +396,22 @@ private:
     vector3 moveBoxOnSlopes(vector3 at, float moveX, float moveY, float halfWidth, float halfHeight, bool* hitX, bool* hitY) const;
     std::vector<int>& grid(int layer) { return layer <= 0 ? m_cells : m_upper[static_cast<std::size_t>(layer - 1)]; }
     const std::vector<int>& grid(int layer) const { return layer <= 0 ? m_cells : m_upper[static_cast<std::size_t>(layer - 1)]; }
+    // What each cell stops, a byte a cell, as solidAt, oneWayAt and slopeAt tell it. The
+    // passes that collect the map's shapes read it in place of every layer's tile of every
+    // cell, which is most of what one changed tile costs on a large map. Made whole the
+    // first time it is asked for after the lists, the size or the layers change
+    // (noteCollisionChanged), and kept a cell at a time by setTile from then on.
+    enum CellKind : std::uint8_t
+    {
+        kCellNothing = 0,
+        kCellSolid = 1,
+        kCellOneWay = 2,
+        kCellSlope = 3,
+    };
+    std::uint8_t cellKindOf(int x, int y) const;
+    const std::vector<std::uint8_t>& cellKinds() const;
+    mutable std::vector<std::uint8_t> m_cellKinds;
+    mutable bool m_cellKindsValid = false;
     // The colliders the scene gave this map's boxes let go of them. Gone: the map is taken
     // off its node, and every one lets go. Pieces: the parts are laid out again, the
     // pieces' let go, and the whole map's too when the map is to give pieces from now on.

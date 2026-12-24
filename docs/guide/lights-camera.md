@@ -24,7 +24,7 @@ A field that is left out does not change.
 
 ## Camera
 
-`set_camera` changes a node that already has a camera. Its fields are `fov`, `near`, `far`, `priority`, `enabled`, `cullingMask`, `background`, `makeMain`, `projection`, `orthoSize`, `pixelsPerUnit`, `integerZoom`, `depthOfField` and `vignette`.
+`set_camera` changes a node that already has a camera. Its fields are `fov`, `near`, `far`, `drawToFarPlane`, `priority`, `enabled`, `cullingMask`, `background`, `makeMain`, `projection`, `orthoSize`, `pixelsPerUnit`, `integerZoom`, `depthOfField` and `vignette`.
 
 A field that is left out does not change. An error answer leaves the camera as it was.
 
@@ -66,6 +66,27 @@ else if (m_scene.captureState() == mh::Scene::CaptureState::None)
 | `orthoSize` | minimum 0.01, default 5 | Half of the vertical view in world units. The width follows the aspect ratio. |
 
 Perspective is the default and is not written to the scene file.
+
+### How far a camera draws
+
+A camera does not draw all the way to its far plane unless it is asked to. Depth gets coarser with the distance, and what is drawn so far that its depth is next to nothing is taken for a pixel nothing is drawn in: it gets the background, and nothing lights it, fogs it or mirrors it.
+
+| `near` | `far` | The picture ends at |
+| --- | --- | --- |
+| 0.1 | 100 (the planes a camera starts with) | 91 m |
+| 0.1 | 1000 | 500 m |
+| 0.1 | 10000 | 909 m |
+| 1 | 10000 | 5000 m |
+
+With a `near` of 0.1 it never passes 1000 m, whatever the far plane.
+
+`drawToFarPlane` (false by default) makes the camera draw everything between its planes: `set_camera` with `drawToFarPlane=true`, the "Draw to the far plane" box of the camera in the Inspector, or `Camera::setDrawToFarPlane(true)`.
+
+- Turn it on for a scene with scenery far away: hills on the horizon, a city seen from a tower, a far shore a lake should mirror.
+- What is behind the far plane is still left out, as always. Of a thing that crosses the far plane, the part behind it shows a little farther: 1 % with planes of 0.1 and 1000.
+- It costs what lighting those pixels costs. They were the background before.
+- The editor's view draws as far as the scene's camera does.
+- The scene JSON has `drawToFarPlane` only when it is on.
 
 ### Pixel-art view
 

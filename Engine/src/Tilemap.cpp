@@ -459,6 +459,7 @@ void Tilemap::markAll()
 
 void Tilemap::noteCollisionChanged()
 {
+    m_cellKindsValid = false;
     m_solidMeshDirty = true;
     m_oneWayMeshDirty = true;
     m_solidPartsStale = true;
@@ -581,6 +582,33 @@ bool Tilemap::setTile(int layer, int x, int y, int tile)
     // Only a cell that turns solid or a platform, stops being it, or whose slope is another
     // (one laid, taken away, or turned over) changes what the map stops.
     const bool tracked = m_collision != TilemapCollision::None;
+    const std::size_t at = static_cast<std::size_t>(y * m_width + x);
+    if (tracked && m_cellKindsValid && m_cellKinds.size() == m_cells.size())
+    {
+        // What the cell was is at hand, and what it is now is kept for the next time.
+        const std::uint8_t before = m_cellKinds[at];
+        TilemapSlopeShape slopeBefore;
+        if (before == kCellSlope)
+        {
+            slopeAt(x, y, slopeBefore);
+        }
+        cell = tile;
+        markCell(x, y);
+        const std::uint8_t now = cellKindOf(x, y);
+        m_cellKinds[at] = now;
+        bool changed = now != before;
+        if (!changed && now == kCellSlope)
+        {
+            TilemapSlopeShape slopeNow;
+            slopeAt(x, y, slopeNow);
+            changed = !sameSlopeShape(slopeBefore, slopeNow);
+        }
+        if (changed)
+        {
+            noteCollisionChanged(x, y);
+        }
+        return true;
+    }
     const bool wasSolid = tracked && solidAt(x, y);
     const bool wasOneWay = tracked && oneWayAt(x, y);
     TilemapSlopeShape slopeBefore;
@@ -1208,6 +1236,55 @@ bool Tilemap::slopeAt(int x, int y, TilemapSlopeShape& shape) const
     return found && slopeShape(*found, flips, shape);
 }
 
+std::uint8_t Tilemap::cellKindOf(int x, int y) const
+{
+    // A solid tile in any layer makes the cell solid; with none, a slope in any makes it a
+    // slope; with neither, a platform in any makes it one.
+    if (m_collision == TilemapCollision::None)
+    {
+        return kCellNothing;
+    }
+    const std::size_t at = static_cast<std::size_t>(y * m_width + x);
+    bool slope = false;
+    bool oneWay = false;
+    for (int layer = 0; layer < layerCount(); ++layer)
+    {
+        const int cell = grid(layer)[at];
+        if (cell < 0)
+        {
+            continue;
+        }
+        if (solidTile(cell))
+        {
+            return kCellSolid;
+        }
+        slope = slope || slopeTile(cell);
+        oneWay = oneWay || oneWayTile(cell);
+    }
+    return slope ? kCellSlope : (oneWay ? kCellOneWay : kCellNothing);
+}
+
+const std::vector<std::uint8_t>& Tilemap::cellKinds() const
+{
+    const std::size_t count = static_cast<std::size_t>(m_width * m_height);
+    if (!m_cellKindsValid || m_cellKinds.size() != count)
+    {
+        m_cellKinds.assign(count, kCellNothing);
+        if (m_collision != TilemapCollision::None)
+        {
+            for (int y = 0; y < m_height; ++y)
+            {
+                for (int x = 0; x < m_width; ++x)
+                {
+                    m_cellKinds[static_cast<std::size_t>(y * m_width + x)] = cellKindOf(x, y);
+                }
+            }
+        }
+        m_cellKindsValid = true;
+    }
+    return m_cellKinds;
+}
+
 bool Tilemap::CollisionSlope::operator==(const CollisionSlope& other) const
 {
     if (x != other.x || y != other.y || shape.count != other.shape.count)
@@ -1233,10 +1310,18 @@ void Tilemap::collectBoxes(bool oneWay, std::vector<CollisionBox>& boxes) const
     // row can make taller. Both lists are in order of x, so they are walked together.
     std::vector<std::size_t> below;
     std::vector<std::size_t> row;
-    const auto counts = [this, oneWay](int x, int y) { return oneWay ? oneWayAt(x, y) : solidAt(x, y); };
-    const int endX = m_width;
-    for (int y = 0; y < m_height && m_collision != TilemapCollision::None; ++y)
+    // A map with no platform listed has none to look for.
+    if (m_collision == TilemapCollision::None || (oneWay && m_oneWayTiles.empty()))
     {
+        return;
+    }
+    const std::vector<std::uint8_t>& kinds = cellKinds();
+    const std::uint8_t wanted = oneWay ? kCellOneWay : kCellSolid;
+    const int endX = m_width;
+    for (int y = 0; y < m_height; ++y)
+    {
+        const std::uint8_t* line = kinds.data() + static_cast<std::size_t>(y * m_width);
+        const auto counts = [line, wanted](int x, int) { return line[x] == wanted; };
         row.clear();
         std::size_t at = 0;
         for (int x = 0; x < endX;)
@@ -1279,43 +1364,51 @@ void Tilemap::collectOutline(std::vector<CollisionWall>& walls, std::vector<Coll
     {
         return;
     }
-    // What each cell is: nothing, a solid tile, or a slope by its place in `slopes`.
-    constexpr int kNothing = -1;
-    constexpr int kSolid = -2;
-    std::vector<int> cells(static_cast<std::size_t>(m_width * m_height), kNothing);
+    // What each cell is: nothing (a platform is nothing here), a solid tile, or a slope.
+    // The slopes are found in the order of their cells, so the slope of a cell is looked up
+    // by its place among them.
+    const std::vector<std::uint8_t>& kinds = cellKinds();
+    std::vector<std::uint32_t> slopeCells;
     for (int y = 0; y < m_height; ++y)
     {
+        const std::uint8_t* line = kinds.data() + static_cast<std::size_t>(y * m_width);
         for (int x = 0; x < m_width; ++x)
         {
-            int& cell = cells[static_cast<std::size_t>(y * m_width + x)];
             CollisionSlope slope;
-            if (solidAt(x, y))
-            {
-                cell = kSolid;
-            }
-            else if (slopeAt(x, y, slope.shape))
+            if (line[x] == kCellSlope && slopeAt(x, y, slope.shape))
             {
                 slope.x = x;
                 slope.y = y;
-                cell = static_cast<int>(slopes.size());
+                slopeCells.push_back(static_cast<std::uint32_t>(y * m_width + x));
                 slopes.push_back(slope);
             }
         }
     }
-    // How much of one side of a cell is solid, from lo to hi along it.
-    const auto solidSide = [&](int x, int y, int side, float& lo, float& hi) {
+    // 0 nothing, 1 a solid tile, 2 a slope; nothing outside the map.
+    const auto kindAt = [&](int x, int y) {
         if (x < 0 || y < 0 || x >= m_width || y >= m_height)
         {
-            return false;
+            return 0;
         }
-        const int cell = cells[static_cast<std::size_t>(y * m_width + x)];
-        if (cell == kSolid)
+        const std::uint8_t kind = kinds[static_cast<std::size_t>(y * m_width + x)];
+        return kind == kCellSolid ? 1 : (kind == kCellSlope ? 2 : 0);
+    };
+    // How much of one side of a cell is solid, from lo to hi along it.
+    const auto solidSide = [&](int x, int y, int kind, int side, float& lo, float& hi) {
+        if (kind == 1)
         {
             lo = 0.f;
             hi = 1.f;
             return true;
         }
-        return cell != kNothing && slopeSide(slopes[static_cast<std::size_t>(cell)].shape, side, lo, hi);
+        if (kind != 2)
+        {
+            return false;
+        }
+        const std::uint32_t cell = static_cast<std::uint32_t>(y * m_width + x);
+        const auto found = std::lower_bound(slopeCells.begin(), slopeCells.end(), cell);
+        return found != slopeCells.end() && *found == cell &&
+               slopeSide(slopes[static_cast<std::size_t>(found - slopeCells.begin())].shape, side, lo, hi);
     };
     // Where a cell is solid along a side and the cell across is not: the edge, in at most
     // two stretches. How many, each as its two ends.
@@ -1370,12 +1463,20 @@ void Tilemap::collectOutline(std::vector<CollisionWall>& walls, std::vector<Coll
         };
         for (int y = 0; y < m_height; ++y)
         {
+            // Two tiles, or nothing on either side: no edge between them, which is most of
+            // a map.
+            const int leftKind = kindAt(line - 1, y);
+            const int rightKind = kindAt(line, y);
+            if (leftKind == rightKind && leftKind != 2)
+            {
+                continue;
+            }
             float leftLo = 0.f;
             float leftHi = 0.f;
             float rightLo = 0.f;
             float rightHi = 0.f;
-            const bool left = solidSide(line - 1, y, 1, leftLo, leftHi);
-            const bool right = solidSide(line, y, 0, rightLo, rightHi);
+            const bool left = solidSide(line - 1, y, leftKind, 1, leftLo, leftHi);
+            const bool right = solidSide(line, y, rightKind, 0, rightLo, rightHi);
             for (int facing = 0; facing < 2; ++facing)
             {
                 float pieces[4];
@@ -1414,12 +1515,18 @@ void Tilemap::collectOutline(std::vector<CollisionWall>& walls, std::vector<Coll
         };
         for (int x = 0; x < m_width; ++x)
         {
+            const int belowKind = kindAt(x, line - 1);
+            const int aboveKind = kindAt(x, line);
+            if (belowKind == aboveKind && belowKind != 2)
+            {
+                continue;
+            }
             float belowLo = 0.f;
             float belowHi = 0.f;
             float aboveLo = 0.f;
             float aboveHi = 0.f;
-            const bool below = solidSide(x, line - 1, 3, belowLo, belowHi);
-            const bool above = solidSide(x, line, 2, aboveLo, aboveHi);
+            const bool below = solidSide(x, line - 1, belowKind, 3, belowLo, belowHi);
+            const bool above = solidSide(x, line, aboveKind, 2, aboveLo, aboveHi);
             for (int facing = 0; facing < 2; ++facing)
             {
                 float pieces[4];
@@ -2187,10 +2294,19 @@ vector3 Tilemap::moveBoxOnSlopes(
                     {
                         continue;
                     }
+                    float faceAt = 0.f;
+                    float faceLo = 0.f;
+                    float faceHi = 0.f;
+                    const bool face = slopeFace(shape, !right, faceAt, faceLo, faceHi);
                     for (int i = 0; i < shape.count; ++i)
                     {
                         const float place = base + shape.x[i] * size;
-                        if (place > low && place < high)
+                        // On the way; or where the way ends, when the slope begins there
+                        // with an upright face. A box is never put on a face's own line,
+                        // where the slope would lift it its whole height: a side that comes
+                        // to a column as the middle line comes to the face (a box as wide
+                        // as a tile, and a face half way across its cell) ends there.
+                        if ((place > low && place < high) || (place == to && to != x && face && shape.x[i] == faceAt))
                         {
                             cuts.push_back(place);
                         }

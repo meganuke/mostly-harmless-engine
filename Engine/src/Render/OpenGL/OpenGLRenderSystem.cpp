@@ -5,6 +5,7 @@
 #include "Render/TransparentSort.h"
 #include "Render/FogBlend.h"
 
+#include "MostlyHarmless/FarDepth.h"
 #include "MostlyHarmless/Image.h"
 #include "MostlyHarmless/Log.h"
 #include "MostlyHarmless/Material.h"
@@ -364,8 +365,12 @@ void OpenGLRenderSystem::beginFrame()
 void OpenGLRenderSystem::setViewProjection(const Matrix4& view, const Matrix4& projection)
 {
     m_view = view;
-    m_projection = projection;
-    m_viewProjPlain = projection * view;
+    // A camera that draws to its far plane: the far plane takes a depth over the one the
+    // passes take for nothing drawn. What is culled keeps the far plane where it is.
+    const Matrix4 drawn = drawToFarPlane() ? drawnToFarPlane(projection) : projection;
+    Matrix4 culled = projection;
+    m_projection = drawn;
+    m_viewProjPlain = drawn * view;
     m_invViewProjPlain = m_viewProjPlain.inverse();
     m_taaJitterNdc[0] = 0.f;
     m_taaJitterNdc[1] = 0.f;
@@ -380,13 +385,14 @@ void OpenGLRenderSystem::setViewProjection(const Matrix4& view, const Matrix4& p
         taaJitterPixels(m_taaFrame, taaJitterCount(activeRenderScale()), x, y);
         m_taaJitterNdc[0] = 2.f * x / static_cast<float>(m_width);
         m_taaJitterNdc[1] = 2.f * y / static_cast<float>(m_height);
-        m_projection = jitteredClip(projection, m_taaJitterNdc[0], m_taaJitterNdc[1]);
+        m_projection = jitteredClip(drawn, m_taaJitterNdc[0], m_taaJitterNdc[1]);
+        culled = jitteredClip(projection, m_taaJitterNdc[0], m_taaJitterNdc[1]);
     }
     m_invViewProj = (m_projection * m_view).inverse();
     // Remap the projection alone, before the view and world go in. Its z terms are then
     // small, which is where the float precision of reverse-Z comes from.
     m_rasterViewProj = clipMatrix(m_projection) * m_view;
-    m_frustum = extractFrustum(m_projection * m_view);
+    m_frustum = extractFrustum(culled * m_view);
     m_hasFrustum = true;
 }
 
