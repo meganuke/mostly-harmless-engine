@@ -1,0 +1,39 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Rubble, before the step of a frame: the pieces that broke off since the last one go to
+// the slots the CPU gave them. One write and one pass, however scattered the slots are.
+
+layout(local_size_x = 64) in;
+
+#include "rubble_common.glsl"
+
+struct RubbleNew
+{
+    RubblePiece piece;
+    uvec4 slot; // x: where it goes
+};
+
+layout(std430, set = 0, binding = 1) buffer New
+{
+    RubbleNew list[];
+} uNew;
+
+layout(std430, set = 0, binding = 2) buffer Pieces
+{
+    RubblePiece pieces[];
+} uPieces;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= uint(uRubble.counts.y))
+    {
+        return;
+    }
+    uint slot = uNew.list[index].slot.x;
+    if (slot < uint(uRubble.counts.x))
+    {
+        uPieces.pieces[slot] = uNew.list[index].piece;
+    }
+}

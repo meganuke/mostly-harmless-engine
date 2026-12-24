@@ -63,7 +63,8 @@ walls blown into tens of thousands of pieces that settle as rubble.
 5. **Fracture.** Each kind of block cut into fragments with faces inside, worked out the first
    time they are asked for and kept by kind; and faces on the cuts of a model cut into blocks.
 6. **Rubble on the GPU.** The simulation, the heaps, drawing by instances, shadows and the
-   limit. A Bench case with a field of walls, on the three renderers.
+   limit. A Bench case with a field of walls, on the three renderers. A chunk that breaks up
+   when it lands, as an option.
 7. **Dust, sound and finish; the browser.**
 8. **The sample project and the documents.**
 

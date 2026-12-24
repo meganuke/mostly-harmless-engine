@@ -152,6 +152,22 @@ public:
     // into pieces.
     void setFragments(int count);
     int fragments() const { return m_fragments; }
+    // What a block that goes leaves behind: its pieces, as rubble of the scene (Rubble.h),
+    // thrown away from where the damage was at about rubbleSpeed metres a second (3 unless
+    // set). On unless set off. With `fragments` under 2, or on a renderer that does not
+    // compute on the GPU, a block that goes leaves nothing. The rubble of a block of a
+    // building made of pieces is the pieces `fractured` gives; that of a block cut from a
+    // mesh is pieces of the block's box, all of the inside material.
+    void setRubble(bool on) { m_toRubble = on; }
+    bool rubble() const { return m_toRubble; }
+    void setRubbleSpeed(float speed);
+    float rubbleSpeed() const { return m_rubbleSpeed; }
+    // How fast, in metres a second, a falling chunk has to hit something to break up: its
+    // blocks go, into rubble. 0, as it starts: a chunk stays whole whatever it hits.
+    void setShatterSpeed(float speed);
+    float shatterSpeed() const { return m_shatterSpeed; }
+    // A sphere round all its blocks as built, in the world. False until it is built.
+    bool worldBounds(vector3& centre, float& radius) const;
 
     // What a block takes before it breaks, 1 or more: 100 unless set.
     void setBlockHealth(float health);
@@ -326,6 +342,8 @@ private:
         Node* by = nullptr;
         // Frames it has been at rest.
         int still = 0;
+        // It hit something hard enough to break up (shatterSpeed).
+        bool shatter = false;
         // What takes the blocks from where they stood to where the chunk has them, in the
         // world; and the inverse of the body's pose as it came off.
         Matrix4 moved = Matrix4::identity();
@@ -431,6 +449,25 @@ private:
     // The cell of the grid each block was cut in: its lowest and highest corners.
     std::vector<std::array<vector3, 2>> m_cutCells;
     std::unordered_map<int, std::unique_ptr<Fractured>> m_cutPieces;
+    // A block that has gone, to be scattered as rubble by the next update: where its mesh
+    // was, where the damage came from if it was damage, and how fast it was moving.
+    struct Scattered
+    {
+        int block = -1;
+        Matrix4 world = Matrix4::identity();
+        vector3 from;
+        bool blast = false;
+        vector3 velocity;
+    };
+    std::vector<Scattered> m_scattered;
+    void scatter(Scene& scene);
+    bool m_toRubble = true;
+    float m_rubbleSpeed = 3.f;
+    float m_shatterSpeed = 0.f;
+    // While damage is being done: where, in the world.
+    vector3 m_blastPoint;
+    bool m_blasting = false;
+    std::uint32_t m_scatterSeed = 0x2545F491u;
     // The kind of piece each block was built as, kept when the block has gone.
     std::vector<int> m_kindOf;
     std::string m_insideMaterialId;

@@ -28,6 +28,7 @@
 #include "MostlyHarmless/VideoPlayer.h"
 #include "MostlyHarmless/Destructible.h"
 #include "InstanceBatch.h"
+#include "MostlyHarmless/Rubble.h"
 #include "MostlyHarmless/MeshInstances.h"
 #include "MostlyHarmless/VirtualGeometry.h"
 #include "VirtualGeometryPass.h"
@@ -2955,6 +2956,9 @@ MH_SCENE_NOINLINE bool loadDestructibleObject(
     made->setInsideMaterialId(json.value("insideMaterial", ""));
     made->setInsideUvScale(number("insideUvScale", made->insideUvScale()));
     made->setFragments(static_cast<int>(number("fragments", static_cast<float>(made->fragments()))));
+    made->setRubble(!(json.contains("rubble") && json["rubble"].is_boolean() && !json["rubble"].get<bool>()));
+    made->setRubbleSpeed(number("rubbleSpeed", made->rubbleSpeed()));
+    made->setShatterSpeed(number("shatterSpeed", made->shatterSpeed()));
     const auto layerOf = [&json](const char* key, std::uint32_t fallback) {
         return json.contains(key) && json[key].is_number_unsigned() ? json[key].get<std::uint32_t>() : fallback;
     };
@@ -6142,6 +6146,18 @@ nlohmann::json writeNodeObject(
         json["chunkSize"] = jsonNumber(destructible->chunkSize());
         json["chunkLayer"] = destructible->chunkLayer();
         json["fragments"] = destructible->fragments();
+        if (!destructible->rubble())
+        {
+            json["rubble"] = false;
+        }
+        if (destructible->rubbleSpeed() != 3.f)
+        {
+            json["rubbleSpeed"] = jsonNumber(destructible->rubbleSpeed());
+        }
+        if (destructible->shatterSpeed() > 0.f)
+        {
+            json["shatterSpeed"] = jsonNumber(destructible->shatterSpeed());
+        }
         if (!destructible->insideMaterialId().empty())
         {
             json["insideMaterial"] = destructible->insideMaterialId();
@@ -10950,6 +10966,15 @@ Node* Scene::createDestructibleNode(Node* parent, std::string name)
     return node;
 }
 
+Rubble& Scene::rubble()
+{
+    if (!m_rubbleSystem)
+    {
+        m_rubbleSystem = std::make_unique<Rubble>();
+    }
+    return *m_rubbleSystem;
+}
+
 Destructible* Scene::addDestructible(Node* node)
 {
     if (!node)
@@ -12415,6 +12440,9 @@ void Scene::submitEffects(RenderSystem& renderSystem)
     }
     VirtualGeometryTarget virtualTarget;
     const bool virtualDrawn = renderSystem.virtualGeometryTarget(virtualTarget);
+    vector3 rubbleLow;
+    vector3 rubbleHigh;
+    bool rubbleAny = false;
     Mesh* defaultQuad = defaultParticleQuad(renderSystem);
     Texture* defaultSprite = defaultParticleTexture(renderSystem);
     const std::uint64_t removals = m_removalVersion;
@@ -12555,6 +12583,21 @@ void Scene::submitEffects(RenderSystem& renderSystem)
         {
           // A list of copies, or one for each kind of piece of a destructible.
           Destructible* destructible = object.asDestructible();
+          if (destructible)
+          {
+              // Where the scene's rubble has to know the ground: round every destructible.
+              vector3 middle;
+              float reach = 0.f;
+              if (destructible->worldBounds(middle, reach))
+              {
+                  const vector3 margin{reach + 20.f, reach + 5.f, reach + 20.f};
+                  const vector3 low = middle - margin;
+                  const vector3 high = middle + margin;
+                  rubbleLow = rubbleAny ? vector3{std::min(rubbleLow.x, low.x), std::min(rubbleLow.y, low.y), std::min(rubbleLow.z, low.z)} : low;
+                  rubbleHigh = rubbleAny ? vector3{std::max(rubbleHigh.x, high.x), std::max(rubbleHigh.y, high.y), std::max(rubbleHigh.z, high.z)} : high;
+                  rubbleAny = true;
+              }
+          }
           if (destructible && destructible->source() == DestructibleSource::Cut)
           {
               // Cut from a mesh: the blocks that stand, in one mesh; and until it is built
@@ -12665,6 +12708,15 @@ void Scene::submitEffects(RenderSystem& renderSystem)
     {
         m_pieceBatches->submit(renderSystem);
     }
+    if (rubbleAny || m_rubbleSystem)
+    {
+        Rubble& all = rubble();
+        if (rubbleAny)
+        {
+            all.setRegion(rubbleLow, rubbleHigh);
+        }
+        all.submit(renderSystem, m_physicsEnabled ? &physics() : nullptr, [this](const std::string& id) { return &softBodyMaterial(*this, id); });
+    }
     if (m_virtualPass && virtualDrawn && !m_virtualPass->empty())
     {
         m_virtualPass->submit(renderSystem, virtualTarget, m_drawCameraPos);
@@ -12675,6 +12727,11 @@ void Scene::update(float dt)
 {
     // The pool root exists before any update runs, so creating it never lands mid-loop.
     ensurePoolRoot();
+    // Rubble falls while the scene runs.
+    if (m_rubbleSystem && m_physicsStepping)
+    {
+        m_rubbleSystem->update(dt);
+    }
     // A dungeon that builds itself when the scene starts, before anything is updated in
     // it. Looked for again only when nodes came or went.
     if (m_physicsStepping && m_dungeonsSeen != m_structureVersion)
@@ -14232,6 +14289,10 @@ void Scene::destroyGpu(RenderSystem& renderSystem)
     if (m_pieceBatches)
     {
         m_pieceBatches->releaseGpu();
+    }
+    if (m_rubbleSystem)
+    {
+        m_rubbleSystem->releaseGpu();
     }
     releaseOwnedTextures(renderSystem, m_materials, m_textures);
     if (m_particleSprite)

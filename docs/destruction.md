@@ -66,7 +66,7 @@ destructible->breakBlock(index, shooterNode);
 
 - Every standing block within `radius` of the point takes `amount`, less the farther its box is from the point, down to nothing at the radius. A block inside which the point is takes all of it.
 - A block starts with `blockHealth` and breaks when it has none left.
-- A block that breaks is taken out at once: out of the picture and out of the body. What rested on it in the physics world is woken. What it held may come down: see Collapse.
+- A block that breaks is taken out at once: out of the picture and out of the body, and its pieces go flying as rubble (see Rubble). What rested on it in the physics world is woken. What it held may come down: see Collapse.
 - The last argument is who did it, a node, and is given back in the events.
 - `blockAt(worldPoint, reach)` gives the standing block a point is in, or the nearest within `reach`. A ray that hits the destructible's body gives the block too: `PhysicsHit::part` is the block's index plus one.
 
@@ -79,12 +79,12 @@ Blocks that lose their supports, and touch each other, come down together.
 3. **What they hit.** Each thing a falling chunk hits is an `Impact`: the node behind it (`other`: a collider's, a character's), where, how fast they met and with what impulse. What a chunk hits of its own destructible is not told.
 4. **Lying.** A chunk that has been at rest for half a second stops being a body of its own. The heavy ones lie as parts of one static body for the destructible; the light ones lie as nothing that anybody can stand or be stuck on. Both are still drawn.
 
-- At most `Destructible::setMaxMovingChunks` chunks fall at once, of all the destructibles there are: 64 unless set. A chunk that would be one too many crumbles where it is: its blocks go, and the `Collapse` counts fewer `chunks`.
+- At most `Destructible::setMaxMovingChunks` chunks fall at once, of all the destructibles there are: 64 unless set. A chunk that would be one too many crumbles where it is: its blocks go, into rubble, and the `Collapse` counts fewer `chunks`.
 - A chunk lighter than `smallChunkMass` kilograms is a light one: it falls on `smallChunkLayer` in place of `chunkLayer`. Give that layer no collision with the player's and small pieces neither push the player nor block the way. With `smallChunkMass` at 0, as it starts, no chunk is light.
 - A chunk that falls 500 m under the destructible's base is let go, with its blocks.
 - In a scene with physics off there is nothing to fall in: what comes off crumbles.
 - `chunkCount()`, `chunkMoving(index)` and `chunkPlace(index, world)` tell how many chunks there are, falling or lying, and where one is.
-- A chunk stays whole when it lands. A building that loses its lowest storey drops as chunks of `chunkSize`, stands on them, and may fall over.
+- A chunk stays whole when it lands, unless `shatterSpeed` is set: then a chunk that hits something at that speed or more, in metres a second, breaks up there, its blocks into rubble. Without it, a building that loses its lowest storey drops as chunks of `chunkSize`, stands on them, and may fall over.
 
 ## The inside
 
@@ -110,6 +110,28 @@ destructible->blockWorld(block, world);
 - The pieces are points of a grid over the block's box moved about a little: of a size, and a thin wall breaks across and not into leaves.
 
 `Fracture.h` has the two operations by themselves: `meshSection` (the faces of a mesh's section by a plane) and `fracture` / `fractureMesh`.
+
+## Rubble
+
+A block that goes leaves its pieces behind as rubble: thrown, dropped on the ground and left lying. A block goes when damage breaks it, when the chunk it would fall in is one too many, or when its chunk breaks up on landing (`shatterSpeed`).
+
+Rubble is the scene's (`Scene::rubble()`, `Rubble.h`), not the destructible's, and it is for the eye:
+
+- The GPU moves it and draws it, tens of thousands of pieces at once. Each piece falls, turns, bounces and comes to rest.
+- It pushes nothing and stops nothing. It has no collider and no body, and no query finds it. What hits and crushes is the falling chunks.
+- What a piece knows of the world is the ground: a map of heights round the scene's destructibles, as the colliders are from above, taken through the destructibles themselves; and a heap over it, which rises where pieces come to rest, so later pieces lie on earlier ones. It knows no floor over another: rubble from an upper storey falls through the storeys under it to the ground.
+- The map is baked when the destructibles are built, half a metre a cell or coarser, 256 cells a side at most. Scenery that changes afterwards is not seen.
+- The pieces of a block of a building made of pieces are the block's own (The inside): those of a kind of piece are the same shapes all over the scene. A block cut from a mesh leaves pieces of its box, all of the inside material, the same for every block of that size: every block of a cut mesh has a shape of its own, and each shape of rubble is a draw.
+- They are thrown away from where the damage was at about `rubbleSpeed` metres a second; with no damage (a block that crumbles) they come apart with little speed where they are, and those of a chunk that breaks up keep half its speed.
+- There is room for 65 536 pieces in a scene (`Rubble::setCapacity`, 1024 to 262 144). A piece that has come to rest stays until its place is needed: when there is no more room the oldest go. A piece that has moved for 12 seconds, or has fallen far under the map, is let go.
+- Pieces at rest cost their draws and no more: a shadow map keeps them once every piece has had the time to come to rest.
+- `rubble` set to false, `fragments` under 2, or a renderer that does not compute on the GPU: a block that goes leaves nothing.
+
+```cpp
+mh::Rubble& rubble = scene.rubble();
+rubble.setCapacity(131072);
+rubble.clear(); // lets go of every piece
+```
 
 ## Events
 
@@ -154,6 +176,9 @@ The object in a scene file is `"type": "destructible"`.
 | `fragments` | int, 0 to 64 | `8` | How many pieces a block breaks into. Under 2: none. |
 | `insideMaterial` | string | absent | The library material of the inside: the faces on the cuts and inside the pieces. Absent: the first of the block's own. |
 | `insideUvScale` | number | `1` | How many times a unit of length the inside material's texture repeats. Written when it is not 1. |
+| `rubble` | bool | `true` | A block that goes leaves its pieces as rubble. Written when it is false. |
+| `rubbleSpeed` | number | `3` | About how fast, in metres a second, the pieces of a block that breaks are thrown. Written when it is not 3. |
+| `shatterSpeed` | number | `0` | How fast a falling chunk has to hit something to break up. 0: it stays whole. Written when it is not 0. |
 | `layer` | number | Environment | The layer bit of its body. |
 | `warning` | number | `0.5` | Seconds what has lost its supports still stands. 0: none. |
 | `chunkSize` | number | `4` | How large a part of the building falls as one chunk. |

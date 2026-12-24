@@ -15,6 +15,7 @@
 #include "MostlyHarmless/Decal.h"
 #include "MostlyHarmless/Destructible.h"
 #include "MostlyHarmless/Fracture.h"
+#include "MostlyHarmless/Rubble.h"
 #include "MostlyHarmless/DepthPrepass.h"
 #include "MostlyHarmless/Occlusion.h"
 #include "MostlyHarmless/Frustum.h"
@@ -10187,6 +10188,8 @@ void testDestructible()
         scene.draw(renderer);
         // A wall goes: its slab hangs two steps from the other wall, and holds; the copies are one fewer.
         CHECK(scene.damage({22.f, 1.5f, 0.f}, 0.2f, 60.f) == 1 && built->standingCount() == 4);
+        // It leaves its eight pieces as rubble of the scene, the next time the scene runs.
+        CHECK(scene.rubble().spawned() == 0);
         walls = 0;
         for (int k = 0; k < built->drawKindCount(); ++k)
         {
@@ -10194,7 +10197,10 @@ void testDestructible()
         }
         CHECK(walls == 1);
         scene.update(1.f / 60.f);
+        CHECK(scene.rubble().spawned() == 8 && scene.rubble().shapeCount() == 8 && scene.rubble().waiting() == 8);
         scene.draw(renderer);
+        // A renderer that does not compute draws none of it, and nothing waits.
+        CHECK(scene.rubble().waiting() == 0);
         // Its middle slab goes: the far one is cut off, and comes off as a chunk, which is
         // still one of the slab's copies and takes it down with it.
         mh::Destructible::setMaxMovingChunks(8);
@@ -10728,6 +10734,405 @@ void testDestructibleCollapse()
         std::filesystem::remove(path, ec);
     }
 }
+// The rubble of a scene: where pieces are given their places, what the GPU is told, the
+// ground it is given, and what a destructible turns into it.
+void testRubble()
+{
+    struct Write
+    {
+        std::uint32_t buffer = 0;
+        std::size_t offset = 0;
+        std::vector<std::uint8_t> bytes;
+    };
+    class Gpu : public mh::GpuCompute
+    {
+    public:
+        int made = 0;
+        int destroyed = 0;
+        std::vector<std::size_t> sizes;
+        std::vector<Write> writes;
+        std::vector<mh::ComputeDispatch> dispatches;
+        std::vector<float> counts;
+        std::uint32_t createBuffer(std::size_t bytes) override
+        {
+            sizes.push_back(bytes);
+            return static_cast<std::uint32_t>(++made);
+        }
+        void destroyBuffer(std::uint32_t) override { ++destroyed; }
+        std::size_t bufferBytes(std::uint32_t buffer) const override { return buffer >= 1 && buffer <= sizes.size() ? sizes[buffer - 1] : 0; }
+        void writeBuffer(std::uint32_t buffer, std::size_t at, const void* data, std::size_t bytes) override
+        {
+            Write write;
+            write.buffer = buffer;
+            write.offset = at;
+            write.bytes.assign(static_cast<const std::uint8_t*>(data), static_cast<const std::uint8_t*>(data) + bytes);
+            writes.push_back(std::move(write));
+        }
+        std::uint32_t program(const char* name) override
+        {
+            const std::string asked = name ? name : "";
+            return asked == "rubble_spawn" ? 11u : (asked == "rubble_step" ? 12u : 0u);
+        }
+        void dispatch(const mh::ComputeDispatch& run) override
+        {
+            // counts.x and counts.y of the parameters: how many slots, how many new.
+            float params[32] = {};
+            if (run.params && run.paramBytes >= 32 * sizeof(float))
+            {
+                std::memcpy(params, run.params, sizeof(params));
+            }
+            counts.push_back(params[20]);
+            counts.push_back(params[21]);
+            mh::ComputeDispatch kept = run;
+            kept.params = nullptr;
+            dispatches.push_back(kept);
+        }
+        std::uint32_t requestReadback(std::uint32_t, std::size_t, std::size_t) override { return 0; }
+        bool takeReadback(std::uint32_t, void*, std::size_t) override { return false; }
+    };
+    class Drawer : public NullRenderSystem
+    {
+    public:
+        Gpu gpu;
+        bool computes = true;
+        std::vector<mh::InstancedMeshDraw> runs;
+        mh::GpuCompute* compute() override { return computes ? &gpu : nullptr; }
+        void drawMeshInstances(const mh::Mesh&, const mh::Material&, const mh::InstancedMeshDraw& run) override { runs.push_back(run); }
+    };
+    // What the GPU is given for a piece that begins: 96 bytes of piece and the slot.
+    struct NewPiece
+    {
+        float position[4];
+        float rotation[4];
+        float velocity[4];
+        float spin[4];
+        float centre[4];
+        float extra[4];
+        std::uint32_t slot[4];
+    };
+    const auto newPieces = [](const Write& write) {
+        std::vector<NewPiece> out(write.bytes.size() / sizeof(NewPiece));
+        if (!out.empty())
+        {
+            std::memcpy(out.data(), write.bytes.data(), out.size() * sizeof(NewPiece));
+        }
+        return out;
+    };
+    mh::Material stone;
+    const auto materialOf = [&stone](const std::string&) -> const mh::Material* { return &stone; };
+    const auto shapeOf = [](float offset) {
+        mh::RubbleShape shape;
+        shape.mesh = std::make_shared<mh::Mesh>();
+        mh::Vertex vertex{};
+        shape.mesh->setVertices({vertex, vertex, vertex});
+        shape.mesh->setIndices({0, 1, 2, 2, 1, 0});
+        shape.ranges = {{0, 3}, {3, 3}};
+        shape.materialIds = {"Stone", "Inside"};
+        shape.centre = {offset, 0.f, 0.f};
+        shape.halfExtents = {0.2f, 0.1f, 0.3f};
+        shape.volume = 0.02f;
+        return shape;
+    };
+
+    // ---- Places.
+    {
+        mh::Rubble rubble;
+        CHECK(rubble.capacity() == 65536 && rubble.runSize() == 512 && rubble.placesTaken() == 0 && rubble.spawned() == 0);
+        rubble.setCapacity(10);
+        CHECK(rubble.capacity() == 1024 && rubble.runSize() == 8);
+        rubble.setCapacity(1 << 24);
+        CHECK(rubble.capacity() == 262144);
+        rubble.setCapacity(1024);
+        const mh::RubbleShape first = shapeOf(1.f);
+        const int a = rubble.addShape(first);
+        const int b = rubble.addShape(shapeOf(2.f));
+        // The same mesh and run are the same shape; no mesh is none.
+        CHECK(a == 0 && b == 1 && rubble.addShape(first) == a && rubble.addShape(mh::RubbleShape{}) == -1 && rubble.shapeCount() == 2);
+        CHECK(rubble.shape(a) && near(rubble.shape(a)->centre.x, 1.f) && rubble.shape(7) == nullptr);
+        CHECK(rubble.sharedShapes("wall") == nullptr);
+        rubble.shareShapes("wall", {a, b});
+        CHECK(rubble.sharedShapes("wall") && rubble.sharedShapes("wall")->size() == 2);
+
+        Drawer renderer;
+        // Nothing yet: nothing is made on the GPU.
+        rubble.submit(renderer, nullptr, materialOf);
+        CHECK(renderer.gpu.made == 0 && renderer.runs.empty());
+        // Twenty pieces of one shape, twice the size of its mesh, 5 up at x 10: three runs
+        // of eight slots, the last with four.
+        const mh::Matrix4 where = mh::Matrix4::translation({10.f, 5.f, 0.f}) * mh::Matrix4::scale({2.f, 2.f, 2.f});
+        for (int i = 0; i < 20; ++i)
+        {
+            rubble.spawn(a, where, {1.f, 2.f, 3.f}, {0.f, 4.f, 0.f});
+        }
+        rubble.spawn(9, where, {}, {});
+        CHECK(rubble.spawned() == 20 && rubble.waiting() == 20 && rubble.placesTaken() == 20 && rubble.sinceLastSpawn() == 0.f);
+        rubble.update(1.f / 60.f);
+        rubble.submit(renderer, nullptr, materialOf);
+        Gpu& gpu = renderer.gpu;
+        // Pieces, records (one more, the one that is no piece), the new ones, the ground and its heap.
+        CHECK(gpu.made == 5 && gpu.sizes.size() == 5 && gpu.sizes[0] == 1024u * 96u && gpu.sizes[1] == 1025u * sizeof(mh::InstanceMatrices));
+        CHECK(rubble.waiting() == 0 && gpu.dispatches.size() == 2 && gpu.dispatches[0].program == 11u && gpu.dispatches[1].program == 12u);
+        // The step goes over the three runs that hold something: 24 slots; 20 were new.
+        CHECK(gpu.counts.size() == 4 && near(gpu.counts[0], 24.f) && near(gpu.counts[1], 20.f) && gpu.dispatches[1].groupsX == 1);
+        std::vector<NewPiece> begun;
+        for (const Write& write : gpu.writes)
+        {
+            if (write.buffer == 3)
+            {
+                begun = newPieces(write);
+            }
+        }
+        CHECK(begun.size() == 20);
+        if (begun.size() == 20)
+        {
+            bool inOrder = true;
+            for (std::size_t i = 0; i < begun.size(); ++i)
+            {
+                inOrder = inOrder && begun[i].slot[0] == i;
+            }
+            CHECK(inOrder);
+            // Its middle is where the mesh's middle is put: 10 + 2 * 1; it moves, with its
+            // speed and its spin; it meets the ground with its thin side, doubled; and it
+            // holds 8 times what the shape does, and a little more for lying loose.
+            CHECK(near(begun[0].position[0], 12.f) && near(begun[0].position[1], 5.f) && near(begun[0].position[3], 1.f));
+            CHECK(near(begun[0].velocity[1], 2.f) && near(begun[0].velocity[3], 0.2f) && near(begun[0].spin[1], 4.f) && near(begun[0].centre[3], 2.f));
+            CHECK(begun[0].extra[0] > 0.02f * 8.f && begun[0].extra[0] < 0.02f * 8.f * 2.f);
+        }
+        // Each run is a list for each of the shape's two materials, after the record that
+        // is no piece; while a piece may still move no shadow map keeps them.
+        CHECK(renderer.runs.size() == 6);
+        if (renderer.runs.size() == 6)
+        {
+            CHECK(renderer.runs[0].firstRecord == 1 && renderer.runs[0].count == 8 && renderer.runs[0].indexOffset == 0 && renderer.runs[1].indexOffset == 3);
+            CHECK(renderer.runs[2].firstRecord == 9 && renderer.runs[4].firstRecord == 17 && renderer.runs[4].count == 4);
+            CHECK(renderer.runs[0].castShadows && renderer.runs[0].stillKey == 0);
+        }
+        // After as long as a piece may move, they are all at rest, and one may.
+        renderer.runs.clear();
+        rubble.update(13.f);
+        rubble.submit(renderer, nullptr, materialOf);
+        CHECK(renderer.runs.size() == 6 && renderer.runs[0].stillKey != 0 && renderer.runs[0].stillKey != renderer.runs[2].stillKey);
+        // Until another begins.
+        renderer.runs.clear();
+        rubble.spawn(a, where, {}, {});
+        rubble.submit(renderer, nullptr, materialOf);
+        CHECK(renderer.runs.size() == 6 && renderer.runs[0].stillKey == 0 && rubble.placesTaken() == 21);
+
+        // Every place taken by the one shape: its next piece takes the place of its oldest.
+        for (int i = 21; i < 1024; ++i)
+        {
+            rubble.spawn(a, where, {}, {});
+        }
+        CHECK(rubble.placesTaken() == 1024);
+        while (rubble.waiting() > 0)
+        {
+            rubble.submit(renderer, nullptr, materialOf);
+        }
+        gpu.writes.clear();
+        rubble.spawn(a, where, {}, {});
+        rubble.submit(renderer, nullptr, materialOf);
+        begun.clear();
+        for (const Write& write : gpu.writes)
+        {
+            if (write.buffer == 3)
+            {
+                begun = newPieces(write);
+            }
+        }
+        CHECK(rubble.placesTaken() == 1024 && begun.size() == 1 && begun[0].slot[0] == 0);
+        // Another shape has no run: it takes the oldest, whose other pieces go.
+        gpu.writes.clear();
+        rubble.spawn(b, where, {}, {});
+        rubble.submit(renderer, nullptr, materialOf);
+        begun.clear();
+        for (const Write& write : gpu.writes)
+        {
+            if (write.buffer == 3)
+            {
+                begun = newPieces(write);
+            }
+        }
+        CHECK(begun.size() == 8 && rubble.placesTaken() == 1024 - 7);
+        if (begun.size() == 8)
+        {
+            // Seven places emptied and the new piece in the first of the run, all in one run.
+            int emptied = 0;
+            int filled = 0;
+            const std::uint32_t run = begun[7].slot[0] / 8u;
+            bool oneRun = true;
+            for (const NewPiece& piece : begun)
+            {
+                emptied += piece.position[3] == 0.f ? 1 : 0;
+                filled += piece.position[3] == 1.f ? 1 : 0;
+                oneRun = oneRun && piece.slot[0] / 8u == run;
+            }
+            CHECK(emptied == 7 && filled == 1 && oneRun && begun[7].slot[0] % 8u == 0 && near(begun[7].centre[0], 2.f));
+        }
+        // Let go of: every place is free, and the GPU's are emptied with the heap.
+        gpu.writes.clear();
+        rubble.clear();
+        CHECK(rubble.placesTaken() == 0 && rubble.waiting() == 0);
+        rubble.submit(renderer, nullptr, materialOf);
+        bool emptiedAll = false;
+        for (const Write& write : gpu.writes)
+        {
+            emptiedAll = emptiedAll || (write.buffer == 1 && write.bytes.size() == 1024u * 96u);
+        }
+        CHECK(emptiedAll);
+        // A renderer that does not compute: nothing waits, nothing is drawn, the buffers go.
+        renderer.runs.clear();
+        rubble.spawn(a, where, {}, {});
+        renderer.computes = false;
+        rubble.submit(renderer, nullptr, materialOf);
+        CHECK(rubble.waiting() == 0 && renderer.runs.empty() && gpu.destroyed == gpu.made);
+    }
+
+    // ---- The ground: what is under the destructibles, through them.
+    {
+        mh::Scene scene;
+        scene.physics().setSingleThreaded(true);
+        mh::Node* ground = scene.createEmptyNode(&scene.root(), "Ground");
+        ground->setPosition({0.f, -0.5f, 0.f});
+        scene.addCollider(ground)->setHalfExtents({50.f, 0.5f, 50.f});
+        // A step 2 high on one side, a collider as the ground is.
+        mh::Node* step = scene.createEmptyNode(&scene.root(), "Step");
+        step->setPosition({6.f, 1.f, 0.f});
+        scene.addCollider(step)->setHalfExtents({2.f, 1.f, 8.f});
+        // And a slab 5 up over the middle that is a compound, as a building's body is.
+        mh::CompoundPart slab;
+        slab.position = {0.f, 5.f, 0.f};
+        slab.halfExtents = {3.f, 0.2f, 3.f};
+        mh::CompoundDesc roof;
+        roof.parts = &slab;
+        roof.partCount = 1;
+        // With a node behind it, as a destructible's has: a ray finds no body that has none.
+        roof.owner = scene.createEmptyNode(&scene.root(), "Building");
+        const std::uint32_t roofBody = scene.physics().createCompound(roof);
+        CHECK(roofBody != 0);
+        scene.update(1.f / 60.f);
+        // A ray that looks for what does not move finds it, and says it is a compound.
+        mh::PhysicsHit over;
+        CHECK(scene.physics().raycastStatic({0.f, 9.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, over) && over.compound == roofBody && near(over.point.y, 5.2f, 0.01f));
+        Drawer renderer;
+        mh::Rubble rubble;
+        const int shape = rubble.addShape(shapeOf(0.f));
+        rubble.setRegion({-8.f, -2.f, -8.f}, {8.f, 10.f, 8.f});
+        rubble.spawn(shape, mh::Matrix4::identity(), {}, {});
+        rubble.submit(renderer, &scene.physics(), materialOf);
+        // The map: 32 by 32 cells of half a metre, written to the fourth buffer.
+        std::vector<float> heights;
+        for (const Write& write : renderer.gpu.writes)
+        {
+            if (write.buffer == 4)
+            {
+                heights.resize(write.bytes.size() / sizeof(float));
+                std::memcpy(heights.data(), write.bytes.data(), heights.size() * sizeof(float));
+            }
+        }
+        CHECK(heights.size() == 32u * 32u);
+        if (heights.size() == 32u * 32u)
+        {
+            const auto at = [&heights](float x, float z) {
+                return heights[static_cast<std::size_t>((z + 8.f) / 0.5f) * 32u + static_cast<std::size_t>((x + 8.f) / 0.5f)];
+            };
+            // The ground at 0 under the slab, which is passed through, and beside it; the
+            // step at 2.
+            CHECK(near(at(0.2f, 0.2f), 0.f, 0.05f) && near(at(-6.f, 3.f), 0.f, 0.05f) && near(at(6.2f, 0.2f), 2.f, 0.05f));
+        }
+    }
+
+    // ---- What a destructible turns into rubble.
+    {
+        std::vector<mh::DestructibleBlock> blocks;
+        const auto add = [&blocks](const mh::vector3& position, const mh::vector3& half) {
+            mh::DestructibleBlock block;
+            block.position = position;
+            block.halfExtents = half;
+            blocks.push_back(block);
+        };
+        // Blocks given by code have no mesh: nothing of them to scatter.
+        add({0.f, 1.5f, 0.f}, {0.25f, 1.5f, 0.25f});
+        mh::Scene scene;
+        scene.physics().setSingleThreaded(true);
+        mh::Node* node = scene.createDestructibleNode(&scene.root(), "Post");
+        mh::Destructible* post = nullptr;
+        for (const auto& object : node->objects())
+        {
+            post = object && object->asDestructible() ? object->asDestructible() : post;
+        }
+        CHECK(post && post->rubble() && near(post->rubbleSpeed(), 3.f) && post->shatterSpeed() == 0.f);
+        if (post)
+        {
+            post->setBlocks(blocks);
+            post->setRubbleSpeed(-1.f);
+            post->setShatterSpeed(-4.f);
+            CHECK(post->rubbleSpeed() == 0.f && post->shatterSpeed() == 0.f);
+            mh::vector3 middle;
+            float reach = 0.f;
+            CHECK(post->worldBounds(middle, reach) && near(middle.y, 1.5f) && reach > 1.5f && reach < 2.f);
+            CHECK(post->breakBlock(0));
+            scene.update(1.f / 60.f);
+            CHECK(scene.rubble().spawned() == 0);
+        }
+    }
+
+    // ---- A chunk that breaks up when it lands: a block over another, the lower one broken,
+    // the upper one falling 3 m onto the ground at over 7 m/s. With no speed set it lies
+    // there whole; with one under that, its blocks go where it hit.
+    {
+        const int limit = mh::Destructible::maxMovingChunks();
+        mh::Destructible::setMaxMovingChunks(8);
+        for (const float shatter : {0.f, 4.f, 20.f})
+        {
+            mh::Scene scene;
+            scene.physics().setSingleThreaded(true);
+            mh::Node* ground = scene.createEmptyNode(&scene.root(), "Ground");
+            ground->setPosition({0.f, -0.5f, 0.f});
+            scene.addCollider(ground)->setHalfExtents({20.f, 0.5f, 20.f});
+            mh::Node* node = scene.createDestructibleNode(&scene.root(), "Post");
+            mh::Destructible* post = nullptr;
+            for (const auto& object : node->objects())
+            {
+                post = object && object->asDestructible() ? object->asDestructible() : post;
+            }
+            if (!post)
+            {
+                CHECK(false);
+                continue;
+            }
+            std::vector<mh::DestructibleBlock> blocks(2);
+            blocks[0].position = {0.f, 1.5f, 0.f};
+            blocks[0].halfExtents = {0.5f, 1.5f, 0.5f};
+            blocks[1].position = {0.f, 4.f, 0.f};
+            blocks[1].halfExtents = {0.5f, 1.f, 0.5f};
+            post->setBlocks(blocks);
+            post->setWarning(0.f);
+            post->setShatterSpeed(shatter);
+            for (int i = 0; i < 3; ++i)
+            {
+                scene.update(1.f / 60.f);
+            }
+            CHECK(post->breakBlock(0) && post->chunkCount() == 1 && post->chunkMoving(0));
+            bool hit = false;
+            for (int i = 0; i < 240; ++i)
+            {
+                scene.update(1.f / 60.f);
+                for (const mh::DestructibleEvent& event : post->events())
+                {
+                    hit = hit || (event.type == mh::DestructibleEventType::Impact && event.other == ground && event.speed > 5.f);
+                }
+            }
+            mh::Matrix4 where;
+            const bool whole = post->chunkPlace(0, where);
+            // It hit the ground either way, and moves no more; it is still there only when
+            // it did not hit hard enough to break up.
+            CHECK(hit && !post->chunkMoving(0) && whole == (shatter == 0.f || shatter > 10.f));
+            CHECK(mh::Destructible::movingChunks() == 0);
+        }
+        mh::Destructible::setMaxMovingChunks(limit);
+    }
+}
+
 // Cutting meshes: the face a plane leaves in a solid, and a mesh broken into pieces that
 // fit together.
 void testFracture()
@@ -11284,6 +11689,10 @@ void testDestructibleBatches()
             mh::Destructible::setMaxMovingChunks(movingBefore);
             return;
         }
+        // What breaks here leaves no rubble: that is testRubble's, and its buffers and its
+        // draws are not what is counted here.
+        a->setRubble(false);
+        b->setRubble(false);
         scene.update(1.f / 60.f);
         CHECK(a->built() && b->built() && a->drawKindCount() == 2 && b->drawKindCount() == 2);
         Records& gpu = renderer.records;
@@ -39311,6 +39720,7 @@ int main()
     testDestructibleCollapse();
     testDestructibleBatches();
     testFracture();
+    testRubble();
     testDrawToFarPlane();
     testLightShafts();
     testGamepadInput();

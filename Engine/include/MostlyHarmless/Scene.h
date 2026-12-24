@@ -60,6 +60,7 @@ class VirtualGeometry;
 class VirtualGeometryPass;
 class Destructible;
 class InstanceBatches;
+class Rubble;
 struct VirtualGeometryStats;
 struct VirtualMeshData;
 class Collider;
@@ -327,6 +328,9 @@ public:
     // Puts a Destructible on a node: the meshes under it become its blocks. The one already
     // there, if any.
     Destructible* addDestructible(Node* node);
+    // The rubble of the scene (Rubble.h): the pieces what breaks turns into, moved and drawn
+    // by the GPU. Made the first time it is asked for.
+    Rubble& rubble();
     // Damage at a point of the world to every Destructible of the scene it reaches
     // (Destructible::damage). Returns how many blocks it broke.
     int damage(const vector3& point, float radius, float amount, Node* by = nullptr);
@@ -814,6 +818,8 @@ private:
     // Appended. The pieces of every destructible, drawn a list for each kind of piece in the
     // scene (InstanceBatch.h), made when the first one is drawn.
     std::unique_ptr<InstanceBatches> m_pieceBatches;
+    // Appended. rubble()'s.
+    std::unique_ptr<Rubble> m_rubbleSystem;
 };
 
 } // namespace mh

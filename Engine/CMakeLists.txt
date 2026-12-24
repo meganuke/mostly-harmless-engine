@@ -154,6 +154,7 @@ set(MH_SOURCES
     src/CityBuilder.cpp
     src/Destructible.cpp
     src/Fracture.cpp
+    src/Rubble.cpp
     src/Cutscene.cpp
     src/Log.cpp
     src/Layer.cpp
@@ -348,8 +349,8 @@ endforeach()
 # Compute programs (GpuCompute.h): written once here, built to SPIR-V for Vulkan and, from
 # that, to each other backend's form. Add a new one to this list, and a new include it
 # takes to MH_COMPUTE_INCLUDES.
-set(MH_COMPUTE_SHADERS compute_test.comp instance_clip.comp swarm_clear.comp swarm_grid.comp swarm_step.comp swarm_draw.comp swarm_spawn.comp swarm_probe.comp swarm_hit.comp swarm_report.comp swarm_doll_start.comp swarm_doll_step.comp swarm_doll_draw.comp liquid_clear.comp liquid_p2g.comp liquid_force.comp liquid_grid.comp liquid_g2p.comp liquid_emit.comp liquid_present.comp liquid_report.comp liquid_column.comp surface_step.comp surface_report.comp virtual_clear.comp virtual_walk.comp virtual_cull.comp virtual_raster.comp virtual_pyramid.comp)
-set(MH_COMPUTE_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/swarm_common.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/swarm_ragdoll.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/liquid_common.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/surface_common.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_types.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_params.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_fetch.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_pyramid.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_cull_body.glsl)
+set(MH_COMPUTE_SHADERS compute_test.comp instance_clip.comp rubble_spawn.comp rubble_step.comp swarm_clear.comp swarm_grid.comp swarm_step.comp swarm_draw.comp swarm_spawn.comp swarm_probe.comp swarm_hit.comp swarm_report.comp swarm_doll_start.comp swarm_doll_step.comp swarm_doll_draw.comp liquid_clear.comp liquid_p2g.comp liquid_force.comp liquid_grid.comp liquid_g2p.comp liquid_emit.comp liquid_present.comp liquid_report.comp liquid_column.comp surface_step.comp surface_report.comp virtual_clear.comp virtual_walk.comp virtual_cull.comp virtual_raster.comp virtual_pyramid.comp)
+set(MH_COMPUTE_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/rubble_common.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/swarm_common.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/swarm_ragdoll.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/liquid_common.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/surface_common.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_types.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_params.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_fetch.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_pyramid.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/virtual_cull_body.glsl)
 foreach(shader ${MH_COMPUTE_SHADERS})
     add_custom_command(
         OUTPUT ${MH_VK_SPV_DIR}/${shader}.spv

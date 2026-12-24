@@ -1,0 +1,160 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Rubble, once a frame: every piece falls, turns, meets the ground and comes to rest, and
+// becomes the instance matrix of its shape.
+//
+// The ground is a map of heights (what the scene's colliders are from above, baked on the
+// CPU) with a heap over it: a piece that comes to rest raises the heap of its cell by what
+// it holds, so the pieces that come after lie on those that came before without any piece
+// knowing of another. Rubble is for the eye: it pushes nothing.
+
+layout(local_size_x = 64) in;
+
+#include "rubble_common.glsl"
+
+layout(std430, set = 0, binding = 1) buffer Pieces
+{
+    RubblePiece pieces[];
+} uPieces;
+
+struct Instance
+{
+    mat4 world;
+    mat4 clip;
+};
+
+// Record 0 is not drawn (RenderSystem::drawMeshInstances): piece i is record i + 1.
+layout(std430, set = 0, binding = 2) buffer Instances
+{
+    Instance instances[];
+} uInstances;
+
+layout(std430, set = 0, binding = 3) buffer Heights
+{
+    float heights[];
+} uHeights;
+
+// How much rubble lies in each cell, in counts of mapSize.z metres of height.
+layout(std430, set = 0, binding = 4) buffer Heap
+{
+    uint counts[];
+} uHeap;
+
+ivec2 cellOf(vec2 at)
+{
+    ivec2 size = ivec2(uRubble.mapSize.xy);
+    return clamp(ivec2(floor(at)), ivec2(0), size - ivec2(1));
+}
+
+float groundAt(ivec2 cell)
+{
+    int index = cell.y * int(uRubble.mapSize.x) + cell.x;
+    return uHeights.heights[index] + float(uHeap.counts[index]) * uRubble.mapSize.z;
+}
+
+// The ground under a point, between the middles of the four cells round it.
+float groundUnder(vec3 point)
+{
+    vec2 at = (point.xz - uRubble.mapLow.xz) / uRubble.mapLow.w - vec2(0.5);
+    vec2 part = fract(at);
+    ivec2 base = ivec2(floor(at));
+    float a = groundAt(cellOf(vec2(base)));
+    float b = groundAt(cellOf(vec2(base + ivec2(1, 0))));
+    float c = groundAt(cellOf(vec2(base + ivec2(0, 1))));
+    float d = groundAt(cellOf(vec2(base + ivec2(1, 1))));
+    return mix(mix(a, b, part.x), mix(c, d, part.x), part.y);
+}
+
+mat3 turnOf(vec4 q)
+{
+    float x = q.x;
+    float y = q.y;
+    float z = q.z;
+    float w = q.w;
+    return mat3(
+        vec3(1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + z * w), 2.0 * (x * z - y * w)),
+        vec3(2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * w)),
+        vec3(2.0 * (x * z + y * w), 2.0 * (y * z - x * w), 1.0 - 2.0 * (x * x + y * y)));
+}
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= uint(uRubble.counts.x))
+    {
+        return;
+    }
+    RubblePiece piece = uPieces.pieces[index];
+    float state = piece.position.w;
+    if (state < 0.5)
+    {
+        uInstances.instances[index + 1u].world = mat4(0.0);
+        uInstances.instances[index + 1u].clip = mat4(0.0);
+        return;
+    }
+    float dt = uRubble.step.x;
+    if (state < 1.5 && dt > 0.0)
+    {
+        vec3 position = piece.position.xyz;
+        vec3 velocity = piece.velocity.xyz;
+        vec3 spin = piece.spin.xyz;
+        float radius = piece.velocity.w;
+        float age = piece.spin.w + dt;
+        velocity.y += uRubble.step.y * dt;
+        position += velocity * dt;
+        // Turned by its spin: the quaternion's own rate.
+        vec4 q = piece.rotation;
+        vec4 rate = vec4(
+            spin.x * q.w + spin.y * q.z - spin.z * q.y,
+            spin.y * q.w + spin.z * q.x - spin.x * q.z,
+            spin.z * q.w + spin.x * q.y - spin.y * q.x,
+            -spin.x * q.x - spin.y * q.y - spin.z * q.z);
+        q = normalize(q + rate * (0.5 * dt));
+        float ground = groundUnder(position);
+        if (position.y - radius < ground)
+        {
+            position.y = ground + radius;
+            if (velocity.y < 0.0)
+            {
+                velocity.y = -velocity.y * uRubble.step.z;
+            }
+            velocity.xz *= max(1.0 - uRubble.step.w, 0.0);
+            spin *= 0.7;
+            // Slow enough on the ground: it lies there, and the heap is that much higher.
+            if (length(velocity) < uRubble.counts.z && age > 0.25)
+            {
+                state = 2.0;
+                velocity = vec3(0.0);
+                spin = vec3(0.0);
+                ivec2 cell = cellOf((position.xz - uRubble.mapLow.xz) / uRubble.mapLow.w);
+                float raised = piece.extra.x / (uRubble.mapLow.w * uRubble.mapLow.w);
+                atomicAdd(uHeap.counts[cell.y * int(uRubble.mapSize.x) + cell.x], uint(max(raised / uRubble.mapSize.z, 0.0) + 0.5));
+            }
+        }
+        // One that has moved too long, or has fallen out of the world, goes.
+        if (state < 1.5 && (age > uRubble.counts.w || position.y < uRubble.mapLow.y - 200.0))
+        {
+            state = 0.0;
+        }
+        piece.position = vec4(position, state);
+        piece.rotation = q;
+        piece.velocity = vec4(velocity, radius);
+        piece.spin = vec4(spin, age);
+        uPieces.pieces[index] = piece;
+    }
+    if (state < 0.5)
+    {
+        uInstances.instances[index + 1u].world = mat4(0.0);
+        uInstances.instances[index + 1u].clip = mat4(0.0);
+        return;
+    }
+    mat3 turn = turnOf(piece.rotation) * piece.centre.w;
+    mat4 world = mat4(
+        vec4(turn[0], 0.0),
+        vec4(turn[1], 0.0),
+        vec4(turn[2], 0.0),
+        vec4(piece.position.xyz - turn * piece.centre.xyz, 1.0));
+    uInstances.instances[index + 1u].world = world;
+    uInstances.instances[index + 1u].clip = uRubble.viewProj * world;
+}

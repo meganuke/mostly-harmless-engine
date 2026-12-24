@@ -7,6 +7,7 @@
 #include "MostlyHarmless/MeshInstances.h"
 #include "MostlyHarmless/Node.h"
 #include "MostlyHarmless/PhysicsWorld.h"
+#include "MostlyHarmless/Rubble.h"
 #include "MostlyHarmless/Scene.h"
 
 #include <algorithm>
@@ -188,6 +189,28 @@ void Destructible::setFragments(int count)
         kind.piecesTried = false;
     }
     m_cutPieces.clear();
+}
+
+void Destructible::setRubbleSpeed(float speed)
+{
+    m_rubbleSpeed = speed >= 0.f ? std::min(speed, 200.f) : 0.f;
+}
+
+void Destructible::setShatterSpeed(float speed)
+{
+    m_shatterSpeed = speed > 0.f ? std::min(speed, 1000.f) : 0.f;
+}
+
+bool Destructible::worldBounds(vector3& centre, float& radius) const
+{
+    const Node* owner = node();
+    if (!owner || !m_built || m_blocks.empty())
+    {
+        return false;
+    }
+    centre = worldPoint(m_middle);
+    radius = m_reach * lengthScale(owner->worldMatrix());
+    return true;
 }
 
 void Destructible::setCell(const vector3& size)
@@ -601,6 +624,18 @@ void Destructible::removeBlock(int index, bool keepDrawn)
     {
         return;
     }
+    // What it leaves: its pieces, scattered by the next update.
+    if (m_toRubble && m_fragments >= 2)
+    {
+        Scattered gone;
+        gone.block = index;
+        if (blockWorld(index, gone.world))
+        {
+            gone.blast = m_blasting;
+            gone.from = m_blastPoint;
+            m_scattered.push_back(gone);
+        }
+    }
     // Its copy: the last of its kind takes its place.
     Drawn& drawn = m_drawn[static_cast<std::size_t>(index)];
     if (drawn.kind >= 0 && drawn.kind < static_cast<int>(m_kinds.size()) && drawn.copy >= 0)
@@ -917,6 +952,14 @@ int Destructible::damage(const vector3& point, float radius, float amount, Node*
     {
         return 0;
     }
+    // What breaks now is thrown away from here.
+    struct Blast
+    {
+        Destructible& of;
+        ~Blast() { of.m_blasting = false; }
+    } blast{*this};
+    m_blasting = true;
+    m_blastPoint = point;
     std::vector<int> broken;
     for (std::size_t i = 0; i < m_blocks.size(); ++i)
     {
@@ -1673,7 +1716,12 @@ const Fractured* Destructible::fractured(Scene& scene, int block)
     {
         kind.piecesTried = true;
         const Mesh* mesh = kind.meshId.empty() ? nullptr : scene.mesh(kind.meshId);
-        settings.seed = static_cast<std::uint32_t>(kindIndex) * 7919u + 1u;
+        // By the mesh's name: the same piece breaks the same way wherever it is.
+        settings.seed = 1u;
+        for (const char letter : kind.meshId)
+        {
+            settings.seed = settings.seed * 16777619u + static_cast<std::uint8_t>(letter);
+        }
         auto made = std::make_unique<Fractured>();
         if (mesh && fractureMesh(*mesh, settings, *made))
         {
@@ -1814,12 +1862,14 @@ void Destructible::updateChunks()
             {
                 continue;
             }
-            for (const Chunk& chunk : m_chunks)
+            for (Chunk& chunk : m_chunks)
             {
                 if (chunk.body != contact.compound)
                 {
                     continue;
                 }
+                // Hard enough, and it breaks up: after the frame's hits are told.
+                chunk.shatter = chunk.shatter || (m_shatterSpeed > 0.f && chunk.moving && contact.speed >= m_shatterSpeed);
                 DestructibleEvent event;
                 event.type = DestructibleEventType::Impact;
                 event.block = contact.part > 0 ? static_cast<int>(contact.part) - 1 : (chunk.blocks.empty() ? -1 : chunk.blocks.front());
@@ -1842,6 +1892,25 @@ void Destructible::updateChunks()
     {
         if (!chunk.moving)
         {
+            continue;
+        }
+        if (chunk.shatter && world && m_world->compoundAlive(chunk.body))
+        {
+            // Its blocks go where they are, each into its pieces, with the chunk's speed.
+            vector3 linear;
+            vector3 angular;
+            m_world->compoundVelocity(chunk.body, linear, angular);
+            for (const int index : chunk.blocks)
+            {
+                Scattered gone;
+                gone.block = index;
+                if (m_toRubble && m_fragments >= 2 && blockWorld(index, gone.world))
+                {
+                    gone.velocity = linear * 0.5f;
+                    m_scattered.push_back(gone);
+                }
+            }
+            layDown(chunk, true);
             continue;
         }
         if (!world || !m_world->compoundAlive(chunk.body))
@@ -2038,6 +2107,176 @@ void Destructible::update(Scene& scene, float dt, bool stepping)
         comeOff(doomed.blocks, doomed.by);
     }
     updateChunks();
+    scatter(scene);
+}
+
+void Destructible::scatter(Scene& scene)
+{
+    if (m_scattered.empty())
+    {
+        return;
+    }
+    std::vector<Scattered> list;
+    list.swap(m_scattered);
+    Rubble& rubble = scene.rubble();
+    const auto random = [this]() {
+        m_scatterSeed ^= m_scatterSeed << 13;
+        m_scatterSeed ^= m_scatterSeed >> 17;
+        m_scatterSeed ^= m_scatterSeed << 5;
+        return static_cast<float>(m_scatterSeed >> 8) / 16777216.f;
+    };
+    const std::string none;
+    const std::string settingsName = "|" + m_insideMaterialId + "|" + std::to_string(m_fragments) + "|" + std::to_string(m_insideUvScale);
+    for (const Scattered& gone : list)
+    {
+        // The shapes of the block's pieces to the scene's rubble. They are kept there under
+        // a name, so that every destructible that breaks the same thing the same way has
+        // the same shapes: a shape is a draw.
+        Matrix4 world = gone.world;
+        std::string name;
+        const std::vector<std::string>* materials = &m_materialIds;
+        bool allInside = false;
+        vector3 half;
+        int kindIndex = -1;
+        if (m_cutBuilt)
+        {
+            // Every block of a cut mesh has pieces of its own, too many to be a draw each:
+            // its rubble is the pieces of a box of the block's size, of the inside
+            // material, the same for every block of that size, where the block's box is.
+            const DestructibleBlock& block = m_blocks[static_cast<std::size_t>(gone.block)];
+            half = {std::max(block.halfExtents.x, 0.02f), std::max(block.halfExtents.y, 0.02f), std::max(block.halfExtents.z, 0.02f)};
+            const auto centimetres = [](float value) { return std::min(std::lround(value * 100.f), 1048575l); };
+            name = "box|" + std::to_string(centimetres(half.x)) + "x" + std::to_string(centimetres(half.y)) + "x" + std::to_string(centimetres(half.z)) +
+                   settingsName;
+            allInside = true;
+            world = gone.world * placeOf(block.position, block.rotation);
+        }
+        else
+        {
+            kindIndex = static_cast<std::size_t>(gone.block) < m_kindOf.size() ? m_kindOf[static_cast<std::size_t>(gone.block)] : -1;
+            if (kindIndex < 0 || kindIndex >= static_cast<int>(m_kinds.size()))
+            {
+                continue;
+            }
+            const Kind& kind = m_kinds[static_cast<std::size_t>(kindIndex)];
+            materials = &kind.materialIds;
+            name = "mesh|" + kind.meshId;
+            for (const std::string& id : kind.materialIds)
+            {
+                name += "|" + id;
+            }
+            name += settingsName;
+        }
+        const std::vector<int>* shapes = rubble.sharedShapes(name);
+        if (!shapes)
+        {
+            Fractured ofBox;
+            const Fractured* pieces = nullptr;
+            if (m_cutBuilt)
+            {
+                std::vector<Vertex> corners;
+                std::vector<std::uint32_t> triangles;
+                const auto face = [&](const vector3& a, const vector3& b, const vector3& c, const vector3& d) {
+                    const std::uint32_t first = static_cast<std::uint32_t>(corners.size());
+                    const vector3 normal = cross(b - a, c - a).normalized();
+                    const vector3 along = (b - a).normalized();
+                    const vector3 up = cross(normal, along);
+                    for (const vector3& at : {a, b, c, d})
+                    {
+                        Vertex vertex;
+                        vertex.position = at;
+                        vertex.normal = normal;
+                        vertex.tangent = along;
+                        vertex.texCoord = {dot(at, along) * m_insideUvScale, dot(at, up) * m_insideUvScale};
+                        corners.push_back(vertex);
+                    }
+                    triangles.insert(triangles.end(), {first, first + 1, first + 2, first, first + 2, first + 3});
+                };
+                const float x = half.x;
+                const float y = half.y;
+                const float z = half.z;
+                face({-x, -y, z}, {x, -y, z}, {x, y, z}, {-x, y, z});
+                face({x, -y, -z}, {-x, -y, -z}, {-x, y, -z}, {x, y, -z});
+                face({x, -y, z}, {x, -y, -z}, {x, y, -z}, {x, y, z});
+                face({-x, -y, -z}, {-x, -y, z}, {-x, y, z}, {-x, y, -z});
+                face({-x, -y, -z}, {x, -y, -z}, {x, -y, z}, {-x, -y, z});
+                face({-x, y, z}, {x, y, z}, {x, y, -z}, {-x, y, -z});
+                FractureSource source;
+                source.vertices = corners.data();
+                source.vertexCount = corners.size();
+                source.indices = triangles.data();
+                source.indexCount = triangles.size();
+                FractureSettings settings;
+                settings.pieces = m_fragments;
+                settings.uvScale = m_insideUvScale;
+                settings.seed = 1u;
+                for (const char letter : name)
+                {
+                    settings.seed = settings.seed * 16777619u + static_cast<std::uint8_t>(letter);
+                }
+                if (fracture(source, settings, ofBox))
+                {
+                    pieces = &ofBox;
+                }
+            }
+            else
+            {
+                pieces = fractured(scene, gone.block);
+            }
+            std::vector<int> made;
+            if (pieces && !pieces->pieces.empty())
+            {
+                const std::shared_ptr<Mesh> mesh = std::make_shared<Mesh>();
+                mesh->setVertices(pieces->vertices);
+                mesh->setIndices(pieces->indices);
+                const std::string& first = materials->empty() ? none : (*materials)[0];
+                for (const FracturePiece& piece : pieces->pieces)
+                {
+                    RubbleShape shape;
+                    shape.mesh = mesh;
+                    shape.ranges = piece.ranges;
+                    for (std::size_t part = 0; part < piece.ranges.size(); ++part)
+                    {
+                        // The last run is the faces inside.
+                        if (allInside || part + 1 == piece.ranges.size())
+                        {
+                            shape.materialIds.push_back(!m_insideMaterialId.empty() ? m_insideMaterialId : first);
+                        }
+                        else
+                        {
+                            shape.materialIds.push_back(part < materials->size() && !(*materials)[part].empty() ? (*materials)[part] : first);
+                        }
+                    }
+                    shape.centre = piece.centre;
+                    shape.halfExtents = piece.halfExtents;
+                    shape.volume = piece.volume;
+                    made.push_back(rubble.addShape(shape));
+                }
+            }
+            // Kept even when nothing came of it: it is not tried again.
+            rubble.shareShapes(name, std::move(made));
+            shapes = rubble.sharedShapes(name);
+        }
+        for (std::size_t p = 0; shapes && p < shapes->size(); ++p)
+        {
+            const RubbleShape* form = rubble.shape((*shapes)[p]);
+            if (!form)
+            {
+                continue;
+            }
+            const vector3 middle = transformed(world, form->centre);
+            vector3 away{random() - 0.5f, random() - 0.5f, random() - 0.5f};
+            if (gone.blast && (middle - gone.from).lengthSquared() > 1.0e-8f)
+            {
+                away = (middle - gone.from).normalized() + away * 0.6f;
+            }
+            away = away.lengthSquared() > 1.0e-8f ? away.normalized() : vector3{0.f, 1.f, 0.f};
+            const float speed = m_rubbleSpeed * (gone.blast ? 0.5f + 0.9f * random() : 0.15f + 0.35f * random());
+            const vector3 velocity = away * speed + vector3{0.f, 0.3f * speed, 0.f} + gone.velocity;
+            const vector3 spin{(random() - 0.5f) * 10.f, (random() - 0.5f) * 10.f, (random() - 0.5f) * 10.f};
+            rubble.spawn((*shapes)[p], world, velocity, spin);
+        }
+    }
 }
 
 MeshInstances* Destructible::drawKind(int index)

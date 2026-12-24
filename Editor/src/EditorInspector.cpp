@@ -7369,6 +7369,29 @@ void Editor::drawDestructibleInspector(mh::Destructible& destructible)
         }
     }
 
+    bool toRubble = destructible.rubble();
+    if (ImGui::Checkbox("Rubble", &toRubble))
+    {
+        destructible.setRubble(toRubble);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("A block that goes leaves its pieces as rubble: thrown, dropped and left lying by the GPU, for the eye only.\n"
+                          "It needs two fragments or more, and a renderer that computes on the GPU.");
+    }
+    if (destructible.rubble())
+    {
+        float rubbleSpeed = destructible.rubbleSpeed();
+        if (ImGui::DragFloat("Rubble speed", &rubbleSpeed, 0.1f, 0.f, 200.f, "%.1f m/s"))
+        {
+            destructible.setRubbleSpeed(rubbleSpeed);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("About how fast the pieces of a block that breaks are thrown away from where the damage was.");
+        }
+    }
+
     ImGui::Separator();
     float warning = destructible.warning();
     if (ImGui::DragFloat("Warning", &warning, 0.05f, 0.f, 60.f, "%.2f s"))
@@ -7412,6 +7435,15 @@ void Editor::drawDestructibleInspector(mh::Destructible& destructible)
         {
             destructible.setSmallChunkLayer(smallLayer);
         }
+    }
+    float shatter = destructible.shatterSpeed();
+    if (ImGui::DragFloat("Shatter speed", &shatter, 0.1f, 0.f, 1000.f, "%.1f m/s"))
+    {
+        destructible.setShatterSpeed(shatter);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("How fast a falling chunk has to hit something to break up: its blocks go, into rubble.\n0: a chunk stays whole whatever it hits.");
     }
 }
 

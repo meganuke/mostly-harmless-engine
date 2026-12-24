@@ -5507,6 +5507,8 @@ bool PhysicsWorld::raycastStatic(const vector3& origin, const vector3& direction
     out.point = collector.point;
     out.normal = collector.normal;
     out.node = collector.node;
+    out.compound = collector.compound;
+    out.part = collector.part;
     return true;
 }
 

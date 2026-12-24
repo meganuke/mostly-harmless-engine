@@ -916,6 +916,9 @@ The blocks are made when the game runs. The editor shows the meshes as they are,
 | `fragments` | int, 0 to 64 | How many pieces a block breaks into. Under 2: none. |
 | `insideMaterial` | string | The library material of the inside: the faces on the cuts of a mesh cut into blocks, and the faces inside the pieces of a block. `""`: the first material of the block's own. |
 | `insideUvScale` | number, 0.001 to 1000 | How many times a unit of length the inside material's texture repeats. |
+| `rubble` | bool | A block that goes leaves its pieces as rubble, moved and drawn by the GPU, for the eye only. On by default. Not a bool: `bad_rubble`. |
+| `rubbleSpeed` | number, 0 to 200 | About how fast, in metres a second, the pieces of a block that breaks are thrown from where the damage was. |
+| `shatterSpeed` | number, 0 to 1000 | How fast a falling chunk has to hit something to break up into rubble. 0: it stays whole. |
 | `warning` | number, 0 to 60 | Seconds what has lost its supports still stands. 0: it comes off at once. |
 | `chunkSize` | number, 0.1 to 1000 | How large a part falls as one body. |
 | `chunkLayer` | string | The collision layer of a falling chunk and of the chunks that lie. |

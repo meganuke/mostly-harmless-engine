@@ -2447,6 +2447,9 @@ def set_destructible(
     fragments: int | None = None,
     insideMaterial: str | None = None,
     insideUvScale: float | None = None,
+    rubble: bool | None = None,
+    rubbleSpeed: float | None = None,
+    shatterSpeed: float | None = None,
     warning: float | None = None,
     chunkSize: float | None = None,
     chunkLayer: str | None = None,
@@ -2471,14 +2474,17 @@ def set_destructible(
     it counts as destroyed. fragments (0 to 64, default 8) is how many pieces a block breaks into;
     insideMaterial is the library material of the inside, shown on the faces of the cuts of a mesh cut
     into blocks and inside those pieces ("" for the first of the block's own), and insideUvScale how
-    many times a unit of length its texture repeats. warning is the seconds what has lost its supports still stands (0: none)
+    many times a unit of length its texture repeats. rubble (true by default): a block that goes leaves
+    its pieces as rubble, moved and drawn by the GPU, for the eye only; rubbleSpeed is about how fast,
+    in metres a second, they are thrown from where the damage was. shatterSpeed is how fast a falling
+    chunk has to hit something to break up into rubble (0, the default: it stays whole). warning is the seconds what has lost its supports still stands (0: none)
     and chunkSize how large a part falls as one body. layer, chunkLayer and smallChunkLayer are
     collision layers by name; a chunk lighter than smallChunkMass kilograms falls on smallChunkLayer
     and is no body once it lies (0: no chunk is light).
     Returns every setting, pieces (the meshes under the node that will be blocks) and cells (the cells
     of the grid over the mesh's box, the most blocks a cut can make).
     Errors: no_destructible_on_node, bad_source, like_not_found, like_has_no_mesh, bad_mesh,
-    bad_materials, bad_cell, bad_<a number's name>, bad_maxSpan, bad_fragments, bad_insideMaterial,
+    bad_materials, bad_cell, bad_<a number's name>, bad_maxSpan, bad_fragments, bad_insideMaterial, bad_rubble,
     bad_layer, bad_chunkLayer, bad_smallChunkLayer, mesh_not_found, material_not_found; nothing
     changes on an error.
     """
@@ -2498,6 +2504,9 @@ def set_destructible(
         ("fragments", fragments),
         ("insideMaterial", insideMaterial),
         ("insideUvScale", insideUvScale),
+        ("rubble", rubble),
+        ("rubbleSpeed", rubbleSpeed),
+        ("shatterSpeed", shatterSpeed),
         ("warning", warning),
         ("chunkSize", chunkSize),
         ("chunkLayer", chunkLayer),

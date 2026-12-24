@@ -8096,6 +8096,12 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         const float chunkSize = number("chunkSize", 0.1f, 1000.f, destructible->chunkSize());
         const float smallChunkMass = number("smallChunkMass", 0.f, 1.0e9f, destructible->smallChunkMass());
         const float insideUvScale = number("insideUvScale", 0.001f, 1000.f, destructible->insideUvScale());
+        const float rubbleSpeed = number("rubbleSpeed", 0.f, 200.f, destructible->rubbleSpeed());
+        const float shatterSpeed = number("shatterSpeed", 0.f, 1000.f, destructible->shatterSpeed());
+        if (params.contains("rubble") && !params["rubble"].is_boolean())
+        {
+            return errResult(request, "bad_rubble");
+        }
         std::string insideMaterial = destructible->insideMaterialId();
         if (params.contains("insideMaterial"))
         {
@@ -8163,6 +8169,12 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         destructible->setInsideMaterialId(insideMaterial);
         destructible->setInsideUvScale(insideUvScale);
         destructible->setFragments(fragments);
+        if (params.contains("rubble"))
+        {
+            destructible->setRubble(params["rubble"].get<bool>());
+        }
+        destructible->setRubbleSpeed(rubbleSpeed);
+        destructible->setShatterSpeed(shatterSpeed);
         destructible->setSource(source);
         destructible->setMeshId(meshId);
         destructible->setMaterialIds(materials);
@@ -8249,6 +8261,9 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"fragments", destructible->fragments()},
              {"insideMaterial", destructible->insideMaterialId()},
              {"insideUvScale", destructible->insideUvScale()},
+             {"rubble", destructible->rubble()},
+             {"rubbleSpeed", destructible->rubbleSpeed()},
+             {"shatterSpeed", destructible->shatterSpeed()},
              {"warning", destructible->warning()},
              {"chunkSize", destructible->chunkSize()},
              {"chunkLayer", layerMaskName(destructible->chunkLayer())},

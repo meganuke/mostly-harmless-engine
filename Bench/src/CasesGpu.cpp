@@ -10,6 +10,7 @@
 #include "MostlyHarmless/ReactiveFog.h"
 #include "MostlyHarmless/Asset.h"
 #include "MostlyHarmless/Destructible.h"
+#include "MostlyHarmless/Rubble.h"
 #include "MostlyHarmless/DungeonBuilder.h"
 #include "MostlyHarmless/GameObject.h"
 #include "MostlyHarmless/Navigation.h"
@@ -11738,7 +11739,8 @@ CaseResult runT57(Session* session)
 // twelve blocks. Whole, nothing of its inside shows. A block out of its middle leaves a
 // hole whose sides are the faces on the cuts, drawn with the inside material. The pieces
 // that block breaks into, drawn where the block was, are the block again; pulled apart
-// they show their own faces inside.
+// they show their own faces inside. The block leaves no rubble here: the pieces are drawn by
+// the case, where it wants them.
 CaseResult runT58(Session* session)
 {
     CaseResult result;
@@ -11802,7 +11804,7 @@ CaseResult runT58(Session* session)
             {"id": "Face", "type": "material", "shader": "gbuffer", "albedoColor": [0.6, 0.6, 0.6], "roughness": 0.6},
             {"id": "Inside", "type": "material", "shader": "gbuffer", "albedoColor": [0.85, 0.12, 0.08], "roughness": 0.6}],
             "nodes": [{"name": "Wall", "rotation": [0, 35, 0], "objects": [{"type": "destructible", "source": "cut", "mesh": "Wall",
-                "materials": ["Face"], "cell": [1, 1, 1], "insideMaterial": "Inside", "fragments": 8, "maxSpan": 0, "warning": 0}]}]})";
+                "materials": ["Face"], "cell": [1, 1, 1], "insideMaterial": "Inside", "fragments": 8, "maxSpan": 0, "warning": 0, "rubble": false}]}]})";
     }
     mh::Scene scene;
     SceneExit guard{&scene, &renderer};
@@ -12013,6 +12015,299 @@ CaseResult runT58(Session* session)
         "pieces apart",
         "pulled apart the pieces show their faces inside: " + num(pulledRed * 100.f) + " % of the picture is red, " + num(holeRed * 100.f) +
             " % with the hole alone");
+    session->onDraw = nullptr;
+    fs::remove_all(dir, ec);
+    return result;
+}
+
+// T59: a field of walls blown to rubble. 96 walls, each twelve panels of one kind that
+// break into sixteen pieces: 18 432 pieces that the GPU throws, drops on the ground and
+// leaves lying. The pictures before, while they fly and after they have come to rest; how
+// many pieces, in how many draws, and what a frame of it costs.
+CaseResult runT59(Session* session)
+{
+    CaseResult result;
+    result.id = "T59";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mh-bench-t59";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    {
+        // A panel: a box 1 by 1 and 0.25 thick, a solid, about its middle.
+        std::vector<mh::Vertex> corners;
+        std::vector<std::uint32_t> triangles;
+        const auto face = [&](const mh::vector3& a, const mh::vector3& b, const mh::vector3& c, const mh::vector3& d) {
+            const std::uint32_t first = static_cast<std::uint32_t>(corners.size());
+            const mh::vector3 normal = mh::cross(b - a, c - a).normalized();
+            for (const mh::vector3& at : {a, b, c, d})
+            {
+                mh::Vertex vertex;
+                vertex.position = at;
+                vertex.normal = normal;
+                vertex.tangent = (b - a).normalized();
+                vertex.bitangentSign = 1.f;
+                corners.push_back(vertex);
+            }
+            for (const std::uint32_t index : {0u, 1u, 2u, 0u, 2u, 3u})
+            {
+                triangles.push_back(first + index);
+            }
+        };
+        const float x = 0.5f;
+        const float y = 0.5f;
+        const float z = 0.125f;
+        face({-x, -y, z}, {x, -y, z}, {x, y, z}, {-x, y, z});
+        face({x, -y, -z}, {-x, -y, -z}, {-x, y, -z}, {x, y, -z});
+        face({x, -y, z}, {x, -y, -z}, {x, y, -z}, {x, y, z});
+        face({-x, -y, -z}, {-x, -y, z}, {-x, y, z}, {-x, y, -z});
+        face({-x, -y, -z}, {x, -y, -z}, {x, -y, z}, {-x, -y, z});
+        face({-x, y, z}, {x, y, z}, {x, y, -z}, {-x, y, -z});
+        mh::Mesh mesh;
+        mesh.setVertices(corners);
+        mesh.setIndices(triangles);
+        if (!mh::writeMeshBinary(mesh, dir / "panel.mhmesh"))
+        {
+            result.check(false, "files", "could not write the panel's mesh");
+            return result;
+        }
+    }
+    constexpr int kAcross = 12;
+    constexpr int kRows = 8;
+    constexpr int kWide = 4;
+    constexpr int kTall = 3;
+    constexpr int kPieces = 16;
+    constexpr float kApart = 5.f;
+    constexpr float kBetween = 6.f;
+    const fs::path scenePath = dir / "field.json";
+    {
+        std::ofstream out(scenePath, std::ios::binary | std::ios::trunc);
+        out << R"({"name": "field", "kind": "world3d", "assets": [
+            {"id": "Panel", "type": "mesh", "file": "panel.mhmesh"},
+            {"id": "Concrete", "type": "material", "shader": "gbuffer", "albedoColor": [0.62, 0.6, 0.56], "roughness": 0.9},
+            {"id": "Inside", "type": "material", "shader": "gbuffer", "albedoColor": [0.75, 0.2, 0.1], "roughness": 0.9}], "nodes": [)";
+        for (int row = 0; row < kRows; ++row)
+        {
+            for (int across = 0; across < kAcross; ++across)
+            {
+                out << (row + across > 0 ? ",\n" : "") << "{\"name\": \"Wall " << row << "-" << across << "\", \"position\": ["
+                    << (static_cast<float>(across) - 0.5f * static_cast<float>(kAcross - 1)) * kApart << ", 0, " << -static_cast<float>(row) * kBetween
+                    << "], \"objects\": [{\"type\": \"destructible\", \"fragments\": " << kPieces
+                    << ", \"insideMaterial\": \"Inside\", \"rubbleSpeed\": 5, \"warning\": 0, \"maxSpan\": 0}], \"children\": [";
+                for (int tall = 0; tall < kTall; ++tall)
+                {
+                    for (int wide = 0; wide < kWide; ++wide)
+                    {
+                        out << (tall + wide > 0 ? ", " : "") << "{\"position\": [" << static_cast<float>(wide) - 0.5f * static_cast<float>(kWide - 1) << ", "
+                            << static_cast<float>(tall) + 0.5f << ", 0], \"objects\": [{\"type\": \"mesh\", \"id\": \"Panel\", \"materials\": [\"Concrete\"]}]}";
+                    }
+                }
+                out << "]}";
+            }
+        }
+        out << "]}";
+    }
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    if (!scene.load(scenePath, renderer, 16.f / 9.f))
+    {
+        result.check(false, "scene", "the field's scene did not load");
+        return result;
+    }
+    scene.setPhysicsEnabled(true);
+    scene.lighting().ambient = {0.25f, 0.25f, 0.25f};
+    addSun(scene, true);
+    if (mh::Node* sunNode = scene.root().find("Sun"))
+    {
+        sunNode->setEulerDegrees({-55.f, 25.f, 0.f});
+    }
+    mh::Camera* camera = addCamera(scene, {0.f, 15.f, 19.f}, 60.f, 300.f);
+    if (camera)
+    {
+        camera->node()->setEulerDegrees({-30.f, 0.f, 0.f});
+        camera->setBackground({0.45f, 0.6f, 0.85f});
+    }
+    mh::Node* ground = scene.createEmptyNode(&scene.root(), "Ground");
+    ground->setPosition({0.f, -0.5f, -20.f});
+    scene.addCollider(ground)->setHalfExtents({100.f, 0.5f, 100.f});
+    mh::Material groundMaterial;
+    prepareLit(groundMaterial);
+    groundMaterial.setAlbedoColor({0.2f, 0.3f, 0.2f});
+    auto box = makeBox(0.f);
+    {
+        std::vector<std::uint32_t> outward(box->indices(), box->indices() + box->indexCount());
+        for (std::size_t at = 0; at + 2 < outward.size(); at += 3)
+        {
+            std::swap(outward[at + 1], outward[at + 2]);
+        }
+        box->setIndices(std::move(outward));
+    }
+    const mh::Matrix4 groundWorld = mh::Matrix4::translation({0.f, -0.5f, -20.f}) * mh::Matrix4::scale({200.f, 1.f, 200.f});
+    session->onDraw = [&]() { renderer.drawMesh(*box, groundMaterial, groundWorld, 0, box->indexCount()); };
+    std::vector<mh::Destructible*> walls;
+    for (const auto& child : scene.root().children())
+    {
+        for (const auto& object : child->objects())
+        {
+            if (mh::Destructible* found = object ? object->asDestructible() : nullptr)
+            {
+                walls.push_back(found);
+            }
+        }
+    }
+    const auto shoot = [&](mh::Image& shot, const char* name) {
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        const bool taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+        const char* dump = std::getenv("MH_BENCH_DUMP");
+        if (dump && taken)
+        {
+            const fs::path file = fs::path(dump) /
+                (std::string(session->rendererName()) + "-t59-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+            if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+            {
+                std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                std::fclose(out);
+            }
+        }
+        return taken;
+    };
+    // The share of a band of the picture (rows in hundredths) that is of the inside's red.
+    const auto redIn = [](const mh::Image& shot, int y0, int y1) {
+        std::size_t reds = 0;
+        std::size_t count = 0;
+        for (int y = shot.height * y0 / 100; y < shot.height * y1 / 100; ++y)
+        {
+            for (int x = 0; x < shot.width; ++x)
+            {
+                const std::uint8_t* pixel = &shot.pixels[(static_cast<std::size_t>(y) * shot.width + x) * 4];
+                reds += static_cast<int>(pixel[0]) - std::max(static_cast<int>(pixel[1]), static_cast<int>(pixel[2])) > 35 ? 1 : 0;
+                ++count;
+            }
+        }
+        return count > 0 ? static_cast<float>(reds) / static_cast<float>(count) : 0.f;
+    };
+    const auto apart = [](const mh::Image& a, const mh::Image& b) {
+        if (a.width != b.width || a.height != b.height || a.pixels.size() != b.pixels.size() || a.pixels.empty())
+        {
+            return 255.f;
+        }
+        double sum = 0.0;
+        for (std::size_t i = 0; i < a.pixels.size(); ++i)
+        {
+            sum += (i % 4) == 3 ? 0.0 : std::abs(static_cast<int>(a.pixels[i]) - static_cast<int>(b.pixels[i]));
+        }
+        return static_cast<float>(sum / (static_cast<double>(a.pixels.size()) * 0.75));
+    };
+
+    for (int i = 0; i < 20; ++i)
+    {
+        session->frame(scene, kDt, true, nullptr);
+    }
+    int blocks = 0;
+    for (mh::Destructible* wall : walls)
+    {
+        blocks += wall->built() ? wall->blockCount() : 0;
+    }
+    mh::Image standing;
+    bool taken = shoot(standing, "standing");
+    const float standingRed = taken ? redIn(standing, 0, 100) : 1.f;
+    result.check(
+        taken && static_cast<int>(walls.size()) == kAcross * kRows && blocks == kAcross * kRows * kWide * kTall && standingRed < 0.0005f,
+        "standing",
+        std::to_string(walls.size()) + " walls of " + std::to_string(blocks) + " panels stand; none of the picture is of their inside's red (" +
+            num(standingRed * 100.f) + " %)");
+    mh::Rubble& rubble = scene.rubble();
+    mh::GpuCompute* compute = renderer.compute();
+    const bool programs = compute && compute->program("rubble_spawn") != 0 && compute->program("rubble_step") != 0;
+    // Every wall is blown from before it, a row every four frames.
+    int broken = 0;
+    float worstBlast = 0.f;
+    for (int row = 0; row < kRows; ++row)
+    {
+        for (int across = 0; across < kAcross; ++across)
+        {
+            const float x = (static_cast<float>(across) - 0.5f * static_cast<float>(kAcross - 1)) * kApart;
+            broken += scene.damage({x, 1.4f, -static_cast<float>(row) * kBetween + 0.7f}, 4.f, 1000.f);
+        }
+        for (int i = 0; i < 4; ++i)
+        {
+            worstBlast = std::max(worstBlast, session->frame(scene, kDt, true, nullptr).wallMs);
+        }
+    }
+    // A third of a second after the last row went: its pieces are in the air.
+    std::vector<float> walls3;
+    std::uint32_t flyingDraws = 0;
+    for (int i = 0; i < 20; ++i)
+    {
+        const FrameSample sample = session->frame(scene, kDt, true, nullptr);
+        walls3.push_back(sample.wallMs);
+        flyingDraws = std::max(flyingDraws, sample.drawCalls);
+    }
+    mh::Image flying;
+    taken = shoot(flying, "flying");
+    const float flyingMs = medianOf(walls3);
+    result.extra["flyingMs"] = flyingMs;
+    result.extra["flyingDraws"] = static_cast<float>(flyingDraws);
+    const std::uint64_t begun = rubble.spawned();
+    result.check(
+        (!compute || programs) && broken == blocks && begun == static_cast<std::uint64_t>(blocks) * kPieces && rubble.shapeCount() == kPieces &&
+            rubble.placesTaken() <= rubble.capacity() && rubble.waiting() == 0 && flyingDraws < 400u,
+        "blown",
+        std::to_string(broken) + " panels broke into " + std::to_string(begun) + " pieces of " + std::to_string(rubble.shapeCount()) +
+            " shapes, in " + std::to_string(rubble.placesTaken()) + " places of " + std::to_string(rubble.capacity()) + "; a frame with them in the air is " +
+            num(flyingMs) + " ms in " + std::to_string(flyingDraws) + " draws, the worst of the blast " + num(worstBlast) + " ms");
+    // Twelve seconds more and every piece lies.
+    for (int i = 0; i < 780; ++i)
+    {
+        session->frame(scene, kDt, true, nullptr);
+    }
+    mh::Image settled;
+    mh::Image later;
+    taken = taken && shoot(settled, "settled");
+    std::vector<float> rest;
+    std::uint32_t restDraws = 0;
+    for (int i = 0; i < 40; ++i)
+    {
+        const FrameSample sample = session->frame(scene, kDt, true, nullptr);
+        rest.push_back(sample.wallMs);
+        restDraws = std::max(restDraws, sample.drawCalls);
+    }
+    taken = taken && shoot(later, "later");
+    const float restMs = medianOf(rest);
+    result.extra["restMs"] = restMs;
+    // Over the horizon, the far half of the field and the near half.
+    const float flyingRed = taken ? redIn(flying, 20, 100) : 0.f;
+    const float settledRed = taken ? redIn(settled, 20, 100) : 0.f;
+    const float settledSky = taken ? redIn(settled, 0, 8) : 1.f;
+    const float moved = taken ? apart(flying, settled) : 0.f;
+    const float still = taken ? apart(settled, later) : 255.f;
+    result.extra["settledRed"] = settledRed;
+    result.extra["flyingRed"] = flyingRed;
+    if (!compute)
+    {
+        result.check(taken && settledRed < 0.0005f, "rubble", "this renderer does not compute: what broke left nothing");
+    }
+    else
+    {
+        result.check(
+            taken && flyingRed > 0.01f && settledRed > 0.01f && settledSky < 0.0005f && moved > 0.5f,
+            "rubble",
+            "the pieces show their inside: " + num(flyingRed * 100.f) + " % of the picture under the sky is red with them in the air and " +
+                num(settledRed * 100.f) + " % once they lie, none of the sky (" + num(settledSky * 100.f) + " %); the two pictures are " + num(moved) +
+                " of 255 apart");
+        result.check(
+            taken && still < 0.05f,
+            "at rest",
+            "forty frames later the picture is " + num(still) + " of 255 from what it was: a frame of rubble at rest is " + num(restMs) + " ms in " +
+                std::to_string(restDraws) + " draws");
+    }
     session->onDraw = nullptr;
     fs::remove_all(dir, ec);
     return result;

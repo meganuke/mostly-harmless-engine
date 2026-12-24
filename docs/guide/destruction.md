@@ -69,6 +69,9 @@ All of them are arguments of `set_destructible`. Lengths are in the node's own s
 | `fragments` | `8` | How many pieces a block breaks into, 0 to 64. Under 2: none. |
 | `insideMaterial` | none | The library material of the inside: the faces on the cuts of a model cut into blocks, and the faces inside the pieces of a block. None: the first material of the block's own. Opaque materials only. |
 | `insideUvScale` | `1` | How many times a unit of length the inside material's texture repeats. |
+| `rubble` | `true` | A block that goes leaves its pieces as rubble, thrown and left lying by the GPU. It is for the eye only: it stops nobody. |
+| `rubbleSpeed` | `3` | About how fast, in metres a second, the pieces of a block that breaks are thrown from where the damage was. |
+| `shatterSpeed` | `0` | How fast a falling chunk has to hit something to break up into rubble. 0: it stays whole. |
 | `warning` | `0.5` | Seconds what has lost its supports still stands before it comes off. 0: at once. |
 | `chunkSize` | `4` | How large a part falls as one body. |
 | `chunkLayer` | `"Environment"` | The layer of a falling chunk and of the chunks that lie. |
@@ -78,7 +81,8 @@ All of them are arguments of `set_destructible`. Lengths are in the node's own s
 How the settings shape a fall:
 
 - **`maxSpan`** is how far a floor reaches from its supports. With 3, a slab three slabs away from the nearest column still stands, and the fourth falls. Lower it and more comes down when a column goes; 0 keeps everything that still touches the ground through something.
-- **`chunkSize`** is the size of the bodies that fall. A building that loses its lowest storey drops as chunks of this size, lands and may fall over. A chunk stays whole when it lands. Smaller chunks are more bodies.
+- **`chunkSize`** is the size of the bodies that fall. A building that loses its lowest storey drops as chunks of this size, lands and may fall over. Smaller chunks are more bodies.
+- **`shatterSpeed`** makes a chunk break up when it lands. With 0, as it starts, a chunk stays whole whatever it hits, and a building that drops a storey stands on its chunks like a tower. With 4 or 5, a chunk that falls a metre or more goes to rubble where it hits: the building comes down as a heap.
 - **At most 64 chunks fall at once**, of all the destructibles there are. What would be one too many crumbles where it is, with no body. Game code changes the limit with `mh::Destructible::setMaxMovingChunks`.
 - **Small chunks out of the player's way.** Make a layer for them with `set_physics_layers`, give it no collision with the player's layer, and set `smallChunkMass` and `smallChunkLayer`: light chunks then fall through the player and block nobody once they lie.
 
@@ -122,6 +126,7 @@ Each event has `by`, the node given with the damage that caused it. `docs/destru
 ## What it does not do
 
 - What has broken is not written to the scene file: a scene that is loaded again stands whole.
-- A chunk does not break up when it lands, and is drawn where the physics step left it, not between steps.
-- A block that breaks leaves no rubble and no dust. Its pieces are worked out (`Destructible::fractured`) for game code that wants to draw or throw them; the engine does not yet.
+- A chunk is drawn where the physics step left it, not between steps.
+- Rubble is for the eye: nothing collides with it, and it knows only the ground, not the floors of a building. It needs a renderer that computes on the GPU. A block that breaks leaves no dust.
+- The rubble of a block cut from one model is plain pieces of the inside material, not pieces of the model's own surface.
 - Nothing of a destructible shows in the editor's viewport as blocks: the pieces are plain nodes there.
