@@ -268,6 +268,15 @@ public:
     // The same to one block. False when it does not stand.
     bool damageBlock(int index, float amount, Node* by = nullptr);
     bool breakBlock(int index, Node* by = nullptr);
+    // Damage that reaches what has come off as well. With it on, `damage` also takes from
+    // the blocks of the chunks, falling or lying, each by where it is now and with the
+    // health it had left, and counts those it breaks. A block of a chunk that breaks goes
+    // as a standing one does: out of the picture and out of the chunk's body, its pieces as
+    // rubble, with a BlockBroken event whose point is where it was lying. The rest of its
+    // chunk stays one chunk, in two parts if the block was between them. Off unless set:
+    // what has come off takes no damage.
+    void setChunkDamage(bool on) { m_chunkDamage = on; }
+    bool chunkDamage() const { return m_chunkDamage; }
 
     // What happened since the update before the last: each event is here for one frame,
     // whenever in the frame it is read. The same events are published on the node's own
@@ -372,6 +381,9 @@ private:
         // world; and the inverse of the body's pose as it came off.
         Matrix4 moved = Matrix4::identity();
         Matrix4 cameOff = Matrix4::identity();
+        // The middle of its blocks as it came off, in the destructible's own space: what
+        // the parts of its body are placed about.
+        vector3 centre;
         // Cut: its indices in the mesh, for each part.
         std::vector<std::uint32_t> offsets;
         std::vector<std::uint32_t> counts;
@@ -389,6 +401,13 @@ private:
     void comeOff(const std::vector<int>& group, Node* by);
     void storeysAndEnd(Node* by);
     void updateChunks();
+    // chunkDamage: the blocks of the chunks within `reach` (in the destructible's own
+    // lengths) of a point of the world. Returns how many it broke.
+    int damageChunks(const vector3& point, float reach, float amount, Node* by);
+    // The body of a falling chunk made again from the blocks it still has, where it is.
+    void remakeChunkBody(Chunk& chunk);
+    // Takes a block's copy out of the list that draws its kind.
+    void dropCopy(int index);
     void layDown(Chunk& chunk, bool gone);
     void dropChunks();
     void raise(DestructibleEvent event);
@@ -523,6 +542,8 @@ private:
 
     // The scene whose pools its effects came out of, to give them back when it goes.
     Scene* m_effectScene = nullptr;
+    // Appended. chunkDamage.
+    bool m_chunkDamage = false;
 };
 
 } // namespace mh

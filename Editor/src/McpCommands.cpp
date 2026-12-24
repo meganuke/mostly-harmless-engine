@@ -8352,6 +8352,10 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             return errResult(request, "bad_rubble");
         }
+        if (params.contains("chunkDamage") && !params["chunkDamage"].is_boolean())
+        {
+            return errResult(request, "bad_chunkDamage");
+        }
         const float effectSeconds = number("effectSeconds", 0.05f, 600.f, destructible->effectSeconds());
         for (const char* key : {"breakEffect", "collapseEffect", "impactEffect"})
         {
@@ -8433,6 +8437,10 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         }
         destructible->setRubbleSpeed(rubbleSpeed);
         destructible->setShatterSpeed(shatterSpeed);
+        if (params.contains("chunkDamage"))
+        {
+            destructible->setChunkDamage(params["chunkDamage"].get<bool>());
+        }
         destructible->setEffectSeconds(effectSeconds);
         if (params.contains("breakEffect"))
         {
@@ -8539,6 +8547,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"rubble", destructible->rubble()},
              {"rubbleSpeed", destructible->rubbleSpeed()},
              {"shatterSpeed", destructible->shatterSpeed()},
+             {"chunkDamage", destructible->chunkDamage()},
              {"breakEffect", destructible->breakEffect()},
              {"collapseEffect", destructible->collapseEffect()},
              {"impactEffect", destructible->impactEffect()},

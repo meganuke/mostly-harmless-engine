@@ -69,6 +69,7 @@ destructible->breakBlock(index, shooterNode);
 - A block starts with `blockHealth` and breaks when it has none left.
 - A block that breaks is taken out at once: out of the picture and out of the body, and its pieces go flying as rubble (see Rubble). What rested on it in the physics world is woken. What it held may come down: see Collapse.
 - The last argument is who did it, a node, and is given back in the events.
+- What has come off takes no damage, unless `chunkDamage` is on (`setChunkDamage(true)`). With it, `damage` also takes from the blocks of the chunks, falling or lying, each by where it is now and with the health it had left, and counts those it breaks. Such a block goes as a standing one does: out of the picture, out of its chunk's body, its pieces as rubble, with a `BlockBroken` event whose `point` is where it was. The rest of its chunk stays one chunk. `damageBlock`, `breakBlock` and `blockAt` are for standing blocks either way.
 - `blockAt(worldPoint, reach)` gives the standing block a point is in, or the nearest within `reach`. A ray that hits the destructible's body gives the block too: `PhysicsHit::part` is the block's index plus one.
 
 ## Collapse
@@ -208,6 +209,7 @@ The object in a scene file is `"type": "destructible"`.
 | `rubble` | bool | `true` | A block that goes leaves its pieces as rubble. Written when it is false. |
 | `rubbleSpeed` | number | `3` | About how fast, in metres a second, the pieces of a block that breaks are thrown. Written when it is not 3. |
 | `shatterSpeed` | number | `0` | How fast a falling chunk has to hit something to break up. 0: it stays whole. Written when it is not 0. |
+| `chunkDamage` | bool | `false` | Damage also breaks the blocks of what has come off, falling or lying. Written when it is true. |
 | `breakEffect`, `collapseEffect`, `impactEffect` | string | absent | The prefab put where a block breaks, where a group comes off, and where a chunk hits. |
 | `effectSeconds` | number | `3` | How long an effect is out before it goes back to its pool. Written when it is not 3. |
 | `layer` | number | Environment | The layer bit of its body. |

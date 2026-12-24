@@ -2962,6 +2962,7 @@ MH_SCENE_NOINLINE bool loadDestructibleObject(
     made->setRubble(!(json.contains("rubble") && json["rubble"].is_boolean() && !json["rubble"].get<bool>()));
     made->setRubbleSpeed(number("rubbleSpeed", made->rubbleSpeed()));
     made->setShatterSpeed(number("shatterSpeed", made->shatterSpeed()));
+    made->setChunkDamage(json.contains("chunkDamage") && json["chunkDamage"].is_boolean() && json["chunkDamage"].get<bool>());
     made->setBreakEffect(json.value("breakEffect", ""));
     made->setCollapseEffect(json.value("collapseEffect", ""));
     made->setImpactEffect(json.value("impactEffect", ""));
@@ -6207,6 +6208,10 @@ nlohmann::json writeNodeObject(
         if (destructible->shatterSpeed() > 0.f)
         {
             json["shatterSpeed"] = jsonNumber(destructible->shatterSpeed());
+        }
+        if (destructible->chunkDamage())
+        {
+            json["chunkDamage"] = true;
         }
         if (!destructible->breakEffect().empty())
         {

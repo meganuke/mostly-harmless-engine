@@ -925,6 +925,7 @@ void Destructible::comeOff(const std::vector<int>& group, Node* by)
             if (body != 0)
             {
                 chunk.cameOff = placeOf(desc.position, desc.rotation).inverse();
+                chunk.centre = centre;
             }
         }
         if (body == 0)
@@ -1032,9 +1033,12 @@ int Destructible::damage(const vector3& point, float radius, float amount, Node*
     const Matrix4 world = owner ? owner->worldMatrix() : Matrix4::identity();
     const vector3 local = owner ? transformed(world.inverse(), point) : point;
     const float reach = std::max(radius, 0.f) / lengthScale(world);
+    // What has come off, where it is now, and first: what this damage brings down is not
+    // hit by it a second time.
+    const int fallen = m_chunkDamage ? damageChunks(point, reach, amount, by) : 0;
     if ((local - m_middle).length() > m_reach + reach + 1.0e-3f)
     {
-        return 0;
+        return fallen;
     }
     // What breaks now is thrown away from here.
     struct Blast
@@ -1083,7 +1087,181 @@ int Destructible::damage(const vector3& point, float radius, float amount, Node*
     {
         settle(by);
     }
-    return static_cast<int>(broken.size());
+    return static_cast<int>(broken.size()) + fallen;
+}
+
+int Destructible::damageChunks(const vector3& point, float reach, float amount, Node* by)
+{
+    const Node* owner = node();
+    if (!owner || m_chunks.empty())
+    {
+        return 0;
+    }
+    const Matrix4 placed = owner->worldMatrix();
+    const bool world = m_world && !m_worldAlive.expired();
+    int count = 0;
+    std::vector<int> broken;
+    for (Chunk& chunk : m_chunks)
+    {
+        if (chunk.blocks.empty())
+        {
+            continue;
+        }
+        // The point as the chunk's blocks would have it had the chunk not moved.
+        const Matrix4 lies = chunk.moved * placed;
+        const vector3 local = transformed(lies.inverse(), point);
+        broken.clear();
+        for (const int index : chunk.blocks)
+        {
+            DestructibleBlock& block = m_blocks[static_cast<std::size_t>(index)];
+            const float distance = distanceToBlock(block, local);
+            if (distance > reach + 1.0e-4f)
+            {
+                continue;
+            }
+            const float share = reach > 1.0e-4f ? std::clamp(1.f - distance / reach, 0.f, 1.f) : 1.f;
+            block.health -= amount * share;
+            if (block.health <= 0.f)
+            {
+                broken.push_back(index);
+            }
+        }
+        if (broken.empty())
+        {
+            continue;
+        }
+        const bool lying = !chunk.moving;
+        for (const int index : broken)
+        {
+            DestructibleBlock& block = m_blocks[static_cast<std::size_t>(index)];
+            block.health = 0.f;
+            DestructibleEvent event;
+            event.type = DestructibleEventType::BlockBroken;
+            event.block = index;
+            event.floor = block.floor;
+            event.blocks = 1;
+            event.mass = block.mass;
+            event.point = transformed(lies, block.position);
+            event.by = by;
+            // Its pieces, from where it is: asked while it is still in its chunk.
+            if (m_toRubble && m_fragments >= 2)
+            {
+                Scattered gone;
+                gone.block = index;
+                if (blockWorld(index, gone.world))
+                {
+                    gone.blast = true;
+                    gone.from = point;
+                    m_scattered.push_back(gone);
+                }
+            }
+            chunk.blocks.erase(std::find(chunk.blocks.begin(), chunk.blocks.end(), index));
+            chunk.mass = std::max(chunk.mass - block.mass, 0.f);
+            m_state[static_cast<std::size_t>(index)] = kGone;
+            dropCopy(index);
+            if (world)
+            {
+                // What rested on it is woken.
+                const float size = lengthScale(placed);
+                const float half = std::max({block.halfExtents.x, block.halfExtents.y, block.halfExtents.z}) * size + 0.5f;
+                m_world->wakeBodiesInBox(event.point - vector3{half, half, half}, event.point + vector3{half, half, half});
+            }
+            raise(event);
+            ++count;
+        }
+        m_cutStale = m_cutBuilt;
+        if (chunk.blocks.empty())
+        {
+            layDown(chunk, true);
+        }
+        else if (!lying)
+        {
+            remakeChunkBody(chunk);
+        }
+        // What lies is one static body of all the heavy chunks: made again without them.
+        m_rubbleStale = m_rubbleStale || (lying && !chunk.small);
+    }
+    return count;
+}
+
+void Destructible::remakeChunkBody(Chunk& chunk)
+{
+    Node* owner = node();
+    if (!owner || !m_world || m_worldAlive.expired() || chunk.body == 0 || !m_world->compoundAlive(chunk.body))
+    {
+        return;
+    }
+    vector3 at;
+    quaternion turned;
+    vector3 linear;
+    vector3 angular;
+    if (!m_world->compoundPose(chunk.body, at, turned) || !m_world->compoundVelocity(chunk.body, linear, angular))
+    {
+        return;
+    }
+    // As comeOff makes it, about the same middle, so that the chunk's place still holds.
+    const MeshInstance pose = meshInstanceFrom(owner->worldMatrix());
+    const vector3 size{std::fabs(pose.scale.x), std::fabs(pose.scale.y), std::fabs(pose.scale.z)};
+    std::vector<CompoundPart> parts;
+    float volume = 0.f;
+    for (const int index : chunk.blocks)
+    {
+        const DestructibleBlock& block = m_blocks[static_cast<std::size_t>(index)];
+        CompoundPart part;
+        const vector3 offset = block.position - chunk.centre;
+        part.position = {offset.x * size.x, offset.y * size.y, offset.z * size.z};
+        part.rotation = block.rotation;
+        part.halfExtents = {
+            std::max(block.halfExtents.x * size.x * 0.97f, 0.05f), std::max(block.halfExtents.y * size.y * 0.97f, 0.05f),
+            std::max(block.halfExtents.z * size.z * 0.97f, 0.05f)};
+        part.tag = static_cast<std::uint32_t>(index) + 1u;
+        volume += 8.f * part.halfExtents.x * part.halfExtents.y * part.halfExtents.z;
+        parts.push_back(part);
+    }
+    CompoundDesc desc;
+    desc.parts = parts.data();
+    desc.partCount = static_cast<int>(parts.size());
+    desc.position = at;
+    desc.rotation = turned;
+    desc.dynamic = true;
+    desc.density = volume > 1.0e-6f ? std::max(chunk.mass / volume, 1.f) : m_density;
+    desc.layer = chunk.small ? m_smallChunkLayer : m_chunkLayer;
+    desc.owner = owner;
+    desc.contactReports = true;
+    const std::uint32_t body = m_world->createCompound(desc);
+    if (body == 0)
+    {
+        // The one it has stays, with the part of the block that went.
+        return;
+    }
+    m_world->setCompoundVelocity(body, linear, angular);
+    m_world->destroyCompound(chunk.body);
+    chunk.body = body;
+    chunk.still = 0;
+}
+
+void Destructible::dropCopy(int index)
+{
+    Drawn& drawn = m_drawn[static_cast<std::size_t>(index)];
+    if (drawn.kind >= 0 && drawn.kind < static_cast<int>(m_kinds.size()) && drawn.copy >= 0)
+    {
+        Kind& kind = m_kinds[static_cast<std::size_t>(drawn.kind)];
+        const int last = static_cast<int>(kind.blocks.size()) - 1;
+        if (kind.copies && drawn.copy <= last)
+        {
+            // The last of its kind takes its place.
+            if (drawn.copy != last)
+            {
+                kind.copies->set(drawn.copy, kind.copies->instance(last));
+                const int moved = kind.blocks[static_cast<std::size_t>(last)];
+                kind.blocks[static_cast<std::size_t>(drawn.copy)] = moved;
+                m_drawn[static_cast<std::size_t>(moved)].copy = drawn.copy;
+            }
+            kind.copies->remove(last);
+            kind.blocks.pop_back();
+        }
+    }
+    drawn = Drawn{};
 }
 
 void Destructible::buildFromPieces(Scene& scene)

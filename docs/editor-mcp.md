@@ -926,6 +926,7 @@ The blocks are made when the game runs. The editor shows the meshes as they are,
 | `rubble` | bool | A block that goes leaves its pieces as rubble, moved and drawn by the GPU, for the eye only. On by default. Not a bool: `bad_rubble`. |
 | `rubbleSpeed` | number, 0 to 200 | About how fast, in metres a second, the pieces of a block that breaks are thrown from where the damage was. |
 | `shatterSpeed` | number, 0 to 1000 | How fast a falling chunk has to hit something to break up into rubble. 0: it stays whole. |
+| `chunkDamage` | bool | Damage also breaks the blocks of what has come off, falling or lying, so a slab in the way can be cleared. Off by default. Not a bool: `bad_chunkDamage`. |
 | `breakEffect`, `collapseEffect`, `impactEffect` | string | A prefab id each (`""` for none): what is put where a block breaks, where a group comes off, and where a falling chunk hits something at 1.5 m/s or more. Taken from the scene's pool of the prefab. Not a string: `bad_` and the argument's name. |
 | `effectSeconds` | number, 0.05 to 600 | How long an effect is out before it goes back to its pool. |
 | `warning` | number, 0 to 60 | Seconds what has lost its supports still stands. 0: it comes off at once. |

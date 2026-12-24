@@ -7484,6 +7484,15 @@ void Editor::drawDestructibleInspector(mh::Destructible& destructible)
     {
         ImGui::SetTooltip("How fast a falling chunk has to hit something to break up: its blocks go, into rubble.\n0: a chunk stays whole whatever it hits.");
     }
+    bool chunkDamage = destructible.chunkDamage();
+    if (ImGui::Checkbox("Damage reaches chunks", &chunkDamage))
+    {
+        destructible.setChunkDamage(chunkDamage);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("Damage also breaks the blocks of what has come off, falling or lying:\na slab in the way can be shot to rubble. Off: what has come off takes no damage.");
+    }
 }
 
 void Editor::drawCityBuilderInspector(mh::CityBuilder& builder)

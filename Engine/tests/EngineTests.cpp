@@ -10719,6 +10719,97 @@ void testDestructibleCollapse()
     }
     CHECK(mh::Destructible::movingChunks() == 0);
 
+    // ---- Damage that reaches what has come off (chunkDamage), which is off unless asked for.
+    {
+        World world;
+        make(world);
+        mh::Destructible* built = world.frame;
+        mh::PhysicsWorld& physics = world.scene.physics();
+        built->setWarning(0.f);
+        CHECK(!built->chunkDamage());
+        // The three slabs past the column that goes come off as one chunk, and lie.
+        CHECK(built->breakBlock(1, world.shooter) && built->chunkCount() == 1);
+        for (int i = 0; i < 240; ++i)
+        {
+            world.scene.update(1.f / 60.f);
+        }
+        CHECK(mh::Destructible::movingChunks() == 0 && !built->chunkMoving(0) && physics.compoundCount() == 2);
+        // Where the middle of the first of them is.
+        mh::Matrix4 place;
+        CHECK(built->chunkPlace(0, place));
+        const mh::vector3 first{place.m[12], place.m[13], place.m[14]};
+        CHECK(first.y < 0.6f);
+        mh::PhysicsHit hit;
+        const auto under = [&](const mh::vector3& at) {
+            return physics.raycast({at.x, at.y + 2.f, at.z}, {0.f, -1.f, 0.f}, 5.f, hit) ? hit.node : nullptr;
+        };
+        CHECK(under(first) == world.node);
+        // Off: what has come off takes nothing.
+        CHECK(built->damage(first, 0.3f, 1000.f, world.shooter) == 0);
+        world.scene.update(1.f / 60.f);
+        CHECK(built->chunkPlace(0, place) && near(place.m[12], first.x, 0.001f) && under(first) == world.node);
+
+        built->setChunkDamage(true);
+        // Less than it can take, then the rest: the slab alone, the two beside it being
+        // half a metre from the point.
+        CHECK(built->damage(first, 0.3f, 60.f, world.shooter) == 0);
+        CHECK(built->damage(first, 0.3f, 60.f, world.shooter) == 1);
+        world.scene.update(1.f / 60.f);
+        int told = 0;
+        for (const mh::DestructibleEvent& event : built->events())
+        {
+            if (event.type == mh::DestructibleEventType::BlockBroken)
+            {
+                ++told;
+                CHECK(event.block == 6 && event.by == world.shooter && (event.point - first).length() < 0.01f && near(event.mass, 120.f, 1.f));
+            }
+        }
+        CHECK(told == 1);
+        // Out of the body that lies: the ground is under that place now, and the next slab
+        // is still there, the first of its chunk.
+        CHECK(under(first) == world.ground);
+        CHECK(built->chunkCount() == 1 && built->chunkPlace(0, place));
+        const mh::vector3 second{place.m[12], place.m[13], place.m[14]};
+        CHECK((second - first).length() > 0.9f && (second - first).length() < 1.1f && under(second) == world.node);
+        CHECK(physics.compoundCount() == 2 && built->standingCount() == 5);
+        // The rest of it, at once: no chunk has a place, and the body that lay is gone.
+        CHECK(built->damage(second, 1.6f, 1000.f, world.shooter) == 2);
+        world.scene.update(1.f / 60.f);
+        CHECK(!built->chunkPlace(0, place) && under(second) == world.ground && physics.compoundCount() == 1);
+        CHECK(built->standingCount() == 5 && built->block(0).standing);
+    }
+    // A chunk hit as it falls goes on falling with the blocks it has left.
+    {
+        World world;
+        make(world);
+        mh::Destructible* built = world.frame;
+        mh::PhysicsWorld& physics = world.scene.physics();
+        built->setWarning(0.f);
+        built->setChunkDamage(true);
+        CHECK(built->breakBlock(1, world.shooter) && built->chunkCount() == 1 && mh::Destructible::movingChunks() == 1);
+        for (int i = 0; i < 12; ++i)
+        {
+            world.scene.update(1.f / 60.f);
+        }
+        mh::Matrix4 place;
+        CHECK(built->chunkPlace(0, place) && built->chunkMoving(0));
+        const mh::vector3 first{place.m[12], place.m[13], place.m[14]};
+        CHECK(first.y > 1.f && first.y < 3.1f);
+        CHECK(built->damage(first, 0.3f, 1000.f, world.shooter) == 1);
+        CHECK(mh::Destructible::movingChunks() == 1 && built->chunkMoving(0) && physics.compoundCount() == 2);
+        CHECK(built->chunkPlace(0, place) && std::fabs(place.m[12] - first.x) > 0.5f);
+        const float fallingY = place.m[13];
+        for (int i = 0; i < 240; ++i)
+        {
+            world.scene.update(1.f / 60.f);
+        }
+        CHECK(mh::Destructible::movingChunks() == 0 && !built->chunkMoving(0) && built->chunkPlace(0, place));
+        CHECK(place.m[13] < fallingY - 0.5f && place.m[13] < 0.6f);
+        mh::PhysicsHit hit;
+        CHECK(physics.raycast({place.m[12], 2.f, place.m[14]}, {0.f, -1.f, 0.f}, 5.f, hit) && hit.node == world.node);
+    }
+    CHECK(mh::Destructible::movingChunks() == 0);
+
     // ---- The settings are in the scene file.
     {
         mh::Scene scene;
@@ -10728,6 +10819,7 @@ void testDestructibleCollapse()
         made->setChunkLayer(1u << 7);
         made->setSmallChunkMass(300.f);
         made->setSmallChunkLayer(1u << 6);
+        made->setChunkDamage(true);
         const std::filesystem::path path = std::filesystem::temp_directory_path() / "mh-destructible-collapse.json";
         CHECK(scene.save(path));
         NullRenderSystem renderer;
@@ -10736,6 +10828,7 @@ void testDestructibleCollapse()
         mh::Destructible* read = objectOf(loaded.root().find("Kept"));
         CHECK(read && near(read->warning(), 1.25f) && near(read->chunkSize(), 2.5f) && read->chunkLayer() == (1u << 7) &&
               near(read->smallChunkMass(), 300.f) && read->smallChunkLayer() == (1u << 6));
+        CHECK(read && read->chunkDamage());
         std::error_code ec;
         std::filesystem::remove(path, ec);
     }
