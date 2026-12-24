@@ -2627,6 +2627,7 @@ MH_SCENE_NOINLINE bool loadColliderObject(
             collider->setMassOverride(mass);
         }
     }
+    collider->setContactReports(json.contains("contactReports") && json["contactReports"].is_boolean() && json["contactReports"].get<bool>());
     if (json.contains("ccd"))
     {
         collider->setCcd(json.value("ccd", false));
@@ -5901,6 +5902,10 @@ nlohmann::json writeNodeObject(
         if (collider->ccd())
         {
             json["ccd"] = true;
+        }
+        if (collider->contactReports())
+        {
+            json["contactReports"] = true;
         }
         if (collider->lockRotation(0))
         {

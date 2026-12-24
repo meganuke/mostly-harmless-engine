@@ -1054,6 +1054,15 @@ void Editor::drawColliderInspector(mh::Collider& collider)
     {
         collider.setCcd(ccd);
     }
+    bool reports = collider.contactReports();
+    if (ImGui::Checkbox("Contact reports", &reports))
+    {
+        collider.setContactReports(reports);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("The game is told what this body meets, where and how hard\n(PhysicsWorld::contacts). A trigger tells none.");
+    }
     if (!ccdAllowed)
     {
         ImGui::EndDisabled();

@@ -1483,6 +1483,14 @@ Populating is a step every model shares.
 
 The builder instantiates each result under `Generated`.
 
+## Contacts and compounds of the physics world
+
+`PhysicsWorld` (`Physics/PhysicsWorld.cpp`) is Jolt behind an interface of its own. A world is made for `PhysicsWorld::capacity()` bodies (4096, or the project's `physics.maxBodies`, read by `reloadCollisionLayersFromProject`), with sixteen pairs and four contact constraints a body.
+
+**Contacts.** Jolt's contact listener is the world's `Impl`. When a contact begins between two bodies, `noteContact` asks who is behind each (`reporterOf`: a collider with `contactReports`, a compound made with it, a character) and, when either asks, adds a `PhysicsContact` to a list under a lock, since the callback runs on the jobs of the tick: the middle of the manifold, the normal toward the other, the speed they close at along it, and the impulse Jolt's own `EstimateCollisionResponse` gives. A character is not a body, so what it meets comes through the character listener's `OnContactAdded`, with the impulse of the body's mass against the character's. `step` and `tick` empty the list before they integrate.
+
+**Compounds.** `createCompound` makes a body with no `Collider` behind it, as `createRagdoll` does: its user data is the address of its record, which `m_compoundOwners` maps to the owner node, the layer and the id, and every query that names a node (`acceptQueryBody`) looks there after the colliders and the characters. A static compound is a `MutableCompoundShape`, so `removeCompoundPart` takes a sub-shape out and tells the body its shape changed; a dynamic one is a `StaticCompoundShape`, made once. Each part's shape carries its tag as user data, which a ray hit and a contact read back through the sub-shape id. A hull that cannot be made (points in one plane) is the box round its points.
+
 ## Cloth, rope and spring bones
 
 ### Cloth and rope

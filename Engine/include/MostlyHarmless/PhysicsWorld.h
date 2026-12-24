@@ -29,6 +29,75 @@ struct PhysicsHit
     vector3 point;
     vector3 normal;
     Node* node = nullptr;
+    // When what was hit is a compound (PhysicsWorld::createCompound): which, and the tag of
+    // the part of it that was hit. 0 and 0 otherwise.
+    std::uint32_t compound = 0;
+    std::uint32_t part = 0;
+};
+
+// A contact that began in the last step, between a body that asked to be told
+// (Collider::setContactReports, CompoundDesc::contactReports) and what it met. When both
+// asked there is one for each, each with itself first.
+struct PhysicsContact
+{
+    // The node behind the body that asked, and the one behind what it met: a collider's, a
+    // character's, a compound's owner. Null where there is none.
+    Node* node = nullptr;
+    Node* other = nullptr;
+    // For a side that is a compound: which, and the tag of the part that touched. 0 otherwise.
+    std::uint32_t compound = 0;
+    std::uint32_t part = 0;
+    std::uint32_t otherCompound = 0;
+    std::uint32_t otherPart = 0;
+    // Where they touched, and the way from the one that asked toward the other.
+    vector3 point;
+    vector3 normal;
+    // How fast they came together along that way, metres a second, and the impulse that
+    // stops them, newton seconds: about the mass that hit times the speed it lost. A body of
+    // 500 kg that lands at 6 m/s gives 3000.
+    float speed = 0.f;
+    float impulse = 0.f;
+};
+
+// One part of a compound, in the compound's own space: a box, or the convex hull of points.
+struct CompoundPart
+{
+    vector3 position;
+    quaternion rotation;
+    // The box's half sizes. Not read when there is a hull.
+    vector3 halfExtents{0.5f, 0.5f, 0.5f};
+    // hullCount points, at least 4 that are not in one plane, about the part's own origin.
+    // They are copied. Points that give no hull are taken as the box round them.
+    const vector3* hull = nullptr;
+    int hullCount = 0;
+    // What a hit and a contact call the part, and what removeCompoundPart takes.
+    std::uint32_t tag = 0;
+};
+
+// A body made of boxes and hulls with no Collider and no node behind it: what a building
+// stands as, and what falls off it. A static one costs the world one body however many
+// parts it has, and its parts can be taken away one by one. A dynamic one falls, is pushed
+// and comes to rest as any body does; its parts stay as they are made.
+struct CompoundDesc
+{
+    const CompoundPart* parts = nullptr;
+    int partCount = 0;
+    vector3 position;
+    quaternion rotation;
+    bool dynamic = false;
+    // Dynamic only: how it moves as it is made, and kilograms a cubic metre.
+    vector3 velocity;
+    vector3 angularVelocity;
+    float density = 1000.f;
+    float friction = 0.6f;
+    float restitution = 0.f;
+    // One layer bit (Layer.h), as a collider's.
+    std::uint32_t layer = kLayerDefault;
+    // The node a ray and a contact give for it. Not owned: whoever makes the compound
+    // destroys it before that node goes. With none, no ray or overlap finds the compound.
+    Node* owner = nullptr;
+    // Its contacts are in PhysicsWorld::contacts.
+    bool contactReports = false;
 };
 
 struct DebugLine
@@ -49,6 +118,13 @@ public:
     PhysicsWorld& operator=(const PhysicsWorld&) = delete;
 
     void reset();
+
+    // How many bodies a world can hold, 1024 to 65536: 4096 unless set. For the worlds made
+    // from then on; one that exists keeps what it was made with. A project sets it with
+    // "maxBodies" in the "physics" object of its project.json. A collider, a part of a
+    // ragdoll and a compound each take one; a soft body takes one too.
+    static void setCapacity(int maxBodies);
+    static int capacity();
 
     // Fixed integration step. step() accumulates dt and runs at most kMaxTicksPerStep
     // ticks per call; time past the cap is dropped, not carried as debt.
@@ -189,6 +265,33 @@ public:
     void gatherDebugLines(const vector3& cameraPos, const Collider* highlightCollider = nullptr,
                          const CharacterController* highlightCharacter = nullptr);
     const std::vector<DebugLine>& debugLines() const;
+
+    // The contacts that began in the ticks of the last step (or of the last tick), for the
+    // bodies that ask. Read them after the step and before the next one: the list is made
+    // again each time, and a step that runs no tick leaves it empty. The nodes are those of
+    // that moment.
+    const std::vector<PhysicsContact>& contacts() const;
+
+    // Compounds (CompoundDesc). An id is 0 for none, and stops being alive when the compound
+    // is destroyed or the world is reset. 0 when the world is full or no part gives a shape.
+    std::uint32_t createCompound(const CompoundDesc& desc);
+    void destroyCompound(std::uint32_t id);
+    bool compoundAlive(std::uint32_t id) const;
+    // Where it is and how it is turned after the last tick. False for an id that is not alive.
+    bool compoundPose(std::uint32_t id, vector3& position, quaternion& rotation) const;
+    // Dynamic compounds. False, and nothing done, for the others.
+    bool compoundVelocity(std::uint32_t id, vector3& linear, vector3& angular) const;
+    bool setCompoundVelocity(std::uint32_t id, const vector3& linear, const vector3& angular);
+    // True once a dynamic compound has come to rest, and for a static one.
+    bool compoundSleeping(std::uint32_t id) const;
+    // Kilograms. 0 for a static one.
+    float compoundMass(std::uint32_t id) const;
+    // A static compound: takes the part with that tag out of it. False when it has none.
+    // With its last part gone the compound is still alive, and nothing meets it. What rested
+    // on the part stays asleep where it is until something wakes it (wakeBodiesInBox).
+    bool removeCompoundPart(std::uint32_t id, std::uint32_t tag);
+    int compoundPartCount(std::uint32_t id) const;
+    int compoundCount() const;
 
     int bodyCount() const;
     int characterCount() const;

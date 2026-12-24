@@ -17,6 +17,7 @@ This file covers the two automatic test programs of the engine: `EngineTests`, w
 | Area | What is checked |
 | --- | --- |
 | Math and nodes | Matrices, quaternions, look-at, world transforms of nodes, the event bus. |
+| Physics reports and compounds | Contacts told with their speed and impulse, to a collider and to a compound, and a character as the other side; compounds made of boxes and hulls, found by a ray part by part, parts taken away; the world's capacity and the project's `maxBodies`. |
 | Camera and culling | Frustum, reverse-Z, a camera that draws to its far plane, orthographic cameras and sprite order, temporal jitter, depth prepass, occlusion, stencil. |
 | Lights and shadows | Selection of the lights of a frame, shadow slots, directional cascades, the shadow atlas, light shafts. |
 | Sky, fog and post-process | Sky and sky images, fog, reactive fog and its fluid, lens passes, colour grade, half-resolution pass, decals. |

@@ -7,6 +7,7 @@
 #include "MostlyHarmless/Log.h"
 #include "MostlyHarmless/Material.h"
 #include "MostlyHarmless/Paths.h"
+#include "MostlyHarmless/PhysicsWorld.h"
 #include "MostlyHarmless/VisualStyle.h"
 
 #include <nlohmann/json.hpp>
@@ -149,7 +150,9 @@ bool ProjectLibrary::load(const std::filesystem::path& path)
     const mh::ProjectPhysics physics = mh::loadProjectPhysics(path);
     m_physicsPresent = physics.present;
     m_physics = physics.layers;
+    m_physicsMaxBodies = physics.maxBodies;
     mh::setCollisionLayers(m_physics);
+    mh::PhysicsWorld::setCapacity(m_physicsMaxBodies);
     const mh::ProjectSessionScripts sessionScripts = mh::loadProjectSessionScripts(path);
     m_sessionScriptsPresent = sessionScripts.present;
     m_sessionScripts = sessionScripts.scripts;
@@ -742,7 +745,13 @@ bool ProjectLibrary::save() const
     }
     if (m_physicsPresent)
     {
-        json["physics"] = nlohmann::json::parse(mh::collisionLayersToPhysicsJson(m_physics));
+        // The layers are this panel's; the project's own count of bodies is kept with them.
+        nlohmann::json physics = nlohmann::json::parse(mh::collisionLayersToPhysicsJson(m_physics));
+        if (m_physicsMaxBodies != 4096)
+        {
+            physics["maxBodies"] = m_physicsMaxBodies;
+        }
+        json["physics"] = std::move(physics);
     }
     if (!m_defaultLanguage.empty())
     {

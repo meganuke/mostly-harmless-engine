@@ -1793,6 +1793,7 @@ Sets the Collider of a node that already has one (`create_node(kind="collider", 
 | `mass` | number, kg | The mass of a dynamic body, in place of the one its size gives it. 0 goes back to the mass of its size. |
 | `center` | `[x, y, z]` | Where the shape is, in the node's space. |
 | `ccd` | bool | A fast dynamic body does not pass through thin walls. |
+| `contactReports` | bool, default `false` | The game is told what this body meets, where and how hard (`PhysicsWorld::contacts`). A trigger tells none. |
 | `friction`, `restitution` | number | The surface. |
 | `planar` | bool | A dynamic body stays on the XY plane: it moves in X and Y and spins around Z. |
 | `oneWay` | bool | Solid from above. A body or a character coming from below passes through. Triggers ignore it. |

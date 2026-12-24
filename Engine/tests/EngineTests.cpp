@@ -9550,6 +9550,347 @@ void testFog()
     }
 }
 
+// Stage 1 of the destruction plan: what the physics world tells of a contact, bodies made of
+// boxes and hulls with no collider behind them, and how many bodies a world is made for.
+void testPhysicsContactsAndCompounds()
+{
+    // ---- How many bodies a world holds.
+    {
+        CHECK(mh::PhysicsWorld::capacity() == 4096);
+        mh::PhysicsWorld::setCapacity(3);
+        CHECK(mh::PhysicsWorld::capacity() == 1024);
+        mh::PhysicsWorld::setCapacity(9999999);
+        CHECK(mh::PhysicsWorld::capacity() == 65536);
+        mh::PhysicsWorld::setCapacity(1024);
+        {
+            mh::PhysicsWorld small;
+            mh::CompoundPart box;
+            mh::CompoundDesc desc;
+            desc.parts = &box;
+            desc.partCount = 1;
+            int made = 0;
+            for (int i = 0; i < 1024; ++i)
+            {
+                desc.position = {static_cast<float>(i % 32) * 2.f, 0.f, static_cast<float>(i / 32) * 2.f};
+                made += small.createCompound(desc) != 0 ? 1 : 0;
+            }
+            CHECK(made == 1024 && small.compoundCount() == 1024 && small.bodyCount() == 0);
+            // One more than it was made for.
+            CHECK(small.createCompound(desc) == 0);
+        }
+        mh::PhysicsWorld::setCapacity(2048);
+        {
+            mh::PhysicsWorld larger;
+            mh::CompoundPart box;
+            mh::CompoundDesc desc;
+            desc.parts = &box;
+            desc.partCount = 1;
+            int made = 0;
+            for (int i = 0; i < 2000; ++i)
+            {
+                desc.position = {static_cast<float>(i % 50) * 2.f, 0.f, static_cast<float>(i / 50) * 2.f};
+                made += larger.createCompound(desc) != 0 ? 1 : 0;
+            }
+            CHECK(made == 2000);
+        }
+        // The project's own, from its project.json.
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "mh-physics-capacity.json";
+        {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            out << R"({"physics": {"maxBodies": 8000}})";
+        }
+        CHECK(mh::loadProjectPhysics(path).maxBodies == 8000 && mh::loadProjectPhysics(path).present);
+        mh::reloadCollisionLayersFromProject(path);
+        CHECK(mh::PhysicsWorld::capacity() == 8000);
+        {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            out << R"({"name": "plain"})";
+        }
+        CHECK(mh::loadProjectPhysics(path).maxBodies == 4096);
+        mh::reloadCollisionLayersFromProject(path);
+        CHECK(mh::PhysicsWorld::capacity() == 4096);
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        mh::setCollisionLayers(mh::defaultCollisionLayers());
+    }
+
+    // ---- A static compound: one body, found part by part, and parts taken away.
+    {
+        mh::Scene scene;
+        scene.physics().setSingleThreaded(true);
+        mh::Node* owner = scene.createEmptyNode(&scene.root(), "Building");
+        mh::PhysicsWorld& world = scene.physics();
+        // Three blocks in a row: a box, a hull (a pyramid on a square) and a box turned.
+        const mh::vector3 pyramid[5] = {{-0.5f, -0.5f, -0.5f}, {0.5f, -0.5f, -0.5f}, {0.5f, -0.5f, 0.5f}, {-0.5f, -0.5f, 0.5f}, {0.f, 0.5f, 0.f}};
+        mh::CompoundPart parts[3];
+        parts[0].position = {0.f, 0.5f, 0.f};
+        parts[0].tag = 10;
+        parts[1].position = {2.f, 0.5f, 0.f};
+        parts[1].hull = pyramid;
+        parts[1].hullCount = 5;
+        parts[1].tag = 20;
+        parts[2].position = {4.f, 0.5f, 0.f};
+        parts[2].rotation = mh::quaternion::fromAxisAngle({0.f, 1.f, 0.f}, 45.f);
+        parts[2].halfExtents = {0.5f, 0.5f, 0.5f};
+        parts[2].tag = 30;
+        mh::CompoundDesc desc;
+        desc.parts = parts;
+        desc.partCount = 3;
+        desc.position = {10.f, 0.f, 0.f};
+        desc.owner = owner;
+        const int bodiesBefore = world.bodyCount();
+        const std::uint32_t id = world.createCompound(desc);
+        CHECK(id != 0 && world.compoundAlive(id) && world.compoundCount() == 1 && world.compoundPartCount(id) == 3);
+        // No collider's body, and nothing a step has to move.
+        CHECK(world.bodyCount() == bodiesBefore && world.compoundSleeping(id) && near(world.compoundMass(id), 0.f));
+        mh::vector3 at;
+        mh::quaternion turned;
+        CHECK(world.compoundPose(id, at, turned) && near3(at, {10.f, 0.f, 0.f}));
+        mh::PhysicsHit hit;
+        // Down onto each: the box's top at 1, the pyramid's tip at 1, the turned box's top at 1.
+        CHECK(world.raycast({10.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 4.f, 0.01f) && hit.node == owner &&
+              hit.compound == id && hit.part == 10);
+        CHECK(world.raycast({12.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 4.f, 0.02f) && hit.part == 20);
+        // Half way down the pyramid's side, where a box would still be 1 high.
+        CHECK(world.raycast({12.25f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 4.5f, 0.02f) && hit.part == 20);
+        // The turned box reaches 0.707 along x, where one not turned ends at 0.5.
+        CHECK(world.raycast({14.65f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 4.f, 0.01f) && hit.part == 30);
+        CHECK(!world.raycast({11.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && hit.compound == 0);
+        // A collider's hit names no compound.
+        mh::Node* slab = scene.createEmptyNode(&scene.root(), "Slab");
+        slab->setPosition({20.f, 0.f, 0.f});
+        scene.addCollider(slab)->setHalfExtents({1.f, 0.5f, 1.f});
+        scene.update(1.f / 60.f);
+        CHECK(world.raycast({20.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && hit.node == slab && hit.compound == 0 && hit.part == 0);
+        // The ray that sees only what stands still sees the compound, as it has to for the
+        // ground a simulation on the GPU is given.
+        CHECK(world.raycastStatic({12.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 4.f, 0.02f) && hit.node == owner);
+        // Layers: a ray that asks for another layer goes through it.
+        CHECK(!world.raycast({10.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit, mh::kLayerCharacters));
+
+        // One part less: what was under it is no longer hit, the others are where they were.
+        CHECK(!world.removeCompoundPart(id, 99));
+        CHECK(world.removeCompoundPart(id, 20) && world.compoundPartCount(id) == 2);
+        CHECK(!world.raycast({12.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit));
+        CHECK(world.raycast({10.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && hit.part == 10 && near(hit.t, 4.f, 0.01f));
+        CHECK(world.raycast({14.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && hit.part == 30 && near(hit.t, 4.f, 0.01f));
+        CHECK(!world.removeCompoundPart(id, 20));
+        CHECK(world.removeCompoundPart(id, 10) && world.raycast({14.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && hit.part == 30);
+        // The last one: the compound is still there, and nothing meets it.
+        CHECK(world.removeCompoundPart(id, 30) && world.compoundAlive(id) && world.compoundPartCount(id) == 0);
+        CHECK(!world.raycast({14.f, 5.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && !world.removeCompoundPart(id, 30));
+        world.destroyCompound(id);
+        CHECK(!world.compoundAlive(id) && world.compoundCount() == 0 && !world.compoundPose(id, at, turned));
+        // Nothing to make one of.
+        mh::CompoundPart flat;
+        flat.halfExtents = {0.f, 1.f, 1.f};
+        desc.parts = &flat;
+        desc.partCount = 1;
+        CHECK(world.createCompound(desc) == 0);
+        desc.partCount = 0;
+        CHECK(world.createCompound(desc) == 0);
+        // Points all in one plane are the thin box round them.
+        const mh::vector3 sheet[4] = {{-1.f, 0.f, -1.f}, {1.f, 0.f, -1.f}, {1.f, 0.f, 1.f}, {-1.f, 0.f, 1.f}};
+        mh::CompoundPart plate;
+        plate.hull = sheet;
+        plate.hullCount = 4;
+        plate.tag = 7;
+        desc.parts = &plate;
+        desc.partCount = 1;
+        desc.position = {30.f, 2.f, 0.f};
+        const std::uint32_t thin = world.createCompound(desc);
+        CHECK(thin != 0 && world.raycast({30.5f, 5.f, 0.5f}, {0.f, -1.f, 0.f}, 20.f, hit) && near(hit.t, 3.f, 0.02f) && hit.part == 7);
+        // A world that is reset has none.
+        scene.physics().reset();
+        CHECK(world.compoundCount() == 0 && !world.compoundAlive(thin));
+    }
+
+    // ---- A dynamic compound falls, tells what it hit and how hard, and comes to rest.
+    {
+        mh::Scene scene;
+        scene.physics().setSingleThreaded(true);
+        mh::PhysicsWorld& world = scene.physics();
+        mh::Node* building = scene.createEmptyNode(&scene.root(), "Building");
+        mh::Node* chunkOwner = scene.createEmptyNode(&scene.root(), "Chunk");
+        // The ground: a static compound of one wide box, its top at 0.
+        mh::CompoundPart floor;
+        floor.position = {0.f, -0.5f, 0.f};
+        floor.halfExtents = {20.f, 0.5f, 20.f};
+        floor.tag = 1;
+        mh::CompoundDesc ground;
+        ground.parts = &floor;
+        ground.partCount = 1;
+        ground.owner = building;
+        const std::uint32_t groundId = world.createCompound(ground);
+        // The chunk: two blocks of half a metre side by side, 125 kg each.
+        mh::CompoundPart blocks[2];
+        blocks[0].position = {-0.25f, 0.f, 0.f};
+        blocks[0].halfExtents = {0.25f, 0.25f, 0.25f};
+        blocks[0].tag = 41;
+        blocks[1].position = {0.25f, 0.f, 0.f};
+        blocks[1].halfExtents = {0.25f, 0.25f, 0.25f};
+        blocks[1].tag = 42;
+        mh::CompoundDesc chunk;
+        chunk.parts = blocks;
+        chunk.partCount = 2;
+        chunk.dynamic = true;
+        chunk.position = {0.f, 2.25f, 0.f};
+        chunk.owner = chunkOwner;
+        chunk.contactReports = true;
+        const std::uint32_t chunkId = world.createCompound(chunk);
+        CHECK(groundId != 0 && chunkId != 0 && near(world.compoundMass(chunkId), 250.f, 2.5f) && !world.compoundSleeping(chunkId));
+        mh::PhysicsHit hit;
+        CHECK(world.raycast({0.25f, 9.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && hit.compound == chunkId && hit.part == 42 && hit.node == chunkOwner);
+        int told = 0;
+        int lateTold = 0;
+        float hardest = 0.f;
+        float fastest = 0.f;
+        bool named = true;
+        for (int frame = 0; frame < 240; ++frame)
+        {
+            scene.update(1.f / 60.f);
+            for (const mh::PhysicsContact& contact : world.contacts())
+            {
+                ++told;
+                lateTold += frame >= 120 ? 1 : 0;
+                hardest = std::max(hardest, contact.impulse);
+                fastest = std::max(fastest, contact.speed);
+                // The chunk asked, so it comes first; down is the way to the ground.
+                named = named && contact.node == chunkOwner && contact.other == building && contact.compound == chunkId &&
+                        contact.otherCompound == groundId && contact.otherPart == 1 && (contact.part == 41 || contact.part == 42) &&
+                        contact.normal.y < -0.9f && contact.point.y < 0.1f && contact.point.y > -0.1f;
+            }
+        }
+        // It fell 2 m: 6.26 m/s, and 250 kg at that speed is 1566 newton seconds. The
+        // contacts are of the tick it landed in and of none after it has settled.
+        CHECK(told >= 1 && told <= 8 && lateTold == 0 && named);
+        CHECK(fastest > 5.6f && fastest < 6.6f && hardest > 1100.f && hardest < 1900.f);
+        mh::vector3 at;
+        mh::quaternion turned;
+        CHECK(world.compoundPose(chunkId, at, turned) && near(at.y, 0.25f, 0.02f) && world.compoundSleeping(chunkId));
+        mh::vector3 linear;
+        mh::vector3 angular;
+        CHECK(world.compoundVelocity(chunkId, linear, angular) && linear.length() < 0.05f);
+        // Thrown up again, it moves; a static one has no velocity to give or take.
+        CHECK(world.setCompoundVelocity(chunkId, {0.f, 4.f, 0.f}, {0.f, 0.f, 0.f}));
+        scene.update(1.f / 60.f);
+        CHECK(world.compoundVelocity(chunkId, linear, angular) && linear.y > 3.f && !world.compoundSleeping(chunkId));
+        CHECK(!world.compoundVelocity(groundId, linear, angular) && !world.setCompoundVelocity(groundId, {1.f, 0.f, 0.f}, {0.f, 0.f, 0.f}));
+        CHECK(!world.removeCompoundPart(chunkId, 41));
+    }
+
+    // ---- A collider that asks is told too, and one that does not is not; and a character
+    // a chunk lands on is the other of the chunk's contact.
+    {
+        mh::Scene scene;
+        scene.physics().setSingleThreaded(true);
+        mh::PhysicsWorld& world = scene.physics();
+        mh::Node* floor = scene.createEmptyNode(&scene.root(), "Floor");
+        floor->setPosition({0.f, -0.5f, 0.f});
+        mh::Collider* ground = scene.addCollider(floor);
+        ground->setHalfExtents({20.f, 0.5f, 20.f});
+        mh::Node* ball = scene.createEmptyNode(&scene.root(), "Ball");
+        ball->setPosition({0.f, 1.5f, 0.f});
+        mh::Collider* body = scene.addCollider(ball);
+        body->setShape(mh::ColliderShape::Sphere);
+        body->setRadius(0.5f);
+        body->setMotionType(mh::MotionType::Dynamic);
+        body->setRestitution(0.f);
+        int told = 0;
+        for (int frame = 0; frame < 90; ++frame)
+        {
+            scene.update(1.f / 60.f);
+            told += static_cast<int>(world.contacts().size());
+        }
+        // Nobody asked. (A body rests a little into what it rests on: the solver's slack.)
+        CHECK(told == 0 && near(ball->position().y, 0.5f, 0.04f));
+        // The ground asks: the next thing that lands on it is told, with the ground first.
+        ground->setContactReports(true);
+        mh::Node* second = scene.createEmptyNode(&scene.root(), "Second");
+        second->setPosition({5.f, 1.5f, 0.f});
+        mh::Collider* other = scene.addCollider(second);
+        other->setShape(mh::ColliderShape::Sphere);
+        other->setRadius(0.5f);
+        other->setMotionType(mh::MotionType::Dynamic);
+        other->setRestitution(0.f);
+        bool right = true;
+        float speed = 0.f;
+        for (int frame = 0; frame < 90; ++frame)
+        {
+            scene.update(1.f / 60.f);
+            for (const mh::PhysicsContact& contact : world.contacts())
+            {
+                ++told;
+                speed = std::max(speed, contact.speed);
+                right = right && contact.node == floor && contact.other == second && contact.compound == 0 && contact.otherCompound == 0 &&
+                        contact.normal.y > 0.9f && contact.impulse > 0.f;
+            }
+        }
+        // It fell a metre: 4.4 m/s.
+        CHECK(told >= 1 && told <= 3 && right && speed > 3.9f && speed < 4.8f);
+        // The scene file keeps the wish.
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "mh-contact-reports.json";
+        CHECK(scene.save(path));
+        NullRenderSystem renderer;
+        mh::Scene loaded;
+        CHECK(loaded.load(path, renderer, 1.f));
+        const auto colliderOf = [](mh::Node* node) {
+            mh::Collider* found = nullptr;
+            if (node)
+            {
+                for (const auto& object : node->objects())
+                {
+                    found = object && object->asCollider() ? object->asCollider() : found;
+                }
+            }
+            return found;
+        };
+        CHECK(colliderOf(loaded.root().find("Floor")) && colliderOf(loaded.root().find("Floor"))->contactReports());
+        CHECK(colliderOf(loaded.root().find("Ball")) && !colliderOf(loaded.root().find("Ball"))->contactReports());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+
+        // A chunk of 250 kg lands on a character from 3 m over its head.
+        ground->setContactReports(false);
+        mh::Node* runner = scene.createCharacterNode(&scene.root(), "Runner");
+        runner->setPosition({-6.f, 0.f, 0.f});
+        for (int frame = 0; frame < 30; ++frame)
+        {
+            scene.update(1.f / 60.f);
+        }
+        mh::Node* chunkOwner = scene.createEmptyNode(&scene.root(), "Chunk");
+        mh::CompoundPart block;
+        block.halfExtents = {0.5f, 0.25f, 0.5f};
+        block.tag = 5;
+        mh::CompoundDesc chunk;
+        chunk.parts = &block;
+        chunk.partCount = 1;
+        chunk.dynamic = true;
+        chunk.position = {-6.f, 5.f, 0.f};
+        chunk.owner = chunkOwner;
+        chunk.contactReports = true;
+        const std::uint32_t chunkId = world.createCompound(chunk);
+        CHECK(chunkId != 0);
+        bool crushed = false;
+        float crushSpeed = 0.f;
+        float crushImpulse = 0.f;
+        for (int frame = 0; frame < 120; ++frame)
+        {
+            scene.update(1.f / 60.f);
+            for (const mh::PhysicsContact& contact : world.contacts())
+            {
+                if (contact.other == runner && contact.node == chunkOwner && contact.compound == chunkId && contact.part == 5)
+                {
+                    crushed = true;
+                    crushSpeed = std::max(crushSpeed, contact.speed);
+                    crushImpulse = std::max(crushImpulse, contact.impulse);
+                }
+            }
+        }
+        CHECK(crushed && crushSpeed > 3.f && crushImpulse > 100.f);
+    }
+}
+
 // A camera that draws to its far plane (FarDepth.h): the depth the far plane takes, what is
 // culled, the scene file, and the renderer being told.
 void testDrawToFarPlane()
@@ -37527,6 +37868,7 @@ int main()
     testVehicles();
     testSoftBodies();
     testSoftBodyRead();
+    testPhysicsContactsAndCompounds();
     testRagdoll();
     testRagdollHinge();
     testSwarmRagdollRig();

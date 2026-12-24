@@ -197,6 +197,8 @@ private:
     ProjectBuildSettings m_build;
     mh::ProjectSplash m_splash;
     bool m_physicsPresent = false;
+    // "maxBodies" of the project's physics object, kept through a save of the layers.
+    int m_physicsMaxBodies = 4096;
     mh::CollisionLayerTable m_physics = mh::defaultCollisionLayers();
     bool m_executablePresent = false;
     std::string m_executable;

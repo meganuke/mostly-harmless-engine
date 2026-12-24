@@ -16,13 +16,16 @@
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/EstimateCollisionResponse.h>
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/MutableCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/OffsetCenterOfMassShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
@@ -484,10 +487,25 @@ private:
     JPH::BodyID m_vehicle;
 };
 
+// What stands behind the body of a compound (PhysicsWorld::createCompound), by the body's
+// user data. Changed only between steps.
+struct CompoundOwner
+{
+    Node* owner = nullptr;
+    std::uint32_t layer = 0;
+    std::uint32_t id = 0;
+    bool reports = false;
+};
+using CompoundOwners = std::unordered_map<std::uintptr_t, CompoundOwner>;
+
+// How many bodies the next world is made for (PhysicsWorld::setCapacity).
+int g_worldCapacity = 4096;
+
 struct QueryOwners
 {
     const std::unordered_map<Collider*, JPH::BodyID>* bodies = nullptr;
     const std::unordered_map<CharacterController*, JPH::Ref<JPH::CharacterVirtual>>* characters = nullptr;
+    const CompoundOwners* compounds = nullptr;
     std::uint32_t mask = 0;
     const Node* ignore = nullptr;
 };
@@ -518,6 +536,15 @@ bool acceptQueryBody(const JPH::Body& body, const QueryOwners& owners, Node*& ou
         {
             node = character->node();
             layer = character->layer();
+        }
+    }
+    if (!node && owners.compounds)
+    {
+        const auto compound = owners.compounds->find(user);
+        if (compound != owners.compounds->end())
+        {
+            node = compound->second.owner;
+            layer = compound->second.layer;
         }
     }
     if (!node || (layer & owners.mask) == 0)
@@ -559,14 +586,22 @@ public:
     vector3 point;
     vector3 normal{0.f, 1.f, 0.f};
     Node* node = nullptr;
+    std::uint32_t compound = 0;
+    std::uint32_t part = 0;
 
     void OnBody(const JPH::Body& body) override
     {
         m_accept = false;
         m_pendingNode = nullptr;
+        m_pendingCompound = 0;
         if (!acceptQueryBody(body, owners, m_pendingNode))
         {
             return;
+        }
+        if (owners.compounds)
+        {
+            const auto found = owners.compounds->find(static_cast<std::uintptr_t>(body.GetUserData()));
+            m_pendingCompound = found != owners.compounds->end() ? found->second.id : 0;
         }
         m_accept = true;
     }
@@ -588,12 +623,23 @@ public:
         point = physics::fromJolt(hitPoint);
         normal = hitNormal;
         node = m_pendingNode;
+        compound = m_pendingCompound;
+        part = 0;
+        if (compound != 0)
+        {
+            // Each part of a compound carries its tag.
+            if (const JPH::TransformedShape* shape = GetContext())
+            {
+                part = static_cast<std::uint32_t>(shape->mShape->GetSubShapeUserData(result.mSubShapeID2));
+            }
+        }
         UpdateEarlyOutFraction(result.mFraction);
     }
 
 private:
     bool m_accept = false;
     Node* m_pendingNode = nullptr;
+    std::uint32_t m_pendingCompound = 0;
 };
 
 void eachCollider(Node& node, const std::function<void(Collider&)>& visit)
@@ -998,7 +1044,9 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
 {
     Impl()
     {
-        m_system.Init(4096, 0, 65536, 16384, m_broadPhase, m_objectVsBroadPhase, m_objectPair);
+        // Pairs and contacts in the measure they had with 4096 bodies.
+        const JPH::uint bodies = static_cast<JPH::uint>(std::clamp(g_worldCapacity, 1024, 65536));
+        m_system.Init(bodies, 0, bodies * 16, bodies * 4, m_broadPhase, m_objectVsBroadPhase, m_objectPair);
         m_system.SetGravity(JPH::Vec3(m_gravity.x, m_gravity.y, m_gravity.z));
         m_system.SetContactListener(this);
     }
@@ -2050,7 +2098,408 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
         {
             return character->node();
         }
+        const auto compound = m_compoundOwners.find(user);
+        if (compound != m_compoundOwners.end())
+        {
+            return compound->second.owner;
+        }
         return nullptr;
+    }
+
+    // ---- Contact reports (PhysicsWorld::contacts).
+
+    // Whether the body behind a user data asked for its contacts, and what it is.
+    struct Reporter
+    {
+        bool wants = false;
+        Node* node = nullptr;
+        std::uint32_t compound = 0;
+    };
+    Reporter reporterOf(JPH::uint64 userData)
+    {
+        Reporter out;
+        if (userData == 0)
+        {
+            return out;
+        }
+        const auto user = static_cast<std::uintptr_t>(userData);
+        auto* collider = reinterpret_cast<Collider*>(user);
+        if (m_bodies.find(collider) != m_bodies.end())
+        {
+            out.wants = collider->contactReports();
+            out.node = collider->node();
+            return out;
+        }
+        const auto compound = m_compoundOwners.find(user);
+        if (compound != m_compoundOwners.end())
+        {
+            out.wants = compound->second.reports;
+            out.node = compound->second.owner;
+            out.compound = compound->second.id;
+            return out;
+        }
+        auto* character = reinterpret_cast<CharacterController*>(user);
+        if (m_characters.find(character) != m_characters.end())
+        {
+            out.node = character->node();
+        }
+        return out;
+    }
+
+    // Called by the jobs of a tick, several at once: the maps are only read, and the list
+    // has its lock.
+    void noteContact(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& manifold, const JPH::ContactSettings& settings)
+    {
+        if (a.IsSensor() || b.IsSensor() || manifold.mRelativeContactPointsOn1.empty())
+        {
+            return;
+        }
+        const Reporter first = reporterOf(a.GetUserData());
+        const Reporter second = reporterOf(b.GetUserData());
+        if (!first.wants && !second.wants)
+        {
+            return;
+        }
+        // The middle of what touches, and the way from the first to the second.
+        JPH::RVec3 middle = JPH::RVec3::sZero();
+        const JPH::uint count = manifold.mRelativeContactPointsOn1.size();
+        for (JPH::uint i = 0; i < count; ++i)
+        {
+            middle += manifold.GetWorldSpaceContactPointOn1(i);
+        }
+        middle = middle / static_cast<JPH::Real>(count);
+        const JPH::Vec3 toward = manifold.mWorldSpaceNormal;
+        const JPH::Vec3 velocityA = a.IsStatic() ? JPH::Vec3::sZero() : a.GetPointVelocity(middle);
+        const JPH::Vec3 velocityB = b.IsStatic() ? JPH::Vec3::sZero() : b.GetPointVelocity(middle);
+        const float closing = std::max((velocityA - velocityB).Dot(toward), 0.f);
+        // What stops them, by the solver's own sums.
+        JPH::CollisionEstimationResult estimate;
+        JPH::EstimateCollisionResponse(a, b, manifold, estimate, settings.mCombinedFriction, settings.mCombinedRestitution);
+        float impulse = 0.f;
+        for (const float each : estimate.mContactImpulse)
+        {
+            impulse += each;
+        }
+        PhysicsContact contact;
+        contact.point = physics::fromJolt(middle);
+        contact.speed = closing;
+        contact.impulse = std::max(impulse, 0.f);
+        const std::uint32_t partA = first.compound != 0 ? static_cast<std::uint32_t>(a.GetShape()->GetSubShapeUserData(manifold.mSubShapeID1)) : 0u;
+        const std::uint32_t partB = second.compound != 0 ? static_cast<std::uint32_t>(b.GetShape()->GetSubShapeUserData(manifold.mSubShapeID2)) : 0u;
+        std::lock_guard<std::mutex> lock(m_contactMutex);
+        if (first.wants)
+        {
+            contact.node = first.node;
+            contact.other = second.node;
+            contact.compound = first.compound;
+            contact.part = partA;
+            contact.otherCompound = second.compound;
+            contact.otherPart = partB;
+            contact.normal = physics::fromJolt(toward);
+            m_contacts.push_back(contact);
+        }
+        if (second.wants)
+        {
+            contact.node = second.node;
+            contact.other = first.node;
+            contact.compound = second.compound;
+            contact.part = partB;
+            contact.otherCompound = first.compound;
+            contact.otherPart = partA;
+            contact.normal = physics::fromJolt(-toward);
+            m_contacts.push_back(contact);
+        }
+    }
+
+    // A character is no body: what it meets is told here, as it moves.
+    void OnContactAdded(const JPH::CharacterVirtual* character, const JPH::CharacterContact& contact, JPH::CharacterContactSettings&) override
+    {
+        if (!character || contact.mIsSensorB || contact.mUserData == 0)
+        {
+            return;
+        }
+        const Reporter body = reporterOf(contact.mUserData);
+        if (!body.wants)
+        {
+            return;
+        }
+        // The normal is toward the character.
+        const JPH::Vec3 toward = contact.mContactNormal;
+        const float closing = std::max((contact.mLinearVelocity - character->GetLinearVelocity()).Dot(toward), 0.f);
+        float mass = 0.f;
+        std::uint32_t part = 0;
+        {
+            JPH::BodyLockRead lock(m_system.GetBodyLockInterfaceNoLock(), contact.mBodyB);
+            if (lock.Succeeded())
+            {
+                const JPH::Body& hit = lock.GetBody();
+                if (hit.IsDynamic())
+                {
+                    const float inverse = hit.GetMotionProperties()->GetInverseMass();
+                    mass = inverse > 0.f ? 1.f / inverse : 0.f;
+                }
+                if (body.compound != 0)
+                {
+                    part = static_cast<std::uint32_t>(hit.GetShape()->GetSubShapeUserData(contact.mSubShapeIDB));
+                }
+            }
+        }
+        // What a body of that mass loses against one of the character's: all of it when the
+        // body does not move by itself (a wall the character runs into).
+        const float own = character->GetMass();
+        const float reduced = mass > 0.f ? (own > 0.f ? mass * own / (mass + own) : mass) : own;
+        PhysicsContact made;
+        made.node = body.node;
+        made.other = ownerNode(character->GetUserData());
+        made.compound = body.compound;
+        made.part = part;
+        made.point = physics::fromJolt(contact.mPosition);
+        made.normal = physics::fromJolt(toward);
+        made.speed = closing;
+        made.impulse = closing * reduced;
+        std::lock_guard<std::mutex> lock(m_contactMutex);
+        m_contacts.push_back(made);
+    }
+
+    // ---- Compounds (PhysicsWorld::createCompound).
+
+    struct CompoundRecord
+    {
+        JPH::BodyID body;
+        bool inWorld = false;
+        bool dynamic = false;
+        // A static one: its shape, to take parts out of, and the tag of each part by its place.
+        JPH::Ref<JPH::MutableCompoundShape> shape;
+        std::vector<std::uint32_t> tags;
+        int parts = 0;
+        // What the body's user data is: this record's own address, which does not move.
+        std::uintptr_t user = 0;
+    };
+    std::unordered_map<std::uint32_t, std::unique_ptr<CompoundRecord>> m_compounds;
+    CompoundOwners m_compoundOwners;
+    std::uint32_t m_nextCompound = 1;
+
+    // The shape of one part: its hull, or its box. Null when it has no size.
+    static JPH::RefConst<JPH::Shape> compoundPartShape(const CompoundPart& part, float density)
+    {
+        JPH::Ref<JPH::ConvexShape> made;
+        vector3 half{std::fabs(part.halfExtents.x), std::fabs(part.halfExtents.y), std::fabs(part.halfExtents.z)};
+        if (part.hull && part.hullCount >= 4)
+        {
+            JPH::Array<JPH::Vec3> points;
+            points.reserve(static_cast<std::size_t>(part.hullCount));
+            vector3 low = part.hull[0];
+            vector3 high = part.hull[0];
+            for (int i = 0; i < part.hullCount; ++i)
+            {
+                const vector3& p = part.hull[i];
+                points.push_back(physics::toJolt(p));
+                low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+                high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+            }
+            JPH::ConvexHullShapeSettings settings(points, 0.f);
+            const JPH::ShapeSettings::ShapeResult result = settings.Create();
+            if (!result.HasError())
+            {
+                made = static_cast<JPH::ConvexShape*>(const_cast<JPH::Shape*>(result.Get().GetPtr()));
+            }
+            else
+            {
+                // Points in a plane, or all in one place: the box round them, about their middle.
+                half = (high - low) * 0.5f;
+                const vector3 middle = (high + low) * 0.5f;
+                const float least = 0.005f;
+                half = {std::max(half.x, least), std::max(half.y, least), std::max(half.z, least)};
+                JPH::Ref<JPH::BoxShape> box = new JPH::BoxShape(physics::toJolt(half), 0.f);
+                box->SetDensity(density);
+                box->SetUserData(part.tag);
+                JPH::Ref<JPH::Shape> moved = new JPH::RotatedTranslatedShape(physics::toJolt(middle), JPH::Quat::sIdentity(), box);
+                moved->SetUserData(part.tag);
+                return JPH::RefConst<JPH::Shape>(moved.GetPtr());
+            }
+        }
+        if (!made)
+        {
+            if (!(half.x > 1.0e-4f && half.y > 1.0e-4f && half.z > 1.0e-4f))
+            {
+                return nullptr;
+            }
+            made = new JPH::BoxShape(physics::toJolt(half), 0.f);
+        }
+        made->SetDensity(density);
+        made->SetUserData(part.tag);
+        return JPH::RefConst<JPH::Shape>(made.GetPtr());
+    }
+
+    std::uint32_t createCompoundRecord(const CompoundDesc& desc)
+    {
+        if (!desc.parts || desc.partCount <= 0)
+        {
+            return 0;
+        }
+        const float density = desc.density > 1.f ? desc.density : 1.f;
+        auto record = std::make_unique<CompoundRecord>();
+        record->dynamic = desc.dynamic;
+        record->user = reinterpret_cast<std::uintptr_t>(record.get());
+        JPH::RefConst<JPH::Shape> whole;
+        if (desc.dynamic)
+        {
+            // Made once and not changed: the kind of compound that is found fastest.
+            JPH::StaticCompoundShapeSettings together;
+            JPH::RefConst<JPH::Shape> only;
+            const CompoundPart* onlyPart = nullptr;
+            for (int i = 0; i < desc.partCount; ++i)
+            {
+                const JPH::RefConst<JPH::Shape> shape = compoundPartShape(desc.parts[i], density);
+                if (!shape)
+                {
+                    continue;
+                }
+                together.AddShape(physics::toJolt(desc.parts[i].position), physics::toJolt(desc.parts[i].rotation.normalized()), shape);
+                only = shape;
+                onlyPart = &desc.parts[i];
+                ++record->parts;
+            }
+            if (record->parts == 0)
+            {
+                return 0;
+            }
+            if (record->parts == 1)
+            {
+                JPH::Ref<JPH::Shape> moved = new JPH::RotatedTranslatedShape(
+                    physics::toJolt(onlyPart->position), physics::toJolt(onlyPart->rotation.normalized()), only);
+                moved->SetUserData(onlyPart->tag);
+                whole = moved.GetPtr();
+            }
+            else
+            {
+                const JPH::ShapeSettings::ShapeResult result = together.Create();
+                if (result.HasError())
+                {
+                    logError("A compound could not be made: %s", result.GetError().c_str());
+                    return 0;
+                }
+                whole = result.Get();
+            }
+        }
+        else
+        {
+            record->shape = new JPH::MutableCompoundShape();
+            for (int i = 0; i < desc.partCount; ++i)
+            {
+                const JPH::RefConst<JPH::Shape> shape = compoundPartShape(desc.parts[i], density);
+                if (!shape)
+                {
+                    continue;
+                }
+                record->shape->AddShape(
+                    physics::toJolt(desc.parts[i].position), physics::toJolt(desc.parts[i].rotation.normalized()), shape, desc.parts[i].tag);
+                record->tags.push_back(desc.parts[i].tag);
+                ++record->parts;
+            }
+            if (record->parts == 0)
+            {
+                return 0;
+            }
+            whole = record->shape.GetPtr();
+        }
+
+        const JPH::EMotionType motion = desc.dynamic ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static;
+        m_broadPhase.setMotionMoving(desc.dynamic);
+        JPH::BodyCreationSettings settings(
+            whole.GetPtr(),
+            physics::toJoltR(desc.position),
+            physics::toJolt(desc.rotation.normalized()),
+            motion,
+            physics::objectLayerFromMask(desc.layer));
+        settings.mFriction = std::max(desc.friction, 0.f);
+        settings.mRestitution = std::clamp(desc.restitution, 0.f, 1.f);
+        settings.mUserData = static_cast<JPH::uint64>(record->user);
+        if (desc.dynamic)
+        {
+            settings.mLinearVelocity = physics::toJolt(desc.velocity);
+            settings.mAngularVelocity = physics::toJolt(desc.angularVelocity);
+        }
+        JPH::BodyInterface& bodies = m_system.GetBodyInterfaceNoLock();
+        JPH::Body* body = bodies.CreateBody(settings);
+        if (!body)
+        {
+            if (!m_fullLogged)
+            {
+                m_fullLogged = true;
+                logError("A compound could not be made: the physics world is full (PhysicsWorld::setCapacity)");
+            }
+            return 0;
+        }
+        record->body = body->GetID();
+        record->inWorld = true;
+        bodies.AddBody(record->body, desc.dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+        const std::uint32_t id = m_nextCompound++;
+        CompoundOwner owner;
+        owner.owner = desc.owner;
+        owner.layer = desc.layer;
+        owner.id = id;
+        owner.reports = desc.contactReports;
+        m_compoundOwners.emplace(record->user, owner);
+        m_compounds.emplace(id, std::move(record));
+        m_broadPhaseDirty = true;
+        return id;
+    }
+
+    void destroyCompoundRecord(std::uint32_t id)
+    {
+        const auto found = m_compounds.find(id);
+        if (found == m_compounds.end())
+        {
+            return;
+        }
+        CompoundRecord& record = *found->second;
+        scrubTriggers(record.body);
+        JPH::BodyInterface& bodies = m_system.GetBodyInterfaceNoLock();
+        if (record.inWorld)
+        {
+            bodies.RemoveBody(record.body);
+        }
+        bodies.DestroyBody(record.body);
+        m_compoundOwners.erase(record.user);
+        m_compounds.erase(found);
+    }
+
+    bool removeCompoundPartOf(std::uint32_t id, std::uint32_t tag)
+    {
+        const auto found = m_compounds.find(id);
+        if (found == m_compounds.end() || found->second->dynamic || !found->second->shape)
+        {
+            return false;
+        }
+        CompoundRecord& record = *found->second;
+        const auto at = std::find(record.tags.begin(), record.tags.end(), tag);
+        if (at == record.tags.end())
+        {
+            return false;
+        }
+        const JPH::uint index = static_cast<JPH::uint>(at - record.tags.begin());
+        JPH::BodyInterface& bodies = m_system.GetBodyInterfaceNoLock();
+        const JPH::Vec3 before = record.shape->GetCenterOfMass();
+        if (record.tags.size() == 1)
+        {
+            // A shape with nothing in it has no bounds: the body leaves the world, and the
+            // last part stays in the shape nobody meets.
+            if (record.inWorld)
+            {
+                bodies.RemoveBody(record.body);
+                record.inWorld = false;
+            }
+            record.tags.clear();
+            record.parts = 0;
+            return true;
+        }
+        record.shape->RemoveShape(index);
+        record.tags.erase(at);
+        record.parts = static_cast<int>(record.tags.size());
+        bodies.NotifyShapeChanged(record.body, before, false, JPH::EActivation::DontActivate);
+        m_broadPhaseDirty = true;
+        return true;
     }
 
     void noteSensorContact(const JPH::Body& a, const JPH::Body& b, bool persisted)
@@ -2144,9 +2593,10 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
         return !oneWayRejects(platform, contact.mContactNormal.GetY());
     }
 
-    void OnContactAdded(const JPH::Body& body1, const JPH::Body& body2, const JPH::ContactManifold&, JPH::ContactSettings&) override
+    void OnContactAdded(const JPH::Body& body1, const JPH::Body& body2, const JPH::ContactManifold& manifold, JPH::ContactSettings& settings) override
     {
         noteSensorContact(body1, body2, false);
+        noteContact(body1, body2, manifold, settings);
     }
 
     void OnContactPersisted(const JPH::Body& body1, const JPH::Body& body2, const JPH::ContactManifold&, JPH::ContactSettings&) override
@@ -3720,6 +4170,10 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
     std::uint64_t m_meshPiecesCooked = 0;
     std::mutex m_triggerMutex;
     std::unordered_map<std::uint64_t, TriggerContact> m_triggers;
+    // The contacts of the last step (PhysicsWorld::contacts): added to by the jobs of a tick.
+    std::mutex m_contactMutex;
+    std::vector<PhysicsContact> m_contacts;
+    bool m_fullLogged = false;
     bool m_broadPhaseDirty = false;
     float m_stepRemainder = 0.f;
 
@@ -3830,6 +4284,11 @@ void PhysicsWorld::reset()
     {
         m_impl->destroyRagdollRecord(m_impl->m_ragdolls.begin()->first);
     }
+    while (!m_impl->m_compounds.empty())
+    {
+        m_impl->destroyCompoundRecord(m_impl->m_compounds.begin()->first);
+    }
+    m_impl->m_contacts.clear();
     while (!m_impl->m_soft.empty())
     {
         m_impl->destroySoft(m_impl->m_soft.begin()->first);
@@ -4296,6 +4755,7 @@ void PhysicsWorld::step(float dt, Node* const* roots, int rootCount, bool simula
         return;
     }
     beginSimulating();
+    m_impl->m_contacts.clear();
 
     dt = std::min(dt, 0.25f);
     m_impl->m_stepRemainder += dt;
@@ -4344,6 +4804,7 @@ void PhysicsWorld::tick(Node* const* roots, int rootCount, bool simulate)
         return;
     }
     beginSimulating();
+    m_impl->m_contacts.clear();
     m_impl->reconcileRenderPoses();
     // As in step: the game may have moved a character's node since the last tick.
     m_impl->m_characterWroteBack.clear();
@@ -4357,6 +4818,121 @@ void PhysicsWorld::setStepRemainder(float remainder)
         return;
     }
     m_impl->m_stepRemainder = std::max(0.f, std::fmod(remainder, kStepDt));
+}
+
+void PhysicsWorld::setCapacity(int maxBodies)
+{
+    g_worldCapacity = std::clamp(maxBodies, 1024, 65536);
+}
+
+int PhysicsWorld::capacity()
+{
+    return g_worldCapacity;
+}
+
+const std::vector<PhysicsContact>& PhysicsWorld::contacts() const
+{
+    static const std::vector<PhysicsContact> none;
+    return m_impl ? m_impl->m_contacts : none;
+}
+
+std::uint32_t PhysicsWorld::createCompound(const CompoundDesc& desc)
+{
+    return m_impl ? m_impl->createCompoundRecord(desc) : 0;
+}
+
+void PhysicsWorld::destroyCompound(std::uint32_t id)
+{
+    if (m_impl)
+    {
+        m_impl->destroyCompoundRecord(id);
+    }
+}
+
+bool PhysicsWorld::compoundAlive(std::uint32_t id) const
+{
+    return m_impl && id != 0 && m_impl->m_compounds.find(id) != m_impl->m_compounds.end();
+}
+
+bool PhysicsWorld::compoundPose(std::uint32_t id, vector3& position, quaternion& rotation) const
+{
+    if (!compoundAlive(id))
+    {
+        return false;
+    }
+    const JPH::BodyInterface& bodies = m_impl->m_system.GetBodyInterfaceNoLock();
+    JPH::RVec3 at;
+    JPH::Quat turned;
+    bodies.GetPositionAndRotation(m_impl->m_compounds.find(id)->second->body, at, turned);
+    position = physics::fromJolt(at);
+    rotation = physics::fromJolt(turned);
+    return true;
+}
+
+bool PhysicsWorld::compoundVelocity(std::uint32_t id, vector3& linear, vector3& angular) const
+{
+    if (!compoundAlive(id) || !m_impl->m_compounds.find(id)->second->dynamic)
+    {
+        return false;
+    }
+    const JPH::BodyInterface& bodies = m_impl->m_system.GetBodyInterfaceNoLock();
+    JPH::Vec3 along;
+    JPH::Vec3 about;
+    bodies.GetLinearAndAngularVelocity(m_impl->m_compounds.find(id)->second->body, along, about);
+    linear = physics::fromJolt(along);
+    angular = physics::fromJolt(about);
+    return true;
+}
+
+bool PhysicsWorld::setCompoundVelocity(std::uint32_t id, const vector3& linear, const vector3& angular)
+{
+    if (!compoundAlive(id) || !m_impl->m_compounds.find(id)->second->dynamic)
+    {
+        return false;
+    }
+    JPH::BodyInterface& bodies = m_impl->m_system.GetBodyInterfaceNoLock();
+    bodies.SetLinearAndAngularVelocity(m_impl->m_compounds.find(id)->second->body, physics::toJolt(linear), physics::toJolt(angular));
+    return true;
+}
+
+bool PhysicsWorld::compoundSleeping(std::uint32_t id) const
+{
+    if (!compoundAlive(id))
+    {
+        return false;
+    }
+    const auto& record = *m_impl->m_compounds.find(id)->second;
+    return !record.dynamic || !m_impl->m_system.GetBodyInterfaceNoLock().IsActive(record.body);
+}
+
+float PhysicsWorld::compoundMass(std::uint32_t id) const
+{
+    if (!compoundAlive(id) || !m_impl->m_compounds.find(id)->second->dynamic)
+    {
+        return 0.f;
+    }
+    JPH::BodyLockRead lock(m_impl->m_system.GetBodyLockInterfaceNoLock(), m_impl->m_compounds.find(id)->second->body);
+    if (!lock.Succeeded() || !lock.GetBody().IsDynamic())
+    {
+        return 0.f;
+    }
+    const float inverse = lock.GetBody().GetMotionProperties()->GetInverseMass();
+    return inverse > 0.f ? 1.f / inverse : 0.f;
+}
+
+bool PhysicsWorld::removeCompoundPart(std::uint32_t id, std::uint32_t tag)
+{
+    return m_impl && m_impl->removeCompoundPartOf(id, tag);
+}
+
+int PhysicsWorld::compoundPartCount(std::uint32_t id) const
+{
+    return compoundAlive(id) ? m_impl->m_compounds.find(id)->second->parts : 0;
+}
+
+int PhysicsWorld::compoundCount() const
+{
+    return m_impl ? static_cast<int>(m_impl->m_compounds.size()) : 0;
 }
 
 std::uint32_t PhysicsWorld::createRagdoll(const RagdollDesc& desc)
@@ -4873,6 +5449,7 @@ bool PhysicsWorld::raycast(const vector3& origin, const vector3& direction,
     const vector3 dir = direction.normalized();
     MaskedRayCollector collector;
     collector.owners.bodies = &m_impl->m_bodies;
+    collector.owners.compounds = &m_impl->m_compoundOwners;
     collector.owners.characters = &m_impl->m_characters;
     collector.owners.mask = layerMask;
     collector.owners.ignore = ignore;
@@ -4897,6 +5474,8 @@ bool PhysicsWorld::raycast(const vector3& origin, const vector3& direction,
     out.point = collector.point;
     out.normal = collector.normal;
     out.node = collector.node;
+    out.compound = collector.compound;
+    out.part = collector.part;
     return true;
 }
 
@@ -4912,6 +5491,7 @@ bool PhysicsWorld::raycastStatic(const vector3& origin, const vector3& direction
     const vector3 dir = direction.normalized();
     MaskedRayCollector collector;
     collector.owners.bodies = &m_impl->m_bodies;
+    collector.owners.compounds = &m_impl->m_compoundOwners;
     collector.owners.characters = &m_impl->m_characters;
     collector.owners.mask = layerMask;
     collector.ray = JPH::RRayCast(physics::toJoltR(origin), physics::toJolt(dir * maxDistance));
@@ -5117,6 +5697,7 @@ bool PhysicsWorld::overlapSphere(const vector3& center, float radius,
     m_impl->ensureBroadPhase();
     MaskedOverlapCollector collector;
     collector.owners.bodies = &m_impl->m_bodies;
+    collector.owners.compounds = &m_impl->m_compoundOwners;
     collector.owners.characters = &m_impl->m_characters;
     collector.owners.mask = layerMask;
     collector.nodes = &out;
@@ -5187,6 +5768,7 @@ void PhysicsWorld::overlapMovers(const vector3& center, float radius,
     MoverCollector collector;
     collector.locks = &m_impl->m_system.GetBodyLockInterfaceNoLock();
     collector.owners.bodies = &m_impl->m_bodies;
+    collector.owners.compounds = &m_impl->m_compoundOwners;
     collector.owners.characters = &m_impl->m_characters;
     collector.owners.mask = layerMask;
     collector.nodes = &out;
@@ -5220,6 +5802,7 @@ void PhysicsWorld::staticTriangles(const vector3& boxMin, const vector3& boxMax,
     };
     StillFilter filter;
     filter.owners.bodies = &m_impl->m_bodies;
+    filter.owners.compounds = &m_impl->m_compoundOwners;
     filter.owners.mask = layerMask;
 
     const JPH::AABox box(
@@ -5280,6 +5863,7 @@ bool PhysicsWorld::Impl::castShape(const JPH::Shape& shape, const vector3& origi
         physics::toJolt(dir * maxDistance));
     MaskedShapeCollector collector;
     collector.owners.bodies = &m_bodies;
+    collector.owners.compounds = &m_compoundOwners;
     collector.owners.characters = &m_characters;
     collector.owners.mask = layerMask;
     collector.baseOffset = base;
@@ -5546,6 +6130,7 @@ int PhysicsWorld::bodyCount() const
     // Rigid bodies: a soft body has its own count.
     count -= static_cast<int>(m_impl->m_soft.size());
     count -= static_cast<int>(m_impl->m_ragdollBodies.size());
+    count -= static_cast<int>(m_impl->m_compounds.size());
     count -= static_cast<int>(m_impl->m_parked.size());
     for (const CharacterController* character : m_impl->m_parkedCharacters)
     {

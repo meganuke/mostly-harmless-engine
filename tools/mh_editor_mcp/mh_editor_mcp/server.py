@@ -3120,6 +3120,7 @@ def set_collider(
     mass: float | None = None,
     center: list[float] | None = None,
     ccd: bool | None = None,
+    contactReports: bool | None = None,
     mesh: str | None = None,
     meshCoarse: bool | None = None,
 ) -> str:
@@ -3134,7 +3135,8 @@ def set_collider(
     motionType: static|kinematic|dynamic.
     mass: kilograms of a dynamic body, in place of the mass its size gives it (a box weighs 1000 kg per
     cubic metre); 0 goes back to the mass of its size. center: [x, y, z], where the shape is in the
-    node's space. ccd: a fast dynamic body does not pass through thin walls.
+    node's space. ccd: a fast dynamic body does not pass through thin walls. contactReports: the game is
+    told what this body meets, where and how hard (PhysicsWorld::contacts); a trigger tells none.
 
     planar: a dynamic body stays on the XY plane (moves in X and Y, spins around Z).
     oneWay: solid from above. A body or character coming from below passes through. Triggers ignore it.
@@ -3169,6 +3171,8 @@ def set_collider(
         params["center"] = center
     if ccd is not None:
         params["ccd"] = ccd
+    if contactReports is not None:
+        params["contactReports"] = contactReports
     if mesh is not None:
         params["mesh"] = mesh
     if meshCoarse is not None:

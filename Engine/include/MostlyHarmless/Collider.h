@@ -107,6 +107,12 @@ public:
     void setCcd(bool ccd);
     bool ccd() const { return m_ccd; }
 
+    // Its contacts are told (PhysicsWorld::contacts): what it meets, where, and how hard.
+    // Off as it starts, and read as each contact begins, so it can change while the body is
+    // in the world. A trigger tells none: what is in it is PhysicsWorld::overlappingTriggers.
+    void setContactReports(bool on) { m_contactReports = on; }
+    bool contactReports() const { return m_contactReports; }
+
     void setMotionType(MotionType type);
     MotionType motionType() const { return m_motion; }
 
@@ -176,6 +182,7 @@ private:
     bool m_massOverride = false;
     float m_mass = 1.f;
     bool m_ccd = false;
+    bool m_contactReports = false;
     MotionType m_motion = MotionType::Static;
     bool m_trigger = false;
     bool m_planar = false;

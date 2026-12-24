@@ -190,6 +190,7 @@ A project changes this in Project Settings, Physics tab, or with `set_physics_la
 | --- | --- | --- |
 | `layers` | array of strings | The name of each layer by index. The first five entries are always the built-in names. An empty string is a removed layer: its index stays empty so the bits saved in scenes keep their meaning. |
 | `matrix` | array of rows of `0`/`1` (or booleans) | `matrix[a][b]` says whether layer `a` collides with layer `b`. A pair collides if either of its two cells is on. |
+| `maxBodies` | number, 1024 to 65536 | How many bodies a world of the project holds. 4096 when the key is absent. Written by hand; the Physics tab keeps it. See How many bodies a world holds. |
 
 Rules for the table:
 
@@ -267,6 +268,7 @@ A collider is an entry of a node's `objects` array:
 | `restitution` | number | `0` | Bounce. |
 | `mass` | number | absent | Kilograms, greater than 0. Absent: mass comes from the shape's volume at density 1000 kg/m³. |
 | `ccd` | bool | `false` | Continuous collision, for dynamic bodies. |
+| `contactReports` | bool | `false` | Its contacts are in `PhysicsWorld::contacts`. See Contacts. |
 | `lockRotationX`, `lockRotationY`, `lockRotationZ` | bool | `false` | The body does not spin around that world axis. |
 | `planar` | bool | `false` | A dynamic body stays on the world XY plane. |
 | `oneWay` | bool | `false` | Solid from above only. |
@@ -307,6 +309,8 @@ bool hasMassOverride() const;
 float massOverride() const;
 void setCcd(bool ccd);
 bool ccd() const;
+void setContactReports(bool on);
+bool contactReports() const;
 
 void setTrigger(bool trigger);
 bool isTrigger() const;
@@ -354,6 +358,61 @@ A dynamic or kinematic body's mass comes from its shape's volume at density 1000
 ### Continuous collision
 
 `ccd` makes a dynamic body sweep its shape along its motion each step (a linear cast), so a small fast body does not pass through a thin wall. Static and kinematic bodies ignore it.
+
+### Contacts
+
+A body that asks is told what it meets. `contactReports` on a collider, or `CompoundDesc::contactReports` on a compound, puts each contact that begins into `PhysicsWorld::contacts()`:
+
+```cpp
+for (const mh::PhysicsContact& contact : scene.physics().contacts())
+{
+    // contact.node asked; contact.other is what it met (null when nothing has a node there).
+    if (contact.impulse > 2000.f) { /* something heavy landed on contact.other */ }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `node`, `other` | The node behind the body that asked and the one behind what it met: a collider's, a character's, a compound's owner. |
+| `compound`, `part`, `otherCompound`, `otherPart` | For a side that is a compound, its id and the tag of the part that touched. 0 otherwise. |
+| `point`, `normal` | Where they touched, and the unit vector from the one that asked toward the other. |
+| `speed` | How fast they came together along the normal, in metres a second. |
+| `impulse` | The impulse that stops them, in newton seconds: about the mass that hit times the speed it lost. 250 kg landing at 6.3 m/s give about 1570. |
+
+- The list holds the contacts that began in the ticks of the last `step` (or `tick`), and is made again by the next one. A step that runs no tick leaves it empty, so a game that reads it once a frame sees each contact once.
+- Only the beginning of a contact is told: a body that rests on another tells once.
+- When both bodies ask there are two entries, each with itself first and the normal its own way.
+- A character is not a body: when one meets a body that asks, the entry has the body first and the character's node as `other`, with the impulse of the body's mass against the character's.
+- A trigger tells none.
+
+### How many bodies a world holds
+
+A world is made for 4096 bodies unless the project's `physics.maxBodies` says otherwise (1024 to 65536). A collider, each part of a ragdoll, a soft body and a compound take one each. A body the world has no room for is not made, and the log says so. `PhysicsWorld::setCapacity` sets it from code, for the worlds made after the call.
+
+### Compounds
+
+A compound is a body made of boxes and convex hulls with no collider and no node behind it, made by a call and known by an id, as a ragdoll is. A `Destructible` stands and falls with them.
+
+```cpp
+mh::CompoundPart parts[2];
+parts[0].position = {0.f, 0.5f, 0.f};          // a box of half a metre each way, by default
+parts[0].tag = 1;
+parts[1].position = {1.f, 0.5f, 0.f};
+parts[1].hull = points;                         // or the convex hull of some points
+parts[1].hullCount = pointCount;
+parts[1].tag = 2;
+mh::CompoundDesc desc;
+desc.parts = parts;
+desc.partCount = 2;
+desc.owner = node;                              // what a ray and a contact name
+const std::uint32_t id = scene.physics().createCompound(desc);
+```
+
+- A static compound (the default) costs the world one body however many parts it has. `removeCompoundPart(id, tag)` takes one part out; with the last one gone the compound is still alive and nothing meets it. What rested on a part that goes stays asleep until `wakeBodiesInBox` wakes it.
+- A dynamic one (`dynamic = true`) falls, is pushed and comes to rest. Its mass is its parts' volume times `density` (1000 kg a cubic metre by default). `compoundPose`, `compoundVelocity`, `setCompoundVelocity`, `compoundSleeping` and `compoundMass` read and move it.
+- A ray that hits one gives the owner as `PhysicsHit::node`, the id as `compound` and the tag of the part as `part`. A compound with no owner is found by no ray or overlap.
+- `destroyCompound(id)` takes it out. `reset` destroys all of them. Whoever made one destroys it before its owner goes.
+- A compound is not in the scene file and is not counted by `bodyCount`; `compoundCount` counts them.
 
 ### Rotation locks and planar bodies
 

@@ -41,6 +41,9 @@ struct ProjectPhysics
 {
     bool present = false;
     CollisionLayerTable layers;
+    // "maxBodies": how many bodies the project's worlds are made for
+    // (PhysicsWorld::setCapacity). 4096 when the key is not there.
+    int maxBodies = 4096;
 };
 
 MH_API CollisionLayerTable defaultCollisionLayers();
@@ -65,6 +68,7 @@ MH_API ProjectPhysics loadProjectPhysics(const std::filesystem::path& projectJso
 // The physics object, ready to store under the "physics" key.
 MH_API std::string collisionLayersToPhysicsJson(const CollisionLayerTable& table);
 // Reads project.json beside the content directory. A missing key installs the builtin matrix.
+// The worlds made from then on are made for the project's "maxBodies".
 MH_API void reloadCollisionLayersFromProject(const std::filesystem::path& projectJsonPath);
 
 inline const char* layerName(int index)

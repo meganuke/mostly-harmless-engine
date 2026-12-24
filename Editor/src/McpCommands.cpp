@@ -9682,6 +9682,10 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             collider->setCcd(params["ccd"].get<bool>());
         }
+        if (params.contains("contactReports") && params["contactReports"].is_boolean())
+        {
+            collider->setContactReports(params["contactReports"].get<bool>());
+        }
         const char* lockKeys[] = {"lockRotationX", "lockRotationY", "lockRotationZ"};
         for (int axis = 0; axis < 3; ++axis)
         {
@@ -9823,6 +9827,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 {"meshCoarse", collider->collisionMeshCoarse()},
                 {"mass", mass},
                 {"ccd", collider->ccd()},
+                {"contactReports", collider->contactReports()},
                 {"lockRotationX", collider->lockRotation(0)},
                 {"lockRotationY", collider->lockRotation(1)},
                 {"lockRotationZ", collider->lockRotation(2)},

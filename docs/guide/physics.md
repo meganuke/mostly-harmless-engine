@@ -27,6 +27,8 @@ This topic covers physics through MCP: colliders, the character controller, coll
 
 The editor also accepts mass, ccd, the centre and the rotation of the collider. The tool schema does not declare them.
 
+`contactReports` (false by default) makes the game hear of what the body meets: each contact that begins is in `PhysicsWorld::contacts()` for one step, with the two nodes, the place, the way from this body toward the other, how fast they came together and the impulse that stopped them. A behaviour reads the list in `onUpdate` or `onFixedUpdate`. A trigger tells none; what is inside it is `overlappingTriggers`.
+
 ### Planar bodies
 
 `planar` true keeps a dynamic body on the world XY plane. It moves in X and in Y, and spins around Z. A static or kinematic body is placed by its node.

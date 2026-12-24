@@ -3,6 +3,7 @@
 
 #include "MostlyHarmless/Log.h"
 #include "MostlyHarmless/Paths.h"
+#include "MostlyHarmless/PhysicsWorld.h"
 
 #include <nlohmann/json.hpp>
 
@@ -377,6 +378,10 @@ ProjectPhysics loadProjectPhysics(const std::filesystem::path& projectJsonPath)
         }
         out.present = true;
         const nlohmann::json& physics = json["physics"];
+        if (physics.contains("maxBodies") && physics["maxBodies"].is_number())
+        {
+            out.maxBodies = std::clamp(static_cast<int>(physics["maxBodies"].get<double>()), 1024, 65536);
+        }
         CollisionLayerTable table = defaultCollisionLayers();
         bool sawMatrix = false;
         if (physics.contains("layers") && physics["layers"].is_array())
@@ -471,7 +476,9 @@ std::string collisionLayersToPhysicsJson(const CollisionLayerTable& table)
 
 void reloadCollisionLayersFromProject(const std::filesystem::path& projectJsonPath)
 {
-    setCollisionLayers(loadProjectPhysics(projectJsonPath).layers);
+    const ProjectPhysics physics = loadProjectPhysics(projectJsonPath);
+    setCollisionLayers(physics.layers);
+    PhysicsWorld::setCapacity(physics.maxBodies);
 }
 
 } // namespace mh
