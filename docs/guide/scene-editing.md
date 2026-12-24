@@ -140,6 +140,8 @@ Call `capture_viewport` to check a change. Do not claim that you saw the result 
 
 For a 2D scene, put the viewport in the 2D view first: `set_editor_view(mode="2d", target=[x, y, 0], height=20)` looks straight at the XY plane and shows 20 units of the level from bottom to top around that point. `mode="3d"` goes back to the orbit view. The person at the editor has the same switch in View → 2D view.
 
+The 2D view has a grid for the person at the editor: `set_editor_view(grid=True, gridSize=1)` draws lines on the XY plane every unit, and `snap=True` keeps what they move with the arrows, or drop on the viewport, on those lines. Neither changes what a tool does: `set_transform` puts a node where it is told. The grid is not in the picture `capture_viewport` saves.
+
 ## Materials
 
 ### Cutout, alpha cutoff and double-sided

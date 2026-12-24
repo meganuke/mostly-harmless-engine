@@ -2307,6 +2307,27 @@ void Editor::drawDockspace()
                 ImGui::SetTooltip("Looks straight at the XY plane with no perspective: for 2D scenes.\n"
                                   "The right button drags the picture and the wheel zooms.");
             }
+            ImGui::MenuItem("2D grid", nullptr, &m_grid2d);
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("In the 2D view: lines on the XY plane every Grid size units, fewer when the view is far.");
+            }
+            ImGui::MenuItem("Snap to the 2D grid", nullptr, &m_snap2d);
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("In the 2D view: a node moved with the arrows keeps to the grid's lines, along the ways\n"
+                                  "it is moved, and a prefab dropped on the viewport lands on them.");
+            }
+            ImGui::SetNextItemWidth(90.f);
+            if (ImGui::DragFloat("Grid size", &m_grid2dSize, 0.01f, 0.01f, 1024.f, "%.3f"))
+            {
+                m_grid2dSize = std::clamp(m_grid2dSize, 0.01f, 1024.f);
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("How far apart the 2D grid's lines are, in the scene's units. A tile map's Inspector\n"
+                                  "has a button that takes its tile size.");
+            }
             ImGui::MenuItem("Physics wires", nullptr, &m_showPhysicsWires);
             ImGui::MenuItem("Helper icons", nullptr, &m_showHelperIcons);
             if (ImGui::MenuItem("Pause particles", nullptr, scene().particlesPaused()))

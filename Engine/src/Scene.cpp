@@ -2411,6 +2411,24 @@ MH_SCENE_NOINLINE bool loadTilemapObject(
     };
     map->setSolidTiles(tileList("solid"));
     map->setOneWayTiles(tileList("oneWay"));
+    if (json.contains("slopes") && json["slopes"].is_array())
+    {
+        std::vector<TilemapSlope> slopes;
+        for (const auto& entry : json["slopes"])
+        {
+            if (!entry.is_object())
+            {
+                continue;
+            }
+            TilemapSlope slope;
+            slope.tile = entry.value("tile", -1);
+            slope.left = entry.value("left", slope.left);
+            slope.right = entry.value("right", slope.right);
+            slope.ceiling = entry.value("ceiling", false);
+            slopes.push_back(slope);
+        }
+        map->setSlopes(std::move(slopes));
+    }
     map->setCollisionDepth(json.value("collisionDepth", 0.f));
     map->setCollision(toLower(json.value("collision", "none")) == "solid" ? TilemapCollision::Solid : TilemapCollision::None);
     if (json.contains("cells") && json["cells"].is_array())
@@ -2475,8 +2493,19 @@ MH_SCENE_NOINLINE bool loadTilemapObject(
             }
             cells.resize(wanted, -1);
             map->setLayerCells(layer, cells);
+            if (entry.contains("name") && entry["name"].is_string())
+            {
+                map->setLayerName(layer, entry["name"].get<std::string>());
+            }
+            map->setLayerVisible(layer, !(entry.contains("hidden") && entry["hidden"].is_boolean() && entry["hidden"].get<bool>()));
         }
     }
+    // The first layer's name and whether it is drawn are with the map's own fields.
+    if (json.contains("layerName") && json["layerName"].is_string())
+    {
+        map->setLayerName(0, json["layerName"].get<std::string>());
+    }
+    map->setLayerVisible(0, !(json.contains("layerHidden") && json["layerHidden"].is_boolean() && json["layerHidden"].get<bool>()));
     node.attach(std::move(map));
     return true;
 }
@@ -5669,6 +5698,14 @@ nlohmann::json writeNodeObject(
             into["cellRuns"] = std::move(runs);
         };
         writeCells(json, map->cells());
+        if (!map->layerName(0).empty())
+        {
+            json["layerName"] = map->layerName(0);
+        }
+        if (!map->layerVisible(0))
+        {
+            json["layerHidden"] = true;
+        }
         // The layers over the first, when the map has any.
         if (map->layerCount() > 1)
         {
@@ -5677,6 +5714,14 @@ nlohmann::json writeNodeObject(
             {
                 nlohmann::json entry = nlohmann::json::object();
                 writeCells(entry, map->layerCells(layer));
+                if (!map->layerName(layer).empty())
+                {
+                    entry["name"] = map->layerName(layer);
+                }
+                if (!map->layerVisible(layer))
+                {
+                    entry["hidden"] = true;
+                }
                 layers.push_back(std::move(entry));
             }
             json["layers"] = std::move(layers);
@@ -5710,6 +5755,20 @@ nlohmann::json writeNodeObject(
         if (!map->oneWayTiles().empty())
         {
             json["oneWay"] = map->oneWayTiles();
+        }
+        if (!map->slopes().empty())
+        {
+            nlohmann::json slopes = nlohmann::json::array();
+            for (const TilemapSlope& slope : map->slopes())
+            {
+                nlohmann::json entry = {{"tile", slope.tile}, {"left", jsonNumber(slope.left)}, {"right", jsonNumber(slope.right)}};
+                if (slope.ceiling)
+                {
+                    entry["ceiling"] = true;
+                }
+                slopes.push_back(std::move(entry));
+            }
+            json["slopes"] = std::move(slopes);
         }
         if (map->collisionDepth() > 0.f)
         {

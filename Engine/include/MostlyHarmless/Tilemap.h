@@ -39,6 +39,28 @@ struct TilemapAnimation
     float fps = 6.f;
 };
 
+// A tile that is a slope: solid under a straight line from its left side to its right one,
+// or over that line with `ceiling`. left and right are the line's heights at the two sides,
+// 0 at the tile's bottom and 1 at its top, as the tile is on the sheet: a cell that lays the
+// tile another way (Tilemap::kFlipX and the others) turns the slope with it. With left
+// equal to right the tile is a slab of that height.
+struct TilemapSlope
+{
+    int tile = 0;
+    float left = 0.f;
+    float right = 1.f;
+    bool ceiling = false;
+};
+
+// The solid part of a slope's cell (Tilemap::slopeAt): three or four corners going round
+// anticlockwise, each from 0 to 1 across the cell (x) and up it (y).
+struct TilemapSlopeShape
+{
+    int count = 0;
+    float x[4] = {};
+    float y[4] = {};
+};
+
 enum class TilemapCollision
 {
     // The map is only drawn.
@@ -71,6 +93,8 @@ public:
     static constexpr int kMaxAnimationFrames = 32;
     static constexpr int kMaxListedTiles = 4096;
     static constexpr int kMaxLayers = 8;
+    static constexpr int kMaxLayerName = 64;
+    static constexpr int kMaxSlopes = 256;
     // How a cell's tile is laid, added to the tile's number: turned over from left to
     // right, from top to bottom, and across its diagonal (the corner at the top right and
     // the one at the bottom left change places), the diagonal first, as Tiled has them. A
@@ -132,6 +156,17 @@ public:
     bool setLayerCells(int layer, const std::vector<int>& cells);
     // The cells of a layer. Those of the first for a layer the map does not have.
     const std::vector<int>& layerCells(int layer) const;
+    // A layer's name, for whoever edits the map: nothing in the engine goes by it. Empty as
+    // a layer starts, kMaxLayerName bytes at most. findLayer gives the first layer of a
+    // name, -1 for none.
+    void setLayerName(int layer, std::string name);
+    const std::string& layerName(int layer) const;
+    int findLayer(const std::string& name) const;
+    // A layer that is not visible is not drawn. Its tiles stop what they stop all the same:
+    // a layer of solid tiles that is not seen is the collision drawn by hand. Visible as a
+    // layer starts; true for a layer the map does not have.
+    void setLayerVisible(int layer, bool visible);
+    bool layerVisible(int layer) const;
 
     void setSortingOrder(int order);
     int sortingOrder() const { return m_sortingOrder; }
@@ -180,6 +215,11 @@ public:
     // The tiles that are solid from above only: a platform that is jumped up through.
     void setOneWayTiles(std::vector<int> tiles);
     const std::vector<int>& oneWayTiles() const { return m_oneWayTiles; }
+    // The tiles that are slopes, at most kMaxSlopes: a tile has one slope, and a slope tile
+    // is neither solid nor one-way. One with a tile under 0, or whose line leaves nothing
+    // solid, is left out. The heights are held to 0..1.
+    void setSlopes(std::vector<TilemapSlope> slopes);
+    const std::vector<TilemapSlope>& slopes() const { return m_slopes; }
     // How thick the solid tiles are across the map's plane, along its z: what a body or a
     // character that is not exactly on the plane still meets. 0 (the default) is a tile's size.
     void setCollisionDepth(float depth);
@@ -188,14 +228,23 @@ public:
     // be given whole: how the tile is laid does not count.
     bool solidTile(int tile) const;
     bool oneWayTile(int tile) const;
-    // A cell is solid when the tile of any of its layers is, and one-way when none is
-    // solid and one is one-way.
+    bool slopeTile(int tile) const;
+    // A cell is solid when the tile of any of its layers is. When none is, it is a slope
+    // when the tile of one is a slope (the uppermost such layer's), and else one-way when
+    // one is one-way.
     bool solidAt(int x, int y) const;
     bool oneWayAt(int x, int y) const;
+    // The solid part of a slope's cell, as the cell lays its tile. False for a cell that
+    // is no slope.
+    bool slopeAt(int x, int y, TilemapSlopeShape& shape) const;
 
     // The solid tiles as boxes joined into as few as cover them, as one mesh in the map's
     // own space, for a Collider (the scene gives the node one: Scene::update). The second
     // is the one-way tiles'. collisionVersion grows whenever either would change.
+    // A map with slopes listed gives the first as the outline of what is solid, tiles and
+    // slopes together: a wall for each stretch of its edge, as long as the edge runs
+    // straight, and no face between two solid cells, so what moves along a ramp or onto the
+    // ground beside it meets one face.
     const Mesh& collisionMesh();
     const Mesh& oneWayMesh();
     // The same boxes shared out among the parts the map is drawn in, for a Collider that
@@ -223,12 +272,20 @@ public:
     // The middle of a cell.
     vector3 cellToWorld(int x, int y) const;
     // Whether a box touches a solid tile. The box is given by its middle and half its
-    // width and height, along the map's own x and y.
+    // width and height, along the map's own x and y. Against a slope the box counts by its
+    // middle line, from its foot to its head, as moveBox takes it.
     bool boxOverlapsSolid(const vector3& center, float halfWidth, float halfHeight) const;
     // Moves a box by `move` (along the map's x and y), stopping at the solid tiles: first
     // along x, then along y, so it slides along a wall. A one-way tile stops it only when
     // it comes down onto it from above. Returns the box's new middle; hitX and hitY say
     // whether it was stopped along each.
+    // On a map with slopes the box meets a slope by its middle line: the middle of its
+    // foot rides the slope up and down, its sides hanging over the ground beside. Going
+    // across, it is lifted by the slope under its foot, and stopped (hitX) by a slope's
+    // upright side and where a slope leaves it no room under a ceiling. Coming down, it
+    // lands on the slope under the middle of its foot (hitY); going up, the middle of its
+    // head stops at a slope over it. A box that stood on the ground and is not going up
+    // keeps to a slope that falls away under it, as steep as that slope is (hitY).
     vector3 moveBox(
         const vector3& center, float halfWidth, float halfHeight, const vector3& move, bool* hitX = nullptr, bool* hitY = nullptr) const;
 
@@ -256,6 +313,41 @@ private:
             return x == other.x && y == other.y && width == other.width && height == other.height;
         }
     };
+    // A stretch of the edge of what is solid, from a to b in cells, the solid on its left.
+    struct CollisionWall
+    {
+        float ax = 0.f;
+        float ay = 0.f;
+        float bx = 0.f;
+        float by = 0.f;
+        bool operator==(const CollisionWall& other) const
+        {
+            return ax == other.ax && ay == other.ay && bx == other.bx && by == other.by;
+        }
+    };
+    // A slope's cell and its solid part.
+    struct CollisionSlope
+    {
+        int x = 0;
+        int y = 0;
+        TilemapSlopeShape shape;
+        bool operator==(const CollisionSlope& other) const;
+    };
+    // What a collision mesh is made of. As boxes: each box whole, six faces. As an outline:
+    // the walls stand along the edge, and the boxes and the slopes are only the two faces
+    // across the map's plane.
+    struct CollisionShapes
+    {
+        bool outline = false;
+        std::vector<CollisionBox> boxes;
+        std::vector<CollisionWall> walls;
+        std::vector<CollisionSlope> slopes;
+        bool operator==(const CollisionShapes& other) const
+        {
+            return outline == other.outline && boxes == other.boxes && walls == other.walls && slopes == other.slopes;
+        }
+        bool empty() const { return boxes.empty() && walls.empty() && slopes.empty(); }
+    };
     struct Part
     {
         Mesh mesh;
@@ -266,13 +358,13 @@ private:
         bool dirty = true;
         // One of its cells shows a tile that changes by itself.
         bool animated = false;
-        // The boxes that begin in it, of the solid tiles and of the one-way ones
-        // (collisionPartMesh), and the boxes each mesh was made of.
+        // What begins in it, of the solid tiles and of the one-way ones (collisionPartMesh),
+        // and what each mesh was made of.
         Mesh solid;
         Mesh oneWay;
-        std::vector<CollisionBox> solidBoxes;
-        std::vector<CollisionBox> oneWayBoxes;
-        // Made again whatever its boxes are: the tiles' size or the boxes' depth changed.
+        CollisionShapes solidShapes;
+        CollisionShapes oneWayShapes;
+        // Made again whatever it holds: the tiles' size or the boxes' depth changed.
         bool solidDirty = true;
         bool oneWayDirty = true;
     };
@@ -289,10 +381,19 @@ private:
     void fixTerrainAt(int layer, int x, int y);
     // The boxes of the map's solid tiles, or of its one-way ones, from the bottom row up.
     void collectBoxes(bool oneWay, std::vector<CollisionBox>& out) const;
-    void buildBoxMesh(const std::vector<CollisionBox>& boxes, Mesh& out) const;
-    // Shares the map's boxes out among the parts and makes again the meshes of those whose
-    // boxes are not the ones they were made of.
+    // The edge of what is solid, tiles and slopes, as walls each as long as it runs
+    // straight, and the slopes' cells.
+    void collectOutline(std::vector<CollisionWall>& walls, std::vector<CollisionSlope>& slopes) const;
+    // All the map's solid tiles (and slopes), or its one-way ones, as what a mesh is made of.
+    void collectShapes(bool oneWay, CollisionShapes& out) const;
+    void buildCollisionMesh(const CollisionShapes& shapes, Mesh& out) const;
+    // Shares the map's boxes, walls and slopes out among the parts and makes again the
+    // meshes of those that are not made of what they now hold.
     void refreshPartBoxes(bool oneWay);
+    // The slope of a tile, null for none, and the solid part it leaves a cell laid `flips`.
+    const TilemapSlope* slopeOf(int tile) const;
+    static bool slopeShape(const TilemapSlope& slope, int flips, TilemapSlopeShape& out);
+    vector3 moveBoxOnSlopes(vector3 at, float moveX, float moveY, float halfWidth, float halfHeight, bool* hitX, bool* hitY) const;
     std::vector<int>& grid(int layer) { return layer <= 0 ? m_cells : m_upper[static_cast<std::size_t>(layer - 1)]; }
     const std::vector<int>& grid(int layer) const { return layer <= 0 ? m_cells : m_upper[static_cast<std::size_t>(layer - 1)]; }
     // The colliders the scene gave this map's boxes let go of them. Gone: the map is taken
@@ -319,6 +420,9 @@ private:
     std::vector<int> m_cells;
     // The layers over the first, each as m_cells is.
     std::vector<std::vector<int>> m_upper;
+    // For each layer, the first too: its name and whether it is left undrawn.
+    std::vector<std::string> m_layerNames{std::string()};
+    std::vector<char> m_layerHidden{0};
     std::vector<std::unique_ptr<Part>> m_parts;
 
     std::vector<TilemapTerrain> m_terrains;
@@ -331,6 +435,8 @@ private:
     TilemapCollision m_collision = TilemapCollision::None;
     std::vector<int> m_solidTiles;
     std::vector<int> m_oneWayTiles;
+    // In order of tile.
+    std::vector<TilemapSlope> m_slopes;
     float m_collisionDepth = 0.f;
     Mesh m_solidMesh;
     Mesh m_oneWayMesh;

@@ -124,6 +124,9 @@ def set_editor_view(
     target: list[float] | None = None,
     distance: float | None = None,
     height: float | None = None,
+    grid: bool | None = None,
+    gridSize: float | None = None,
+    snap: bool | None = None,
 ) -> str:
     """Set the editor viewport's own camera: the 2D view or the orbit view, and where it looks.
 
@@ -133,11 +136,24 @@ def set_editor_view(
     in place of a distance, how much of the world's height the view shows at the target, which
     is what frames a 2D level: height=20 shows 20 units from bottom to top (bad_distance,
     bad_height: both over 0). Omitted fields stay. With nothing given it reads the view.
+    grid true draws, in the 2D view, lines on the XY plane every gridSize units (over 0, 1 as the
+    editor starts; held to 0.01..1024), and snap true keeps what the person moves with the arrows
+    or drops on the viewport on those lines (bad_grid, bad_grid_size, bad_snap). Neither changes
+    what tools do: set_transform puts a node where it is told. The grid is not in capture_viewport's
+    picture. The reply has mode, target, distance, height, grid, gridSize and snap.
     This is the editor's camera, not the game's: the game draws with the scene's Camera node.
     Call capture_viewport after it returns to see the result.
     """
     params: dict[str, Any] = {}
-    for key, val in (("mode", mode), ("target", target), ("distance", distance), ("height", height)):
+    for key, val in (
+        ("mode", mode),
+        ("target", target),
+        ("distance", distance),
+        ("height", height),
+        ("grid", grid),
+        ("gridSize", gridSize),
+        ("snap", snap),
+    ):
         if val is not None:
             params[key] = val
     return _call("set_editor_view", params)
@@ -4537,6 +4553,9 @@ def set_tilemap(
     collisionDepth: float | None = None,
     layers: int | None = None,
     layer: int | None = None,
+    layerName: str | None = None,
+    layerVisible: bool | None = None,
+    slopes: list[dict[str, Any]] | None = None,
 ) -> str:
     """Set a tilemap. Cell (0, 0) is the bottom-left corner. -1 is empty. Tile 0 is the top-left of the sheet.
 
@@ -4552,6 +4571,10 @@ def set_tilemap(
     layer (0 by default, the bottom one; bad_layer for one the map does not have) is the layer that cells,
     fill, setTiles, paintTerrain and read of this call are of. A cell is solid when the tile of any of its
     layers is. The reply has "layers".
+    layerName names that layer (64 bytes at most, bad_layer_name; nothing in the engine goes by it) and
+    layerVisible false leaves it undrawn, in the editor and in the game (bad_layer_visible): its tiles stop
+    what they stop all the same, so a layer of solid tiles that is not drawn is the collision drawn by hand.
+    The reply has "layerInfo", a {"name", "visible"} for each layer from the bottom one.
     A tile may be laid another way in its cell: add 268435456 to its number to turn it over from left to
     right, 536870912 from top to bottom, and 1073741824 across its diagonal (the diagonal first, as Tiled
     has them): a quarter turn clockwise is the tile + 1342177280, a half turn + 805306368, a quarter turn the
@@ -4580,6 +4603,14 @@ def set_tilemap(
     one tile (bad_collision_depth). The scene keeps a Collider on the node for the solid tiles and one on a
     child "One way" for the platforms; set their layer and friction with set_collider. Do not put another
     collider or a character on the tilemap's node.
+    slopes = [{"tile", "left", "right", "ceiling"}] replaces the tiles that are slopes (256 at most,
+    bad_slopes): each is solid under a straight line from its left side to its right one, left and right
+    being the line's heights there from 0 (the tile's bottom) to 1 (its top), 0 and 1 when left out; with
+    "ceiling" true it is solid over the line. {"tile": 10, "left": 0, "right": 1} rises to the right,
+    {"tile": 11, "left": 0, "right": 0.5} and {"tile": 12, "left": 0.5, "right": 1} are a rise over two
+    tiles, and left equal to right is a slab. The heights are as the tile is on the sheet: a cell that
+    lays it flipped or turned turns the slope with it. A slope tile is neither solid nor a platform. A
+    tile twice, or a line that leaves nothing solid, is bad_slopes. The reply has "slopes".
     """
     params: dict[str, Any] = {"name": name}
     for key, val in (
@@ -4605,6 +4636,9 @@ def set_tilemap(
         ("collisionDepth", collisionDepth),
         ("layers", layers),
         ("layer", layer),
+        ("layerName", layerName),
+        ("layerVisible", layerVisible),
+        ("slopes", slopes),
     ):
         if val is not None:
             params[key] = val

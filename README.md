@@ -110,8 +110,9 @@ on an RTX 3070 at 1080p.*
 - Prefabs, as copies or as linked instances that follow the prefab and keep what was changed
   in each.
 - 3D and 2D scenes: sprites with a pivot, named clips with their own speed and events on
-  their frames, and effects; tilemaps of up to 262144 cells with collision, tiles that join
-  by themselves and animated tiles; 2D collision, pixel presentation and lines.
+  their frames, and effects; tilemaps of up to 262144 cells in layers, with collision and
+  slopes, tiles that join by themselves and animated tiles; 2D collision, pixel presentation
+  and lines.
 - Terrain with layers blended by height and slope.
 - Particles: modules over the lifetime, noise, force fields, collision, trails, ribbons, rings,
   sub-emitters, an emitter tree, distortion, and an importer for Effekseer effects.
@@ -213,7 +214,7 @@ What is not built yet. Nothing here is scheduled.
   - locked doors in the `caves` and `learned` models;
   - things that must not be placed near a door.
 - Terrain: paint, sculpt, level of detail by chunks, holes, streaming, erosion, normals per layer.
-- Tile maps: slopes, and a name and a way to hide each layer of a map.
+- Tile maps: slopes that are one-way platforms.
 - Networking: multiplayer between players, with reliable and unreliable messages, on the native
   players and in the browser.
 - Messages: ids authored in the editor, and payloads that return a value.
@@ -225,7 +226,6 @@ What is not built yet. Nothing here is scheduled.
 - Plugins.
 - The content browser: thumbnails, moving and renaming files, and a watch on the folder (it
   reads the disk when it is opened, when a folder is chosen and on Refresh).
-- The 2D view: a grid and snapping.
 - The Remote debugger staying connected to a game that is busy by itself for longer than the
   750 ms the panel waits, such as one that loads its next scene from its own code (the panel
   drops the connection then, and connects again by itself only in the 20 s after Play).

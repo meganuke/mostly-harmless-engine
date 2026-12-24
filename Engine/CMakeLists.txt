@@ -368,7 +368,9 @@ target_link_libraries(EngineTests PRIVATE MostlyHarmless)
 target_include_directories(EngineTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_definitions(EngineTests PRIVATE MH_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 if (MSVC)
-    target_compile_options(EngineTests PRIVATE /W4 /wd4251 /wd4275 /utf-8)
+    # /bigobj: the tests are one file, with more sections in a Debug build than an object
+    # file otherwise holds.
+    target_compile_options(EngineTests PRIVATE /W4 /wd4251 /wd4275 /utf-8 /bigobj)
 endif()
 set_target_properties(EngineTests PROPERTIES FOLDER Engine)
 add_test(NAME EngineTests COMMAND EngineTests)

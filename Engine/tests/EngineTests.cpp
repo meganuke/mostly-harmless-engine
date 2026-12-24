@@ -21686,6 +21686,623 @@ void testTilemapCollisionPieces()
     }
 }
 
+// A layer's name and whether it is drawn, and tiles that are slopes: their shapes, the
+// outline they give a collider, and a box moved over them without the physics world.
+void testTilemapSlopesAndLayerNames()
+{
+    NullRenderSystem renderer;
+    const auto mapOf = [](mh::Node* node) {
+        mh::Tilemap* map = nullptr;
+        for (const auto& object : node->objects())
+        {
+            map = object && object->asTilemap() ? object->asTilemap() : map;
+        }
+        return map;
+    };
+    const auto bodyOf = [](mh::Node* node) {
+        mh::Collider* found = nullptr;
+        for (const auto& object : node->objects())
+        {
+            found = object && object->asCollider() ? object->asCollider() : found;
+        }
+        return found;
+    };
+
+    // ---- Layers by name, and one that is not drawn.
+    {
+        mh::Tilemap map;
+        map.setColumns(2);
+        map.setRows(2);
+        map.setMapSize(4, 1);
+        map.setLayerCount(3);
+        map.fillTiles(0, 0, 0, 4, 1, 0);
+        map.setTile(1, 1, 0, 1);
+        map.setTile(2, 2, 0, 2);
+        map.rebuildMesh();
+        CHECK(map.mesh().vertexCount() == 6u * 4u);
+        CHECK(map.layerName(0).empty() && map.layerVisible(0) && map.layerVisible(2) && map.findLayer("Front") == -1);
+        map.setLayerName(0, "Ground");
+        map.setLayerName(2, "Front");
+        map.setLayerName(5, "None");
+        CHECK(map.layerName(0) == "Ground" && map.layerName(1).empty() && map.findLayer("Front") == 2 && map.layerName(5).empty());
+        // A name is 64 bytes at most, and is not cut through a character.
+        map.setLayerName(1, std::string(63, 'a') + "\xC3\xA9" + "b");
+        CHECK(map.layerName(1) == std::string(63, 'a'));
+        map.setLayerName(1, std::string(62, 'a') + "\xC3\xA9" + "b");
+        CHECK(map.layerName(1) == std::string(62, 'a') + "\xC3\xA9");
+        // Not drawn: its tiles leave the mesh, and come back with it.
+        map.setLayerVisible(1, false);
+        map.rebuildMesh();
+        CHECK(!map.layerVisible(1) && map.mesh().vertexCount() == 5u * 4u);
+        map.setLayerVisible(0, false);
+        map.rebuildMesh();
+        CHECK(map.mesh().vertexCount() == 1u * 4u);
+        map.setLayerVisible(0, true);
+        map.setLayerVisible(1, true);
+        map.rebuildMesh();
+        CHECK(map.mesh().vertexCount() == 6u * 4u);
+        // A layer that is not drawn stops what it stops all the same.
+        map.setSolidTiles({1});
+        map.setCollision(mh::TilemapCollision::Solid);
+        map.setLayerVisible(1, false);
+        CHECK(map.solidAt(1, 0) && !map.solidAt(0, 0) && map.collisionMesh().indexCount() == 36u);
+        // A layer that goes takes its name; one that comes is new.
+        map.setLayerCount(2);
+        map.setLayerCount(3);
+        CHECK(map.layerName(2).empty() && map.layerVisible(2) && !map.layerVisible(1) && map.layerName(0) == "Ground");
+        CHECK(map.layerVisible(7) && map.layerVisible(-1));
+    }
+
+    // ---- The scene file keeps both, and says nothing of a layer with no name that is drawn.
+    {
+        mh::Scene scene;
+        mh::Node* node = scene.createTilemapNode(&scene.root(), "Named");
+        mh::Node* plainNode = scene.createTilemapNode(&scene.root(), "Plain");
+        mh::Tilemap* map = mapOf(node);
+        mh::Tilemap* plain = mapOf(plainNode);
+        CHECK(map && plain);
+        if (!map || !plain)
+        {
+            return;
+        }
+        map->setMapSize(3, 2);
+        map->setLayerCount(3);
+        map->setLayerName(0, "Collision");
+        map->setLayerVisible(0, false);
+        map->setLayerName(2, "Decor");
+        map->setLayerVisible(1, false);
+        map->setSlopes({{10, 0.f, 1.f, false}, {13, 0.25f, 1.f, true}});
+        map->setCollision(mh::TilemapCollision::Solid);
+        plain->setLayerCount(2);
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "mh-tilemap-layer-names.json";
+        CHECK(scene.save(path));
+        std::string text;
+        {
+            std::ifstream in(path);
+            text.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        }
+        CHECK(text.find("\"layerName\"") != std::string::npos && text.find("\"layerHidden\"") != std::string::npos);
+        const nlohmann::json written = nlohmann::json::parse(text, nullptr, false);
+        int named = 0;
+        int hidden = 0;
+        int slopeLists = 0;
+        const std::function<void(const nlohmann::json&)> count = [&](const nlohmann::json& value) {
+            if (value.is_object())
+            {
+                named += value.contains("layerName") ? 1 : 0;
+                hidden += value.contains("layerHidden") ? 1 : 0;
+                slopeLists += value.contains("slopes") ? 1 : 0;
+            }
+            if (value.is_object() || value.is_array())
+            {
+                for (const auto& child : value)
+                {
+                    count(child);
+                }
+            }
+        };
+        count(written);
+        // Only the map that has them.
+        CHECK(named == 1 && hidden == 1 && slopeLists == 1);
+        mh::Scene loaded;
+        CHECK(loaded.load(path, renderer, 1.f));
+        mh::Tilemap* read = loaded.root().find("Named") ? mapOf(loaded.root().find("Named")) : nullptr;
+        mh::Tilemap* readPlain = loaded.root().find("Plain") ? mapOf(loaded.root().find("Plain")) : nullptr;
+        CHECK(read && readPlain);
+        if (read && readPlain)
+        {
+            CHECK(read->layerCount() == 3 && read->layerName(0) == "Collision" && read->layerName(1).empty() && read->layerName(2) == "Decor");
+            CHECK(!read->layerVisible(0) && !read->layerVisible(1) && read->layerVisible(2));
+            CHECK(read->slopes().size() == 2 && read->slopes()[0].tile == 10 && read->slopes()[1].tile == 13 && read->slopes()[1].ceiling &&
+                  near(read->slopes()[1].left, 0.25f, 1.0e-5f) && near(read->slopes()[0].right, 1.f, 1.0e-5f));
+            CHECK(readPlain->layerCount() == 2 && readPlain->layerName(1).empty() && readPlain->layerVisible(0) && readPlain->layerVisible(1) &&
+                  readPlain->slopes().empty());
+        }
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+
+    // Whether a place of a cell (each way from 0 to 1) is in a slope's solid part.
+    const auto inside = [](const mh::TilemapSlopeShape& shape, float x, float y) {
+        if (shape.count < 3)
+        {
+            return false;
+        }
+        for (int i = 0; i < shape.count; ++i)
+        {
+            const int j = (i + 1) % shape.count;
+            if ((shape.x[j] - shape.x[i]) * (y - shape.y[i]) - (shape.y[j] - shape.y[i]) * (x - shape.x[i]) < -1.0e-6f)
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    // ---- The list of slopes, and the shape a cell's slope has as the cell lays its tile.
+    {
+        mh::Tilemap map;
+        map.setMapSize(8, 6);
+        // 10 rises from the left to the right, 11 and 12 are the two halves of a gentler
+        // rise, 13 is solid over its line. A second slope of a tile, one that leaves nothing
+        // solid and one with no tile are left out.
+        map.setSlopes({{12, 0.5f, 1.f, false}, {10, 0.f, 1.f, false}, {11, 0.f, 0.5f, false}, {13, 0.f, 1.f, true},
+                       {10, 1.f, 0.f, false}, {14, 0.f, 0.f, false}, {15, 1.f, 1.f, true}, {-1, 0.f, 1.f, false}, {16, -3.f, 7.f, false}});
+        CHECK(map.slopes().size() == 5 && map.slopes()[0].tile == 10 && map.slopes()[4].tile == 16 &&
+              near(map.slopes()[4].left, 0.f, 1.0e-6f) && near(map.slopes()[4].right, 1.f, 1.0e-6f));
+        mh::TilemapSlopeShape shape;
+        map.setTile(2, 1, 10);
+        // With no collision the map stops nothing, slopes and all.
+        CHECK(!map.slopeAt(2, 1, shape) && !map.slopeTile(10));
+        map.setCollision(mh::TilemapCollision::Solid);
+        CHECK(map.slopeTile(10) && !map.solidTile(10) && !map.oneWayTile(10) && map.solidTile(1) && !map.slopeTile(1));
+        CHECK(map.slopeAt(2, 1, shape) && shape.count == 3 && !map.solidAt(2, 1) && !map.oneWayAt(2, 1));
+        CHECK(inside(shape, 0.8f, 0.5f) && !inside(shape, 0.2f, 0.5f) && inside(shape, 0.5f, 0.1f));
+        CHECK(!map.slopeAt(3, 1, shape) && shape.count == 0 && !map.slopeAt(-1, 0, shape) && !map.slopeAt(2, 9, shape));
+        // Turned over from left to right it rises to the left; from top to bottom it hangs
+        // from the top.
+        map.setTile(2, 1, 10 | mh::Tilemap::kFlipX);
+        CHECK(map.slopeAt(2, 1, shape) && inside(shape, 0.2f, 0.5f) && !inside(shape, 0.8f, 0.5f));
+        map.setTile(2, 1, 10 | mh::Tilemap::kFlipY);
+        CHECK(map.slopeAt(2, 1, shape) && inside(shape, 0.8f, 0.5f) && !inside(shape, 0.2f, 0.5f) && inside(shape, 0.5f, 0.9f) &&
+              !inside(shape, 0.5f, 0.1f));
+        // A quarter turn clockwise takes its solid corner from the bottom right to the bottom left.
+        map.setTile(2, 1, mh::Tilemap::turnedClockwise(10));
+        CHECK(map.slopeAt(2, 1, shape) && inside(shape, 0.2f, 0.2f) && !inside(shape, 0.8f, 0.8f) && inside(shape, 0.1f, 0.8f) &&
+              inside(shape, 0.8f, 0.1f));
+        // The gentle half, across its diagonal: a steep one against the right side.
+        map.setTile(2, 1, 11 | mh::Tilemap::kFlipDiagonal);
+        CHECK(map.slopeAt(2, 1, shape) && shape.count == 3 && inside(shape, 0.9f, 0.2f) && !inside(shape, 0.5f, 0.5f) && inside(shape, 0.99f, 0.9f));
+        // The upper half is four corners, and the tile solid over its line three.
+        map.setTile(2, 1, 12);
+        CHECK(map.slopeAt(2, 1, shape) && shape.count == 4 && inside(shape, 0.1f, 0.4f) && !inside(shape, 0.1f, 0.7f) && inside(shape, 0.9f, 0.9f));
+        map.setTile(2, 1, 13);
+        CHECK(map.slopeAt(2, 1, shape) && shape.count == 3 && inside(shape, 0.2f, 0.5f) && !inside(shape, 0.8f, 0.5f));
+        // Anticlockwise however it is laid.
+        for (int flips = 0; flips < 8; ++flips)
+        {
+            const int laid = ((flips & 1) ? mh::Tilemap::kFlipX : 0) | ((flips & 2) ? mh::Tilemap::kFlipY : 0) | ((flips & 4) ? mh::Tilemap::kFlipDiagonal : 0);
+            map.setTile(2, 1, 12 | laid);
+            CHECK(map.slopeAt(2, 1, shape) && shape.count == 4);
+            float area = 0.f;
+            for (int i = 0; i < shape.count; ++i)
+            {
+                const int j = (i + 1) % shape.count;
+                area += shape.x[i] * shape.y[j] - shape.x[j] * shape.y[i];
+            }
+            // Three quarters of the cell, twice over.
+            CHECK(near(area, 1.5f, 1.0e-5f));
+        }
+        // A solid tile in another layer of the cell wins; a slope in an upper layer is the
+        // cell's over one below.
+        map.setTile(2, 1, 10);
+        map.setLayerCount(2);
+        map.setTile(1, 2, 1, 13);
+        CHECK(map.slopeAt(2, 1, shape) && inside(shape, 0.2f, 0.5f));
+        map.setTile(1, 2, 1, 1);
+        CHECK(!map.slopeAt(2, 1, shape) && map.solidAt(2, 1));
+        // A slope tile is no platform either, whatever the list of those says.
+        map.setTile(1, 2, 1, -1);
+        map.setOneWayTiles({10, 7});
+        CHECK(!map.oneWayTile(10) && map.oneWayTile(7) && !map.oneWayAt(2, 1) && map.slopeAt(2, 1, shape));
+        // With no slope listed the tile is an ordinary one again.
+        map.setOneWayTiles({});
+        map.setSlopes({});
+        CHECK(map.solidAt(2, 1) && !map.slopeAt(2, 1, shape));
+    }
+
+    // The level the next checks walk: a floor, a rise of one tile at x 2, a top over x 3 and
+    // 4, and the same rise turned over at x 5 for the way down.
+    const auto ramps = [](mh::Tilemap& map) {
+        map.setMapSize(8, 6);
+        map.setSlopes({{10, 0.f, 1.f, false}, {11, 0.f, 0.5f, false}, {12, 0.5f, 1.f, false}, {13, 0.f, 1.f, true}});
+        map.fillTiles(0, 0, 8, 1, 1);
+        map.setTile(2, 1, 10);
+        map.setTile(3, 1, 1);
+        map.setTile(4, 1, 1);
+        map.setTile(5, 1, 10 | mh::Tilemap::kFlipX);
+        map.setCollision(mh::TilemapCollision::Solid);
+    };
+    // How high the ground of that level is at x.
+    const auto ground = [](float x) {
+        if (x <= 2.f || x >= 6.f)
+        {
+            return 1.f;
+        }
+        if (x < 3.f)
+        {
+            return 1.f + (x - 2.f);
+        }
+        return x <= 5.f ? 2.f : 2.f - (x - 5.f);
+    };
+
+    // ---- The collider's mesh: the outline of what is solid, a wall for each straight
+    // stretch, and no face between a slope and the tiles beside and under it.
+    {
+        mh::Tilemap map;
+        ramps(map);
+        // Eight walls (the bottom, the two ends, the floor on each side, the two rises and
+        // the top), the floor and the top as two faces each, and the two slopes' own two.
+        CHECK(map.collisionMesh().indexCount() == 8u * 6u + 2u * 12u + 2u * 6u);
+        // No wall stands where the rise meets the top, or anywhere inside.
+        const mh::Mesh& mesh = map.collisionMesh();
+        int uprightInside = 0;
+        for (std::uint32_t i = 0; i + 2 < mesh.indexCount(); i += 3)
+        {
+            const mh::vector3& a = mesh.vertices()[mesh.indices()[i]].position;
+            const mh::vector3& b = mesh.vertices()[mesh.indices()[i + 1]].position;
+            const mh::vector3& c = mesh.vertices()[mesh.indices()[i + 2]].position;
+            const bool upright = near(a.x, b.x, 1.0e-5f) && near(b.x, c.x, 1.0e-5f);
+            uprightInside += upright && a.x > 0.5f && a.x < 7.5f ? 1 : 0;
+        }
+        CHECK(uprightInside == 0);
+        // A rise of three tiles, each a step up and across, with tiles under it: one wall
+        // from its foot to its top.
+        mh::Tilemap stairs;
+        stairs.setMapSize(8, 6);
+        stairs.setSlopes({{10, 0.f, 1.f, false}});
+        stairs.fillTiles(0, 0, 8, 1, 1);
+        stairs.fillTiles(3, 1, 3, 1, 1);
+        stairs.fillTiles(4, 2, 2, 1, 1);
+        stairs.setTile(5, 3, 1);
+        stairs.setTile(2, 1, 10);
+        stairs.setTile(3, 2, 10);
+        stairs.setTile(4, 3, 10);
+        stairs.setCollision(mh::TilemapCollision::Solid);
+        CHECK(stairs.collisionMesh().indexCount() == 8u * 6u + 4u * 12u + 3u * 6u);
+        bool whole = false;
+        const mh::Mesh& stairMesh = stairs.collisionMesh();
+        for (std::uint32_t i = 0; i + 2 < stairMesh.indexCount(); i += 3)
+        {
+            float lowest = 1.0e9f;
+            float highest = -1.0e9f;
+            bool slanted = true;
+            for (int k = 0; k < 3; ++k)
+            {
+                const mh::vector3& p = stairMesh.vertices()[stairMesh.indices()[i + static_cast<std::uint32_t>(k)]].position;
+                lowest = std::min(lowest, p.y);
+                highest = std::max(highest, p.y);
+                // On the line of the rise: as far up as across from its foot at (2, 1).
+                slanted = slanted && near(p.y - 1.f, p.x - 2.f, 1.0e-4f);
+            }
+            whole = whole || (slanted && near(lowest, 1.f, 1.0e-4f) && near(highest, 4.f, 1.0e-4f));
+        }
+        CHECK(whole);
+        // A map with no slope listed is boxes, as it was.
+        mh::Tilemap plain;
+        plain.setMapSize(8, 6);
+        plain.fillTiles(0, 0, 8, 1, 1);
+        plain.setTile(3, 1, 1);
+        plain.setCollision(mh::TilemapCollision::Solid);
+        CHECK(plain.collisionMesh().indexCount() == 2u * 36u);
+    }
+
+    // ---- In the physics world: a ray comes down onto the rise, and a ball let go at the
+    // top of a long one rolls down it with nothing to catch on, as fast as the fall gives.
+    {
+        mh::Scene scene;
+        mh::Node* node = scene.createTilemapNode(&scene.root(), "Hill");
+        mh::Tilemap* map = mapOf(node);
+        CHECK(map != nullptr);
+        if (!map)
+        {
+            return;
+        }
+        // 100 by 60 cells: more than one part, so the rise goes from one piece into others.
+        map->setMapSize(100, 60);
+        map->setSlopes({{10, 0.f, 1.f, false}});
+        map->fillTiles(0, 0, 100, 1, 1);
+        for (int step = 0; step < 50; ++step)
+        {
+            map->setTile(40 + step, 1 + step, 10);
+            map->fillTiles(41 + step, 1 + step, 59 - step, 1, 1);
+        }
+        map->setCollision(mh::TilemapCollision::Solid);
+        CHECK(map->collisionPartCount() == 2);
+        std::uint32_t pieces = 0;
+        for (int i = 0; i < map->collisionPartCount(); ++i)
+        {
+            pieces += map->collisionPartMesh(i).indexCount();
+        }
+        CHECK(pieces == map->collisionMesh().indexCount() && pieces > 0);
+        scene.update(1.f / 60.f);
+        mh::Collider* hill = bodyOf(node);
+        CHECK(hill && hill->collisionMeshParts().size() == 2);
+        if (!hill)
+        {
+            return;
+        }
+        hill->setFriction(0.f);
+        mh::PhysicsHit hit;
+        CHECK(scene.physics().raycast({44.5f, 80.f, 0.f}, {0.f, -1.f, 0.f}, 200.f, hit) && near(hit.t, 80.f - 5.5f, 0.02f));
+        CHECK(scene.physics().raycast({70.25f, 80.f, 0.f}, {0.f, -1.f, 0.f}, 200.f, hit) && near(hit.t, 80.f - 31.25f, 0.02f));
+        CHECK(scene.physics().raycast({20.5f, 80.f, 0.f}, {0.f, -1.f, 0.f}, 200.f, hit) && near(hit.t, 79.f, 0.02f));
+        // The ball, on the rise near its top: over (85, 46), a quarter of a unit off the face.
+        const float away = 0.25f / std::sqrt(2.f);
+        mh::Node* ball = scene.createEmptyNode(&scene.root(), "Ball");
+        ball->setPosition({85.f - away, 46.f + away, 0.f});
+        mh::Collider* body = scene.addCollider(ball);
+        body->setShape(mh::ColliderShape::Sphere);
+        body->setRadius(0.25f);
+        body->setMotionType(mh::MotionType::Dynamic);
+        body->setPlanar(true);
+        body->setRestitution(0.f);
+        body->setFriction(0.f);
+        body->setLinearDamping(0.f);
+        const float startY = ball->position().y;
+        const float fall = std::fabs(scene.physics().gravity().y);
+        float worstOff = 0.f;
+        float worstSpeed = 0.f;
+        int frames = 0;
+        // Down to x 45: forty tiles of the rise, across the pieces' edge at x 64.
+        while (ball->position().x > 45.f && frames < 1200)
+        {
+            scene.update(1.f / 120.f);
+            ++frames;
+            const mh::vector3 at = ball->position();
+            // How far the ball's middle is from the face: a quarter of a unit all the way.
+            const float off = ((at.y - 1.f) - (at.x - 40.f)) / std::sqrt(2.f);
+            worstOff = std::max(worstOff, std::fabs(off - 0.25f));
+            mh::vector3 linear;
+            mh::vector3 angular;
+            // Once it is fast enough for the steps of time not to show.
+            const float ideal = std::sqrt(2.f * fall * std::max(startY - at.y, 0.f));
+            if (ideal > 6.f && scene.physics().tryGetBodyVelocity(*body, linear, angular))
+            {
+                const float speed = std::sqrt(linear.x * linear.x + linear.y * linear.y);
+                worstSpeed = std::max(worstSpeed, std::fabs(speed - ideal) / ideal);
+            }
+        }
+        CHECK(frames < 1200 && worstOff < 0.005f && worstSpeed < 0.02f);
+    }
+
+    // ---- A box moved over the same level with no physics world: its foot's middle rides
+    // the rise, the top and the way down, on the ground at every step both ways.
+    {
+        mh::Tilemap map;
+        ramps(map);
+        const float halfWidth = 0.3f;
+        const float halfHeight = 0.5f;
+        for (const float step : {0.07f, 0.31f, -0.07f, -0.31f})
+        {
+            mh::vector3 at{step > 0.f ? 0.9f : 7.1f, 1.f + halfHeight, 0.f};
+            bool always = true;
+            bool never = true;
+            float worst = 0.f;
+            for (int i = 0; i < 400 && (step > 0.f ? at.x < 7.f : at.x > 1.f); ++i)
+            {
+                bool hitX = false;
+                bool hitY = false;
+                at = map.moveBox(at, halfWidth, halfHeight, {step, -0.02f, 0.f}, &hitX, &hitY);
+                always = always && hitY;
+                never = never && !hitX;
+                worst = std::max(worst, std::fabs((at.y - halfHeight) - ground(at.x)));
+            }
+            CHECK(always && never && worst < 2.0e-3f);
+            CHECK(step > 0.f ? at.x >= 7.f : at.x <= 1.f);
+        }
+        // Standing still on the rise it stays where it is.
+        bool hitX = false;
+        bool hitY = false;
+        mh::vector3 at = map.moveBox({2.5f, 1.5f + halfHeight, 0.f}, halfWidth, halfHeight, {0.f, -0.1f, 0.f}, &hitX, &hitY);
+        CHECK(hitY && !hitX && near(at.x, 2.5f, 1.0e-5f) && near(at.y, 1.5f + halfHeight, 1.0e-4f));
+        // It lands on the rise from the air, under the middle of its foot.
+        at = {2.75f, 4.f, 0.f};
+        hitY = false;
+        for (int i = 0; i < 40 && !hitY; ++i)
+        {
+            at = map.moveBox(at, halfWidth, halfHeight, {0.f, -0.2f, 0.f}, &hitX, &hitY);
+        }
+        CHECK(hitY && near(at.y - halfHeight, 1.75f, 1.0e-4f));
+        // Going up it leaves the rise, and is not held to it.
+        at = map.moveBox(at, halfWidth, halfHeight, {0.1f, 0.3f, 0.f}, &hitX, &hitY);
+        CHECK(!hitY && !hitX && near(at.y - halfHeight, 1.75f + 0.1f + 0.3f, 1.0e-3f));
+        // It walks off the top where no rise goes down, and falls: no ground is made up.
+        mh::Tilemap ledge;
+        ramps(ledge);
+        ledge.setTile(5, 1, -1);
+        at = {4.6f, 2.f + halfHeight, 0.f};
+        bool grounded = true;
+        for (int i = 0; i < 6; ++i)
+        {
+            at = ledge.moveBox(at, halfWidth, halfHeight, {0.2f, -0.02f, 0.f}, &hitX, &hitY);
+            grounded = hitY;
+        }
+        CHECK(!grounded && at.x > 5.5f && at.y - halfHeight < 2.f && at.y - halfHeight > 1.5f);
+        // A box as it is told: on the rise it is in nothing, lower it is.
+        CHECK(!map.boxOverlapsSolid({2.5f, 1.5f + halfHeight, 0.f}, halfWidth, halfHeight));
+        CHECK(map.boxOverlapsSolid({2.5f, 1.4f + halfHeight, 0.f}, halfWidth, halfHeight));
+        // At the head of the rise its side hangs over the top's tile, which is not in its way.
+        CHECK(!map.boxOverlapsSolid({2.9f, 1.9f + halfHeight, 0.f}, halfWidth, halfHeight));
+        CHECK(map.boxOverlapsSolid({3.5f, 1.9f + halfHeight, 0.f}, halfWidth, halfHeight));
+    }
+
+    // ---- A slope's upright side is a wall, a slope over the head is a ceiling, and the two
+    // halves of a gentle rise follow each other.
+    {
+        mh::Tilemap map;
+        map.setMapSize(12, 6);
+        map.setSlopes({{10, 0.f, 1.f, false}, {11, 0.f, 0.5f, false}, {12, 0.5f, 1.f, false}, {13, 0.f, 1.f, true}});
+        map.fillTiles(0, 0, 12, 1, 1);
+        // A rise standing alone at x 2, its upright side to the right.
+        map.setTile(2, 1, 10);
+        // The gentle rise over x 5 and 6, onto a tile at x 7.
+        map.setTile(5, 1, 11);
+        map.setTile(6, 1, 12);
+        map.setTile(7, 1, 1);
+        // Solid over its line at x 9, two rows up: low at its left, high at its right.
+        map.setTile(9, 2, 13);
+        map.setCollision(mh::TilemapCollision::Solid);
+        const float halfWidth = 0.3f;
+        const float halfHeight = 0.5f;
+        bool hitX = false;
+        bool hitY = false;
+        // From the right into the upright side: the middle line stops at it.
+        mh::vector3 at{4.f, 1.f + halfHeight, 0.f};
+        for (int i = 0; i < 30; ++i)
+        {
+            at = map.moveBox(at, halfWidth, halfHeight, {-0.11f, -0.02f, 0.f}, &hitX, &hitY);
+        }
+        CHECK(hitX && near(at.x, 3.f, 2.0e-3f) && near(at.y - halfHeight, 1.f, 1.0e-3f));
+        // From the left it goes up it, and at its top comes down the far side to the floor.
+        at = {1.f, 1.f + halfHeight, 0.f};
+        float highest = 0.f;
+        for (int i = 0; i < 40; ++i)
+        {
+            at = map.moveBox(at, halfWidth, halfHeight, {0.09f, -0.2f, 0.f}, &hitX, &hitY);
+            highest = std::max(highest, at.y - halfHeight);
+        }
+        CHECK(near(highest, 2.f, 0.1f) && at.x > 4.f && near(at.y - halfHeight, 1.f, 1.0e-3f));
+        // The two halves and the tile they lead onto: no stop where one meets the next.
+        at = {4.5f, 1.f + halfHeight, 0.f};
+        bool stopped = false;
+        float worst = 0.f;
+        while (at.x < 7.6f)
+        {
+            at = map.moveBox(at, halfWidth, halfHeight, {0.13f, -0.02f, 0.f}, &hitX, &hitY);
+            stopped = stopped || hitX || !hitY;
+            const float wanted = at.x <= 5.f ? 1.f : (at.x >= 7.f ? 2.f : 1.f + (at.x - 5.f) * 0.5f);
+            worst = std::max(worst, std::fabs((at.y - halfHeight) - wanted));
+        }
+        CHECK(!stopped && worst < 2.0e-3f);
+        // And back down them.
+        stopped = false;
+        worst = 0.f;
+        while (at.x > 4.4f)
+        {
+            at = map.moveBox(at, halfWidth, halfHeight, {-0.13f, -0.02f, 0.f}, &hitX, &hitY);
+            stopped = stopped || hitX || !hitY;
+            const float wanted = at.x <= 5.f ? 1.f : (at.x >= 7.f ? 2.f : 1.f + (at.x - 5.f) * 0.5f);
+            worst = std::max(worst, std::fabs((at.y - halfHeight) - wanted));
+        }
+        CHECK(!stopped && worst < 2.0e-3f);
+        // A jump under the slope overhead stops where the head's middle meets it: at x 9.5
+        // its line is half way up the cell, at 2.5.
+        at = map.moveBox({9.5f, 1.f + halfHeight, 0.f}, halfWidth, halfHeight, {0.f, 1.f, 0.f}, &hitX, &hitY);
+        CHECK(hitY && near(at.y + halfHeight, 2.5f, 1.0e-4f));
+        // A box 1.4 high walks under it from the right until its head meets the line, at x 9.4.
+        at = {10.5f, 1.7f, 0.f};
+        for (int i = 0; i < 30; ++i)
+        {
+            at = map.moveBox(at, halfWidth, 0.7f, {-0.08f, -0.02f, 0.f}, &hitX, &hitY);
+        }
+        CHECK(hitX && near(at.x, 9.4f, 0.01f) && near(at.y, 1.7f, 1.0e-3f));
+    }
+
+    // ---- A rise of three tiles, each a step up and across with tiles under it, and the
+    // ground at its top: up and down it the box is on the ground at every step.
+    {
+        mh::Tilemap stairs;
+        stairs.setMapSize(10, 7);
+        stairs.setSlopes({{10, 0.f, 1.f, false}});
+        stairs.fillTiles(0, 0, 10, 1, 1);
+        stairs.fillTiles(3, 1, 5, 1, 1);
+        stairs.fillTiles(4, 2, 4, 1, 1);
+        stairs.fillTiles(5, 3, 3, 1, 1);
+        stairs.setTile(2, 1, 10);
+        stairs.setTile(3, 2, 10);
+        stairs.setTile(4, 3, 10);
+        stairs.setCollision(mh::TilemapCollision::Solid);
+        const auto ground = [](float x) { return x <= 2.f ? 1.f : (x >= 5.f ? 4.f : 1.f + (x - 2.f)); };
+        for (const float halfWidth : {0.2f, 0.45f, 0.8f})
+        {
+            for (const float step : {0.09f, 0.4f, -0.09f, -0.4f})
+            {
+                mh::vector3 at{step > 0.f ? 1.f : 7.f, (step > 0.f ? 1.f : 4.f) + 0.5f, 0.f};
+                bool always = true;
+                bool never = true;
+                float worst = 0.f;
+                for (int i = 0; i < 200 && (step > 0.f ? at.x < 7.f : at.x > 1.f); ++i)
+                {
+                    bool hitX = false;
+                    bool hitY = false;
+                    at = stairs.moveBox(at, halfWidth, 0.5f, {step, -0.02f, 0.f}, &hitX, &hitY);
+                    always = always && hitY;
+                    never = never && !hitX;
+                    worst = std::max(worst, std::fabs((at.y - 0.5f) - ground(at.x)));
+                }
+                CHECK(always && never && worst < 2.0e-3f && (step > 0.f ? at.x >= 7.f : at.x <= 1.f));
+            }
+        }
+    }
+
+    // ---- Slopes that are listed and not laid change nothing: on a level of tiles and
+    // platforms a box goes where it goes on the same level with no slope listed, to the last
+    // bit, through two thousand moves.
+    {
+        mh::Tilemap plain;
+        mh::Tilemap listed;
+        for (mh::Tilemap* map : {&plain, &listed})
+        {
+            map->setMapSize(24, 14);
+            map->fillTiles(0, 0, 24, 1, 1);
+            map->fillTiles(0, 0, 1, 14, 1);
+            map->fillTiles(23, 0, 1, 14, 1);
+            map->fillTiles(0, 13, 24, 1, 1);
+            map->fillTiles(4, 3, 5, 1, 7);
+            map->fillTiles(12, 5, 4, 1, 7);
+            map->fillTiles(9, 1, 2, 2, 1);
+            map->fillTiles(17, 1, 1, 6, 1);
+            map->fillTiles(14, 9, 6, 1, 1);
+            map->setOneWayTiles({7});
+            map->setCollision(mh::TilemapCollision::Solid);
+        }
+        listed.setSlopes({{40, 0.f, 1.f, false}, {41, 0.25f, 0.75f, true}});
+        std::uint32_t seed = 12345u;
+        const auto random = [&seed]() {
+            seed = seed * 1664525u + 1013904223u;
+            return static_cast<float>(seed >> 8) / 16777216.f;
+        };
+        mh::vector3 a{2.5f, 1.6f, 0.f};
+        mh::vector3 b = a;
+        int different = 0;
+        int stops = 0;
+        for (int i = 0; i < 2000; ++i)
+        {
+            // Mostly short steps with a fall, now and then a long one or a jump.
+            mh::vector3 move{(random() - 0.5f) * 0.6f, random() < 0.2f ? random() * 0.9f : -random() * 0.3f, 0.f};
+            if (random() < 0.05f)
+            {
+                move.x *= 9.f;
+            }
+            if (random() < 0.1f)
+            {
+                move.y = 0.f;
+            }
+            bool hitXa = false;
+            bool hitYa = false;
+            bool hitXb = false;
+            bool hitYb = false;
+            a = plain.moveBox(a, 0.35f, 0.55f, move, &hitXa, &hitYa);
+            b = listed.moveBox(b, 0.35f, 0.55f, move, &hitXb, &hitYb);
+            different += (a.x != b.x || a.y != b.y || hitXa != hitXb || hitYa != hitYb) ? 1 : 0;
+            stops += (hitXa ? 1 : 0) + (hitYa ? 1 : 0);
+            CHECK(plain.boxOverlapsSolid(a, 0.35f, 0.55f) == listed.boxOverlapsSolid(b, 0.35f, 0.55f));
+        }
+        CHECK(different == 0 && stops > 300);
+    }
+}
+
 // Anchors against a parent, the stretch anchors and their margins, and the layouts.
 void testUiLayout()
 {
@@ -36074,6 +36691,7 @@ int main()
     testTilemapFeatures();
     testTilemapLayersAndFlips();
     testTilemapCollisionPieces();
+    testTilemapSlopesAndLayerNames();
     testSaveData();
     testUiLayout();
     testLinkedPrefabs();

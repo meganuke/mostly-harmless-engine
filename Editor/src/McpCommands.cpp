@@ -2144,6 +2144,31 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             }
             height = params["height"].get<float>();
         }
+        // The 2D view's grid, how far apart its lines are, and whether what is moved keeps to them.
+        if (params.contains("grid") && !params["grid"].is_boolean())
+        {
+            return errResult(request, "bad_grid");
+        }
+        if (params.contains("snap") && !params["snap"].is_boolean())
+        {
+            return errResult(request, "bad_snap");
+        }
+        if (params.contains("gridSize") && (!params["gridSize"].is_number() || !(params["gridSize"].get<float>() > 0.f)))
+        {
+            return errResult(request, "bad_grid_size");
+        }
+        if (params.contains("grid"))
+        {
+            m_grid2d = params["grid"].get<bool>();
+        }
+        if (params.contains("snap"))
+        {
+            m_snap2d = params["snap"].get<bool>();
+        }
+        if (params.contains("gridSize"))
+        {
+            m_grid2dSize = std::clamp(params["gridSize"].get<float>(), 0.01f, 1024.f);
+        }
         m_view2d = view2d;
         m_target = target;
         m_distance = std::clamp(distance, 0.05f, 2000.f);
@@ -2159,7 +2184,10 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             {{"mode", m_view2d ? "2d" : "3d"},
              {"target", vec3Json(m_target)},
              {"distance", m_distance},
-             {"height", 2.f * editorHalfHeight2d()}});
+             {"height", 2.f * editorHalfHeight2d()},
+             {"grid", m_grid2d},
+             {"gridSize", m_grid2dSize},
+             {"snap", m_snap2d}});
     }
 
     if (type == "frame_node")
@@ -11647,6 +11675,16 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             }
             layer = params["layer"].get<int>();
         }
+        // That layer's name, and whether it is drawn.
+        if (params.contains("layerName") &&
+            (!params["layerName"].is_string() || params["layerName"].get<std::string>().size() > static_cast<std::size_t>(mh::Tilemap::kMaxLayerName)))
+        {
+            return errResult(request, "bad_layer_name");
+        }
+        if (params.contains("layerVisible") && !params["layerVisible"].is_boolean())
+        {
+            return errResult(request, "bad_layer_visible");
+        }
 
         std::vector<int> cells;
         const bool hasCells = params.contains("cells");
@@ -11774,6 +11812,50 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         if (params.contains("collisionDepth") && (!params["collisionDepth"].is_number() || params["collisionDepth"].get<float>() < 0.f))
         {
             return errResult(request, "bad_collision_depth");
+        }
+        // The tiles that are slopes: each with its tile and the heights of its line at the
+        // tile's two sides, from 0 to 1.
+        std::vector<mh::TilemapSlope> slopes;
+        if (params.contains("slopes"))
+        {
+            const nlohmann::json& list = params["slopes"];
+            if (!list.is_array() || list.size() > static_cast<std::size_t>(mh::Tilemap::kMaxSlopes))
+            {
+                return errResult(request, "bad_slopes");
+            }
+            for (const auto& entry : list)
+            {
+                const auto height = [&entry](const char* key, float& out) {
+                    if (!entry.contains(key))
+                    {
+                        return true;
+                    }
+                    if (!entry[key].is_number() || entry[key].get<float>() < 0.f || entry[key].get<float>() > 1.f)
+                    {
+                        return false;
+                    }
+                    out = entry[key].get<float>();
+                    return true;
+                };
+                mh::TilemapSlope slope;
+                if (!entry.is_object() || !entry.contains("tile") || !entry["tile"].is_number_integer() || entry["tile"].get<int>() < 0 ||
+                    entry["tile"].get<int>() > mh::Tilemap::kTileMask || !height("left", slope.left) || !height("right", slope.right) ||
+                    (entry.contains("ceiling") && !entry["ceiling"].is_boolean()))
+                {
+                    return errResult(request, "bad_slopes");
+                }
+                slope.tile = entry["tile"].get<int>();
+                slope.ceiling = entry.value("ceiling", false);
+                // A tile has one slope, and a line that leaves nothing solid is none.
+                const bool nothing = slope.ceiling ? (slope.left >= 1.f && slope.right >= 1.f) : (slope.left <= 0.f && slope.right <= 0.f);
+                const bool twice =
+                    std::any_of(slopes.begin(), slopes.end(), [&slope](const mh::TilemapSlope& other) { return other.tile == slope.tile; });
+                if (nothing || twice)
+                {
+                    return errResult(request, "bad_slopes");
+                }
+                slopes.push_back(slope);
+            }
         }
 
         std::vector<mh::TilemapTerrain> terrains = map->terrains();
@@ -12013,6 +12095,14 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             map->setLayerCount(nextLayers);
         }
+        if (params.contains("layerName"))
+        {
+            map->setLayerName(layer, params["layerName"].get<std::string>());
+        }
+        if (params.contains("layerVisible"))
+        {
+            map->setLayerVisible(layer, params["layerVisible"].get<bool>());
+        }
         if (hasCells && !map->setLayerCells(layer, cells))
         {
             return errResult(request, "bad_cells");
@@ -12065,6 +12155,10 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             map->setOneWayTiles(std::move(oneWay));
         }
+        if (params.contains("slopes"))
+        {
+            map->setSlopes(std::move(slopes));
+        }
         if (params.contains("collisionDepth"))
         {
             map->setCollisionDepth(params["collisionDepth"].get<float>());
@@ -12088,6 +12182,16 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             animationsJson.push_back({{"tile", animation.tile}, {"frames", animation.frames}, {"fps", animation.fps}});
         }
+        nlohmann::json layerInfo = nlohmann::json::array();
+        for (int i = 0; i < map->layerCount(); ++i)
+        {
+            layerInfo.push_back({{"name", map->layerName(i)}, {"visible", map->layerVisible(i)}});
+        }
+        nlohmann::json slopesJson = nlohmann::json::array();
+        for (const mh::TilemapSlope& slope : map->slopes())
+        {
+            slopesJson.push_back({{"tile", slope.tile}, {"left", slope.left}, {"right", slope.right}, {"ceiling", slope.ceiling}});
+        }
         nlohmann::json reply = {
             {"name", node->name()},
             {"textureFile", map->textureFile()},
@@ -12100,9 +12204,11 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             {"crisp", map->crisp()},
             {"cellCount", static_cast<int>(map->cells().size())},
             {"layers", map->layerCount()},
+            {"layerInfo", std::move(layerInfo)},
             {"collision", map->collision() == mh::TilemapCollision::Solid ? "solid" : "none"},
             {"solid", map->solidTiles()},
             {"oneWay", map->oneWayTiles()},
+            {"slopes", std::move(slopesJson)},
             {"collisionDepth", map->collisionDepth()},
             {"terrains", std::move(terrainsJson)},
             {"animations", std::move(animationsJson)},

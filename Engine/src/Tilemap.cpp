@@ -97,6 +97,107 @@ int floorCell(float value, float size)
     return static_cast<int>(std::floor(value / size));
 }
 
+// The stretch of one side of its cell that a slope's solid part lies along, from lo to hi:
+// 0 the left side and 1 the right (going up them), 2 the bottom and 3 the top (going across).
+// False when it has none of that side.
+bool slopeSide(const TilemapSlopeShape& shape, int side, float& lo, float& hi)
+{
+    lo = 2.f;
+    hi = -1.f;
+    const float wanted = (side == 0 || side == 2) ? 0.f : 1.f;
+    for (int i = 0; i < shape.count; ++i)
+    {
+        const float across = side < 2 ? shape.x[i] : shape.y[i];
+        const float along = side < 2 ? shape.y[i] : shape.x[i];
+        if (across == wanted)
+        {
+            lo = std::min(lo, along);
+            hi = std::max(hi, along);
+        }
+    }
+    return hi > lo;
+}
+
+// How far up its cell a slope's solid part reaches at `fx` across it: from lo to hi. False
+// where it has nothing.
+bool slopeSpan(const TilemapSlopeShape& shape, float fx, float& lo, float& hi)
+{
+    lo = 2.f;
+    hi = -1.f;
+    for (int i = 0; i < shape.count; ++i)
+    {
+        const int j = (i + 1) % shape.count;
+        const float x0 = shape.x[i];
+        const float x1 = shape.x[j];
+        const float y0 = shape.y[i];
+        const float y1 = shape.y[j];
+        if (fx < std::min(x0, x1) || fx > std::max(x0, x1))
+        {
+            continue;
+        }
+        if (x0 == x1)
+        {
+            lo = std::min(lo, std::min(y0, y1));
+            hi = std::max(hi, std::max(y0, y1));
+            continue;
+        }
+        const float y = y0 + (y1 - y0) * (fx - x0) / (x1 - x0);
+        lo = std::min(lo, y);
+        hi = std::max(hi, y);
+    }
+    return hi >= lo;
+}
+
+// How steep the top of a slope's solid part is at `fx`: how much it rises or falls for a
+// step across. 0 for a level top.
+float slopeSteepness(const TilemapSlopeShape& shape, float fx)
+{
+    float lo = 0.f;
+    float hi = 0.f;
+    if (!slopeSpan(shape, fx, lo, hi))
+    {
+        return 0.f;
+    }
+    float steepness = 0.f;
+    for (int i = 0; i < shape.count; ++i)
+    {
+        const int j = (i + 1) % shape.count;
+        const float x0 = shape.x[i];
+        const float x1 = shape.x[j];
+        if (x0 == x1 || fx < std::min(x0, x1) || fx > std::max(x0, x1))
+        {
+            continue;
+        }
+        const float rise = (shape.y[j] - shape.y[i]) / (x1 - x0);
+        const float y = shape.y[i] + rise * (fx - x0);
+        if (y >= hi - 1.0e-5f)
+        {
+            steepness = std::max(steepness, std::fabs(rise));
+        }
+    }
+    return steepness;
+}
+
+// Whether a solid tile is left out of what stops a box: it is beside the slope under the
+// box's middle line, in the same row, on a side where that slope stands as tall as the cell.
+// The slope leads onto the tile, and the box's side hangs over it meanwhile.
+bool slopeShelters(const Tilemap& map, int column, int row, float middleX)
+{
+    const int spine = floorCell(middleX, map.tileSize());
+    if (column == spine)
+    {
+        return false;
+    }
+    TilemapSlopeShape shape;
+    if (!map.slopeAt(spine, row, shape))
+    {
+        return false;
+    }
+    float lo = 0.f;
+    float hi = 0.f;
+    return slopeSide(shape, column > spine ? 1 : 0, lo, hi) && lo <= 1.0e-4f && hi >= 1.f - 1.0e-4f;
+}
+
 } // namespace
 
 Tilemap::Tilemap()
@@ -520,6 +621,58 @@ const std::vector<int>& Tilemap::layerCells(int layer) const
     return layer > 0 && layer < layerCount() ? grid(layer) : m_cells;
 }
 
+void Tilemap::setLayerName(int layer, std::string name)
+{
+    if (layer < 0 || layer >= layerCount())
+    {
+        return;
+    }
+    if (name.size() > static_cast<std::size_t>(kMaxLayerName))
+    {
+        // Not through the middle of a character.
+        std::size_t cut = static_cast<std::size_t>(kMaxLayerName);
+        while (cut > 0 && (static_cast<unsigned char>(name[cut]) & 0xC0u) == 0x80u)
+        {
+            --cut;
+        }
+        name.resize(cut);
+    }
+    m_layerNames[static_cast<std::size_t>(layer)] = std::move(name);
+}
+
+const std::string& Tilemap::layerName(int layer) const
+{
+    static const std::string none;
+    return layer >= 0 && layer < layerCount() ? m_layerNames[static_cast<std::size_t>(layer)] : none;
+}
+
+int Tilemap::findLayer(const std::string& name) const
+{
+    for (int layer = 0; layer < layerCount(); ++layer)
+    {
+        if (m_layerNames[static_cast<std::size_t>(layer)] == name)
+        {
+            return layer;
+        }
+    }
+    return -1;
+}
+
+void Tilemap::setLayerVisible(int layer, bool visible)
+{
+    if (layer < 0 || layer >= layerCount() || layerVisible(layer) == visible)
+    {
+        return;
+    }
+    m_layerHidden[static_cast<std::size_t>(layer)] = visible ? 0 : 1;
+    markAll();
+}
+
+bool Tilemap::layerVisible(int layer) const
+{
+    return layer < 0 || layer >= layerCount() || m_layerHidden[static_cast<std::size_t>(layer)] == 0;
+}
+
 void Tilemap::setLayerCount(int count)
 {
     count = std::clamp(count, 1, kMaxLayers);
@@ -528,6 +681,8 @@ void Tilemap::setLayerCount(int count)
         return;
     }
     m_upper.resize(static_cast<std::size_t>(count - 1));
+    m_layerNames.resize(static_cast<std::size_t>(count));
+    m_layerHidden.resize(static_cast<std::size_t>(count), 0);
     for (std::vector<int>& layer : m_upper)
     {
         if (layer.size() != m_cells.size())
@@ -821,20 +976,132 @@ void Tilemap::setCollisionDepth(float depth)
     noteCollisionChanged();
 }
 
+void Tilemap::setSlopes(std::vector<TilemapSlope> slopes)
+{
+    std::vector<TilemapSlope> kept;
+    for (TilemapSlope& slope : slopes)
+    {
+        if (kept.size() >= static_cast<std::size_t>(kMaxSlopes))
+        {
+            break;
+        }
+        if (slope.tile < 0 || slope.tile > kTileMask)
+        {
+            continue;
+        }
+        // Not a number counts as the bottom.
+        slope.left = slope.left > 0.f ? std::min(slope.left, 1.f) : 0.f;
+        slope.right = slope.right > 0.f ? std::min(slope.right, 1.f) : 0.f;
+        TilemapSlopeShape shape;
+        const bool twice =
+            std::any_of(kept.begin(), kept.end(), [&slope](const TilemapSlope& other) { return other.tile == slope.tile; });
+        if (twice || !slopeShape(slope, 0, shape))
+        {
+            continue;
+        }
+        kept.push_back(slope);
+    }
+    std::sort(kept.begin(), kept.end(), [](const TilemapSlope& a, const TilemapSlope& b) { return a.tile < b.tile; });
+    m_slopes = std::move(kept);
+    noteCollisionChanged();
+}
+
+const TilemapSlope* Tilemap::slopeOf(int tile) const
+{
+    if (m_slopes.empty() || tile < 0)
+    {
+        return nullptr;
+    }
+    const auto found = std::lower_bound(
+        m_slopes.begin(), m_slopes.end(), tile, [](const TilemapSlope& slope, int wanted) { return slope.tile < wanted; });
+    return found != m_slopes.end() && found->tile == tile ? &*found : nullptr;
+}
+
+bool Tilemap::slopeShape(const TilemapSlope& slope, int flips, TilemapSlopeShape& out)
+{
+    // Round anticlockwise as the tile is on the sheet: under the line, or over it.
+    float px[4] = {0.f, 1.f, 1.f, 0.f};
+    float py[4] = {0.f, 0.f, slope.right, slope.left};
+    if (slope.ceiling)
+    {
+        py[0] = slope.left;
+        py[1] = slope.right;
+        py[2] = 1.f;
+        py[3] = 1.f;
+    }
+    // Then as the cell lays the tile, in the order rebuildPart turns its picture: across
+    // the diagonal, from left to right, from top to bottom.
+    int turns = 0;
+    for (int flag : {kFlipDiagonal, kFlipX, kFlipY})
+    {
+        turns += (flips & flag) ? 1 : 0;
+    }
+    for (int i = 0; i < 4; ++i)
+    {
+        if (flips & kFlipDiagonal)
+        {
+            const float x = px[i];
+            px[i] = 1.f - py[i];
+            py[i] = 1.f - x;
+        }
+        if (flips & kFlipX)
+        {
+            px[i] = 1.f - px[i];
+        }
+        if (flips & kFlipY)
+        {
+            py[i] = 1.f - py[i];
+        }
+    }
+    // Each turning over makes the round go the other way: taken backwards, it is anticlockwise
+    // again. A corner that is where the one before it is, or where the first is, is left out.
+    out.count = 0;
+    for (int k = 0; k < 4; ++k)
+    {
+        const int i = (turns & 1) ? 3 - k : k;
+        const bool asLast = out.count > 0 && px[i] == out.x[out.count - 1] && py[i] == out.y[out.count - 1];
+        const bool asFirst = out.count > 0 && k == 3 && px[i] == out.x[0] && py[i] == out.y[0];
+        if (asLast || asFirst)
+        {
+            continue;
+        }
+        out.x[out.count] = px[i];
+        out.y[out.count] = py[i];
+        ++out.count;
+    }
+    float area = 0.f;
+    for (int i = 0; i < out.count; ++i)
+    {
+        const int j = (i + 1) % out.count;
+        area += out.x[i] * out.y[j] - out.x[j] * out.y[i];
+    }
+    if (out.count < 3 || !(area > 1.0e-6f))
+    {
+        out.count = 0;
+        return false;
+    }
+    return true;
+}
+
 bool Tilemap::oneWayTile(int tile) const
 {
     tile = tileOf(tile);
-    return m_collision != TilemapCollision::None && tile >= 0 && listed(m_oneWayTiles, tile);
+    return m_collision != TilemapCollision::None && tile >= 0 && listed(m_oneWayTiles, tile) && !slopeOf(tile);
 }
 
 bool Tilemap::solidTile(int tile) const
 {
     tile = tileOf(tile);
-    if (m_collision == TilemapCollision::None || tile < 0 || listed(m_oneWayTiles, tile))
+    if (m_collision == TilemapCollision::None || tile < 0 || listed(m_oneWayTiles, tile) || slopeOf(tile))
     {
         return false;
     }
     return m_solidTiles.empty() || listed(m_solidTiles, tile);
+}
+
+bool Tilemap::slopeTile(int tile) const
+{
+    return m_collision != TilemapCollision::None && slopeOf(tileOf(tile)) != nullptr;
 }
 
 bool Tilemap::solidAt(int x, int y) const
@@ -855,13 +1122,58 @@ bool Tilemap::oneWayAt(int x, int y) const
     for (int layer = 0; layer < layerCount(); ++layer)
     {
         const int tile = tileAt(layer, x, y);
-        if (solidTile(tile))
+        if (solidTile(tile) || slopeTile(tile))
         {
             return false;
         }
         oneWay = oneWay || oneWayTile(tile);
     }
     return oneWay;
+}
+
+bool Tilemap::slopeAt(int x, int y, TilemapSlopeShape& shape) const
+{
+    shape.count = 0;
+    if (m_slopes.empty() || m_collision == TilemapCollision::None || x < 0 || y < 0 || x >= m_width || y >= m_height)
+    {
+        return false;
+    }
+    const TilemapSlope* found = nullptr;
+    int flips = 0;
+    for (int layer = layerCount() - 1; layer >= 0; --layer)
+    {
+        const int cell = grid(layer)[static_cast<std::size_t>(y * m_width + x)];
+        if (cell < 0)
+        {
+            continue;
+        }
+        if (solidTile(cell))
+        {
+            return false;
+        }
+        if (!found)
+        {
+            found = slopeOf(tileOf(cell));
+            flips = flipsOf(cell);
+        }
+    }
+    return found && slopeShape(*found, flips, shape);
+}
+
+bool Tilemap::CollisionSlope::operator==(const CollisionSlope& other) const
+{
+    if (x != other.x || y != other.y || shape.count != other.shape.count)
+    {
+        return false;
+    }
+    for (int i = 0; i < shape.count; ++i)
+    {
+        if (shape.x[i] != other.shape.x[i] || shape.y[i] != other.shape.y[i])
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 void Tilemap::collectBoxes(bool oneWay, std::vector<CollisionBox>& boxes) const
@@ -911,15 +1223,288 @@ void Tilemap::collectBoxes(bool oneWay, std::vector<CollisionBox>& boxes) const
     }
 }
 
-void Tilemap::buildBoxMesh(const std::vector<CollisionBox>& boxes, Mesh& out) const
+void Tilemap::collectOutline(std::vector<CollisionWall>& walls, std::vector<CollisionSlope>& slopes) const
+{
+    walls.clear();
+    slopes.clear();
+    if (m_collision == TilemapCollision::None)
+    {
+        return;
+    }
+    // What each cell is: nothing, a solid tile, or a slope by its place in `slopes`.
+    constexpr int kNothing = -1;
+    constexpr int kSolid = -2;
+    std::vector<int> cells(static_cast<std::size_t>(m_width * m_height), kNothing);
+    for (int y = 0; y < m_height; ++y)
+    {
+        for (int x = 0; x < m_width; ++x)
+        {
+            int& cell = cells[static_cast<std::size_t>(y * m_width + x)];
+            CollisionSlope slope;
+            if (solidAt(x, y))
+            {
+                cell = kSolid;
+            }
+            else if (slopeAt(x, y, slope.shape))
+            {
+                slope.x = x;
+                slope.y = y;
+                cell = static_cast<int>(slopes.size());
+                slopes.push_back(slope);
+            }
+        }
+    }
+    // How much of one side of a cell is solid, from lo to hi along it.
+    const auto solidSide = [&](int x, int y, int side, float& lo, float& hi) {
+        if (x < 0 || y < 0 || x >= m_width || y >= m_height)
+        {
+            return false;
+        }
+        const int cell = cells[static_cast<std::size_t>(y * m_width + x)];
+        if (cell == kSolid)
+        {
+            lo = 0.f;
+            hi = 1.f;
+            return true;
+        }
+        return cell != kNothing && slopeSide(slopes[static_cast<std::size_t>(cell)].shape, side, lo, hi);
+    };
+    // Where a cell is solid along a side and the cell across is not: the edge, in at most
+    // two stretches. How many, each as its two ends.
+    const auto bare = [](bool has, float lo, float hi, bool across, float acrossLo, float acrossHi, float out[4]) {
+        int count = 0;
+        if (!has)
+        {
+            return count;
+        }
+        if (!across)
+        {
+            out[0] = lo;
+            out[1] = hi;
+            return 1;
+        }
+        if (acrossLo > lo)
+        {
+            out[count * 2] = lo;
+            out[count * 2 + 1] = std::min(hi, acrossLo);
+            count += out[count * 2 + 1] > out[count * 2] ? 1 : 0;
+        }
+        if (acrossHi < hi)
+        {
+            out[count * 2] = std::max(lo, acrossHi);
+            out[count * 2 + 1] = hi;
+            count += out[count * 2 + 1] > out[count * 2] ? 1 : 0;
+        }
+        return count;
+    };
+    // A stretch of edge along a line, growing while the next one begins where it ends.
+    struct Run
+    {
+        bool open = false;
+        float from = 0.f;
+        float to = 0.f;
+    };
+
+    // The upright lines: the solid on the left looks right, the solid on the right looks left.
+    for (int line = 0; line <= m_width; ++line)
+    {
+        Run runs[2];
+        const auto close = [&](int facing) {
+            Run& run = runs[facing];
+            if (!run.open)
+            {
+                return;
+            }
+            const float at = static_cast<float>(line);
+            // The solid is on the left of the way a wall runs.
+            walls.push_back(facing == 0 ? CollisionWall{at, run.from, at, run.to} : CollisionWall{at, run.to, at, run.from});
+            run.open = false;
+        };
+        for (int y = 0; y < m_height; ++y)
+        {
+            float leftLo = 0.f;
+            float leftHi = 0.f;
+            float rightLo = 0.f;
+            float rightHi = 0.f;
+            const bool left = solidSide(line - 1, y, 1, leftLo, leftHi);
+            const bool right = solidSide(line, y, 0, rightLo, rightHi);
+            for (int facing = 0; facing < 2; ++facing)
+            {
+                float pieces[4];
+                const int count = facing == 0 ? bare(left, leftLo, leftHi, right, rightLo, rightHi, pieces)
+                                              : bare(right, rightLo, rightHi, left, leftLo, leftHi, pieces);
+                for (int i = 0; i < count; ++i)
+                {
+                    const float from = static_cast<float>(y) + pieces[i * 2];
+                    const float to = static_cast<float>(y) + pieces[i * 2 + 1];
+                    if (runs[facing].open && runs[facing].to == from)
+                    {
+                        runs[facing].to = to;
+                        continue;
+                    }
+                    close(facing);
+                    runs[facing] = {true, from, to};
+                }
+            }
+        }
+        close(0);
+        close(1);
+    }
+    // The level lines: the solid below looks up, the solid above looks down.
+    for (int line = 0; line <= m_height; ++line)
+    {
+        Run runs[2];
+        const auto close = [&](int facing) {
+            Run& run = runs[facing];
+            if (!run.open)
+            {
+                return;
+            }
+            const float at = static_cast<float>(line);
+            walls.push_back(facing == 0 ? CollisionWall{run.to, at, run.from, at} : CollisionWall{run.from, at, run.to, at});
+            run.open = false;
+        };
+        for (int x = 0; x < m_width; ++x)
+        {
+            float belowLo = 0.f;
+            float belowHi = 0.f;
+            float aboveLo = 0.f;
+            float aboveHi = 0.f;
+            const bool below = solidSide(x, line - 1, 3, belowLo, belowHi);
+            const bool above = solidSide(x, line, 2, aboveLo, aboveHi);
+            for (int facing = 0; facing < 2; ++facing)
+            {
+                float pieces[4];
+                const int count = facing == 0 ? bare(below, belowLo, belowHi, above, aboveLo, aboveHi, pieces)
+                                              : bare(above, aboveLo, aboveHi, below, belowLo, belowHi, pieces);
+                for (int i = 0; i < count; ++i)
+                {
+                    const float from = static_cast<float>(x) + pieces[i * 2];
+                    const float to = static_cast<float>(x) + pieces[i * 2 + 1];
+                    if (runs[facing].open && runs[facing].to == from)
+                    {
+                        runs[facing].to = to;
+                        continue;
+                    }
+                    close(facing);
+                    runs[facing] = {true, from, to};
+                }
+            }
+        }
+        close(0);
+        close(1);
+    }
+
+    // The slopes' own lines, the ones that cross their cells. Those that follow each other
+    // straight, tile after tile, are one wall: a ramp of many tiles is one face.
+    struct Slant
+    {
+        CollisionWall wall;
+        int next = -1;
+        bool follows = false;
+    };
+    std::vector<Slant> slants;
+    for (const CollisionSlope& slope : slopes)
+    {
+        for (int i = 0; i < slope.shape.count; ++i)
+        {
+            const int j = (i + 1) % slope.shape.count;
+            const float x0 = slope.shape.x[i];
+            const float y0 = slope.shape.y[i];
+            const float x1 = slope.shape.x[j];
+            const float y1 = slope.shape.y[j];
+            const bool onSide = (x0 == x1 && (x0 == 0.f || x0 == 1.f)) || (y0 == y1 && (y0 == 0.f || y0 == 1.f));
+            if (onSide)
+            {
+                continue;
+            }
+            Slant slant;
+            slant.wall = {static_cast<float>(slope.x) + x0, static_cast<float>(slope.y) + y0, static_cast<float>(slope.x) + x1,
+                          static_cast<float>(slope.y) + y1};
+            slants.push_back(slant);
+        }
+    }
+    const auto place = [](float x, float y) {
+        const auto px = static_cast<std::int64_t>(std::llround(static_cast<double>(x) * 4096.0));
+        const auto py = static_cast<std::int64_t>(std::llround(static_cast<double>(y) * 4096.0));
+        return (px << 32) ^ (py & 0xffffffffll);
+    };
+    std::vector<std::pair<std::int64_t, int>> starts;
+    starts.reserve(slants.size());
+    for (std::size_t i = 0; i < slants.size(); ++i)
+    {
+        starts.emplace_back(place(slants[i].wall.ax, slants[i].wall.ay), static_cast<int>(i));
+    }
+    std::sort(starts.begin(), starts.end());
+    for (std::size_t i = 0; i < slants.size(); ++i)
+    {
+        const CollisionWall& wall = slants[i].wall;
+        const std::int64_t end = place(wall.bx, wall.by);
+        for (auto at = std::lower_bound(starts.begin(), starts.end(), std::make_pair(end, -1)); at != starts.end() && at->first == end; ++at)
+        {
+            Slant& other = slants[static_cast<std::size_t>(at->second)];
+            const float dx = wall.bx - wall.ax;
+            const float dy = wall.by - wall.ay;
+            const float otherDx = other.wall.bx - other.wall.ax;
+            const float otherDy = other.wall.by - other.wall.ay;
+            const float turn = dx * otherDy - dy * otherDx;
+            const float along = dx * otherDx + dy * otherDy;
+            if (!other.follows && at->second != static_cast<int>(i) && std::fabs(turn) <= 1.0e-5f * std::max(along, 1.0e-6f) && along > 0.f)
+            {
+                slants[i].next = at->second;
+                other.follows = true;
+                break;
+            }
+        }
+    }
+    for (std::size_t i = 0; i < slants.size(); ++i)
+    {
+        if (slants[i].follows)
+        {
+            continue;
+        }
+        CollisionWall wall = slants[i].wall;
+        for (int next = slants[i].next; next >= 0; next = slants[static_cast<std::size_t>(next)].next)
+        {
+            wall.bx = slants[static_cast<std::size_t>(next)].wall.bx;
+            wall.by = slants[static_cast<std::size_t>(next)].wall.by;
+        }
+        walls.push_back(wall);
+    }
+}
+
+void Tilemap::collectShapes(bool oneWay, CollisionShapes& out) const
+{
+    out = CollisionShapes{};
+    collectBoxes(oneWay, out.boxes);
+    // With slopes listed the solid tiles are an outline, slopes and all. The platforms are
+    // boxes always: a slope is no platform.
+    if (!oneWay && !m_slopes.empty() && m_collision != TilemapCollision::None)
+    {
+        out.outline = true;
+        collectOutline(out.walls, out.slopes);
+    }
+}
+
+void Tilemap::buildCollisionMesh(const CollisionShapes& shapes, Mesh& out) const
 {
     const float size = m_tileSize;
     const float half = (m_collisionDepth > 0.f ? m_collisionDepth : m_tileSize) * 0.5f;
     std::vector<Vertex> vertices;
     std::vector<std::uint32_t> indices;
-    vertices.reserve(boxes.size() * 8);
-    indices.reserve(boxes.size() * 36);
-    for (const CollisionBox& box : boxes)
+    std::size_t slopeCorners = 0;
+    for (const CollisionSlope& slope : shapes.slopes)
+    {
+        slopeCorners += static_cast<std::size_t>(slope.shape.count);
+    }
+    vertices.reserve(shapes.boxes.size() * 8 + shapes.walls.size() * 4 + slopeCorners * 2);
+    indices.reserve(shapes.boxes.size() * (shapes.outline ? 12 : 36) + shapes.walls.size() * 6 + slopeCorners * 6);
+    const auto corner = [&vertices](float x, float y, float z) {
+        Vertex vertex;
+        vertex.position = {x, y, z};
+        vertices.push_back(vertex);
+    };
+    for (const CollisionBox& box : shapes.boxes)
     {
         const float x0 = static_cast<float>(box.x) * size;
         const float x1 = static_cast<float>(box.x + box.width) * size;
@@ -928,18 +1513,53 @@ void Tilemap::buildBoxMesh(const std::vector<CollisionBox>& boxes, Mesh& out) co
         const auto base = static_cast<std::uint32_t>(vertices.size());
         const vector3 corners[8] = {{x0, y0, -half}, {x1, y0, -half}, {x1, y1, -half}, {x0, y1, -half},
                                     {x0, y0, half},  {x1, y0, half},  {x1, y1, half},  {x0, y1, half}};
-        for (const vector3& corner : corners)
+        for (const vector3& at : corners)
         {
-            Vertex vertex;
-            vertex.position = corner;
-            vertices.push_back(vertex);
+            corner(at.x, at.y, at.z);
         }
-        // Each face seen from outside goes round anticlockwise.
+        // Each face seen from outside goes round anticlockwise. The first two are the ones
+        // across the map's plane, which are all an outline takes of a box.
         static const std::uint32_t faces[36] = {4, 5, 6, 4, 6, 7, 1, 0, 3, 1, 3, 2, 0, 4, 7, 0, 7, 3,
                                                 5, 1, 2, 5, 2, 6, 0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2};
-        for (std::uint32_t index : faces)
+        const int count = shapes.outline ? 12 : 36;
+        for (int i = 0; i < count; ++i)
+        {
+            indices.push_back(base + faces[i]);
+        }
+    }
+    for (const CollisionWall& wall : shapes.walls)
+    {
+        // The solid is on the left of the way the wall runs, so it is seen from the right.
+        const auto base = static_cast<std::uint32_t>(vertices.size());
+        corner(wall.ax * size, wall.ay * size, -half);
+        corner(wall.bx * size, wall.by * size, -half);
+        corner(wall.bx * size, wall.by * size, half);
+        corner(wall.ax * size, wall.ay * size, half);
+        for (std::uint32_t index : {0u, 1u, 2u, 0u, 2u, 3u})
         {
             indices.push_back(base + index);
+        }
+    }
+    for (const CollisionSlope& slope : shapes.slopes)
+    {
+        const auto base = static_cast<std::uint32_t>(vertices.size());
+        const auto count = static_cast<std::uint32_t>(slope.shape.count);
+        for (float z : {-half, half})
+        {
+            for (std::uint32_t i = 0; i < count; ++i)
+            {
+                corner((static_cast<float>(slope.x) + slope.shape.x[i]) * size, (static_cast<float>(slope.y) + slope.shape.y[i]) * size, z);
+            }
+        }
+        for (std::uint32_t i = 1; i + 1 < count; ++i)
+        {
+            // The face in front, then the one behind, which goes round the other way.
+            indices.push_back(base + count);
+            indices.push_back(base + count + i);
+            indices.push_back(base + count + i + 1);
+            indices.push_back(base);
+            indices.push_back(base + i + 1);
+            indices.push_back(base + i);
         }
     }
     out.clear();
@@ -949,25 +1569,39 @@ void Tilemap::buildBoxMesh(const std::vector<CollisionBox>& boxes, Mesh& out) co
 
 void Tilemap::refreshPartBoxes(bool oneWay)
 {
-    std::vector<CollisionBox> all;
-    collectBoxes(oneWay, all);
+    CollisionShapes all;
+    collectShapes(oneWay, all);
     // A box goes whole to the part its first cell is in: cut at the parts' edges, a floor
     // would be a row of boxes side by side, and what slides along it catches on each edge.
-    std::vector<std::vector<CollisionBox>> shared(m_parts.size());
+    // A wall goes whole to the part it begins in, for the same reason.
+    std::vector<CollisionShapes> shared(m_parts.size());
     const int across = (m_width + kPartEdge - 1) / kPartEdge;
-    for (const CollisionBox& box : all)
+    const auto partOf = [&](int x, int y) {
+        x = std::clamp(x, 0, m_width - 1);
+        y = std::clamp(y, 0, m_height - 1);
+        const std::size_t index = m_parts.size() == 1 ? 0 : static_cast<std::size_t>((y / kPartEdge) * across + x / kPartEdge);
+        return std::min(index, shared.size() - 1);
+    };
+    for (CollisionShapes& part : shared)
     {
-        const std::size_t index =
-            m_parts.size() == 1 ? 0 : static_cast<std::size_t>((box.y / kPartEdge) * across + box.x / kPartEdge);
-        if (index < shared.size())
-        {
-            shared[index].push_back(box);
-        }
+        part.outline = all.outline;
+    }
+    for (const CollisionBox& box : all.boxes)
+    {
+        shared[partOf(box.x, box.y)].boxes.push_back(box);
+    }
+    for (const CollisionWall& wall : all.walls)
+    {
+        shared[partOf(static_cast<int>(std::floor(wall.ax)), static_cast<int>(std::floor(wall.ay)))].walls.push_back(wall);
+    }
+    for (const CollisionSlope& slope : all.slopes)
+    {
+        shared[partOf(slope.x, slope.y)].slopes.push_back(slope);
     }
     for (std::size_t i = 0; i < m_parts.size(); ++i)
     {
         Part& part = *m_parts[i];
-        std::vector<CollisionBox>& made = oneWay ? part.oneWayBoxes : part.solidBoxes;
+        CollisionShapes& made = oneWay ? part.oneWayShapes : part.solidShapes;
         Mesh& mesh = oneWay ? part.oneWay : part.solid;
         bool& dirty = oneWay ? part.oneWayDirty : part.solidDirty;
         // As it was: the mesh stays, and whoever holds it sees no change.
@@ -977,7 +1611,7 @@ void Tilemap::refreshPartBoxes(bool oneWay)
         {
             continue;
         }
-        buildBoxMesh(shared[i], mesh);
+        buildCollisionMesh(shared[i], mesh);
         made = std::move(shared[i]);
     }
     (oneWay ? m_oneWayPartsStale : m_solidPartsStale) = false;
@@ -987,9 +1621,9 @@ const Mesh& Tilemap::collisionMesh()
 {
     if (m_solidMeshDirty)
     {
-        std::vector<CollisionBox> boxes;
-        collectBoxes(false, boxes);
-        buildBoxMesh(boxes, m_solidMesh);
+        CollisionShapes shapes;
+        collectShapes(false, shapes);
+        buildCollisionMesh(shapes, m_solidMesh);
         m_solidMeshDirty = false;
     }
     return m_solidMesh;
@@ -999,9 +1633,9 @@ const Mesh& Tilemap::oneWayMesh()
 {
     if (m_oneWayMeshDirty)
     {
-        std::vector<CollisionBox> boxes;
-        collectBoxes(true, boxes);
-        buildBoxMesh(boxes, m_oneWayMesh);
+        CollisionShapes shapes;
+        collectShapes(true, shapes);
+        buildCollisionMesh(shapes, m_oneWayMesh);
         m_oneWayMeshDirty = false;
     }
     return m_oneWayMesh;
@@ -1065,14 +1699,29 @@ bool Tilemap::boxOverlapsSolid(const vector3& center, float halfWidth, float hal
     const int x1 = floorCell(at.x + halfWidth - skin, m_tileSize);
     const int y0 = floorCell(at.y - halfHeight + skin, m_tileSize);
     const int y1 = floorCell(at.y + halfHeight - skin, m_tileSize);
+    const bool slopes = !m_slopes.empty();
     for (int y = std::max(y0, 0); y <= std::min(y1, m_height - 1); ++y)
     {
         for (int x = std::max(x0, 0); x <= std::min(x1, m_width - 1); ++x)
         {
-            if (solidAt(x, y))
+            // Beside the slope under the box's middle line a tile is not in the box's way,
+            // as moveBox has it.
+            if (solidAt(x, y) && !(slopes && slopeShelters(*this, x, y, at.x)))
             {
                 return true;
             }
+        }
+        // A slope counts where the middle line goes through its solid part.
+        TilemapSlopeShape shape;
+        const int column = floorCell(at.x, m_tileSize);
+        float lo = 0.f;
+        float hi = 0.f;
+        if (slopes && slopeAt(column, y, shape) &&
+            slopeSpan(shape, std::clamp(at.x / m_tileSize - static_cast<float>(column), 0.f, 1.f), lo, hi) &&
+            (static_cast<float>(y) + hi) * m_tileSize > at.y - halfHeight + skin &&
+            (static_cast<float>(y) + lo) * m_tileSize < at.y + halfHeight - skin)
+        {
+            return true;
         }
     }
     return false;
@@ -1099,6 +1748,10 @@ vector3 Tilemap::moveBox(
         at.x = to.x;
         at.y = to.y;
         return toWorld(at);
+    }
+    if (!m_slopes.empty())
+    {
+        return moveBoxOnSlopes(at, moveX, moveY, halfWidth, halfHeight, hitX, hitY);
     }
     const float size = m_tileSize;
     const float skin = size * 1.0e-4f;
@@ -1201,6 +1854,379 @@ vector3 Tilemap::moveBox(
     return toWorld(at);
 }
 
+vector3 Tilemap::moveBoxOnSlopes(
+    vector3 at, float moveX, float moveY, float halfWidth, float halfHeight, bool* hitX, bool* hitY) const
+{
+    const float size = m_tileSize;
+    const float skin = size * 1.0e-4f;
+    // The steepest ground a box is lifted along or keeps to: four up for one across.
+    constexpr float kSteepest = 4.f;
+    // A slope's solid part under a place across the map, from lo up to hi, in the map's own
+    // lengths; and how steep its top is there.
+    const auto span = [&](int column, int row, float x, float& lo, float& hi, float* steepness = nullptr) {
+        TilemapSlopeShape shape;
+        if (!slopeAt(column, row, shape))
+        {
+            return false;
+        }
+        const float fx = std::clamp(x / size - static_cast<float>(column), 0.f, 1.f);
+        if (!slopeSpan(shape, fx, lo, hi))
+        {
+            return false;
+        }
+        if (steepness)
+        {
+            *steepness = slopeSteepness(shape, fx);
+        }
+        lo = (static_cast<float>(row) + lo) * size;
+        hi = (static_cast<float>(row) + hi) * size;
+        return true;
+    };
+    const auto blockedColumn = [&](int column, float middleX, float middleY) {
+        const int y0 = floorCell(middleY - halfHeight + skin, size);
+        const int y1 = floorCell(middleY + halfHeight - skin, size);
+        for (int y = std::max(y0, 0); y <= std::min(y1, m_height - 1); ++y)
+        {
+            if (solidAt(column, y) && !slopeShelters(*this, column, y, middleX))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto blockedRow = [&](int row, float middleX, bool comingDown) {
+        const int x0 = floorCell(middleX - halfWidth + skin, size);
+        const int x1 = floorCell(middleX + halfWidth - skin, size);
+        for (int x = std::max(x0, 0); x <= std::min(x1, m_width - 1); ++x)
+        {
+            if ((solidAt(x, row) || (comingDown && oneWayAt(x, row))) && !slopeShelters(*this, x, row, middleX))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    // Puts the foot on the slope under the box's middle line, when it is in one: the slope
+    // of `column`, which is the one x is in but at the edge of a cell, where it is the cell
+    // the box is leaving. `most` is how far it may be lifted. False when it cannot be there:
+    // a slope that comes down into the box, a lift past `most` (a slope's upright side), or
+    // no room over the head.
+    const auto rest = [&](int column, float x, float& y, float most) {
+        float lifted = 0.f;
+        for (int pass = 0; pass < 4; ++pass)
+        {
+            const float foot = y - halfHeight;
+            const float head = y + halfHeight;
+            float lift = 0.f;
+            const int r0 = std::max(floorCell(foot + skin, size), 0);
+            const int r1 = std::min(floorCell(head - skin, size), m_height - 1);
+            for (int row = r0; row <= r1; ++row)
+            {
+                float lo = 0.f;
+                float hi = 0.f;
+                if (!span(column, row, x, lo, hi) || hi <= foot + skin || lo >= head - skin)
+                {
+                    continue;
+                }
+                if (lo > foot + skin)
+                {
+                    return false;
+                }
+                lift = std::max(lift, hi - foot);
+            }
+            if (lift <= 0.f)
+            {
+                return true;
+            }
+            lifted += lift;
+            if (lifted > most)
+            {
+                return false;
+            }
+            for (int row = std::max(floorCell(head - skin, size) + 1, 0); row <= std::min(floorCell(head + lift - skin, size), m_height - 1); ++row)
+            {
+                if (blockedRow(row, x, false))
+                {
+                    return false;
+                }
+            }
+            y += lift;
+        }
+        return true;
+    };
+
+    float x = at.x;
+    float y = at.y;
+    // A box that begins in a slope is put on it.
+    rest(floorCell(x, size), x, y, 1.0e30f);
+
+    // Whether it stands on something as it begins, and how steep that is.
+    bool grounded = false;
+    float steepBefore = 0.f;
+    {
+        const float foot = y - halfHeight;
+        const int column = floorCell(x, size);
+        const int rows[2] = {floorCell(foot + skin, size), floorCell(foot - skin, size)};
+        for (int i = 0; i < (rows[0] == rows[1] ? 1 : 2); ++i)
+        {
+            float lo = 0.f;
+            float hi = 0.f;
+            float steepness = 0.f;
+            if (span(column, rows[i], x, lo, hi, &steepness) && std::fabs(hi - foot) <= skin * 4.f)
+            {
+                grounded = true;
+                steepBefore = std::max(steepBefore, steepness);
+            }
+        }
+        const int under = static_cast<int>(std::lround(foot / size)) - 1;
+        if (!grounded && std::fabs(foot - static_cast<float>(under + 1) * size) <= skin * 4.f && under >= 0 && under < m_height)
+        {
+            grounded = blockedRow(under, x, true);
+        }
+    }
+
+    // ---- Along x, from one place where something may change to the next: where the box's
+    // leading side comes to a column, and where its middle line does.
+    const float startX = x;
+    bool stoppedX = false;
+    if (moveX != 0.f)
+    {
+        const float target = x + moveX;
+        const bool right = moveX > 0.f;
+        struct Stop
+        {
+            float at = 0.f;
+            int column = 0;
+            bool middle = false;
+        };
+        std::vector<Stop> stops;
+        if (right)
+        {
+            const int lastSide = std::min(floorCell(target + halfWidth - skin, size), m_width - 1);
+            for (int column = std::max(floorCell(x + halfWidth - skin, size) + 1, 0); column <= lastSide; ++column)
+            {
+                stops.push_back({static_cast<float>(column) * size - halfWidth, column, false});
+            }
+            const int lastMiddle = std::min(floorCell(target, size), m_width - 1);
+            for (int column = std::max(floorCell(x, size) + 1, 0); column <= lastMiddle; ++column)
+            {
+                stops.push_back({static_cast<float>(column) * size, column, true});
+            }
+            std::stable_sort(stops.begin(), stops.end(), [](const Stop& a, const Stop& b) { return a.at < b.at; });
+        }
+        else
+        {
+            const int lastSide = std::max(floorCell(target - halfWidth + skin, size), 0);
+            for (int column = std::min(floorCell(x - halfWidth + skin, size) - 1, m_width - 1); column >= lastSide; --column)
+            {
+                stops.push_back({static_cast<float>(column + 1) * size + halfWidth, column, false});
+            }
+            const int lastMiddle = std::max(floorCell(target, size), 0);
+            for (int column = std::min(floorCell(x, size) - 1, m_width - 1); column >= lastMiddle; --column)
+            {
+                stops.push_back({static_cast<float>(column + 1) * size, column, true});
+            }
+            std::stable_sort(stops.begin(), stops.end(), [](const Stop& a, const Stop& b) { return a.at > b.at; });
+        }
+        // Goes on to a place, the slope under the foot lifting it. When it cannot be there,
+        // as far towards it as it can be. `leaving` is the column whose slope lifts it, for
+        // a place on the edge of that column; the column of each place otherwise.
+        constexpr int kOwnColumn = -2147483647;
+        const auto advance = [&](float to, int leaving) {
+            const auto columnOf = [&](float place) { return leaving == kOwnColumn ? floorCell(place, size) : leaving; };
+            float lifted = y;
+            if (rest(columnOf(to), to, lifted, std::fabs(to - x) * kSteepest + skin * 4.f))
+            {
+                x = to;
+                y = lifted;
+                return true;
+            }
+            float reached = x;
+            float reachedY = y;
+            float refused = to;
+            for (int i = 0; i < 10; ++i)
+            {
+                const float middle = (reached + refused) * 0.5f;
+                float middleY = y;
+                if (rest(columnOf(middle), middle, middleY, std::fabs(middle - x) * kSteepest + skin * 4.f))
+                {
+                    reached = middle;
+                    reachedY = middleY;
+                }
+                else
+                {
+                    refused = middle;
+                }
+            }
+            x = reached;
+            y = reachedY;
+            return false;
+        };
+        for (const Stop& stop : stops)
+        {
+            if (!stop.middle)
+            {
+                // The leading side at a column: the tiles of the rows the box is in stop it.
+                if (!advance(stop.at, kOwnColumn) || blockedColumn(stop.column, x, y))
+                {
+                    stoppedX = true;
+                    break;
+                }
+                continue;
+            }
+            // The middle line at a column. First to the edge of the cell it leaves, lifted by
+            // that cell's slope all it will be: to the very edge, or the foot would be left a
+            // hair under the top of the tile the slope leads onto. Then the side of the cell
+            // it comes to: a slope that stands there higher than the foot is a wall.
+            if (!advance(stop.at, right ? stop.column - 1 : stop.column + 1))
+            {
+                stoppedX = true;
+                break;
+            }
+            const float foot = y - halfHeight;
+            const float head = y + halfHeight;
+            bool wall = false;
+            for (int row = std::max(floorCell(foot + skin, size), 0); row <= std::min(floorCell(head - skin, size), m_height - 1) && !wall; ++row)
+            {
+                TilemapSlopeShape shape;
+                float lo = 0.f;
+                float hi = 0.f;
+                if (slopeAt(stop.column, row, shape) && slopeSide(shape, right ? 0 : 1, lo, hi))
+                {
+                    lo = (static_cast<float>(row) + lo) * size;
+                    hi = (static_cast<float>(row) + hi) * size;
+                    wall = hi > foot + skin && lo < head - skin;
+                }
+            }
+            if (wall)
+            {
+                // Still in the cell it was leaving.
+                x = right ? stop.at - skin : stop.at;
+                stoppedX = true;
+                break;
+            }
+            // Into the cell.
+            x = right ? stop.at : std::max(target, stop.at - skin);
+        }
+        if (!stoppedX && x != target && (right ? target > x : target < x))
+        {
+            stoppedX = !advance(target, kOwnColumn);
+        }
+    }
+    if (hitX)
+    {
+        *hitX = stoppedX;
+    }
+
+    // ---- Along y, from where x left it: the tiles under the whole box or over it, and the
+    // slope under the middle of its foot or over the middle of its head.
+    float newY = y + moveY;
+    bool stoppedY = false;
+    const int column = floorCell(x, size);
+    if (moveY > 0.f)
+    {
+        const int last = std::min(floorCell(y + halfHeight + moveY - skin, size), m_height - 1);
+        for (int row = std::max(floorCell(y + halfHeight - skin, size) + 1, 0); row <= last; ++row)
+        {
+            if (blockedRow(row, x, false))
+            {
+                newY = static_cast<float>(row) * size - halfHeight;
+                stoppedY = true;
+                break;
+            }
+        }
+        const float head = y + halfHeight;
+        for (int row = std::max(floorCell(head - skin, size), 0); row <= std::min(floorCell(newY + halfHeight - skin, size), m_height - 1); ++row)
+        {
+            float lo = 0.f;
+            float hi = 0.f;
+            if (span(column, row, x, lo, hi) && lo >= head - skin && lo < newY + halfHeight)
+            {
+                newY = lo - halfHeight;
+                stoppedY = true;
+                break;
+            }
+        }
+    }
+    else if (moveY < 0.f)
+    {
+        const int last = std::max(floorCell(y - halfHeight + moveY + skin, size), 0);
+        for (int row = std::min(floorCell(y - halfHeight + skin, size) - 1, m_height - 1); row >= last; --row)
+        {
+            if (blockedRow(row, x, true))
+            {
+                newY = static_cast<float>(row + 1) * size + halfHeight;
+                stoppedY = true;
+                break;
+            }
+        }
+        const float foot = y - halfHeight;
+        for (int row = std::min(floorCell(foot + skin, size), m_height - 1); row >= std::max(floorCell(newY - halfHeight, size), 0); --row)
+        {
+            float lo = 0.f;
+            float hi = 0.f;
+            if (span(column, row, x, lo, hi) && hi <= foot + skin && hi > newY - halfHeight)
+            {
+                newY = hi + halfHeight;
+                stoppedY = true;
+                break;
+            }
+        }
+    }
+
+    // ---- A box that stood on the ground and is not going up keeps to ground that falls away
+    // under it, as steep as the slope it was on or the one it comes to.
+    if (grounded && moveY <= 0.f && !stoppedY)
+    {
+        const float foot = newY - halfHeight;
+        const float across = std::fabs(x - startX);
+        const float reach = across * kSteepest + skin * 4.f;
+        for (int row = std::min(floorCell(foot + skin, size), m_height - 1); row >= std::max(floorCell(foot - reach - skin, size), 0); --row)
+        {
+            // The highest thing of this row that is under the foot: the slope under its
+            // middle, or the tiles under the box.
+            bool found = false;
+            float ground = 0.f;
+            float steepness = 0.f;
+            float lo = 0.f;
+            float hi = 0.f;
+            float slopeSteep = 0.f;
+            if (span(column, row, x, lo, hi, &slopeSteep) && hi <= foot + skin)
+            {
+                found = true;
+                ground = hi;
+                steepness = slopeSteep;
+            }
+            const float top = static_cast<float>(row + 1) * size;
+            if (top <= foot + skin && (!found || top > ground) && blockedRow(row, x, true))
+            {
+                found = true;
+                ground = top;
+                steepness = 0.f;
+            }
+            if (!found)
+            {
+                continue;
+            }
+            // Ground it already stands on, with nothing to come down, is no stop.
+            const float gap = foot - ground;
+            if (gap <= across * std::min(std::max(steepBefore, steepness), kSteepest) + skin * 4.f && (moveY < 0.f || gap > skin))
+            {
+                newY = ground + halfHeight;
+                stoppedY = true;
+            }
+            break;
+        }
+    }
+    if (hitY)
+    {
+        *hitY = stoppedY;
+    }
+    at.x = x;
+    at.y = newY;
+    return toWorld(at);
+}
+
 // ---- Drawing.
 
 void Tilemap::rebuildPart(Part& part)
@@ -1217,6 +2243,10 @@ void Tilemap::rebuildPart(Part& part)
     std::size_t shown = 0;
     for (int layer = 0; layer < layerCount(); ++layer)
     {
+        if (!layerVisible(layer))
+        {
+            continue;
+        }
         const std::vector<int>& cells = grid(layer);
         for (int y = part.y; y < part.y + part.height; ++y)
         {
@@ -1235,8 +2265,13 @@ void Tilemap::rebuildPart(Part& part)
     part.animated = false;
 
     // A layer after another, so the triangles of an upper one are drawn over the lower's.
+    // One that is not visible leaves nothing.
     for (int layer = 0; layer < layerCount(); ++layer)
     {
+        if (!layerVisible(layer))
+        {
+            continue;
+        }
         const std::vector<int>& cells = grid(layer);
         for (int y = part.y; y < part.y + part.height; ++y)
         {

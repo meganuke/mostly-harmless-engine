@@ -172,6 +172,7 @@ void Editor::drawViewport()
         }
         else
         {
+            drawGrid2d(contentMin, avail);
             if (m_showPhysicsWires)
             {
                 drawPhysicsWireframes(contentMin, avail);
@@ -285,6 +286,11 @@ void Editor::drawViewport()
                                 if (std::fabs(dir.z) > 1.0e-6f)
                                 {
                                     dropPos = nearPoint + dir * (-nearPoint.z / dir.z);
+                                }
+                                if (m_snap2d)
+                                {
+                                    dropPos.x = snapToGrid2d(dropPos.x);
+                                    dropPos.y = snapToGrid2d(dropPos.y);
                                 }
                             }
                             else if (dir.lengthSquared() > 1.0e-12f)
@@ -2526,12 +2532,72 @@ void Editor::drawGizmo(const ImVec2& origin, const ImVec2& size)
         (m_gizmoOp == GizmoOp::Scale || m_gizmoLocal) ? ImGuizmo::LOCAL : ImGuizmo::WORLD;
 
     ImGuizmo::PushID(m_selected);
+    const mh::vector3 before{world.m[12], world.m[13], world.m[14]};
     const bool changed = ImGuizmo::Manipulate(view.m, projection.m, op, mode, world.m);
     if (changed || ImGuizmo::IsUsing())
     {
+        // In the 2D view with the snap on, a node that is moved keeps to the grid's lines:
+        // along x when it moved along x, along y when it moved along y, so an arrow that
+        // moves it one way leaves where it is the other way alone. The arrows give where the
+        // pointer has it each frame, so this holds all along a drag.
+        if (m_view2d && m_snap2d && op == ImGuizmo::TRANSLATE)
+        {
+            if (std::fabs(world.m[12] - before.x) > 1.0e-6f)
+            {
+                world.m[12] = snapToGrid2d(world.m[12]);
+            }
+            if (std::fabs(world.m[13] - before.y) > 1.0e-6f)
+            {
+                world.m[13] = snapToGrid2d(world.m[13]);
+            }
+        }
         applyWorldMatrix(*m_selected, world);
     }
     ImGuizmo::PopID();
+}
+
+float Editor::snapToGrid2d(float value) const
+{
+    const float step = std::max(m_grid2dSize, 1.0e-3f);
+    return std::round(value / step) * step;
+}
+
+void Editor::drawGrid2d(const ImVec2& origin, const ImVec2& size)
+{
+    if (!m_view2d || !m_grid2d || size.x < 8.f || size.y < 8.f)
+    {
+        return;
+    }
+    // The 2D view looks straight at the XY plane with m_target in its middle, so a place of
+    // the plane is a place of the picture with no more than a scale.
+    const float halfHeight = editorHalfHeight2d();
+    const float halfWidth = halfHeight * size.x / size.y;
+    const float perPixel = 2.f * halfHeight / size.y;
+    const float left = m_target.x - halfWidth;
+    const float right = m_target.x + halfWidth;
+    const float bottom = m_target.y - halfHeight;
+    const float top = m_target.y + halfHeight;
+    // Lines no closer than eight pixels: every second one, every fourth and so on from far.
+    float step = std::max(m_grid2dSize, 1.0e-3f);
+    while (step / perPixel < 8.f)
+    {
+        step *= 2.f;
+    }
+    const ImU32 line = IM_COL32(255, 255, 255, 26);
+    const ImU32 axis = IM_COL32(255, 255, 255, 96);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
+    for (float k = std::ceil(left / step); k * step <= right; k += 1.f)
+    {
+        const float x = origin.x + (k * step - left) / perPixel;
+        draw->AddLine(ImVec2(x, origin.y), ImVec2(x, origin.y + size.y), k == 0.f ? axis : line);
+    }
+    for (float k = std::ceil(bottom / step); k * step <= top; k += 1.f)
+    {
+        const float y = origin.y + (top - k * step) / perPixel;
+        draw->AddLine(ImVec2(origin.x, y), ImVec2(origin.x + size.x, y), k == 0.f ? axis : line);
+    }
+    draw->PopClipRect();
 }
 
 namespace editor_detail

@@ -10142,6 +10142,15 @@ void Editor::drawTilemapInspector(mh::Tilemap& map)
     {
         map.setTileSize(tileSize);
     }
+    if (ImGui::SmallButton("2D grid of this size"))
+    {
+        m_grid2dSize = std::clamp(map.tileSize(), 0.01f, 1024.f);
+        m_grid2d = true;
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("Shows the 2D view's grid with its lines a tile apart (View, 2D grid).");
+    }
     bool crisp = map.crisp();
     if (ImGui::Checkbox("Crisp", &crisp))
     {
@@ -10175,13 +10184,41 @@ void Editor::drawTilemapInspector(mh::Tilemap& map)
             "before, all of the same sheet. Fewer drops the upper ones with what they hold.");
     }
     m_tilemapLayer = std::clamp(m_tilemapLayer, 0, map.layerCount() - 1);
-    if (map.layerCount() > 1)
+    // The layers, the upper ones first as they are drawn: the one the brush paints, whether
+    // each is drawn, and its name.
+    for (int layer = map.layerCount() - 1; layer >= 0; --layer)
     {
-        ImGui::SliderInt("Paint layer", &m_tilemapLayer, 0, map.layerCount() - 1);
+        ImGui::PushID(4000 + layer);
+        if (ImGui::RadioButton("##paintLayer", m_tilemapLayer == layer))
+        {
+            m_tilemapLayer = layer;
+        }
         if (ImGui::IsItemHovered())
         {
-            ImGui::SetTooltip("The layer the brush paints, 0 the bottom one.");
+            ImGui::SetTooltip("The layer the brush paints.");
         }
+        ImGui::SameLine();
+        bool visible = map.layerVisible(layer);
+        if (ImGui::Checkbox("##layerVisible", &visible))
+        {
+            map.setLayerVisible(layer, visible);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Drawn. A layer that is not drawn is not drawn in the game either, and its tiles stop what\n"
+                              "they stop all the same: a way to draw the collision by hand, or to see the layer under it.");
+        }
+        ImGui::SameLine();
+        char name[mh::Tilemap::kMaxLayerName + 1];
+        std::snprintf(name, sizeof(name), "%s", map.layerName(layer).c_str());
+        char label[32];
+        std::snprintf(label, sizeof(label), "Layer %d", layer);
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
+        if (ImGui::InputText(label, name, sizeof(name)))
+        {
+            map.setLayerName(layer, name);
+        }
+        ImGui::PopID();
     }
 
     const long long sheet64 =
@@ -10326,6 +10363,73 @@ void Editor::drawTilemapInspector(mh::Tilemap& map)
         ImGui::TextDisabled(
             "The solid tiles are a Collider on this node, and the one-way ones a Collider on a node under it "
             "called One way. Both follow the tiles; set their layer and friction on them.");
+        // Tiles that are slopes.
+        if (ImGui::TreeNode("Slopes"))
+        {
+            std::vector<mh::TilemapSlope> slopes = map.slopes();
+            bool changed = false;
+            int removed = -1;
+            for (std::size_t i = 0; i < slopes.size(); ++i)
+            {
+                ImGui::PushID(static_cast<int>(i));
+                ImGui::Text("Tile %d", slopes[i].tile);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Remove"))
+                {
+                    removed = static_cast<int>(i);
+                }
+                mh::TilemapSlope edited = slopes[i];
+                float heights[2] = {edited.left, edited.right};
+                bool touched = ImGui::SliderFloat2("Left, right", heights, 0.f, 1.f, "%.2f");
+                if (ImGui::IsItemHovered())
+                {
+                    ImGui::SetTooltip("How high the slope's line is at the tile's left side and at its right one:\n"
+                                      "0 the tile's bottom, 1 its top. 0 and 1 rises to the right; 0.5 and 0.5 is a slab.");
+                }
+                touched = ImGui::Checkbox("Solid over the line", &edited.ceiling) || touched;
+                if (ImGui::IsItemHovered())
+                {
+                    ImGui::SetTooltip("Off: the tile is solid under its line, a floor. On: over it, a ceiling.");
+                }
+                edited.left = std::clamp(heights[0], 0.f, 1.f);
+                edited.right = std::clamp(heights[1], 0.f, 1.f);
+                // A line that leaves nothing solid is no slope: the tile keeps the one it had.
+                const bool nothing = edited.ceiling ? (edited.left >= 1.f && edited.right >= 1.f) : (edited.left <= 0.f && edited.right <= 0.f);
+                if (touched && !nothing)
+                {
+                    slopes[i] = edited;
+                    changed = true;
+                }
+                ImGui::PopID();
+            }
+            if (removed >= 0)
+            {
+                slopes.erase(slopes.begin() + removed);
+                changed = true;
+            }
+            bool taken = m_tilemapBrush < 0 || slopes.size() >= static_cast<std::size_t>(mh::Tilemap::kMaxSlopes);
+            for (const mh::TilemapSlope& slope : slopes)
+            {
+                taken = taken || slope.tile == m_tilemapBrush;
+            }
+            ImGui::BeginDisabled(taken);
+            if (ImGui::Button("Make the brush tile a slope"))
+            {
+                mh::TilemapSlope slope;
+                slope.tile = m_tilemapBrush;
+                slopes.push_back(slope);
+                changed = true;
+            }
+            ImGui::EndDisabled();
+            if (changed)
+            {
+                map.setSlopes(std::move(slopes));
+            }
+            ImGui::TextDisabled(
+                "A slope is solid under a line from its left side to its right one, as the tile is on the sheet: "
+                "a cell that lays it flipped or turned turns the slope with it. A slope tile is neither solid nor one-way.");
+            ImGui::TreePop();
+        }
     }
 
     // Tiles that join by themselves.

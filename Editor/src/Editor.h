@@ -275,6 +275,11 @@ private:
     void drawSoundGizmo(const ImVec2& origin, const ImVec2& size);
     void drawCameraGizmo(const ImVec2& origin, const ImVec2& size);
     void drawColliderFacingGizmo(const ImVec2& origin, const ImVec2& size);
+    // The 2D view's grid: lines on the XY plane every m_grid2dSize units, fewer when the
+    // view is far, over the picture and under everything else.
+    void drawGrid2d(const ImVec2& origin, const ImVec2& size);
+    // A length brought to the nearest line of the 2D grid.
+    float snapToGrid2d(float value) const;
     void updateColliderHandles(const ImVec2& origin, const ImVec2& size);
     // Paints the selected node's tile map with the pointer while m_tilemapPaint is on, and
     // draws the cell, or the rectangle, the pointer is at.
@@ -739,6 +744,11 @@ private:
     bool m_panning = false;
     // The 2D view: orthographic, straight at the XY plane, no orbit. Off by default.
     bool m_view2d = false;
+    // In the 2D view: a grid drawn over the picture, and what the arrows move or the pointer
+    // drops kept to its lines. Both off as the editor starts; none of the three is saved.
+    bool m_grid2d = false;
+    bool m_snap2d = false;
+    float m_grid2dSize = 1.f;
     // Inspector transport. The viewport holds the current frame.
     bool m_clipPreview = false;
     mh::Animator* m_clipPreviewAnimator = nullptr;

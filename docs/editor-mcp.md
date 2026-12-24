@@ -297,10 +297,15 @@ Sets the viewport's own camera. It is the editor's, not the game's: the game dra
 | `target` | `[x, y, z]` | The point looked at. |
 | `distance` | number over 0 | How far the orbit camera is from the target. |
 | `height` | number over 0 | In place of `distance`: how much of the world's height the view shows at the target. |
+| `grid` | bool | In the 2D view, draws lines on the XY plane every `gridSize` units, fewer when the view is far. View → 2D grid is the same switch. |
+| `gridSize` | number over 0 | How far apart the grid's lines are, held to 0.01 to 1024. 1 as the editor starts. |
+| `snap` | bool | In the 2D view, a node the person moves with the arrows keeps to the grid's lines, along the ways it is moved, and a prefab dropped on the viewport lands on them. View → Snap to the 2D grid is the same switch. |
 
-Omitted fields stay, and a call with none reads the view. The reply has `mode`, `target`, `distance` and `height`. In the 2D view the right button drags the picture, the wheel zooms, a click picks what is under the pointer, and a prefab dropped on the viewport lands on the XY plane.
+Omitted fields stay, and a call with none reads the view. The reply has `mode`, `target`, `distance`, `height`, `grid`, `gridSize` and `snap`. In the 2D view the right button drags the picture, the wheel zooms, a click picks what is under the pointer, and a prefab dropped on the viewport lands on the XY plane.
 
-Errors, each of which changes nothing: `bad_mode`, `bad_target`, `bad_distance`, `bad_height`.
+The grid and the snap are for the person at the editor: a tool puts a node where it is told, and the grid is not in the picture `capture_viewport` saves. None of the three is kept when the editor closes.
+
+Errors, each of which changes nothing: `bad_mode`, `bad_target`, `bad_distance`, `bad_height`, `bad_grid`, `bad_grid_size`, `bad_snap`.
 
 ### `frame_node`
 
@@ -1643,6 +1648,8 @@ Sets a Tilemap on a node that already has one (`create_node(kind="tilemap")`). C
 | `cells` | list of int | A flat list in row-major order; y = 0 is the bottom row. It must match the resulting `width` × `height`. |
 | `layers` | int, 1 to 8 | How many layers the map has: each a grid of its own, drawn over the one before, all of the same sheet. More adds empty ones over those there are; fewer drops the upper ones. |
 | `layer` | int | The layer that `cells`, `fill`, `setTiles`, `paintTerrain` and `read` of this call are of. 0, the bottom one, when left out. |
+| `layerName` | string, 64 bytes at most | The name of that layer. Nothing in the engine goes by it. |
+| `layerVisible` | bool | False leaves that layer undrawn, in the editor and in the game. Its tiles stop what they stop all the same. |
 | `crisp` | bool | Samples the nearest pixel. The UI atlas stays linear. |
 | `fill` | list of `[x, y, width, height, tile]` | Sets the cells of each rectangle that are inside the map. |
 | `setTiles` | list of `[x, y, tile]` | Sets single cells. |
@@ -1654,6 +1661,7 @@ Sets a Tilemap on a node that already has one (`create_node(kind="tilemap")`). C
 | `collision` | `none`, `solid` | With `solid` the map stops bodies and characters. |
 | `solid` | list of int | The tiles that are solid. Empty: every tile. |
 | `oneWay` | list of int | The tiles that are platforms, solid from above only. |
+| `slopes` | list of `{tile, left, right, ceiling}` | Replaces the tiles that are slopes, 256 at most. Each is solid under a straight line from its left side to its right one; `left` and `right` are the line's heights there, from 0 (the tile's bottom) to 1 (its top), 0 and 1 when left out. With `ceiling` true it is solid over the line. |
 | `collisionDepth` | number | How thick the solid tiles are along the map's z. 0 is one tile. |
 
 The edits of a part of the map come after the size and `cells`, in the order `fill`, `setTiles`, `paintTerrain`, `retile`.
@@ -1662,7 +1670,9 @@ A tile may be laid another way in its cell: add 268435456 to its number to turn 
 
 With `collision` `solid` the scene keeps a Collider on the tilemap's node for the solid tiles and one on a child node `One way` for the platforms, each the tiles joined into boxes. A map of more than 4096 cells gives them in pieces, one for each 64 by 64 cells; a box is whole in the piece it begins in, so a floor is one box however long, and a tile that changes makes again only the pieces whose boxes changed. They follow the map, and `set_collider` sets their layer and friction. Another collider or a character on the tilemap's node leaves the map's tiles with no collider.
 
-The reply carries the map's settings, `cellCount` and `layers`, without the cells, and `painted` when the call edited a part of the map. A tilemap has no sprite effects. `guide(topic="terrain-sprites-lines")` has the tile each neighbourhood of a terrain takes and the calls a behaviour makes on the map.
+A slope's heights are as its tile is on the sheet: a cell that lays the tile flipped or turned turns the slope with it. `{"tile": 10, "left": 0, "right": 1}` rises to the right, `left` 0 and `right` 0.5 with `left` 0.5 and `right` 1 beside it rise one tile over two, and `left` equal to `right` is a slab. A slope tile is neither solid nor a platform. With slopes listed, the Collider of the solid tiles is the outline of everything solid, tiles and slopes together, with one wall for each straight stretch of its edge: a rise of many tiles is one face, and a body goes up it and onto the ground at its top with nothing to catch on.
+
+The reply carries the map's settings, `cellCount`, `layers`, `layerInfo` (a `{name, visible}` for each layer from the bottom one) and `slopes`, without the cells, and `painted` when the call edited a part of the map. A tilemap has no sprite effects. `guide(topic="terrain-sprites-lines")` has the tile each neighbourhood of a terrain takes and the calls a behaviour makes on the map.
 
 Errors, each of which changes nothing:
 
@@ -1671,12 +1681,14 @@ Errors, each of which changes nothing:
 | `bad_cells` | The list does not match the size. |
 | `bad_sorting_order`, `bad_crisp`, `bad_retile` | Not an integer; not a bool. |
 | `bad_layers`, `bad_layer` | Not an integer from 1 to 8; not a layer the map has. |
+| `bad_layer_name`, `bad_layer_visible` | Not a string of 64 bytes or fewer; not a bool. |
 | `bad_fill`, `bad_set_tiles` | An entry that is not integers of that count, a rectangle with no size, a tile under -1, or a single cell outside the map. |
 | `bad_read` | Not four integers, no cell inside the map, or more than 4096. |
 | `bad_terrains` | Not a list of up to 32 `{name, firstTile, tiles}` with a name each, no name twice, a first tile of 0 or more, and 16 or 47 tiles. |
 | `bad_paint_terrain`, `unknown_terrain` | A stroke with neither or both of `rect` and `cells`, or a cell outside the map; a terrain that is not in the list. |
 | `bad_animations` | Not a list of up to 64 `{tile, frames, fps}`, a tile twice, no frames or more than 32, or an `fps` of 0 or under. |
 | `bad_collision`, `bad_solid`, `bad_one_way`, `bad_collision_depth` | A value other than `none` and `solid`; a list that is not indices from 0 up; a depth under 0. |
+| `bad_slopes` | Not a list of up to 256 `{tile, left, right, ceiling}`, a tile under 0 or twice, a height that is not a number from 0 to 1, a `ceiling` that is not a bool, or a line that leaves nothing solid. |
 
 ### `set_reactive_fog`
 

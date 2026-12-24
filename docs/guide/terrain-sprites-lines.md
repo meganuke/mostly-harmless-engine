@@ -180,10 +180,12 @@ Limits of the sprite effects:
 | `cells` | list of integers | The whole map. See Cells. |
 | `layers` | 1 to 8 | How many layers the map has. See Layers. |
 | `layer` | 0 to `layers` - 1 | The layer that `cells`, `fill`, `setTiles`, `paintTerrain` and `read` of this call are of. 0, the bottom one, when left out. |
+| `layerName`, `layerVisible` | string, bool | The name of that layer and whether it is drawn. See Layers. |
 | `fill`, `setTiles`, `read` | lists | A part of the map. See A part of the map. |
 | `terrains`, `paintTerrain`, `retile` | | Tiles that join by themselves. See Terrains. |
 | `animations` | list | Tiles that change by themselves. See Animated tiles. |
 | `collision`, `solid`, `oneWay`, `collisionDepth` | | What the map stops. See Collision. |
+| `slopes` | list | The tiles that are slopes. See Slopes. |
 | `crisp` | bool | See Drawing. |
 
 A field that is left out does not change. A call that is refused changes nothing.
@@ -221,10 +223,17 @@ A map has one layer or several (`layers`, 1 to 8): each is a grid of its own, dr
 - `layer` says which layer a call works on. One the map does not have answers `bad_layer`.
 - A cell is solid when the tile of any of its layers is solid. It is a platform when none is solid and one is a platform.
 - A terrain joins with the cells of its own layer.
-- The result has `layers`. The scene JSON keeps the layers over the first under `layers`, and has none for a map of one.
+- `layerName` names the layer that `layer` says, in 64 bytes at most. Nothing in the engine goes by a name: it is for whoever edits the map, and `findLayer(name)` gives a behaviour the layer's number. Another value answers `bad_layer_name`.
+- `layerVisible` false leaves that layer undrawn, in the editor and in the game. Its tiles stop what they stop all the same, so a layer of solid tiles that is not drawn is the collision drawn by hand. Another value answers `bad_layer_visible`.
+- The result has `layers` and `layerInfo`, a `{name, visible}` for each layer from the bottom one.
+- The scene JSON keeps the layers over the first under `layers`, and has none for a map of one. A name and a layer that is not drawn are written only when there is one: `layerName` and `layerHidden` on the map for the first layer, `name` and `hidden` in its entry of `layers` for another.
 
 ```json
 {"name": "Level", "layers": 2, "layer": 1, "fill": [[4, 2, 3, 1, 12]]}
+```
+
+```json
+{"name": "Level", "layer": 0, "layerName": "Collision", "layerVisible": false}
 ```
 
 ### A part of the map
@@ -337,14 +346,49 @@ if (hitY && velocity.y < 0.f) { onGround = true; }
 | `worldToCell(point, x, y)` | The cell a point is in. False outside the map. |
 | `cellToWorld(x, y)` | The middle of a cell. |
 | `solidAt(x, y)`, `oneWayAt(x, y)`, `solidTile(tile)`, `oneWayTile(tile)` | Whether a cell or a tile is solid, or a platform. False with `collision` `none`. |
+| `slopeAt(x, y, shape)`, `slopeTile(tile)`, `setSlopes(list)`, `slopes()` | The slopes. `slopeAt` gives the solid part of a cell as the cell lays its tile: three or four corners going round anticlockwise, each from 0 to 1 across the cell and up it. |
 | `boxOverlapsSolid(center, halfWidth, halfHeight)` | Whether a box touches a solid tile. |
-| `moveBox(center, halfWidth, halfHeight, move, &hitX, &hitY)` | Moves a box and stops it at the solid tiles. A platform stops it only when it comes down onto it. |
+| `moveBox(center, halfWidth, halfHeight, move, &hitX, &hitY)` | Moves a box and stops it at the solid tiles. A platform stops it only when it comes down onto it. See Slopes for a map that has them. |
 | `setTile`, `fillTiles`, `paintTerrain`, `fillTerrain` | Change the map while the game runs. Each has a form that takes the layer first: `setTile(layer, x, y, tile)`. |
 | `setLayerCount(count)`, `layerCount()`, `tileAt(layer, x, y)`, `layerCells(layer)`, `setLayerCells(layer, cells)` | The layers. |
+| `setLayerName(layer, name)`, `layerName(layer)`, `findLayer(name)`, `setLayerVisible(layer, visible)`, `layerVisible(layer)` | A layer's name, the layer of a name (-1 for none), and whether a layer is drawn. |
+
+### Slopes
+
+`slopes` replaces the list of tiles that are slopes, 256 at most. A slope tile is solid under a straight line that goes from its left side to its right side:
+
+| Field | Notes |
+| --- | --- |
+| `tile` | The tile. A tile has one slope. |
+| `left`, `right` | How high the line is at the tile's left side and at its right side: 0 is the tile's bottom and 1 its top. 0 and 1 when left out. |
+| `ceiling` | True: the tile is solid over the line and not under it. |
+
+- `{"tile": 10, "left": 0, "right": 1}` rises to the right, one up for one across.
+- `{"tile": 11, "left": 0, "right": 0.5}` and `{"tile": 12, "left": 0.5, "right": 1}`, side by side, rise one tile over two.
+- `left` equal to `right` is a slab of that height.
+- The heights are as the tile is on the sheet. A cell that lays the tile flipped or turned turns the slope with it: the rise above turned over from left to right falls to the right, and turned over from top to bottom it hangs from the ceiling. One drawing of a rise gives all four.
+- A slope tile is neither solid nor a platform, whatever `solid` and `oneWay` say. In a cell of several layers a solid tile wins over a slope.
+- A tile twice, a height outside 0 to 1 or a line that leaves nothing solid answers `bad_slopes`.
+
+```json
+{"name": "Level", "collision": "solid",
+ "slopes": [{"tile": 10, "left": 0, "right": 1}, {"tile": 13, "left": 0, "right": 1, "ceiling": true}],
+ "setTiles": [[6, 1, 10], [9, 1, 268435466]]}
+```
+
+With slopes listed, the Collider on the tilemap's node is the outline of everything solid, tiles and slopes together: one wall for each straight stretch of its edge, and no face between a slope and the tiles under it or beside it. A rise of many tiles is one face from its foot to its top, so a body or a character goes up it, onto the ground at its top and down again with nothing to catch on. Put solid tiles under a rise that climbs more than one tile.
+
+`moveBox` meets a slope by the middle of the box, as platform games do:
+
+- The middle of the box's foot rides the slope. The box's sides hang over the slope and over the tile the slope leads onto, so a narrow box sits best.
+- Going across, the slope under the foot lifts the box. `hitX` is true where it cannot go on: at a slope's upright side, and where a slope overhead leaves no room to pass under.
+- Coming down, it lands on the slope under the middle of its foot (`hitY`). Going up, the middle of its head stops at a slope overhead.
+- A box that stood on the ground and is not moving up keeps to a slope that falls away under it, so it walks down a rise without leaving the ground and `hitY` is true at every step. It does not follow ground steeper than four up for one across.
+- `boxOverlapsSolid` takes the box the same way.
 
 ### Painting in the editor
 
-The person at the editor paints a map with the pointer: with the map's node selected, the Tilemap section of the Inspector has the sheet to take the brush tile from, how it is laid (Flip X, Flip Y, Diagonal, Turn), the layer to paint, and "Paint in the viewport". With that on:
+The person at the editor paints a map with the pointer: with the map's node selected, the Tilemap section of the Inspector has the sheet to take the brush tile from, how it is laid (Flip X, Flip Y, Diagonal, Turn), the layers, and "Paint in the viewport". Each layer has a mark for the one the brush paints, a box for whether it is drawn and its name: taking the box off an upper layer shows what is under it. With "Paint in the viewport" on:
 
 - The left button paints the cell under the pointer, and goes on along a drag.
 - Shift and a drag fills a rectangle.
@@ -354,17 +398,19 @@ The person at the editor paints a map with the pointer: with the map's node sele
 
 It works best in the 2D view (View, 2D view). A drag is one step of Undo. An agent edits the same cells with `fill`, `setTiles` and `paintTerrain`.
 
+The 2D view has a grid: View, 2D grid draws lines every "Grid size" units, and "2D grid of this size" in the Tilemap section sets that to the map's tile size. With View, Snap to the 2D grid, a node moved with the arrows keeps to the grid's lines and a prefab dropped on the viewport lands on them. `set_editor_view` has the same three as `grid`, `gridSize` and `snap`.
+
 ### Drawing
 
 Order 0 keeps the order by distance to the camera. Another order draws like a sprite with that order.
 
-A map of 4096 cells or fewer is a single draw with alpha blending. A larger one is drawn in parts of 64 by 64 cells: only the parts in view are drawn, and a part is made again only when one of its cells changes. The layers of a map are in the same draws, the lower ones under the upper ones.
+A map of 4096 cells or fewer is a single draw with alpha blending. A larger one is drawn in parts of 64 by 64 cells: only the parts in view are drawn, and a part is made again only when one of its cells changes. The layers of a map are in the same draws, the lower ones under the upper ones; a layer that is not visible is left out of them.
 
 `crisp` true samples the nearest pixel, with clamp and without mipmaps, on a separate GPU copy. `crisp` false keeps the filter with mipmaps. The UI atlas stays linear. A `crisp` that is not a bool answers `bad_crisp` and the map does not change.
 
 The scene JSON omits `crisp` when it is false.
 
-The result carries `width`, `height`, `tileSize`, `sortingOrder`, `crisp`, `cellCount`, `layers`, `collision`, `solid`, `oneWay`, `collisionDepth`, `terrains` and `animations`, without the list of cells. A call with `fill`, `setTiles` or `paintTerrain` adds `painted`, how many cells of the map they went over.
+The result carries `width`, `height`, `tileSize`, `sortingOrder`, `crisp`, `cellCount`, `layers`, `layerInfo`, `collision`, `solid`, `oneWay`, `slopes`, `collisionDepth`, `terrains` and `animations`, without the list of cells. A call with `fill`, `setTiles` or `paintTerrain` adds `painted`, how many cells of the map they went over.
 
 ## Lines
 
