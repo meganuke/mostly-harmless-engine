@@ -34,7 +34,7 @@ Paths are relative to the engine's folder. An agent making a game works through 
 - [Saved games](guide/saves.md): keeping a game's progress, on a desktop and in a browser
 - [Debugging](guide/debugging.md): the game's log, running the game, the debug port
 - [Level of detail](guide/lod.md): the level of detail setting
-- [Unity](guide/unity.md): converting coordinates of pieces placed in Unity
+- [Left-handed scenes](guide/left-handed.md): converting coordinates of pieces placed in a left-handed engine
 - [Limits](guide/limits.md): what has no MCP tool
 - [Tools](guide/tools.md): every MCP tool, grouped by subject
 

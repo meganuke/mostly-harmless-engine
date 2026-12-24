@@ -120,7 +120,7 @@ float lerp(float a, float b, float t)
     return a + (b - a) * t;
 }
 
-// Unity Image.RadialCut. `clockwise` is that function's invert flag.
+// Cuts a quad by an angle about one of its corners. `clockwise` is the way the sweep turns.
 // Corners are 0 bottom-left, 1 top-left, 2 top-right, 3 bottom-right.
 void radialCut(Corner2* xy, float cosAngle, float sinAngle, bool clockwise, int corner)
 {
@@ -383,7 +383,7 @@ int buildFilledQuads(
         return 1;
     }
 
-    // Default sweep matches Unity's clockwise fill. fillInvert reverses it.
+    // The default sweep is clockwise. fillInvert reverses it.
     const bool clockwise = !invert;
     int count = 0;
     if (direction == SpriteWidget::FillDirection::Radial90)

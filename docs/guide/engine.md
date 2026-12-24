@@ -44,7 +44,7 @@ It also gets the files for an AI agent: `.mcp.json`, which starts the editor's M
 - A node's euler is in degrees, applied in the order Y, then X, then Z.
 - Distances are in metres.
 
-For pieces placed in Unity, see `guide(topic="unity")`.
+For pieces placed in a left-handed engine, see `guide(topic="left-handed")`.
 
 ## Nodes and objects
 

@@ -230,11 +230,11 @@ def create_nodes(nodes: list[dict[str, Any]]) -> str:
     Refuses while prefab edit is open.
 
     This engine is Y-up, right-handed, forward -Z. Euler is Y then X then Z, in degrees.
-    FBX import keeps the file axes (no MakeLeftHanded). Unity negates X on FBX import.
-    For an FBX, send position (-x, y, z). A Unity quaternion (x, y, z, w) becomes
-    (x, -y, -z, w), then YXZ euler. Do not negate one euler component. Scale stays
-    (x, y, z). A Z flip leaves pieces yawed 180 degrees. Identity rotation hides that.
-    Compare two pieces that face each other. .blend is a different axis and not this rule.
+    FBX import keeps the file axes (no MakeLeftHanded). A left-handed engine negates X on
+    FBX import. For an FBX placed in one, send position (-x, y, z). Its quaternion
+    (x, y, z, w) becomes (x, -y, -z, w), then YXZ euler. Do not negate one euler component.
+    Scale stays (x, y, z). A Z flip leaves pieces yawed 180 degrees. Identity rotation hides
+    that. Compare two pieces that face each other. .blend is a different axis and not this rule.
     """
     return _call("create_nodes", {"nodes": nodes}, timeout=BATCH_CALL_TIMEOUT_S)
 
@@ -1165,9 +1165,8 @@ def set_spring_bones(
     (metres)}. Both lists replace the ones before. stiffness: metres the tip is pulled back toward the
     animated pose each 1/60 s (0.01); drag: share of its speed lost each 1/60 s (0.4; low swings long);
     force: a push in the world each 1/60 s, metres (gravity: [0, -0.0001, 0]); radius: how far a tip
-    stays from a ball; weight: 0 animation only .. 1 full swing. These are the numbers of a Unity
-    SpringBone script, so a rig made for one carries over. Returns the settings and "missing": the bone
-    names with no node under the character.
+    stays from a ball; weight: 0 animation only .. 1 full swing. Returns the settings and "missing":
+    the bone names with no node under the character.
     """
     params: dict[str, Any] = {"name": name}
     for key, val in (
@@ -3865,7 +3864,7 @@ def set_scene_settings(
     scene taken to black ambient and no lights stays lit until that is 0 too.
 
     fog is the scene's fog, an object with any of: enabled (bool), mode ("height", the
-    default, or Unity's "linear", "exponential", "exponentialSquared"), color ([r, g, b],
+    default, or "linear", "exponential", "exponentialSquared"), color ([r, g, b],
     linear), skyColor (bool, default true: with the scene sky on, the fog takes the sky's
     colour along each direction, the picture blurred or the three colours, times color;
     off, or with no sky, color alone), density (per metre, default 0.02: exponential,
@@ -3883,10 +3882,9 @@ def set_scene_settings(
     shafts, then the nearest of the others). shadow and lightGlow reach as far from the
     camera as the light shafts' distance, with the shafts on or off; the fog over a
     transparent material, a particle or water takes them by the share of its ray's fog
-    that is in front of it. Unity's three modes use Unity's formulas and numbers, so
-    a Unity scene's RenderSettings fog comes in as it is (fogColor is gamma in Unity: give
-    its linear value); like Unity they measure the depth along the view and leave the
-    background clear. Height fog is integrated along each ray and reaches the background,
+    that is in front of it. linear, exponential and exponentialSquared measure the depth
+    along the view and leave the background clear; color is linear, so convert a colour
+    authored in gamma space. Height fog is integrated along each ray and reaches the background,
     so the horizon goes into it while the sky overhead stays clear. The fog covers the lit
     surfaces, the background, transparent surfaces, particles, water and sprites, on
     OpenGL, Vulkan and WebGPU. The flat keys fogEnabled, fogColor and fogDensity are read
@@ -3901,11 +3899,11 @@ def set_scene_settings(
     and the Disney reflection fallback. The sun is the first directional light. A field left out keeps its value. A wrong type is bad_sky and writes nothing.
     The sky can be a picture instead of the three colours, with the same keys: panorama (a
     path relative to the scene's folder, conventionally skies/<file>; one equirectangular
-    PNG/JPG twice as wide as high, laid out as Unity's Skybox/Panoramic: the centre column
-    looks toward -X), or faces (an object keyed right, left, up, down, front, back: the
-    slots of Unity's Skybox/6 Sided, which are +X, -X, +Y, -Y, +Z, -Z in engine axes; square
-    pictures of one size; a Unity skybox goes in slot for slot), and rotation
-    (degrees about +Y, the Rotation of a Unity skybox). The panorama wins over the faces; an
+    PNG/JPG twice as wide as high: the top row is straight up and the centre column
+    looks toward -X), or faces (an object keyed right, left, up, down, front, back,
+    which are +X, -X, +Y, -Y, +Z, -Z in engine axes, each seen from inside and upright;
+    square pictures of one size), and rotation (degrees about +Y, counter-clockwise seen
+    from above: at 90 the right face shows toward -Z). The panorama wins over the faces; an
     empty string clears a name. With a picture the background, the ambient light (nine
     spherical harmonics of the picture) and the reflections (a cube blurred by roughness)
     all come from it; intensity scales it, ambientIntensity how much of it lights the scene,

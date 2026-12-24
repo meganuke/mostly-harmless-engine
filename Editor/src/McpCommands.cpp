@@ -13988,7 +13988,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             sky.ambientIntensity = std::max(0.f, sky.ambientIntensity);
             sky.sunSize = std::clamp(sky.sunSize, 0.f, 45.f);
         }
-        // The sky's picture (SkyImage.h): panorama, faces by Unity's slot names, rotation.
+        // The sky's picture (SkyImage.h): panorama, faces by their slot names, rotation.
         // An empty string clears a name. Checked before anything is written, like the rest.
         mh::SkyImageSettings skyImage = scene().lighting().skyImage;
         if (hasSky)

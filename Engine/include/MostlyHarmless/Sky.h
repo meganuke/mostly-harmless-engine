@@ -58,7 +58,7 @@ struct SkyImageInfo
     // The first level blurred for roughness: kSkyRoughStep, and the four after it for the
     // next steps. The levels above it are the picture made smaller.
     int roughLevel = 0;
-    // Degrees about +Y. The same angle as the Rotation of a Unity skybox material.
+    // Degrees about +Y (SkyImageSettings::rotation).
     float rotation = 0.f;
     // The diffuse light the picture gives, over pi: the radiance that multiplies a base
     // colour, as the three colours give it. Nine spherical harmonics, rgb, with the constant

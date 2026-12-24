@@ -160,7 +160,7 @@ A scene can have fog (`globalLighting.fog`, off by default): what is far away fa
 | `mode` | Behaviour |
 |---|---|
 | `height` (default) | Density `density` at the height `height`, thinning upwards by `heightFalloff` (per metre; 0 keeps it the same at every height), with no fog closer than `start` metres. It reaches the background too, so the horizon is hazy and the sky overhead stays clear. |
-| `linear`, `exponential`, `exponentialSquared` | Unity's fog modes, with Unity's formulas and numbers, so the fog of a Unity scene can be entered as it is. Give them the Unity colour converted to linear. As in Unity, they measure depth along the view and leave the background without fog. |
+| `linear`, `exponential`, `exponentialSquared` | Fog by distance. `linear` has none before `start` and all of it at `end`, `exponential` covers `1 - e^(-density d)` and `exponentialSquared` covers `1 - e^(-(density d)^2)`. They measure the depth `d` along the view and leave the background without fog. Give a colour authored in gamma space converted to linear. |
 
 ### Colour
 

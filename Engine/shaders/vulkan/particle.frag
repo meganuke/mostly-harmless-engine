@@ -1,7 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
-// Same Unity multiply as the GL particle shader. This pass is still in the
+// Same multiply as the GL particle shader. This pass is still in the
 // HDR buffer, so map the authored color through the inverse of the GT
 // tonemap. A fully covered particle then comes back out as the authored color.
 

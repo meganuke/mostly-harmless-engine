@@ -20,9 +20,9 @@ public:
         Filled
     };
 
-    // Horizontal and vertical trim one edge. Radial90/180/360 sweep from the
-    // bottom (or bottom-left) the way Unity's Image fill does. fillInvert
-    // reverses that sweep. Advanced sliced fill is not this.
+    // Horizontal and vertical trim one edge. Radial90/180/360 sweep clockwise
+    // from the bottom (or bottom-left). fillInvert reverses that sweep.
+    // Advanced sliced fill is not this.
     enum class FillDirection
     {
         Horizontal,

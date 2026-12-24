@@ -1129,7 +1129,7 @@ void Editor::drawTerrainInspector(mh::Terrain& terrain)
     {
         needsRegen = true;
     }
-    ImGui::TextDisabled("Unity-shaped: noise units across the map");
+    ImGui::TextDisabled("Noise units across the map");
 
     int octaves = terrain.octaves();
     if (ImGui::DragInt("Octaves", &octaves, 1, 1, 16))
@@ -12644,7 +12644,7 @@ void Editor::drawMaterialSlots(mh::Material& material, bool editTextures)
         if (std::strcmp(slot, "normal") == 0)
         {
             ImGui::TextDisabled("Linear tangent-space map, not sRGB.");
-            ImGui::Checkbox("DirectX / Unity (convert to OpenGL)", &m_importDirectXNormal);
+            ImGui::Checkbox("DirectX (convert to OpenGL)", &m_importDirectXNormal);
         }
         ImGui::PopID();
     }

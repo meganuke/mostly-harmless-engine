@@ -16,7 +16,7 @@ namespace
 constexpr float kPi = 3.14159265358979f;
 const char* const kFaceNames[kSkyFaceCount] = {"right", "left", "up", "down", "front", "back"};
 
-// The axes of each face picture as Unity places it: the way it looks, its up and its
+// The axes of each face picture: the way it looks, its up and its
 // right, in the engine's axes.
 struct FaceAxes
 {

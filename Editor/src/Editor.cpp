@@ -642,7 +642,7 @@ std::vector<std::string> listSkyPictures(const std::filesystem::path& folder)
     return files;
 }
 
-// Sets of six faces among those pictures, named as Unity skyboxes name them: a common start
+// Sets of six faces among those pictures, found by the names of the files: a common start
 // and _Right, _Left, _Up, _Down, _Front, _Back (any case, any of _ - or space before it).
 // Each set is its start and the six files in face order.
 std::vector<std::pair<std::string, std::array<std::string, 6>>> skyFaceSets(const std::vector<std::string>& files)
@@ -6917,8 +6917,8 @@ void Editor::drawSceneSettingsModal()
         {
             ImGui::SetTooltip(
                 "One equirectangular picture, twice as wide as high, from the project's\n"
-                "skies folder. Laid out as Unity's Skybox/Panoramic: the top row is straight\n"
-                "up and the centre column looks toward -X. It wins over the six faces.");
+                "skies folder. The top row is straight up and the centre column looks\n"
+                "toward -X. It wins over the six faces.");
         }
         if (ImGui::TreeNode("Six faces##Sky"))
         {
@@ -6945,7 +6945,7 @@ void Editor::drawSceneSettingsModal()
             {
                 ImGui::SetTooltip(
                     "Six pictures in the skies folder that share a start and end in _Right,\n"
-                    "_Left, _Up, _Down, _Front and _Back: the slots of Unity's Skybox/6 Sided.");
+                    "_Left, _Up, _Down, _Front and _Back: one for each face.");
             }
             static const char* const kFaceLabels[mh::kSkyFaceCount] = {
                 "Right (+X)##SkyFace", "Left (-X)##SkyFace", "Up (+Y)##SkyFace",
@@ -6955,14 +6955,14 @@ void Editor::drawSceneSettingsModal()
                 pictureCombo(kFaceLabels[face], skyPicture.faces[face]);
             }
             ImGui::TextDisabled(
-                "Square pictures of one size, placed as Unity places them: each seen\n"
-                "from inside, upright. Used when no panorama is named.");
+                "Square pictures of one size, each seen from inside, upright.\n"
+                "Used when no panorama is named.");
             ImGui::TreePop();
         }
         ImGui::SliderFloat("Rotation (deg)##Sky", &skyPicture.rotation, -180.f, 180.f, "%.0f");
         if (ImGui::IsItemHovered())
         {
-            ImGui::SetTooltip("Turns the picture about the vertical, as the Rotation of a Unity skybox.");
+            ImGui::SetTooltip("Turns the picture about the vertical: at 90 the right face shows toward -Z.");
         }
         if (skyPicture.named())
         {
@@ -6995,11 +6995,10 @@ void Editor::drawSceneSettingsModal()
         bool fogChanged = ImGui::Checkbox("Scene fog", &fog.enabled);
         ImGui::TextDisabled(
             "Far things fade into a colour: surfaces, transparents, particles, water.\n"
-            "Height fog reaches the background too; Unity's three modes leave it clear.");
+            "Height fog reaches the background too; the other three modes leave it clear.");
         if (fog.enabled)
         {
-            static const char* const kModes[] = {"Height", "Linear (Unity)", "Exponential (Unity)",
-                                                 "Exponential squared (Unity)"};
+            static const char* const kModes[] = {"Height", "Linear", "Exponential", "Exponential squared"};
             static const mh::FogMode kModeValues[] = {mh::FogMode::Height, mh::FogMode::Linear,
                                                       mh::FogMode::Exponential, mh::FogMode::ExponentialSquared};
             int current = 0;
@@ -7016,8 +7015,8 @@ void Editor::drawSceneSettingsModal()
             {
                 ImGui::SetTooltip(
                     "Height: thick below Height, thinning above it, from Start on, over the\n"
-                    "horizon too. The Unity modes take a Unity scene's fog values as they are:\n"
-                    "they measure the depth along the view and leave the background clear.");
+                    "horizon too. Linear, Exponential and Exponential squared measure the\n"
+                    "depth along the view and leave the background clear.");
             }
             float color[3] = {fog.color.x, fog.color.y, fog.color.z};
             if (ImGui::ColorEdit3("Colour##Fog", color, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR))

@@ -59,7 +59,7 @@ Bones and animation files:
 
 - The GPU takes 128 bones per mesh. Each piece of a character keeps only the bones its vertices use, so a model of many meshes is drawn whole. A cooked piece that holds more bones is trimmed in the same way when it loads.
 - An FBX that Assimp cannot read (the error is "failed to parse ID, unexpected data type, expected L(ong)") comes in exported to glTF from Blender, with its animations as NLA tracks. Each track becomes a clip.
-- A single take that Unity cuts into clips by frame ranges is cut the same way: one copy of the action per clip, limited to its range, on its own track, exported with `export_anim_slide_to_zero` so that each clip starts at 0.
+- A single take that holds several clips as frame ranges is cut the same way: one copy of the action per clip, limited to its range, on its own track, exported with `export_anim_slide_to_zero` so that each clip starts at 0.
 
 ### Vertex colours
 

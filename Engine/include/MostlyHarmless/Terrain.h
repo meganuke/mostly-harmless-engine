@@ -21,14 +21,14 @@ class Texture;
 class MH_API Terrain : public NodeObject
 {
 public:
-    /// Lean default (Unity-scale 4097 is accepted but multi-GB peak -- prefer <=1025 for authoring).
+    /// Lean default (4097 is accepted but multi-GB peak -- prefer <=1025 for authoring).
     static constexpr int kDefaultResolution = 257;
     /// Jolt HeightField createBody rejects sampleCount < 4.
     static constexpr int kMinResolution = 4;
     static constexpr int kMaxResolution = 4097;
     static constexpr float kDefaultMapSize = 64.f;
     static constexpr float kDefaultMaxHeight = 8.f;
-    /// Unity-shaped: noise coordinates span this many units across the map (larger -> more hills).
+    /// Noise coordinates span this many units across the map (larger -> more hills).
     static constexpr float kDefaultNoiseScale = 4.f;
     static constexpr int kDefaultOctaves = 4;
     static constexpr float kDefaultLacunarity = 2.f;
@@ -154,7 +154,7 @@ private:
     float m_triplanarStrength = kDefaultTriplanarStrength;
 };
 
-/// Unity GenerateTerrain-shaped runtime helper. Creates a Terrain node under parent,
+/// Runtime helper. Creates a Terrain node under parent,
 /// positions it at (-mapSize/2, 0, -mapSize/2), layers Environment, and regenerates.
 /// material may be null -> Scene layered default (gbuffer_terrain), not flat untextured.
 /// layerAlbedoFiles, when set, is four project-relative paths (grass, dirt, rock, snow).

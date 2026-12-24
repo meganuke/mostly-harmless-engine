@@ -33,7 +33,7 @@ class Mesh;
 //     own node under the head, an eyes-and-brow part and a mouth part for example);
 //   - the centre is the middle of their bounding box;
 //   - forward is their mean normal where it is clear, a face that is its own part;
-//     otherwise +Z, the way a glTF, an FBX or a Unity character faces, since a closed
+//     otherwise +Z, the way a glTF or an FBX character faces, since a closed
 //     head's normals cancel out.
 // The parts of one head share one shape (meshFaceFrame): every range on the same head of
 // the same skeleton (its path and the bind pose of the nodes up to the root) adds its

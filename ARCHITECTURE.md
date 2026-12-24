@@ -620,7 +620,7 @@ The shape comes from the mesh, in its bind pose (`meshFaceFrame`, kept per mesh 
 - When the mesh has a skeleton with a head bone (`meshHeadBinding`: a node named Head, `mixamorig:Head`, `J_Bip_C_Head`, and so on; not HeadTop_End, Forehead or Eye) and at least 8 vertices are bound to it by half their weight, only those vertices count. One material for a whole character still gets the head's shape.
 - When the head is not bound, the head is the skeleton node whose name scores best. When too few vertices are on the head itself, those on the head or on nodes under it count.
 - The centre is the middle of their bounding box.
-- Forward is their mean normal where it is clear (a face that is its own part) and +Z otherwise, the way a glTF, FBX or Unity character faces, since a closed head's normals cancel.
+- Forward is their mean normal where it is clear (a face that is its own part) and +Z otherwise, the way a glTF or FBX character faces, since a closed head's normals cancel.
 
 The parts of one face share one shape. Every drawn range on the same head of the same skeleton (the head's path and the bind pose of the nodes up to the root) adds its vertices, posed by the skin's bind palette so that parts stored in different spaces meet. Each part draws that shape taken back through its main binding into its own mesh space. A part joins when it is first drawn.
 
@@ -733,11 +733,11 @@ The sky can be a picture instead of its three colours (`SkyImage.h`). The keys a
 
 #### Layout
 
-The picture is one equirectangular panorama or six square faces of one size. They are laid out as Unity lays out Skybox/Panoramic and Skybox/6 Sided, so a sky made for Unity goes in slot for slot and looks the same:
+The picture is one equirectangular panorama or six square faces of one size:
 
-- The face slots are +X, -X, +Y, -Y, +Z, -Z in engine axes (Unity's with x negated), each seen from inside and upright. Up has its top edge toward -Z and down toward +Z.
+- The face slots `right`, `left`, `up`, `down`, `front` and `back` are +X, -X, +Y, -Y, +Z, -Z in engine axes, each seen from inside and upright. Up has its top edge toward -Z and down toward +Z.
 - The panorama's top row is straight up and its centre column looks toward -X.
-- The rotation turns the picture about +Y with the sign of Unity's Rotation.
+- The rotation turns the picture about +Y, counter-clockwise seen from above: at 90 degrees the right face shows toward -Z.
 
 `testSkyImage` pins this layout.
 
@@ -803,7 +803,7 @@ The fog's shade (`FogSettings::shadow`, 0 by default) is the same march's:
 
 - The fog pass has given every pixel the fog's whole colour. Each step of the sun's march takes back the share of the fog it stands for (the rise of `mhFogOpacity` since the step before) whose light does not reach it: the sun's glow by the sun's maps, when the glow's light is the sun that casts them, and the rest of the colour by the sky occluder's map (`mhShaftSkyOpen`). `mhFogColorParts` gives the two parts.
 - So the march's picture can be under 0. The pass that adds it holds what it takes to what the fog gave that pixel (`mhShaftsOverFog`), since at the edge of something near the upsample may bring the shade of what is far.
-- It runs with the light shafts off too, to the shafts' `distance`. A background the fog leaves clear (Unity's three modes) takes no shade.
+- It runs with the light shafts off too, to the shafts' `distance`. A background the fog leaves clear (the `linear`, `exponential` and `exponentialSquared` modes) takes no shade.
 
 The fog's light from point and spot lights (`FogSettings::lightGlow`, 0 by default) is the march of those lights: with it over 0 the block lists, after the lights that light the air, the nearest of the other point and spot lights in the places those leave of the six, so the lights that light the air are the same ones with the glow and without it; and each step gives the fog its share there (the same rise of `mhFogOpacity`) of the light as a surface would take it, by the light's shadow map, a quarter of it at a `lightGlow` of 1. A light that lights the fog alone has an air amount of 0. Before a background that the fog leaves clear (every mode but Height) the march adds what the fog takes of the lamps and not what it loses to the shade: no fog was given there to take from, and the lamps' light is light all the same.
 
@@ -839,7 +839,7 @@ A scene can fade what is far into a colour (`Fog.h`; `globalLighting.fog`, off b
 
 There are four modes:
 
-- `linear`, `exponential` and `exponentialSquared` use Unity's formulas and numbers, so a Unity scene's fog comes in as it is. Like Unity they measure the depth along the view and leave the background clear.
+- `linear` has no fog before `start` and all of it at `end`, `exponential` covers `1 - e^(-density d)` and `exponentialSquared` covers `1 - e^(-(density d)^2)`. The three measure the depth `d` along the view and leave the background clear.
 - `height`, the default, is a density at a world height that thins upward by `e^(-heightFalloff h)`, integrated along each ray from `start` metres in closed form. The horizon goes into it and the sky overhead stays clear.
 
 Colour:

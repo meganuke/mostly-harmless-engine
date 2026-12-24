@@ -610,7 +610,7 @@ public:
     void setAlphaMax(float alpha) { m_alphaMax = std::max(0.f, std::min(1.f, alpha)); }
     float alphaMax() const { return m_alphaMax; }
 
-    // Over-lifetime modules (Unity-style multipliers on start values).
+    // Over-lifetime modules (multipliers on start values).
     FloatOverLifetimeModule& sizeOverLifetime() { return m_sizeOverLifetime; }
     const FloatOverLifetimeModule& sizeOverLifetime() const { return m_sizeOverLifetime; }
     void setSizeOverLifetime(FloatOverLifetimeModule module);
@@ -1112,7 +1112,7 @@ public:
     void setDuration(float seconds) { m_duration = seconds; }
     float duration() const { return m_duration; }
 
-    // Unity-shaped RNG. autoRandomSeed (default true) reseeds on play/restart/spawn
+    // The random stream. autoRandomSeed (default true) reseeds on play/restart/spawn
     // from clock + this + a monotonic counter (never 0). Off: m_rng = randomSeed, or 1
     // when randomSeed is 0. Timed bursts do not reseed (one stream per play).
     void setRandomSeed(std::uint32_t seed) { m_randomSeed = seed; }

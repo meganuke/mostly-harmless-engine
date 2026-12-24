@@ -184,7 +184,7 @@ What is not built yet. Nothing here is scheduled.
   - light shafts are covered by the transparent draws in front of the air they light;
   - reactive fog volumes, the UI and distortion particles are not fogged;
   - an orthographic camera's height fog starts at the camera's position;
-  - a fog colour from a Unity project in Gamma space is not converted.
+  - a fog colour authored in gamma space is not converted.
 - Sky picture: a cooked cube to shorten loading, BC7 compression (a 2048 cube takes 134 MB in
   RGBA8), and HDR pictures (`.hdr`, `.exr`).
 - Texture compression: the BC7 compressor writes one of the format's eight modes (mode 6), so

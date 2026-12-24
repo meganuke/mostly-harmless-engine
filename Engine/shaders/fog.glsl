@@ -33,7 +33,7 @@ float mhFogOpacity(vec3 worldPos, bool background)
     float density = MH_FOG(0).y;
     if (mode < 4)
     {
-        // Unity's three: the depth along the view, and the background left clear.
+        // The three by distance: the depth along the view, and the background left clear.
         if (background)
         {
             return 0.0;

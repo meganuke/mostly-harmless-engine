@@ -185,7 +185,7 @@ Set `faceShade` and `faceFlat` with `set_material_property` and `instance: false
 The shape comes from the mesh, with no setup:
 
 - It uses the vertices of the material, or the vertices of the head bone when the mesh has a skeleton with a bone named Head (or `mixamorig:Head`, `J_Bip_C_Head` and similar names). A character with a single material therefore also works, with a mask.
-- The centre is the centre of the bounding box of those vertices. The front is their mean normal, or +Z when the head is closed and the normals cancel out. +Z is where a character from glTF, FBX or Unity looks.
+- The centre is the centre of the bounding box of those vertices. The front is their mean normal, or +Z when the head is closed and the normals cancel out. +Z is where a character from glTF or FBX looks.
 - A face split into several meshes has one shape. All the parts on the same head of the same skeleton add their vertices, so the meshes do not need to be joined.
 
 The face does not shade itself:
@@ -308,7 +308,7 @@ The sky can be a picture instead of the three colours, with more keys of the sam
 | `rotation` | Degrees. |
 
 - When there is a panorama, it wins over the faces. An empty string clears a name.
-- Both forms follow Unity's layout (Skybox/Panoramic and Skybox/6 Sided). The face slots are Unity's, which in engine axes are +X, -X, +Y, -Y, +Z, -Z, each face seen from inside and upright. The centre of the panorama looks toward -X. `rotation` turns with the same sign as the Rotation of a Unity skybox. A Unity skybox, for example the six PNG files of an asset pack, goes in face by face and looks the same.
+- The face slots `right`, `left`, `up`, `down`, `front` and `back` are, in engine axes, +X, -X, +Y, -Y, +Z, -Z, each face seen from inside and upright. The top row of the panorama is straight up and its centre looks toward -X. `rotation` turns the picture about +Y, counter-clockwise seen from above: at 90 the right face shows toward -Z.
 - With a picture, the background, the ambient light (in every style) and the reflections come from it. `intensity` scales the picture, `ambientIntensity` says how much it lights, and `ground` is not used.
 - The sun disc is still drawn where the first directional light points. Set `sunSize` to 0 to remove it when the picture already has a sun.
 - The scene builds a cubemap from the picture the first time it draws. With faces of 2048 pixels the cube takes about 134 MB of GPU memory, and building it takes a noticeable moment, longer in a Debug editor and in the web build, where the cube is built on a single thread.

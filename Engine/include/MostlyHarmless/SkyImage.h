@@ -20,12 +20,11 @@ namespace mh
 // and the sun's disc is drawn over it where the first directional light points. The
 // ground colour is not used: the picture has its own ground.
 //
-// It is one panorama or six faces, laid out as Unity lays out its skybox materials, so a
-// sky made for Unity looks the same here. The engine's axes are Unity's with x negated.
-//   - A panorama is one equirectangular picture, twice as wide as it is high, as
-//     Skybox/Panoramic reads it: the top row is straight up, the centre column looks
-//     toward -X, a quarter of the way in toward +Z, three quarters toward -Z.
-//   - The faces are the six slots of Skybox/6 Sided, in the order of a GPU cube:
+// It is one panorama or six faces:
+//   - A panorama is one equirectangular picture, twice as wide as it is high: the top
+//     row is straight up, the centre column looks toward -X, a quarter of the way in
+//     toward +Z, three quarters toward -Z.
+//   - The faces are six slots, in the order of a GPU cube:
 //     right +X, left -X, up +Y, down -Y, front +Z, back -Z. Each is the picture seen
 //     from the centre of the cube, upright; up has its top edge toward back (-Z) and
 //     down toward front (+Z). The pictures are square and of one size.
@@ -36,8 +35,8 @@ constexpr int kSkyFaceCount = 6;
 constexpr int kSkyFaceMin = 128;
 constexpr int kSkyFaceMax = 2048;
 
-// "right", "left", "up", "down", "front", "back": the names of the face slots, as Unity
-// names them and as a scene file keys them. Null outside 0..5.
+// "right", "left", "up", "down", "front", "back": the names of the face slots, as a
+// scene file keys them. Null outside 0..5.
 MH_API const char* skyFaceName(int face);
 
 // The scene's choice of picture (Scene.h). Paths are relative to the scene's folder like
@@ -47,7 +46,8 @@ struct SkyImageSettings
     std::string panorama;
     // Used when panorama is empty and all six are named.
     std::string faces[kSkyFaceCount];
-    // Degrees about +Y: the Rotation of a Unity skybox material.
+    // Degrees about +Y, counter-clockwise seen from above: at 90 the right face shows
+    // toward -Z.
     float rotation = 0.f;
 
     bool hasPanorama() const { return !panorama.empty(); }

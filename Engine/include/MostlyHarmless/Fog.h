@@ -17,9 +17,8 @@ namespace mh
 // sprites, each in its own shader (fog.glsl). Not the reactive fog, which is a volume of
 // its own (ReactiveFog.h).
 //
-// Four ways to thicken with distance. The first three are Unity's, with Unity's numbers,
-// so the fog of a Unity scene comes in with its values; like Unity they measure the depth
-// along the camera's view and leave the background clear:
+// Four ways to thicken with distance. The first three measure the depth along the
+// camera's view and leave the background clear:
 //   Linear              none before start, all of it at end
 //   Exponential         1 - e^(-density d)
 //   ExponentialSquared  1 - e^(-(density d)^2)

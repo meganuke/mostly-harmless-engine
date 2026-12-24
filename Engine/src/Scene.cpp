@@ -4162,7 +4162,7 @@ MH_SCENE_NOINLINE bool loadTerrainObject(
     }
     else if (json.contains("frequency"))
     {
-        // frequency is world-space; approximate Unity noiseScale across the map.
+        // frequency is world-space; approximate noiseScale across the map.
         const float frequency = json.value("frequency", 0.05f);
         const float mapSize = std::max(terrain->mapSize(), 0.01f);
         terrain->setNoiseScale(std::max(frequency, 0.0001f) * mapSize);

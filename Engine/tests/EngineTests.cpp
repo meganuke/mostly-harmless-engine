@@ -9405,7 +9405,7 @@ void testFog()
         fog.skyColor = true;
     }
 
-    // How much of a point the fog covers. Unity's three measure the depth along the view.
+    // How much of a point the fog covers. The three by distance measure the depth along the view.
     const mh::vector3 origin{0.f, 0.f, 0.f};
     const mh::vector3 forward{0.f, 0.f, -1.f};
     auto opacity = [&](const mh::FogSettings& settings, const mh::vector3& point, bool background) {
@@ -10414,11 +10414,11 @@ float skyByteLinear(std::uint8_t byte)
     return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
 }
 
-// The sky's picture (SkyImage.h): where Unity's skybox layouts put each part of a picture,
+// The sky's picture (SkyImage.h): where its two layouts put each part of a picture,
 // the cube made from it, the light it gives, and how a scene names and loads it.
 void testSkyImage()
 {
-    // The face slots are Unity's, in GPU cube order.
+    // The face slots, in GPU cube order.
     const char* names[6] = {"right", "left", "up", "down", "front", "back"};
     for (int face = 0; face < mh::kSkyFaceCount; ++face)
     {
@@ -10426,26 +10426,25 @@ void testSkyImage()
     }
     CHECK(mh::skyFaceName(6) == nullptr);
 
-    // Measured in Unity with Skybox/6 Sided: looking along Unity +X shows Left, upright and
-    // unmirrored; Unity +Z shows Front; looking up with Unity -Z at the top of the screen
-    // shows Up upright; looking down with Unity +Z at the top shows Down. The engine's x is
-    // Unity's negated.
+    // The six faces: looking along -X shows Left, upright and unmirrored; +Z shows Front;
+    // looking up with -Z at the top of the screen shows Up upright; looking down with +Z
+    // at the top shows Down.
     float u = 0.f;
     float v = 0.f;
     CHECK(mh::skyFacePicture({1.f, 0.f, 0.f}, u, v) == 0 && near(u, 0.5f) && near(v, 0.5f));
     CHECK(mh::skyFacePicture({-1.f, 0.f, 0.f}, u, v) == 1);
     CHECK(mh::skyFacePicture({0.f, 0.f, 1.f}, u, v) == 4);
     CHECK(mh::skyFacePicture({0.f, 0.f, -1.f}, u, v) == 5);
-    // Looking along +Z (Unity's view of Front), the screen's right is Unity +X, engine -X.
+    // Looking along +Z (the view of Front), the screen's right is -X.
     CHECK(mh::skyFacePicture({-0.5f, 0.3f, 1.f}, u, v) == 4 && u > 0.5f && v < 0.5f);
-    // Looking along engine -X (Unity's +X, the Left slot), the screen's right is -Z.
+    // Looking along -X (the Left slot), the screen's right is -Z.
     CHECK(mh::skyFacePicture({-1.f, 0.f, -0.5f}, u, v) == 1 && u > 0.5f);
     // Up: top edge toward -Z, right toward -X. Down: top edge toward +Z, right toward -X.
     CHECK(mh::skyFacePicture({-0.4f, 1.f, -0.5f}, u, v) == 2 && v < 0.5f && u > 0.5f);
     CHECK(mh::skyFacePicture({-0.4f, -1.f, 0.5f}, u, v) == 3 && v < 0.5f && u > 0.5f);
 
-    // Measured in Unity with Skybox/Panoramic: the centre column looks along Unity +X,
-    // a quarter of the way in along +Z, three quarters along -Z; u grows to the right.
+    // The panorama: the centre column looks along -X, a quarter of the way in along +Z,
+    // three quarters along -Z; u grows to the right.
     mh::skyPanoramaPicture({-1.f, 0.f, 0.f}, u, v);
     CHECK(near(u, 0.5f) && near(v, 0.5f));
     mh::skyPanoramaPicture({0.f, 0.f, 1.f}, u, v);
@@ -10563,7 +10562,7 @@ void testSkyImage()
     const mh::vector3 aboveHorizon = mh::vector3{1.f, 0.15f, 0.f};
     CHECK(mh::skyCubeTexel(cube, aboveHorizon, cube.info.roughLevel).x > mh::skyCubeTexel(cube, aboveHorizon, roughest).x);
 
-    // A panorama of four quarters, as the Unity probe painted it.
+    // A panorama of four quarters.
     mh::Image panorama;
     panorama.width = 512;
     panorama.height = 256;
@@ -15939,7 +15938,7 @@ void testWebGpuClear()
 
     // The sky's picture (SkyImage.h) on this renderer. Each colour byte is 188, linear 0.5,
     // so a channel that is on reads skyByte. The left face (-X) has four quarters, red,
-    // green, blue and yellow from its top-left corner as Unity shows it from inside; right
+    // green, blue and yellow from its top-left corner as it shows from inside; right
     // (+X) is cyan, up (+Y) magenta, the rest grey. The camera looks along -X from the
     // first sky test, where screen left is +Z: each quarter shows in its own corner. Turned
     // 180 degrees the same view shows the right face. Looking up shows the up face.
@@ -16085,7 +16084,7 @@ void testWebGpuClear()
 
     // The scene's fog (Fog.h) on this renderer, in green. Linear from 0 to a millimetre
     // covers every surface whole: the cube in the middle is the fog's colour, and the
-    // background, which Unity's modes leave clear, keeps the camera's grey. Height fog
+    // background, which the modes by distance leave clear, keeps the camera's grey. Height fog
     // with no falloff never thins, so there the background is green too. A red transparent
     // box in front of the cube, blended or added, is fogged in its own shader: under full
     // fog none of its red shows.
@@ -30213,7 +30212,7 @@ public:
     }
 };
 
-void testParticleUnityModules()
+void testParticleModules()
 {
     mh::Mesh unused;
     const mh::Matrix4 view = mh::Matrix4::identity(); // camera at the origin, looking down -Z
@@ -30625,7 +30624,7 @@ void testParticleUnityModules()
         emitter->setSizeSeparateAxes(true);
         emitter->sizeOverLifetimeY().curve.mode = mh::CurveMode::Constant;
         emitter->sizeOverLifetimeY().curve.constant = 0.5f;
-        const auto path = std::filesystem::temp_directory_path() / "mh-engine-tests" / "particles-unity.json";
+        const auto path = std::filesystem::temp_directory_path() / "mh-engine-tests" / "particles-modules.json";
         std::error_code ec;
         std::filesystem::create_directories(path.parent_path(), ec);
         CHECK(saved.save(path));
@@ -38978,7 +38977,7 @@ int main()
     testWindowResolution();
     testParticleColliders();
     testParticlePrefabsAndSubEmitters();
-    testParticleUnityModules();
+    testParticleModules();
     testParticleBirthSubEmitter();
     testParticleCurvesForcesLod();
     testParticleRulesAndDrawOptions();

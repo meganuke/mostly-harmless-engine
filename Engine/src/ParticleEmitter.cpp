@@ -3214,7 +3214,7 @@ bool ParticleEmitter::integrateCollision(
             pos += normal * ((overlap > 0.f ? overlap : 0.f) + kSkin);
         }
 
-        // Unity collision module: the surface normal is the only collider input.
+        // Collision: the surface normal is the only collider input.
         // Bounce scales the reflected normal speed. Dampen scales what remains.
         const float vn = dot(vel, normal);
         if (vn < 0.f)

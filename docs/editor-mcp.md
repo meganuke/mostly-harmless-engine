@@ -124,7 +124,7 @@ Returns the guide for agents. It reads files under `docs/guide/` and does not ca
 | --- | --- | --- |
 | `topic` | string, optional | Left out: returns `docs/guide/index.md`, which says how to work and lists the topics. A topic name returns `docs/guide/<topic>.md`. `all` returns every topic. |
 
-Topic names: `index`, `engine`, `rendering`, `build`, `project`, `unity`, `lod`, `visual-style`, `ui`, `scene-editing`, `lights-camera`, `particles`, `terrain-sprites-lines`, `sound`, `physics`, `navigation`, `dungeon`, `swarm`, `characters`, `liquids`, `behaviours`, `input`, `localization`, `video`, `game-window`, `saves`, `prefabs`, `debugging`, `limits`, `tools`.
+Topic names: `index`, `engine`, `rendering`, `build`, `project`, `left-handed`, `lod`, `visual-style`, `ui`, `scene-editing`, `lights-camera`, `particles`, `terrain-sprites-lines`, `sound`, `physics`, `navigation`, `dungeon`, `swarm`, `characters`, `liquids`, `behaviours`, `input`, `localization`, `video`, `game-window`, `saves`, `prefabs`, `debugging`, `limits`, `tools`.
 
 The same texts are MCP resources: `mh-guide://index`, `mh-guide://ui` and so on.
 
@@ -392,14 +392,14 @@ Each item has these keys:
 
 A bad item becomes an error entry in the result and the rest still run. The result includes the `path` of each node created. Refuses while a prefab is open for editing.
 
-### Coordinates of transforms that come from Unity
+### Coordinates of transforms that come from a left-handed engine
 
-This rule is for the script that places Unity transforms with `create_nodes` or `set_transform`. It is not a tool.
+This rule is for the script that places, with `create_nodes` or `set_transform`, transforms taken from a scene of a left-handed engine, one that negates X when it imports an FBX. It is not a tool.
 
-FBX import keeps the file's axes: a Y-up file keeps `(x, y, z)`. Unity negates X when it imports the same FBX. So, for an FBX placed as Unity placed it:
+FBX import keeps the file's axes: a Y-up file keeps `(x, y, z)`. The left-handed engine negates X when it imports the same FBX. So, for an FBX placed as that engine placed it:
 
 - Send the position `(x, y, z)` as `(-x, y, z)`.
-- Send a Unity quaternion `(x, y, z, w)` as `(x, -y, -z, w)`, then convert that quaternion to YXZ euler angles.
+- Send that engine's quaternion `(x, y, z, w)` as `(x, -y, -z, w)`, then convert that quaternion to YXZ euler angles.
 - Do not negate a single euler component.
 - Scale stays `(x, y, z)`.
 
@@ -1077,7 +1077,7 @@ The scene's fog, saved as `globalLighting.fog`.
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `enabled` | bool | Turns the fog on. |
-| `mode` | string | `height` (the default), or Unity's `linear`, `exponential`, `exponentialSquared`. |
+| `mode` | string | `height` (the default), `linear`, `exponential` or `exponentialSquared`. |
 | `color` | `[r, g, b]`, linear | The colour of the fog. |
 | `skyColor` | bool, default `true` | With the scene sky on, the fog takes the sky's colour along each direction (the picture blurred, or the three colours) times `color`, and below the horizon the sky at the horizon. Off, or with no sky, `color` alone. |
 | `density` | number, per metre, default 0.02 | Used by `exponential`, `exponentialSquared` and `height`. |
@@ -1092,7 +1092,7 @@ The scene's fog, saved as `globalLighting.fog`.
 
 - `shadow` and `lightGlow` work through the light shafts' march, with the shafts on or off, as far from the camera as their `distance`. The glow is shaded by the shadow maps of the sun, when the glow's light is the one that casts them; the rest of the colour by the scene sky's `occlusion`; a lamp's light by the lamp's own shadow map.
 - The fog over a transparent material, a particle or water takes both: as much of what the march found behind that pixel as the fog in front of the draw is of the fog there.
-- Unity's three modes use Unity's formulas and numbers, so the fog of a Unity scene's RenderSettings comes in as it is. `fogColor` is gamma in Unity: give its linear value. Like Unity they measure the depth along the view and leave the background clear.
+- `linear` has no fog before `start` and all of it at `end`, `exponential` covers `1 - e^(-density d)` and `exponentialSquared` covers `1 - e^(-(density d)^2)`. The three measure the depth `d` along the view and leave the background clear. `color` is linear: convert a colour authored in gamma space.
 - Height fog is integrated along each ray and reaches the background, so the horizon goes into it while the sky overhead stays clear.
 - The fog covers the lit surfaces, the background, transparent surfaces, particles, water and sprites, on OpenGL, Vulkan and WebGPU.
 - The flat keys `fogEnabled`, `fogColor` and `fogDensity` are read too.
@@ -1118,7 +1118,7 @@ With the sky on, the scene `ambient` lights only what is covered, and `ambientIn
 A picture for the sky:
 
 - The panorama wins over the faces.
-- Both follow Unity's layouts (Skybox/Panoramic and Skybox/6 Sided), so a Unity skybox goes in slot for slot. The face slots are +X, -X, +Y, -Y, +Z, -Z in engine axes, each seen from inside and upright. The centre column of the panorama looks toward -X. `rotation` has the sign of Unity's Rotation.
+- The face slots `right`, `left`, `up`, `down`, `front`, `back` are +X, -X, +Y, -Y, +Z, -Z in engine axes, each seen from inside and upright. The top row of the panorama is straight up and its centre column looks toward -X. `rotation` turns the picture counter-clockwise seen from above: at 90 the right face shows toward -Z.
 - With a picture, the background, the ambient light and the reflections come from it. `intensity` scales it, `ambientIntensity` is how much of it lights the scene, `ground` is unused, and the sun disc is still drawn where the first directional light points (`sunSize` 0 hides it).
 - The scene builds the cube the next frame the editor draws. The reply's `sky.pictureSize` is the cube edge of the last frame, 0 while none is loaded. A file that fails is logged.
 - Naming the same files again reloads them.
