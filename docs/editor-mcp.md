@@ -263,7 +263,7 @@ Lists every node of the open scene. It takes no arguments.
 
 Each node has its `name`, `path`, `parent` and the kinds of objects on it. A node also carries `meshId`, `materialId`, `clip` and `textureFile` when it has them, `video` (the clip of a video player), `ghost` when it is not 0 and `ghostColor` when it is not white.
 
-The object kinds reported include `terrain`, `swarm`, `swarmSpawner`, `meshInstances`, `navigation`, `navAgent`, `dungeonBuilder`, `cityBuilder`, `destructible`, `liquidVolume`, `liquidEmitter`, `liquidSurface`, `expressionRig`, `puppet`, `cloth`, `springBones`, `tailAnimator`, `wind`, `rope`, `joint`, `ragdoll`, `videoPlayer` and `animator`.
+The object kinds reported include `terrain`, `swarm`, `swarmSpawner`, `meshInstances`, `navigation`, `navAgent`, `dungeonBuilder`, `cityBuilder`, `destructible`, `liquidVolume`, `liquidEmitter`, `liquidSurface`, `expressionRig`, `puppet`, `cloth`, `springBones`, `tailAnimator`, `wind`, `rope`, `joint`, `ragdoll`, `videoPlayer`, `cameraScreen` and `animator`.
 
 ### `get_node`
 
@@ -364,6 +364,7 @@ Creates one node, or attaches a component to the parent node for the kinds that 
 | `expressionRig` | An Expression rig on the parent node itself, the root of a character. | `set_expression_rig` |
 | `puppet` | A Puppet, a 2D character drawn from a `.mhpuppet` file, with the Expression rig that moves it. | `set_puppet` |
 | `videoPlayer` | A Video player on the parent node itself, the one with the screen's mesh. | `set_video_player` |
+| `cameraScreen` | A Camera screen on the parent node itself, the one with the screen's mesh. | `set_camera_screen` |
 
 Errors: `expression_rig_refused` when the Expression rig cannot be put on the parent.
 
@@ -3696,6 +3697,28 @@ The reply says whether the clip can be read (`readable`) and, when it can, its `
 Errors: `no_video_player_on_node`, `bad_clip`, `bad_loop`, `bad_playOnLoad`, `bad_muted`, `bad_volume`, `bad_bus`, `bad_material_slot`. Nothing changes on an error.
 
 A video in the UI is a widget of kind `video`. See [Video widgets](#video-widgets).
+
+### `set_camera_screen`
+
+Sets the Camera screen of a node: the mesh of the node shows what another camera of the scene sees. `create_node(kind="cameraScreen", parent=<node>)` puts one on the parent itself, the node with the screen's mesh. See `docs/camera-screen.md`.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | The node. |
+| `camera` | string | The name of the node that carries the camera. It need not be the one the game is seen through. `""`: no picture. |
+| `width`, `height` | int, 16 to 4096, default 512 and 288 | The picture's size in pixels. The camera takes that shape while it draws for the screen. |
+| `every` | int, 1 to 600, default 1 | A new picture every that many frames. |
+| `whenVisible` | bool, default on | No picture while the mesh is out of the game's view. |
+| `materialSlot` | int, default -1 | Which material of the mesh takes the picture. -1 is every one. |
+
+- The picture goes in the albedo of the materials of the mesh on the same node. A material shared with other meshes shows it there too, so give the screen a material of its own (`create_material`, `assign_mesh_material`).
+- Each picture is a whole frame of the scene drawn once more, with no UI. A frame draws four at most; more screens take turns.
+- It draws in the game. In the editor the mesh shows its own material.
+- Everything is checked before anything changes.
+
+The reply gives every setting, `materials` (how many the mesh has), `hasMesh` and `cameraFound` (an active node of that name with a camera is in the scene).
+
+Errors: `no_camera_screen_on_node`, `bad_camera`, `bad_width`, `bad_height`, `bad_every`, `bad_whenVisible`, `bad_material_slot`. Nothing changes on an error. `create_node` answers `camera_screen_refused` when the screen cannot be put on the parent.
 
 ## Undo and redo
 

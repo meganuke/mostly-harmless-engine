@@ -61,6 +61,7 @@
 #include "MostlyHarmless/Sound.h"
 #include "MostlyHarmless/Video.h"
 #include "MostlyHarmless/VideoPlayer.h"
+#include "MostlyHarmless/CameraScreen.h"
 #include "MostlyHarmless/Sprite.h"
 #include "MostlyHarmless/Terrain.h"
 #include "MostlyHarmless/Tilemap.h"
@@ -10186,6 +10187,83 @@ void Editor::drawAnimatorInspector(mh::Animator& animator)
             "Saved for Game.exe. The viewport stays on the Time slider until you press Play here. "
             "A skinned mesh on this node, a child, a parent, or beside this animator follows the clip.");
     }
+}
+
+void Editor::drawCameraScreenInspector(mh::CameraScreen& screen)
+{
+    // The cameras of the scene, by the name of their nodes.
+    const char* preview = screen.camera().empty() ? "(none)" : screen.camera().c_str();
+    bool found = screen.camera().empty();
+    if (ImGui::BeginCombo("Camera", preview))
+    {
+        if (ImGui::Selectable("(none)", screen.camera().empty()))
+        {
+            screen.setCamera("");
+        }
+        for (const mh::Camera* camera : scene().cameras())
+        {
+            const mh::Node* holder = camera ? camera->node() : nullptr;
+            if (!holder)
+            {
+                continue;
+            }
+            const bool selected = holder->name() == screen.camera();
+            if (ImGui::Selectable(holder->name().c_str(), selected))
+            {
+                screen.setCamera(holder->name());
+            }
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("The node that carries the camera. It need not be the one the game is seen through:\nturn that camera off, or give it a priority after the main one's, and it only draws here.");
+    }
+    for (const mh::Camera* camera : scene().cameras())
+    {
+        found = found || (camera && camera->node() && camera->node()->name() == screen.camera());
+    }
+    if (!found)
+    {
+        ImGui::TextColored(ImVec4(1.f, 0.45f, 0.4f, 1.f), "No active node called '%s' has a camera", screen.camera().c_str());
+    }
+    int size[2] = {screen.width(), screen.height()};
+    if (ImGui::DragInt2("Size", size, 1.f, 16, 4096, "%d px"))
+    {
+        screen.setSize(size[0], size[1]);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("The picture's size. The camera takes that shape while it draws for the screen.");
+    }
+    int every = screen.every();
+    if (ImGui::DragInt("Every", &every, 0.1f, 1, 600, every == 1 ? "every frame" : "every %d frames"))
+    {
+        screen.setEvery(every);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("A picture is a whole frame of the scene drawn once more.\nA screen that need not be smooth draws fewer.");
+    }
+    bool whenVisible = screen.whenVisible();
+    if (ImGui::Checkbox("Only when visible", &whenVisible))
+    {
+        screen.setWhenVisible(whenVisible);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("No picture is drawn while the mesh is out of the game's view.");
+    }
+    int slot = screen.materialSlot();
+    if (ImGui::DragInt("Material", &slot, 0.1f, -1, 64, slot < 0 ? "every one" : "slot %d"))
+    {
+        screen.setMaterialSlot(slot);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("Which material of the mesh shows the picture. A material shared with other meshes\nshows it on all of them: give the screen one of its own.");
+    }
+    ImGui::TextDisabled("It draws in the game. Here the mesh shows its own material.");
 }
 
 void Editor::drawVideoPlayerInspector(mh::VideoPlayer& player)

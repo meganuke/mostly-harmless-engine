@@ -15,6 +15,7 @@
 #include "MostlyHarmless/AnimationClip.h"
 #include "MostlyHarmless/Video.h"
 #include "MostlyHarmless/VideoPlayer.h"
+#include "MostlyHarmless/CameraScreen.h"
 #include "MostlyHarmless/Animator.h"
 #include "MostlyHarmless/Asset.h"
 #include "MostlyHarmless/Camera.h"
@@ -3359,6 +3360,14 @@ void Editor::drawInspector()
             if (drawNodeObjectSectionHeader("Video player", object.get(), toRemove))
             {
                 drawVideoPlayerInspector(*player);
+            }
+        }
+        else if (mh::CameraScreen* screen = object->asCameraScreen())
+        {
+            drew = true;
+            if (drawNodeObjectSectionHeader("Camera screen", object.get(), toRemove))
+            {
+                drawCameraScreenInspector(*screen);
             }
         }
         else if (mh::Animator* animator = object->asAnimator())
@@ -7780,6 +7789,14 @@ void Editor::drawCreateMenuItems()
     {
         ImGui::SetTooltip("On the selected node: a video (.mpg) on the materials of its mesh, a television or a screen.");
     }
+    if (ImGui::MenuItem("Camera screen"))
+    {
+        queueCreateCameraScreen();
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("On the selected node: what another camera of the scene sees, on the materials of its mesh.\nA monitor, a mirror, a map from above. It draws in the game.");
+    }
     if (ImGui::MenuItem("Puppet"))
     {
         queueCreatePuppet();
@@ -7997,6 +8014,12 @@ void Editor::queueCreateExpressionRig()
 void Editor::queueCreateVideoPlayer()
 {
     m_pendingOp = HierarchyOp::CreateVideoPlayer;
+    m_pendingOpNode = m_selected ? m_selected : createParent();
+}
+
+void Editor::queueCreateCameraScreen()
+{
+    m_pendingOp = HierarchyOp::CreateCameraScreen;
     m_pendingOpNode = m_selected ? m_selected : createParent();
 }
 
@@ -8355,6 +8378,14 @@ void Editor::flushHierarchyEdits()
     case HierarchyOp::CreateVideoPlayer:
         // On the node itself: the one with the screen's mesh.
         if (node && scene().addVideoPlayer(node))
+        {
+            clearUiSelection();
+            m_selected = node;
+        }
+        break;
+    case HierarchyOp::CreateCameraScreen:
+        // On the node itself: the one with the screen's mesh.
+        if (node && scene().addCameraScreen(node))
         {
             clearUiSelection();
             m_selected = node;

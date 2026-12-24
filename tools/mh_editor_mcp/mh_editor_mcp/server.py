@@ -178,7 +178,7 @@ def create_node(
     meshId: str = "",
     materialId: str = "",
 ) -> str:
-    """Create a node. kind: empty|light|camera|particles|line|reactiveFog|cloth|rope|springBones|tailAnimator|wind|swarm|swarmSpawner|meshInstances|destructible|navigation|dungeonBuilder|liquidVolume|liquidEmitter|liquidSurface|expressionRig|videoPlayer|puppet|terrain|sound|animator|sprite|tilemap|collider|character|cube|pyramid|sphere|cone|mesh.
+    """Create a node. kind: empty|light|camera|particles|line|reactiveFog|cloth|rope|springBones|tailAnimator|wind|swarm|swarmSpawner|meshInstances|destructible|navigation|dungeonBuilder|liquidVolume|liquidEmitter|liquidSurface|expressionRig|videoPlayer|cameraScreen|puppet|terrain|sound|animator|sprite|tilemap|collider|character|cube|pyramid|sphere|cone|mesh.
 
     kind=mesh requires meshId (library mesh). The id of a skinned character makes one plain
     node with that id, not the character's tree: duplicate_node the tree the import placed.
@@ -206,6 +206,8 @@ def create_node(
     set_expression_rig).
     kind=videoPlayer puts a Video player on the parent node itself, the one with the screen's mesh: the video goes
     in the albedo of its materials (configure with set_video_player; bring videos in with import_video).
+    kind=cameraScreen puts a Camera screen on the parent node itself, the one with the screen's mesh: what another
+    camera of the scene sees goes in the albedo of its materials (configure with set_camera_screen).
     kind=puppet creates a Puppet, a 2D character drawn from a .mhpuppet file, with the Expression rig that moves it
     (give it its file with set_puppet; make a file from a layered drawing with import_puppet).
     kind=reactiveFog creates a Reactive fog box (configure with set_reactive_fog). kind=terrain creates Terrain (configure with set_terrain). kind=collider/character attach to parent.
@@ -3534,6 +3536,47 @@ def set_video_player(
     if bus:
         params["bus"] = bus
     return _call("set_video_player", params)
+
+
+@mcp.tool()
+def set_camera_screen(
+    name: str,
+    camera: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    every: int | None = None,
+    whenVisible: bool | None = None,
+    materialSlot: int | None = None,
+) -> str:
+    """Set the Camera screen on a node (create_node kind=cameraScreen puts one there): the mesh of the node
+    shows what another camera of the scene sees. A monitor, a mirror, the sight of a scope, a map from above.
+
+    camera is the name of the node that carries the camera (create_node kind=camera). It need not be the
+    camera the game is seen through: set_camera enabled=false, or a priority after the main camera's, keeps
+    it from ever being, and it still draws for the screen. width and height are the picture's size in pixels,
+    16..4096 (512 x 288 by default); the camera takes that shape while it draws for the screen. The picture
+    goes in the albedo of the materials of the mesh on the same node: every one (materialSlot -1, the
+    default) or the one at materialSlot. A material shared with other meshes shows it there too, so give the
+    screen a material of its own (create_material, assign_mesh_material).
+    Each picture is a whole frame of the scene drawn once more, so: every (1..600, default 1) draws a new one
+    only every that many frames, and whenVisible (default true) draws none while the mesh is out of the
+    game's view. It draws in the game (play_game); in the editor the mesh shows its own material.
+    The reply gives every setting, materials (how many the mesh has), hasMesh and cameraFound (an active node
+    of that name with a camera is in the scene). Errors: no_camera_screen_on_node, bad_camera, bad_width,
+    bad_height, bad_every, bad_whenVisible, bad_material_slot; nothing changes on an error.
+    """
+    params: dict[str, Any] = {"name": name}
+    for key, val in (
+        ("camera", camera),
+        ("width", width),
+        ("height", height),
+        ("every", every),
+        ("whenVisible", whenVisible),
+        ("materialSlot", materialSlot),
+    ):
+        if val is not None:
+            params[key] = val
+    return _call("set_camera_screen", params)
 
 
 @mcp.tool()

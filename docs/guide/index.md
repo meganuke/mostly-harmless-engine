@@ -64,7 +64,7 @@ Building a scene:
 | `prefabs` | Listing, instantiating, saving and editing prefabs; copies and linked instances |
 | `left-handed` | Converting the position, rotation and scale of a piece placed in a scene of a left-handed engine, one that negates X when it imports an FBX |
 | `visual-style` | The visual styles and their options, the colour grade, sky and background, per-mesh effects |
-| `lights-camera` | Lights, the camera's projection, depth of field and vignette |
+| `lights-camera` | Lights, the camera's projection, depth of field and vignette, camera screens |
 | `particles` | The particle emitter and all of `set_particle`, emitter trees, the Effekseer importer |
 | `terrain-sprites-lines` | Terrain, sprites and their animation, tilemaps, lines |
 | `sound` | Sound nodes, and how game code reads project files |

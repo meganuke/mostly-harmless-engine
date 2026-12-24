@@ -49,6 +49,7 @@
 #include "MostlyHarmless/UiVideo.h"
 #include "MostlyHarmless/Video.h"
 #include "MostlyHarmless/VideoPlayer.h"
+#include "MostlyHarmless/CameraScreen.h"
 #include "MostlyHarmless/MeshInstances.h"
 #include "MostlyHarmless/VirtualGeometry.h"
 #include "MostlyHarmless/Navigation.h"
@@ -800,6 +801,10 @@ void appendObjectKinds(const mh::Node& node, nlohmann::json& kinds)
         else if (object->asVideoPlayer())
         {
             kinds.push_back("videoPlayer");
+        }
+        else if (object->asCameraScreen())
+        {
+            kinds.push_back("cameraScreen");
         }
         else if (object->asLiquidVolume())
         {
@@ -1652,6 +1657,10 @@ void appendNodeDetailProps(const mh::Scene& scene, const mh::Node& node, nlohman
             kinds.push_back("videoPlayer");
             video = player->clip();
         }
+        else if (object->asCameraScreen())
+        {
+            kinds.push_back("cameraScreen");
+        }
         else if (object->asLiquidVolume())
         {
             kinds.push_back("liquidVolume");
@@ -2393,6 +2402,15 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             if (!scene().addVideoPlayer(parent))
             {
                 return errResult(request, "video_player_refused");
+            }
+            created = parent;
+        }
+        else if (kind == "cameraScreen" || kind == "camerascreen")
+        {
+            // On the parent itself: the node with the screen's mesh.
+            if (!scene().addCameraScreen(parent))
+            {
+                return errResult(request, "camera_screen_refused");
             }
             created = parent;
         }
@@ -9889,6 +9907,94 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             }
         }
         return okResult(request, std::move(result));
+    }
+
+    if (type == "set_camera_screen")
+    {
+        std::string nodeResolveError;
+        mh::Node* node = resolveNode(scene(), params.value("name", ""), &nodeResolveError);
+        if (!node)
+        {
+            return errResult(request, nodeResolveError.empty() ? "node_not_found" : nodeResolveError);
+        }
+        mh::CameraScreen* screen = nullptr;
+        const mh::GameObject* gameObject = nullptr;
+        for (const auto& object : node->objects())
+        {
+            screen = screen ? screen : (object ? object->asCameraScreen() : nullptr);
+            gameObject = gameObject ? gameObject : (object ? object->asGameObject() : nullptr);
+        }
+        if (!screen)
+        {
+            return errResult(request, "no_camera_screen_on_node");
+        }
+        // Refusals first, so a call that is refused changes nothing.
+        if (params.contains("camera") && !params["camera"].is_string())
+        {
+            return errResult(request, "bad_camera");
+        }
+        const auto whole = [&](const char* key, int low, int high) {
+            return !params.contains(key) ||
+                   (params[key].is_number_integer() && params[key].get<int>() >= low && params[key].get<int>() <= high);
+        };
+        if (!whole("width", 16, 4096))
+        {
+            return errResult(request, "bad_width");
+        }
+        if (!whole("height", 16, 4096))
+        {
+            return errResult(request, "bad_height");
+        }
+        if (!whole("every", 1, 600))
+        {
+            return errResult(request, "bad_every");
+        }
+        if (!whole("materialSlot", -1, 1024))
+        {
+            return errResult(request, "bad_material_slot");
+        }
+        if (params.contains("whenVisible") && !params["whenVisible"].is_boolean())
+        {
+            return errResult(request, "bad_whenVisible");
+        }
+        if (params.contains("camera"))
+        {
+            screen->setCamera(params["camera"].get<std::string>());
+        }
+        if (params.contains("width") || params.contains("height"))
+        {
+            screen->setSize(params.value("width", screen->width()), params.value("height", screen->height()));
+        }
+        if (params.contains("every"))
+        {
+            screen->setEvery(params["every"].get<int>());
+        }
+        if (params.contains("whenVisible"))
+        {
+            screen->setWhenVisible(params["whenVisible"].get<bool>());
+        }
+        if (params.contains("materialSlot"))
+        {
+            screen->setMaterialSlot(params["materialSlot"].get<int>());
+        }
+        // Whether the game will find the camera: an active node of that name with a camera.
+        bool cameraFound = false;
+        for (const mh::Camera* camera : scene().cameras())
+        {
+            cameraFound = cameraFound || (camera && camera->node() && camera->node()->name() == screen->camera());
+        }
+        return okResult(
+            request,
+            {{"name", node->name()},
+             {"camera", screen->camera()},
+             {"width", screen->width()},
+             {"height", screen->height()},
+             {"every", screen->every()},
+             {"whenVisible", screen->whenVisible()},
+             {"materialSlot", screen->materialSlot()},
+             {"materials", gameObject ? static_cast<int>(gameObject->materials().size()) : 0},
+             {"hasMesh", gameObject != nullptr && gameObject->mesh() != nullptr},
+             {"cameraFound", cameraFound}});
     }
 
     if (type == "set_video_player")

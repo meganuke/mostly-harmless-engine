@@ -71,6 +71,7 @@ class Destructible;
 class SwarmSpawner;
 class Sound;
 class VideoPlayer;
+class CameraScreen;
 class Sprite;
 class Terrain;
 class Tilemap;
@@ -148,6 +149,7 @@ private:
     void queueCreateWind();
     void queueCreateExpressionRig();
     void queueCreateVideoPlayer();
+    void queueCreateCameraScreen();
     void queueCreatePuppet();
     void queueCreateLiquidVolume();
     void queueCreateLiquidEmitter();
@@ -666,6 +668,7 @@ private:
     bool drawSoftBodyMaterialCombo(std::string& materialId);
     void drawSoundInspector(mh::Sound& sound);
     void drawVideoPlayerInspector(mh::VideoPlayer& player);
+    void drawCameraScreenInspector(mh::CameraScreen& screen);
     void drawAnimatorInspector(mh::Animator& animator);
     float previewClipDuration(const mh::Animator& animator);
     void renderAnimatorPreview();
@@ -974,6 +977,7 @@ private:
         CreateWind,
         CreateExpressionRig,
         CreateVideoPlayer,
+        CreateCameraScreen,
         CreatePuppet,
         CreateLiquidVolume,
         CreateLiquidEmitter,

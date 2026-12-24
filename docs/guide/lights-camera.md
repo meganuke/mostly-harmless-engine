@@ -1,6 +1,6 @@
 # Lights and camera
 
-This topic covers the MCP tools `set_light` and `set_camera`: the fields of a light, the camera's projection, pixel-art view, depth of field and vignette. It also lists the comic and toon options of `set_scene_settings`.
+This topic covers the MCP tools `set_light`, `set_camera` and `set_camera_screen`: the fields of a light, the camera's projection, pixel-art view, depth of field and vignette, and a mesh that shows what a camera sees. It also lists the comic and toon options of `set_scene_settings`.
 
 ## Lights
 
@@ -57,6 +57,23 @@ else if (m_scene.captureState() == mh::Scene::CaptureState::None)
 - One picture at a time: `requestCapture` returns false while another is on its way, and for a camera that is not in the scene.
 - The scene has to be the one the game shows.
 - The editor does not take pictures: there the request fails.
+
+### A camera on a screen
+
+A mesh shows what another camera of the scene sees, every frame: a monitor, a mirror, the sight of a scope, a map from above. `docs/camera-screen.md` is the full reference.
+
+1. Make the second camera: `create_node(kind="camera", name="SecurityCamera")`, placed and turned with `set_transform`. `set_camera(name, enabled=false)` keeps it from ever being the camera the game is seen through; it draws for its screen all the same.
+2. Take the node that has the screen's mesh and give it a material of its own (`create_material`, `assign_mesh_material`). The picture goes into the albedo of the node's materials, and a shared material shows it everywhere that material is used.
+3. `create_node(kind="cameraScreen", parent=<that node>)` puts the screen on that node itself.
+4. `set_camera_screen(name, camera="SecurityCamera", width?, height?, every?, whenVisible?, materialSlot?)`.
+
+- `width` and `height` are the picture's size in pixels, 16 to 4096 each (512 by 288 unless set). The camera takes that shape while it draws for the screen, so give the mesh the same shape.
+- Each picture is a whole frame of the scene drawn once more. `every` (1 to 600) draws a new one only every that many frames, and `whenVisible`, on by default, draws none while the mesh is out of the game's view. A frame draws four pictures at most; more screens take turns.
+- `materialSlot` picks one material of the mesh; `-1`, the default, is every one.
+- The reply says whether the camera is there (`cameraFound`) and whether the node has a mesh (`hasMesh`).
+- It draws in the game (`play_game`). In the editor the mesh shows its own material.
+- The editor's primitive cube shows textures upside down (its v coordinate goes up), and the picture too. Use an imported quad, or turn the node.
+- From a behaviour: `asCameraScreen()` on the node's objects, then `setCamera`, `setSize`, `setEvery`; `texture()` is the picture.
 
 ### Projection
 

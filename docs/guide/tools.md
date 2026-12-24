@@ -45,3 +45,7 @@ This file lists every MCP tool of the editor, grouped by subject. The arguments 
 ## Video
 
 `import_video`, `set_video_player`, and the video fields of `ui_create` and `ui_set`.
+
+## Camera screens
+
+`set_camera_screen`: a mesh that shows what another camera of the scene sees (topic `lights-camera`).
