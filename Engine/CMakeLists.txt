@@ -149,6 +149,7 @@ set(MH_SOURCES
     src/Localization.cpp
     src/Video.cpp
     src/VideoPlayer.cpp
+    src/CameraScreen.cpp
     src/MeshInstances.cpp
     src/InstanceBatch.cpp
     src/Navigation.cpp

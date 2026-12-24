@@ -15,6 +15,7 @@ namespace mh
 class Window;
 class RenderSystem;
 class Scene;
+class CameraScreen;
 class SdlGamepads;
 
 class MH_API BaseGame
@@ -128,6 +129,12 @@ private:
     // The desktop's gamepads (SdlGamepads.h). The web player polls the browser's instead.
     std::unique_ptr<SdlGamepads> m_gamepads;
 #endif
+    // Appended. The frames of the shown scene's CameraScreens (CameraScreen.h), drawn before
+    // the frame the window shows; and the screen whose picture a renderer that reads it
+    // back later still owes, with the frames it has been waited for.
+    void drawCameraScreens();
+    CameraScreen* m_screenAwaited = nullptr;
+    int m_screenWait = 0;
 };
 
 } // namespace mh

@@ -27,6 +27,7 @@
 #include "MostlyHarmless/Audio.h"
 #include "MostlyHarmless/Video.h"
 #include "MostlyHarmless/VideoPlayer.h"
+#include "MostlyHarmless/CameraScreen.h"
 #include "MostlyHarmless/MeshInstances.h"
 #include "MostlyHarmless/Navigation.h"
 #include "MostlyHarmless/DungeonBuilder.h"
@@ -33507,6 +33508,268 @@ void testVideoStream()
 }
 
 // A VideoPlayer on a node with a mesh: the picture goes on the materials and comes off.
+// A CameraScreen: what a camera sees, on a mesh's materials. The game's part (BaseGame) is
+// played by hand here, with a renderer that keeps the size its textures were made at and the
+// pixels they were given.
+void testCameraScreen()
+{
+    class ScreenTextures : public NullRenderSystem
+    {
+    public:
+        int made = 0;
+        int updates = 0;
+        int forgotten = 0;
+        int width = 0;
+        int height = 0;
+        std::vector<std::uint8_t> last;
+        std::unique_ptr<mh::Texture> createDynamicTexture(int w, int h) override
+        {
+            ++made;
+            width = w;
+            height = h;
+            return std::make_unique<mh::Texture>();
+        }
+        bool updateTexture(mh::Texture*, const void* pixels) override
+        {
+            ++updates;
+            const auto* bytes = static_cast<const std::uint8_t*>(pixels);
+            last.assign(bytes, bytes + static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u);
+            return true;
+        }
+        void forgetTexture(mh::Texture* texture) override { forgotten += texture ? 1 : 0; }
+    };
+    const auto cameraOn = [](mh::Node* node) {
+        mh::Camera* found = nullptr;
+        for (const auto& object : node->objects())
+        {
+            found = object && object->asCamera() ? object->asCamera() : found;
+        }
+        return found;
+    };
+    // A picture whose left half is red and whose right half is blue.
+    const auto halves = [](int width, int height) {
+        mh::Image image;
+        image.width = width;
+        image.height = height;
+        image.format = mh::PixelFormat::RGBA8Srgb;
+        image.pixels.assign(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u, 0);
+        for (int y = 0; y < height; ++y)
+        {
+            for (int x = 0; x < width; ++x)
+            {
+                std::uint8_t* pixel = image.pixels.data() + (static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x)) * 4u;
+                pixel[x < width / 2 ? 0 : 2] = 255;
+                pixel[3] = 7;
+            }
+        }
+        return image;
+    };
+    ScreenTextures renderer;
+    mh::Material screenMaterial;
+    mh::Material frame;
+    mh::Texture painted;
+    screenMaterial.setAlbedo(&painted);
+    mh::Mesh quad;
+    {
+        std::vector<mh::Vertex> vertices(4);
+        vertices[0].position = {-0.5f, -0.5f, 0.f};
+        vertices[1].position = {0.5f, -0.5f, 0.f};
+        vertices[2].position = {0.5f, 0.5f, 0.f};
+        vertices[3].position = {-0.5f, 0.5f, 0.f};
+        quad.setVertices(vertices);
+        quad.setIndices({0, 1, 2, 0, 2, 3});
+    }
+    {
+        mh::Scene scene;
+        CHECK(scene.load(
+            nlohmann::json::parse(R"({ "name": "cctv", "kind": "world3d", "nodes": [] })"), "cctv.json", renderer, 1.6f));
+        mh::Node* eye = scene.createCameraNode(&scene.root(), "Eye");
+        mh::Node* spy = scene.createCameraNode(&scene.root(), "Spy");
+        spy->setPosition({50.f, 0.f, 0.f});
+        mh::Camera* eyeCamera = cameraOn(eye);
+        mh::Camera* spyCamera = cameraOn(spy);
+        CHECK(eyeCamera && spyCamera);
+        spyCamera->setEnabled(false);
+        CHECK(scene.camera() == eyeCamera);
+        mh::Node* monitor = scene.createEmptyNode(&scene.root(), "Monitor");
+        monitor->setPosition({0.f, 0.f, -5.f});
+        auto gameObject = std::make_unique<mh::GameObject>();
+        gameObject->setMesh(&quad);
+        gameObject->addMaterial(&screenMaterial);
+        gameObject->addMaterial(&frame);
+        monitor->attach(std::move(gameObject));
+
+        mh::CameraScreen* screen = scene.addCameraScreen(monitor);
+        CHECK(screen != nullptr && scene.addCameraScreen(monitor) == screen && scene.hasCameraScreen(screen));
+        CHECK(screen->width() == 512 && screen->height() == 288 && screen->every() == 1 && screen->whenVisible());
+        CHECK(screen->materialSlot() == -1 && screen->texture() == nullptr && screen->camera().empty() && screen->pictureCount() == 0);
+        screen->setSize(8, 100000);
+        CHECK(screen->width() == 16 && screen->height() == 4096);
+        screen->setSize(64, 32);
+        screen->setEvery(0);
+        CHECK(screen->every() == 1);
+
+        // With no camera named it asks for nothing; with one that is not there, nothing is drawn.
+        std::vector<mh::CameraScreen*> due;
+        scene.cameraScreensDue(due);
+        CHECK(due.empty());
+        screen->setCamera("Nobody");
+        scene.cameraScreensDue(due);
+        CHECK(due.size() == 1 && !scene.beginScreenDraw(*screen) && scene.camera() == eyeCamera && scene.screenAspect() == 0.f);
+
+        // Its frame is seen through its camera, in its shape, whether the camera is on or not.
+        screen->setCamera("Spy");
+        scene.cameraScreensDue(due);
+        CHECK(due.size() == 1 && due[0] == screen);
+        CHECK(scene.beginScreenDraw(*screen) && scene.camera() == spyCamera && near(scene.screenAspect(), 2.f));
+        scene.draw(renderer);
+        const mh::Matrix4 shape = spyCamera->projectionMatrix();
+        CHECK(near(shape.m[5] / shape.m[0], 2.f, 0.001f));
+        scene.endScreenDraw();
+        CHECK(scene.camera() == eyeCamera && scene.screenAspect() == 0.f);
+        // Nothing shows before the first picture.
+        scene.draw(renderer);
+        CHECK(screenMaterial.albedo() == &painted && frame.albedo() == nullptr && renderer.made == 0);
+
+        // The frame's picture, twice as large each way, is brought to the screen's size.
+        screen->show(renderer, halves(128, 64));
+        CHECK(renderer.made == 1 && renderer.width == 64 && renderer.height == 32 && renderer.updates == 1);
+        CHECK(screen->pictureCount() == 1 && screen->texture() != nullptr);
+        const auto pixel = [&](int x, int y) { return renderer.last.data() + (static_cast<std::size_t>(y) * 64u + static_cast<std::size_t>(x)) * 4u; };
+        CHECK(renderer.last.size() == 64u * 32u * 4u && pixel(0, 0)[0] == 255 && pixel(0, 0)[2] == 0 && pixel(0, 0)[3] == 255);
+        CHECK(pixel(31, 31)[0] == 255 && pixel(32, 0)[0] == 0 && pixel(63, 31)[2] == 255 && pixel(63, 31)[3] == 255);
+        // A size that does not divide, and one smaller than the screen.
+        screen->show(renderer, halves(100, 50));
+        CHECK(renderer.updates == 2 && pixel(10, 10)[0] == 255 && pixel(10, 10)[2] == 0 && pixel(50, 20)[0] == 0 && pixel(50, 20)[2] == 255);
+        screen->show(renderer, halves(20, 10));
+        CHECK(renderer.updates == 3 && renderer.made == 1 && pixel(5, 5)[0] == 255 && pixel(60, 30)[2] == 255);
+        // An empty picture changes nothing.
+        screen->show(renderer, mh::Image{});
+        CHECK(renderer.updates == 3 && screen->pictureCount() == 3);
+
+        // The frame the window shows puts it on the materials: every one, or one.
+        scene.draw(renderer);
+        CHECK(screenMaterial.albedo() == screen->texture() && frame.albedo() == screen->texture());
+        screen->setMaterialSlot(1);
+        scene.draw(renderer);
+        CHECK(screenMaterial.albedo() == &painted && frame.albedo() == screen->texture());
+
+        // Every third frame.
+        screen->setEvery(3);
+        screen->show(renderer, halves(64, 32));
+        int asked = 0;
+        for (int i = 0; i < 6; ++i)
+        {
+            scene.cameraScreensDue(due);
+            if (!due.empty())
+            {
+                ++asked;
+                CHECK(i == 2 || i == 5);
+                screen->show(renderer, halves(64, 32));
+            }
+        }
+        CHECK(asked == 2);
+        screen->setEvery(1);
+
+        // Out of the view the game is seen through, no picture is drawn, unless told otherwise.
+        scene.cameraScreensDue(due);
+        CHECK(due.size() == 1);
+        monitor->setPosition({0.f, 0.f, 5.f});
+        scene.cameraScreensDue(due);
+        CHECK(due.empty());
+        screen->setWhenVisible(false);
+        scene.cameraScreensDue(due);
+        CHECK(due.size() == 1);
+        screen->setWhenVisible(true);
+        monitor->setPosition({0.f, 0.f, -5.f});
+        // Not while the scene does not run (the editor).
+        scene.setPhysicsStepping(false);
+        scene.cameraScreensDue(due);
+        CHECK(due.empty());
+        scene.setPhysicsStepping(true);
+
+        // Another size: another texture, and the materials take it.
+        const mh::Texture* before = screen->texture();
+        screen->setSize(32, 32);
+        screen->show(renderer, halves(64, 64));
+        CHECK(renderer.made == 2 && renderer.forgotten == 1 && renderer.width == 32 && renderer.height == 32 && screen->pictureCount() == 1);
+        scene.draw(renderer);
+        CHECK(frame.albedo() == screen->texture() && screenMaterial.albedo() == &painted);
+        (void)before;
+
+        // More screens than a frame draws: four at a time, and the turn goes round.
+        std::vector<mh::CameraScreen*> more{screen};
+        for (int i = 0; i < 5; ++i)
+        {
+            mh::Node* extra = scene.createEmptyNode(&scene.root(), "Extra" + std::to_string(i));
+            mh::CameraScreen* made = scene.addCameraScreen(extra);
+            made->setCamera("Spy");
+            more.push_back(made);
+        }
+        std::vector<int> turns(more.size(), 0);
+        for (int round = 0; round < 3; ++round)
+        {
+            scene.cameraScreensDue(due);
+            CHECK(due.size() == 4);
+            for (mh::CameraScreen* each : due)
+            {
+                for (std::size_t i = 0; i < more.size(); ++i)
+                {
+                    turns[i] += more[i] == each ? 1 : 0;
+                }
+            }
+        }
+        CHECK(std::all_of(turns.begin(), turns.end(), [](int count) { return count == 2; }));
+
+        // It goes with its node: the material has its own texture back.
+        const int forgottenBefore = renderer.forgotten;
+        scene.destroyNode(monitor);
+        scene.update(1.f / 60.f);
+        CHECK(frame.albedo() == nullptr && screenMaterial.albedo() == &painted && renderer.forgotten == forgottenBefore + 1);
+    }
+    // The scene file (a scene of its own: the mesh above is no asset).
+    {
+        mh::Scene scene;
+        mh::Node* monitor = scene.createEmptyNode(&scene.root(), "Monitor");
+        mh::CameraScreen* screen = scene.addCameraScreen(monitor);
+        screen->setCamera("Spy");
+        screen->setSize(320, 180);
+        screen->setEvery(4);
+        screen->setWhenVisible(false);
+        screen->setMaterialSlot(1);
+        const auto dir = std::filesystem::temp_directory_path() / "mh-engine-tests";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        const auto path = dir / "cctv.json";
+        CHECK(scene.save(path));
+        mh::Scene loaded;
+        CHECK(loaded.load(path, renderer, 1.6f));
+        std::filesystem::remove(path, ec);
+        mh::Node* kept = loaded.root().find("Monitor");
+        mh::CameraScreen* read = nullptr;
+        for (const auto& object : kept ? kept->objects() : loaded.root().objects())
+        {
+            read = object && object->asCameraScreen() ? object->asCameraScreen() : read;
+        }
+        CHECK(read && read->camera() == "Spy" && read->width() == 320 && read->height() == 180 && read->every() == 4);
+        CHECK(read && !read->whenVisible() && read->materialSlot() == 1);
+        // What a file leaves out.
+        mh::Scene plain;
+        CHECK(plain.load(
+            nlohmann::json::parse(R"({ "name": "plain", "kind": "world3d", "nodes": [
+                { "name": "Monitor", "objects": [{ "type": "cameraScreen", "camera": "Spy" }] } ] })"),
+            "plain.json", renderer, 1.6f));
+        read = nullptr;
+        kept = plain.root().find("Monitor");
+        for (const auto& object : kept ? kept->objects() : plain.root().objects())
+        {
+            read = object && object->asCameraScreen() ? object->asCameraScreen() : read;
+        }
+        CHECK(read && read->camera() == "Spy" && read->width() == 512 && read->height() == 288 && read->every() == 1);
+        CHECK(read && read->whenVisible() && read->materialSlot() == -1);
+    }
+}
+
 void testVideoPlayer()
 {
     // Textures with no GPU side, counted.
@@ -42868,6 +43131,7 @@ int main()
     {
         testVideoStream();
         testVideoPlayer();
+        testCameraScreen();
         testPcmStream();
         std::printf(g_failed ? "%d check(s) failed\n" : "video checks passed\n", g_failed);
         return g_failed ? 1 : 0;
@@ -42921,6 +43185,7 @@ int main()
     testLocalizedWidgets();
     testVideoStream();
     testVideoPlayer();
+    testCameraScreen();
     testMeshInstances();
     testNavigation();
     testNavigationAvoidance();

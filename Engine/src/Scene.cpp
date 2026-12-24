@@ -11,6 +11,7 @@
 #include "MostlyHarmless/Asset.h"
 #include "MostlyHarmless/Audio.h"
 #include "MostlyHarmless/Camera.h"
+#include "MostlyHarmless/CameraScreen.h"
 #include "MostlyHarmless/CharacterController.h"
 #include "MostlyHarmless/Collider.h"
 #include "MostlyHarmless/Decal.h"
@@ -3488,6 +3489,25 @@ MH_SCENE_NOINLINE bool loadVideoPlayerObject(
     return true;
 }
 
+MH_SCENE_NOINLINE bool loadCameraScreenObject(
+    const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
+{
+    (void)aspect;
+    (void)catalog;
+    (void)untexturedMaterial;
+    auto screen = std::make_unique<CameraScreen>();
+    const auto whole = [&json](const char* key, int fallback) {
+        return json.contains(key) && json[key].is_number() ? static_cast<int>(json[key].get<double>()) : fallback;
+    };
+    screen->setCamera(json.contains("camera") && json["camera"].is_string() ? json["camera"].get<std::string>() : std::string());
+    screen->setSize(whole("width", screen->width()), whole("height", screen->height()));
+    screen->setEvery(whole("every", screen->every()));
+    screen->setWhenVisible(!(json.contains("whenVisible") && json["whenVisible"].is_boolean() && !json["whenVisible"].get<bool>()));
+    screen->setMaterialSlot(whole("materialSlot", -1));
+    node.attach(std::move(screen));
+    return true;
+}
+
 MH_SCENE_NOINLINE bool loadPuppetObject(
     const nlohmann::json& json, Node& node, float aspect, const AssetCatalog& catalog, Material* untexturedMaterial)
 {
@@ -4329,6 +4349,7 @@ const NodeObjectLoader kNodeObjectLoaders[] = {
     {"citybuilder", loadCityBuilderObject},
     {"dungeonbuilder", loadDungeonBuilderObject},
     {"videoplayer", loadVideoPlayerObject},
+    {"camerascreen", loadCameraScreenObject},
     {"puppet", loadPuppetObject},
     {"expressionrig", loadExpressionRigObject},
     {"liquidsurface", loadLiquidSurfaceObject},
@@ -6657,6 +6678,18 @@ nlohmann::json writeNodeObject(
         return json;
     }
 
+    if (const CameraScreen* screen = object.asCameraScreen())
+    {
+        json["type"] = "cameraScreen";
+        json["camera"] = screen->camera();
+        json["width"] = screen->width();
+        json["height"] = screen->height();
+        json["every"] = screen->every();
+        json["whenVisible"] = screen->whenVisible();
+        json["materialSlot"] = screen->materialSlot();
+        return json;
+    }
+
     if (const Puppet* puppet = object.asPuppet())
     {
         json["type"] = "puppet";
@@ -8472,6 +8505,11 @@ Camera* Scene::camera() const
     if (m_captureStage == CaptureStage::Drawing && m_captureCamera)
     {
         return m_captureCamera;
+    }
+    // And the frame of a CameraScreen from its own.
+    if (m_screenCamera)
+    {
+        return m_screenCamera;
     }
     if (m_mainCamera)
     {
@@ -11422,6 +11460,155 @@ VideoPlayer* Scene::addVideoPlayer(Node* node)
     return raw;
 }
 
+CameraScreen* Scene::addCameraScreen(Node* node)
+{
+    if (!node)
+    {
+        return nullptr;
+    }
+    for (const auto& object : node->objects())
+    {
+        if (CameraScreen* existing = object ? object->asCameraScreen() : nullptr)
+        {
+            return existing;
+        }
+    }
+    auto screen = std::make_unique<CameraScreen>();
+    CameraScreen* raw = screen.get();
+    node->attach(std::move(screen));
+    return raw;
+}
+
+void Scene::cameraScreensDue(std::vector<CameraScreen*>& out)
+{
+    out.clear();
+    // Only while the scene runs: in the editor a screen shows its own material.
+    if (!m_physicsStepping || !m_root)
+    {
+        return;
+    }
+    ensureFrameLists();
+    // The view the scene was last drawn with, which at this point of a frame is the one the
+    // game is seen through: a screen out of it needs no picture.
+    const bool viewed = m_givenView || m_poseViewValid;
+    const Frustum view = viewed ? extractFrustum(m_givenView ? m_givenViewProj : m_poseViewProj) : Frustum{};
+    std::vector<CameraScreen*> due;
+    for (NodeObject* object : m_lists.effects)
+    {
+        CameraScreen* screen = object ? object->asCameraScreen() : nullptr;
+        Node* node = screen ? screen->node() : nullptr;
+        if (!node || screen->camera().empty())
+        {
+            continue;
+        }
+        if (screen->whenVisible() && viewed)
+        {
+            const Mesh* mesh = nullptr;
+            for (const auto& other : node->objects())
+            {
+                const GameObject* drawn = other ? other->asGameObject() : nullptr;
+                mesh = drawn && drawn->mesh() ? drawn->mesh() : mesh;
+            }
+            if (mesh && !mesh->bounds().empty)
+            {
+                const Aabb& local = mesh->bounds();
+                const Matrix4& world = node->worldMatrix();
+                Aabb box;
+                for (int corner = 0; corner < 8; ++corner)
+                {
+                    const vector3 at{(corner & 1) ? local.max.x : local.min.x, (corner & 2) ? local.max.y : local.min.y,
+                                     (corner & 4) ? local.max.z : local.min.z};
+                    const vector3 placed{
+                        world.m[0] * at.x + world.m[4] * at.y + world.m[8] * at.z + world.m[12],
+                        world.m[1] * at.x + world.m[5] * at.y + world.m[9] * at.z + world.m[13],
+                        world.m[2] * at.x + world.m[6] * at.y + world.m[10] * at.z + world.m[14]};
+                    if (corner == 0)
+                    {
+                        box.min = placed;
+                        box.max = placed;
+                    }
+                    else
+                    {
+                        box.min = {std::min(box.min.x, placed.x), std::min(box.min.y, placed.y), std::min(box.min.z, placed.z)};
+                        box.max = {std::max(box.max.x, placed.x), std::max(box.max.y, placed.y), std::max(box.max.z, placed.z)};
+                    }
+                }
+                box.empty = false;
+                if (!frustumContains(view, box))
+                {
+                    continue;
+                }
+            }
+        }
+        if (screen->due())
+        {
+            due.push_back(screen);
+        }
+    }
+    // A frame draws no more than this many, each being a frame's work: the rest stay due,
+    // and the turn goes round so that none waits for ever.
+    constexpr std::size_t kMost = 4;
+    if (due.size() <= kMost)
+    {
+        out = std::move(due);
+        return;
+    }
+    for (std::size_t i = 0; i < kMost; ++i)
+    {
+        out.push_back(due[(m_screenTurn + i) % due.size()]);
+    }
+    m_screenTurn += kMost;
+}
+
+bool Scene::beginScreenDraw(CameraScreen& screen)
+{
+    m_screenCamera = nullptr;
+    m_screenAspect = 0.f;
+    if (!m_root || screen.camera().empty())
+    {
+        return false;
+    }
+    ensureFrameLists();
+    const Node* holder = m_root->find(screen.camera());
+    for (Camera* camera : m_lists.cameras)
+    {
+        if (holder && camera && camera->node() == holder && holder->activeInHierarchy())
+        {
+            m_screenCamera = camera;
+            break;
+        }
+    }
+    if (!m_screenCamera)
+    {
+        return false;
+    }
+    m_screenAspect = static_cast<float>(screen.width()) / static_cast<float>(screen.height());
+    return true;
+}
+
+void Scene::endScreenDraw()
+{
+    m_screenCamera = nullptr;
+    m_screenAspect = 0.f;
+}
+
+bool Scene::hasCameraScreen(const CameraScreen* screen) const
+{
+    if (!screen)
+    {
+        return false;
+    }
+    ensureFrameLists();
+    for (const NodeObject* object : m_lists.effects)
+    {
+        if (object == screen)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 void Scene::setVideosHeld(bool held)
 {
     m_videosHeld = held;
@@ -11785,7 +11972,7 @@ bool isEffect(NodeObject& object)
     return object.asParticleEmitter() || object.asSprite() || object.asSound() || object.asTilemap() ||
            object.asLineRenderer() || object.asReactiveFog() || object.asCloth() || object.asRope() || object.asSoftBody() || object.asSpringBones() || object.asTailAnimator() || object.asWind() || object.asRagdoll() ||
            object.asSwarm() || object.asSwarmSpawner() || object.asLiquidVolume() || object.asLiquidEmitter() ||
-           object.asLiquidSurface() || object.asExpressionRig() || object.asPuppet() || object.asVideoPlayer() ||
+           object.asLiquidSurface() || object.asExpressionRig() || object.asPuppet() || object.asVideoPlayer() || object.asCameraScreen() ||
            object.asMeshInstances() || object.asVirtualGeometry() || object.asNavigation() || object.asNavAgent() || object.asDungeonBuilder() ||
            object.asCityBuilder() || object.asDestructible();
 }
@@ -12662,6 +12849,12 @@ void Scene::submitRenderables(RenderSystem& renderSystem)
         if (player && player->node())
         {
             player->prepareDraw(renderSystem, *player->node());
+        }
+        // And the screens that show a camera: the picture they were last given.
+        CameraScreen* screen = object ? object->asCameraScreen() : nullptr;
+        if (screen && screen->node())
+        {
+            screen->prepareDraw(*screen->node());
         }
     }
     // Read-only: drawing queues work, it does not change the tree. The index walk and the
@@ -14786,6 +14979,10 @@ void Scene::destroyGpu(RenderSystem& renderSystem)
                 {
                     player->releaseGpu();
                 }
+                if (CameraScreen* screen = object ? object->asCameraScreen() : nullptr)
+                {
+                    screen->releaseGpu();
+                }
                 if (MeshInstances* copies = object ? object->asMeshInstances() : nullptr)
                 {
                     copies->releaseGpu();
@@ -14880,7 +15077,13 @@ void Scene::draw(RenderSystem& renderSystem)
         const int fbWidth = renderSystem.framebufferWidth();
         const int fbHeight = renderSystem.framebufferHeight();
         active->setViewportPixels(fbWidth, fbHeight);
-        if (fbWidth > 0 && fbHeight > 0)
+        if (m_screenAspect > 0.f)
+        {
+            // A screen's frame: drawn in the screen's shape over the whole picture, which is
+            // then brought to the screen's size.
+            active->setAspect(m_screenAspect);
+        }
+        else if (fbWidth > 0 && fbHeight > 0)
         {
             active->setAspect(static_cast<float>(fbWidth) / static_cast<float>(fbHeight));
         }

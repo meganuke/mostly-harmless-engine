@@ -15,7 +15,7 @@ Paths are relative to the engine's folder. An agent making a game works through 
 - [Virtual geometry](guide/virtual-geometry.md): dense meshes drawn by clusters at the detail the view needs
 - [Prefabs](guide/prefabs.md): listing, instantiating, saving and editing prefabs; linked instances
 - [Visual style](guide/visual-style.md): the visual styles and their options, colour grade, sky
-- [Lights and camera](guide/lights-camera.md): lights, projection, depth of field, vignette
+- [Lights and camera](guide/lights-camera.md): lights, projection, depth of field, vignette, camera screens
 - [Particles](guide/particles.md): the particle emitter and the Effekseer importer
 - [Terrain, sprites and lines](guide/terrain-sprites-lines.md): terrain, sprites, tilemaps, lines
 - [Sound](guide/sound.md): sound nodes, and reading project files from game code
@@ -50,6 +50,7 @@ Paths are relative to the engine's folder. An agent making a game works through 
 - [UI](ui.md): the UI document format, widgets, atlases, fonts, tweens
 - [Audio](audio.md): the audio API, buses, 3D sound, music, reverb, the Sound node
 - [Video](video.md): the video format, players, cutscenes
+- [Camera screens](camera-screen.md): a mesh that shows what a camera of the scene sees
 - [Terrain](terrain.md): the terrain API and its layered texturing
 - [Watercolor textures](watercolor-textures.md): textures for the watercolor comic style
 - [Mesh format](mesh-format.md): the `.mhmesh` file, byte by byte, and the `.mhvmesh` of a virtualized mesh

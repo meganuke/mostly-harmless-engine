@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MostlyHarmless/CameraScreen.h"
 #include "MostlyHarmless/Mesh.h"
 #include "MostlyHarmless/Types.h"
 
@@ -100,6 +101,8 @@ private:
     std::unique_ptr<mh::Window> m_window;
     std::unique_ptr<mh::RenderSystem> m_renderer;
     bool m_sdl = false;
+    // The screen whose picture is still owed (mh::drawCameraScreens).
+    mh::CameraScreenWait m_screens;
 };
 
 double seconds();

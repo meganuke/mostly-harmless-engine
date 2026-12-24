@@ -12571,4 +12571,251 @@ CaseResult runT60(Session* session)
     return result;
 }
 
+// T61: a camera on a screen. The camera the picture is taken through looks at a monitor,
+// a quad of 4 m by 2.25 m six metres away, against a green background. The monitor carries a
+// CameraScreen of a second camera a kilometre away, which sees a red box up and to the left
+// of the middle of its view against a blue background. So the monitor, which is the middle
+// third of the picture, has to be blue with a red patch in its upper left quarter, and what
+// is round it green. Then the cost: the same frame with the screen drawing and with it off.
+CaseResult runT61(Session* session)
+{
+    CaseResult result;
+    result.id = "T61";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    scene.lighting().ambient = {1.f, 1.f, 1.f};
+    const auto cameraOf = [](mh::Node* node) {
+        mh::Camera* camera = nullptr;
+        for (const auto& object : node->objects())
+        {
+            camera = object && object->asCamera() ? object->asCamera() : camera;
+        }
+        return camera;
+    };
+    constexpr float kFov = 60.f;
+    constexpr float kAway = 6.f;
+    mh::Camera* eye = addCamera(scene, {0.f, 0.f, kAway}, kFov, 100.f);
+    mh::Node* spyNode = scene.createCameraNode(&scene.root(), "Spy");
+    spyNode->setPosition({1000.f, 0.f, kAway});
+    mh::Camera* spy = cameraOf(spyNode);
+    if (!eye || !spy)
+    {
+        result.check(false, "scene", "the cameras could not be made");
+        return result;
+    }
+    eye->setBackground({0.1f, 0.6f, 0.1f});
+    spy->setPerspective(kFov, 16.f / 9.f, 0.1f, 100.f);
+    spy->setBackground({0.1f, 0.1f, 0.8f});
+    // Never the one the game is seen through.
+    spy->setEnabled(false);
+
+    // The monitor: a quad facing the camera, its picture's first row along its top edge.
+    mh::Mesh quad;
+    {
+        std::vector<mh::Vertex> corners(4);
+        const float x = 2.f;
+        const float y = 1.125f;
+        const mh::vector3 places[4] = {{-x, y, 0.f}, {-x, -y, 0.f}, {x, -y, 0.f}, {x, y, 0.f}};
+        const mh::vector2 coords[4] = {{0.f, 0.f}, {0.f, 1.f}, {1.f, 1.f}, {1.f, 0.f}};
+        for (int i = 0; i < 4; ++i)
+        {
+            corners[static_cast<std::size_t>(i)].position = places[i];
+            corners[static_cast<std::size_t>(i)].texCoord = coords[i];
+            corners[static_cast<std::size_t>(i)].normal = {0.f, 0.f, 1.f};
+            corners[static_cast<std::size_t>(i)].tangent = {1.f, 0.f, 0.f};
+        }
+        quad.setVertices(std::move(corners));
+        quad.setIndices({0, 1, 2, 0, 2, 3});
+        quad.addSubMesh({"", 0, 6});
+    }
+    mh::Material glass;
+    prepareLit(glass);
+    glass.setRoughness(1.f);
+    mh::Node* monitor = scene.createEmptyNode(&scene.root(), "Monitor");
+    {
+        auto drawn = std::make_unique<mh::GameObject>();
+        drawn->setMesh(&quad);
+        drawn->addMaterial(&glass);
+        monitor->attach(std::move(drawn));
+    }
+    mh::CameraScreen* screen = scene.addCameraScreen(monitor);
+    screen->setCamera("Spy");
+    screen->setSize(480, 270);
+
+    // What the second camera sees: a red box, up and to the left of the middle.
+    mh::Material red;
+    prepareLit(red);
+    red.setAlbedoColor({0.9f, 0.05f, 0.05f});
+    red.setRoughness(1.f);
+    auto box = makeBox(0.f);
+    {
+        std::vector<std::uint32_t> outward(box->indices(), box->indices() + box->indexCount());
+        for (std::size_t at = 0; at + 2 < outward.size(); at += 3)
+        {
+            std::swap(outward[at + 1], outward[at + 2]);
+        }
+        box->setIndices(std::move(outward));
+    }
+    const mh::Matrix4 boxWorld = mh::Matrix4::translation({1000.f - 2.f, 1.2f, 0.f}) * mh::Matrix4::scale({1.5f, 1.5f, 1.5f});
+    session->onDraw = [&]() { renderer.drawMesh(*box, red, boxWorld, 0, box->indexCount()); };
+
+    for (int i = 0; i < 12; ++i)
+    {
+        session->frame(scene, kDt, true, nullptr);
+    }
+    result.check(
+        screen->pictureCount() >= 8 && screen->texture() != nullptr && glass.albedo() == screen->texture(),
+        "pictures",
+        "the screen was given " + std::to_string(screen->pictureCount()) + " pictures in 12 frames and its material shows them");
+
+    mh::Image shot;
+    bool taken = false;
+    const auto shoot = [&]() {
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+    };
+    shoot();
+    if (const char* dump = std::getenv("MH_BENCH_DUMP"); dump && taken)
+    {
+        const std::filesystem::path file = std::filesystem::path(dump) /
+            (std::string(session->rendererName()) + "-t61-screen-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+        if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+        {
+            std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+            std::fclose(out);
+        }
+    }
+    // Where the monitor is in the picture, and which of the three colours leads at a place
+    // of it given from its top left corner (0 to 1 each way). 'r', 'g', 'b', or '?'.
+    const float tall = 2.f * std::tan(kFov * 0.5f * 3.14159265f / 180.f) * kAway;
+    const float shareY = 2.25f / tall;
+    const float shareX = 4.f / (tall * (taken ? static_cast<float>(shot.width) / static_cast<float>(shot.height) : 16.f / 9.f));
+    const auto leads = [&](float u, float v, bool onMonitor) -> char {
+        if (!taken)
+        {
+            return '?';
+        }
+        const float x = onMonitor ? 0.5f + (u - 0.5f) * shareX : u;
+        const float y = onMonitor ? 0.5f + (v - 0.5f) * shareY : v;
+        const int px = std::clamp(static_cast<int>(x * static_cast<float>(shot.width)), 0, shot.width - 1);
+        const int py = std::clamp(static_cast<int>(y * static_cast<float>(shot.height)), 0, shot.height - 1);
+        int sum[3] = {0, 0, 0};
+        for (int dy = -2; dy <= 2; ++dy)
+        {
+            for (int dx = -2; dx <= 2; ++dx)
+            {
+                const int sx = std::clamp(px + dx, 0, shot.width - 1);
+                const int sy = std::clamp(py + dy, 0, shot.height - 1);
+                const std::uint8_t* pixel = &shot.pixels[(static_cast<std::size_t>(sy) * static_cast<std::size_t>(shot.width) + static_cast<std::size_t>(sx)) * 4u];
+                sum[0] += pixel[0];
+                sum[1] += pixel[1];
+                sum[2] += pixel[2];
+            }
+        }
+        const int most = std::max({sum[0], sum[1], sum[2]});
+        const int next = sum[0] + sum[1] + sum[2] - most - std::min({sum[0], sum[1], sum[2]});
+        if (most < 25 * 40 || most - next < 25 * 25)
+        {
+            return '?';
+        }
+        return most == sum[0] ? 'r' : (most == sum[1] ? 'g' : 'b');
+    };
+    // The box: 2 m left and 1.2 m up of the middle of a view 12.3 m by 6.9 m, 1.5 m across.
+    std::string seen;
+    seen += leads(0.34f, 0.33f, true);
+    seen += leads(0.85f, 0.2f, true);
+    seen += leads(0.85f, 0.85f, true);
+    seen += leads(0.2f, 0.85f, true);
+    seen += leads(0.66f, 0.67f, true);
+    seen += leads(0.34f, 0.67f, true);
+    seen += leads(0.66f, 0.33f, true);
+    std::string round;
+    round += leads(0.1f, 0.1f, false);
+    round += leads(0.9f, 0.1f, false);
+    round += leads(0.1f, 0.9f, false);
+    round += leads(0.9f, 0.9f, false);
+    round += leads(0.5f, 0.08f, false);
+    result.check(
+        taken && seen == "rbbbbbb" && round == "ggggg",
+        "picture",
+        "on the monitor, at the box and at six places off it: " + seen + " (rbbbbbb); round the monitor: " + round + " (ggggg)");
+
+    // The same with temporal anti-aliasing on, whose jitter and resolve the frames drawn for
+    // the screen take no part in.
+    {
+        const mh::AntiAliasing before = renderer.antiAliasing();
+        renderer.setAntiAliasing(mh::AntiAliasing::Taa);
+        for (int i = 0; i < 16; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+        }
+        shoot();
+        std::string held;
+        held += leads(0.34f, 0.33f, true);
+        held += leads(0.85f, 0.2f, true);
+        held += leads(0.2f, 0.85f, true);
+        held += leads(0.1f, 0.1f, false);
+        held += leads(0.9f, 0.1f, false);
+        held += leads(0.1f, 0.9f, false);
+        held += leads(0.9f, 0.9f, false);
+        result.check(
+            taken && held == "rbbgggg",
+            "history",
+            "with temporal anti-aliasing on, at the box, at two places of the monitor and at the picture's four corners: " + held +
+                " (rbbgggg)");
+        renderer.setAntiAliasing(before);
+        for (int i = 0; i < 4; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+        }
+    }
+
+    // The camera that draws for the screen takes the screen's shape, and the one the
+    // picture is taken through keeps the window's.
+    {
+        const mh::Matrix4 spyShape = spy->projectionMatrix();
+        const mh::Matrix4 eyeShape = eye->projectionMatrix();
+        const float window = taken ? static_cast<float>(shot.width) / static_cast<float>(shot.height) : 0.f;
+        result.check(
+            std::fabs(spyShape.m[5] / spyShape.m[0] - 16.f / 9.f) < 0.01f && std::fabs(eyeShape.m[5] / eyeShape.m[0] - window) < 0.01f,
+            "shapes",
+            "the screen's camera draws " + num(spyShape.m[5] / spyShape.m[0]) + " wide for one high, the window's " + num(eyeShape.m[5] / eyeShape.m[0]));
+    }
+
+    // What it costs: a frame of the scene more for each picture.
+    const auto median = [&](int frames) {
+        std::vector<float> times;
+        for (int i = 0; i < frames; ++i)
+        {
+            times.push_back(session->frame(scene, kDt, true, nullptr).wallMs);
+        }
+        return medianOf(times);
+    };
+    const float with = median(60);
+    monitor->setActive(false);
+    session->frame(scene, kDt, true, nullptr);
+    const float without = median(60);
+    monitor->setActive(true);
+    screen->setEvery(4);
+    session->frame(scene, kDt, true, nullptr);
+    const float everyFourth = median(60);
+    result.extra["frameMsWithScreen"] = with;
+    result.extra["frameMsWithout"] = without;
+    result.extra["frameMsEveryFourth"] = everyFourth;
+    result.check(
+        with > 0.f && without > 0.f,
+        "cost",
+        "a frame takes " + num(with) + " ms with the screen drawing every frame, " + num(everyFourth) + " ms (median) drawing every fourth, and " +
+            num(without) + " ms with it off");
+    session->onDraw = nullptr;
+    return result;
+}
+
 } // namespace bench

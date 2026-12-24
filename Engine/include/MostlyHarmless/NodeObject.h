@@ -15,6 +15,7 @@ class Wind;
 class ExpressionRig;
 class Puppet;
 class VideoPlayer;
+class CameraScreen;
 class LiquidEmitter;
 class LiquidSurface;
 class LiquidVolume;
@@ -82,7 +83,8 @@ enum class NodeObjectKind
     VirtualGeometry,
     Destructible,
     TailAnimator,
-    Wind
+    Wind,
+    CameraScreen
 };
 
 class MH_API NodeObject
@@ -167,6 +169,8 @@ public:
     const TailAnimator* asTailAnimator() const;
     Wind* asWind();
     const Wind* asWind() const;
+    CameraScreen* asCameraScreen();
+    const CameraScreen* asCameraScreen() const;
 
 protected:
     explicit NodeObject(NodeObjectKind kind);

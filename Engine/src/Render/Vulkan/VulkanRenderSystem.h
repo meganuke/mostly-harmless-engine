@@ -156,6 +156,8 @@ public:
     void noteScreenOcclusion(int aoMode, bool cavity, bool contact) override;
     bool requestPresentedCapture() override;
     bool requestHiddenCapture() override;
+    bool presentedCaptureArmed() const override { return m_presentCaptureArmed; }
+    bool requestHiddenFrameInto(Texture* target) override;
     bool takePresentedCapture(Image& out) override;
 
 private:
@@ -629,6 +631,15 @@ private:
     void splitGeometryPass(VkCommandBuffer commandBuffer);
     std::array<Frame, kMaxFrames> m_frames{};
     uint32_t m_frameIndex = 0;
+    // A frame that is not shown (requestHiddenCapture, requestHiddenFrameInto) is another
+    // camera's: it is drawn in the last slot, and for kSideFrames frames after one the
+    // frames that are shown keep to the first, so that what each slot holds from the frame
+    // before (the histories of the temporal resolve and of the indirect light, the worlds
+    // the motion is measured from) stays one camera's. m_lastSlot: the slot of the frame
+    // submitted last.
+    static constexpr int kSideFrames = 240;
+    int m_sideFrames = 0;
+    uint32_t m_lastSlot = 0;
     static constexpr std::uint32_t kGpuStampCount = 7;
     float m_timestampPeriod = 0.f;
     std::uint32_t m_timestampValidBits = 0;
@@ -952,6 +963,9 @@ private:
     std::vector<UiDraw> m_uiDraws;
 
     bool copyPresentedColor(VkCommandBuffer commandBuffer);
+    // The swapchain image of this frame scaled into a dynamic texture (requestHiddenFrameInto).
+    void blitPresentedInto(VkCommandBuffer commandBuffer, Texture* target);
+    Texture* m_frameTarget = nullptr;
     bool ensurePresentReadback(VkDeviceSize bytes);
     void publishPresentReadback();
     void destroyPresentReadback();

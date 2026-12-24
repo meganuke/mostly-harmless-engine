@@ -52,6 +52,7 @@ class CharacterController;
 class Collider;
 class Sound;
 class VideoPlayer;
+class CameraScreen;
 class Rope;
 class Joint;
 class Vehicle;
@@ -414,6 +415,20 @@ public:
     Sound* addSound(Node* node);
     // A VideoPlayer on the node (VideoPlayer.h), or the one it has.
     VideoPlayer* addVideoPlayer(Node* node);
+    // A CameraScreen on the node (CameraScreen.h), or the one it has.
+    CameraScreen* addCameraScreen(Node* node);
+    // The game's side (BaseGame), for the scene it shows and while it runs. The screens a
+    // picture is to be drawn for in this frame, four at most: the others wait their turn.
+    void cameraScreensDue(std::vector<CameraScreen*>& out);
+    // The frame of a screen is drawn between beginScreenDraw, false when its camera is not
+    // in the scene, and endScreenDraw: the scene is seen through that camera meanwhile, in
+    // the screen's shape (screenAspect: width over height, 0 when no screen is being drawn).
+    bool beginScreenDraw(CameraScreen& screen);
+    void endScreenDraw();
+    float screenAspect() const { return m_screenAspect; }
+    // Whether a screen is still one of the scene's and active: for a picture that comes
+    // some frames after it was drawn.
+    bool hasCameraScreen(const CameraScreen* screen) const;
     // Holds every VideoPlayer (picture and sound) while the world is paused, and lets them
     // go on after. The game calls it when its pause changes.
     void setVideosHeld(bool held);
@@ -850,6 +865,11 @@ private:
     Matrix4 m_givenViewProj = Matrix4::identity();
     vector3 m_givenEye;
     bool m_givenView = false;
+    // Appended. The camera of the CameraScreen whose frame is being drawn, the shape it
+    // takes, and whose turn it is when more screens are due than a frame draws.
+    Camera* m_screenCamera = nullptr;
+    float m_screenAspect = 0.f;
+    std::size_t m_screenTurn = 0;
 };
 
 } // namespace mh

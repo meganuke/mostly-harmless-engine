@@ -632,6 +632,20 @@ public:
     // glint between its iris and its lid). No-op when that call did not queue a draw.
     // Leaves the pending flag, so tagTransparentOrder may follow.
     virtual void tagTransparentSorted() {}
+    // Appended. Whether requestPresentedCapture has been called and the frame it is for is
+    // still to be drawn: whoever would draw a frame of its own first (drawCameraScreens)
+    // waits, since that frame would be the one captured.
+    virtual bool presentedCaptureArmed() const { return false; }
+    // Appended. As requestHiddenCapture, with the picture kept on the GPU: the frame begun
+    // next is drawn whole and not shown, and what would have been presented is put in
+    // `target`, a texture from createDynamicTexture, brought to its size. Nothing is read
+    // back. False when the renderer cannot, or not into that texture: nothing is armed, and
+    // the caller has requestHiddenCapture and updateTexture left.
+    virtual bool requestHiddenFrameInto(Texture* target)
+    {
+        (void)target;
+        return false;
+    }
     const vector3& clearColor() const { return m_clearColor; }
     void setCullingMask(std::uint32_t mask) { m_cullingMask = mask; }
     std::uint32_t cullingMask() const { return m_cullingMask; }

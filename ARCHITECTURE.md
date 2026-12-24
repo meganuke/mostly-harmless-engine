@@ -83,6 +83,18 @@ A minimized window has no size, and a game may be opened that way. It runs all t
 - Vulkan copies the swapchain image and does not present it; the next frame acquires no image and draws into the one kept (`m_imageHeld`).
 - WebGPU reads its final target and skips the blit to the canvas. In a browser the copy is mapped some frames later (`collectCaptureAsync`), so `BaseGame::collectCapture` asks again each frame.
 
+A `CameraScreen` (`CameraScreen.h`) is the same frame drawn every frame, for a mesh that shows what a camera sees. `drawCameraScreens`, which `BaseGame` calls after `drawCaptureFrame`, asks the scene for the screens that are due (`Scene::cameraScreensDue`: active, with a camera named, their mesh in the view the scene was last drawn with unless `whenVisible` is off, their turn by `every`, four a frame at most) and draws a frame for each between `Scene::beginScreenDraw` and `endScreenDraw`, which make `Scene::camera()` answer the screen's camera and give it the screen's shape (`screenAspect`). The picture goes into the screen's texture, one from `createDynamicTexture`, which `CameraScreen::prepareDraw` puts on the mesh's materials before the meshes of the next frame are drawn, as a `VideoPlayer` does.
+
+`RenderSystem::requestHiddenFrameInto(texture)` is `requestHiddenCapture` with the picture kept on the GPU, scaled into the texture at the end of the frame:
+
+- Vulkan blits the swapchain image (`blitPresentedInto`), when its format is an sRGB one.
+- OpenGL blits the back buffer, turned over (`blitBackBufferInto`); a window with several samples a pixel is first brought to one in a buffer of its own size.
+- WebGPU draws its final target into the texture with four taps a pixel (`drawOffscreenInto`), and the texture's sRGB format does the encode. A one-level texture is made with `RenderAttachment` for this.
+
+Where the renderer answers false, `drawCameraScreens` falls back on `requestHiddenCapture`, brings the picture to the screen's size on the CPU and writes it with `updateTexture`.
+
+A frame that is not shown is another camera's, and the renderers keep it out of what the shown frames carry from one to the next. None of them jitters it or resolves it with temporal anti-aliasing, and none lets it store the worlds the motion vectors are measured from. Vulkan, whose histories are one for each frame in flight, draws it in the last slot and, for `kSideFrames` frames after one, draws the frames that are shown in the first slot only, so each slot's history stays one camera's. OpenGL skips the one-frame temporal resolve for it and puts the indirect light's history aside while it is drawn (`swapSideHistory`). WebGPU resolves it with SMAA alone.
+
 Notes on step 7:
 
 - The optional camera occlusion (ambient occlusion, cavity, contact shadows) runs in the lighting pass when that camera enables it.

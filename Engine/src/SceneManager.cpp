@@ -951,7 +951,12 @@ void SceneManager::drawRunning(RenderSystem& renderSystem)
     const int fbWidth = renderSystem.framebufferWidth();
     const int fbHeight = renderSystem.framebufferHeight();
     camera->setViewportPixels(fbWidth, fbHeight);
-    if (fbWidth > 0 && fbHeight > 0)
+    if (view.screenAspect() > 0.f)
+    {
+        // The frame of a CameraScreen, in the screen's shape.
+        camera->setAspect(view.screenAspect());
+    }
+    else if (fbWidth > 0 && fbHeight > 0)
     {
         camera->setAspect(static_cast<float>(fbWidth) / static_cast<float>(fbHeight));
     }

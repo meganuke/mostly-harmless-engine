@@ -298,8 +298,26 @@ void OpenGLRenderSystem::applyRenderSize()
     glViewport(0, 0, m_width, m_height);
 }
 
+void OpenGLRenderSystem::swapSideHistory()
+{
+    std::swap(m_indirectHistory, m_sideIndirectHistory);
+    std::swap(m_indirectHistoryFbo, m_sideIndirectHistoryFbo);
+    std::swap(m_indirectPrev, m_sideIndirectPrev);
+    std::swap(m_indirectValid, m_sideIndirectValid);
+    m_sideHistoryIn = !m_sideHistoryIn;
+    if (m_sideHistoryIn)
+    {
+        // What the last frame of another camera left there is not this one's either.
+        m_indirectValid = false;
+    }
+}
+
 void OpenGLRenderSystem::beginFrame()
 {
+    if (m_sideHistoryIn != m_hiddenFrame)
+    {
+        swapSideHistory();
+    }
     m_instancedDraws.clear();
     if (m_meshes)
     {
@@ -420,7 +438,8 @@ bool OpenGLRenderSystem::taaActive() const
 {
     // The debug views skip the tonemap, and with it the resolve: a jittered frame would
     // only shake.
-    return antiAliasing() == AntiAliasing::Taa && !m_taaBroken && !debugGBuffer() && !debugOverdraw() &&
+    // Nor does a frame that is not shown take part: the history is the shown camera's.
+    return antiAliasing() == AntiAliasing::Taa && !m_taaBroken && !m_hiddenFrame && !debugGBuffer() && !debugOverdraw() &&
            m_targets.aaFbo() != 0 && m_targets.aaId() != 0;
 }
 
@@ -569,6 +588,11 @@ void OpenGLRenderSystem::waitIdle()
 
 void OpenGLRenderSystem::forgetTexture(Texture* texture)
 {
+    if (texture && texture == m_frameTarget)
+    {
+        // The frame that was to be put in it is no longer put anywhere.
+        m_frameTarget = nullptr;
+    }
     // The scene that owned the grade's table is letting it go.
     if (texture && texture == colorGradeLut())
     {
@@ -3783,6 +3807,20 @@ void OpenGLRenderSystem::destroyMeshPreview()
     }
     m_previewMvp = -1;
     m_previewModel = -1;
+    if (m_frameTargetFbo)
+    {
+        glDeleteFramebuffers(1, &m_frameTargetFbo);
+        m_frameTargetFbo = 0;
+    }
+    if (m_frameResolveFbo)
+    {
+        glDeleteFramebuffers(1, &m_frameResolveFbo);
+        glDeleteRenderbuffers(1, &m_frameResolveColor);
+        m_frameResolveFbo = 0;
+        m_frameResolveColor = 0;
+        m_frameResolveWidth = 0;
+        m_frameResolveHeight = 0;
+    }
     if (m_previewFbo)
     {
         glDeleteFramebuffers(1, &m_previewFbo);
@@ -4595,7 +4633,7 @@ void OpenGLRenderSystem::drawTonemap()
     // by drawTaa: SMAA would show the shake.
     const bool jittered = m_taaJitterNdc[0] != 0.f || m_taaJitterNdc[1] != 0.f;
     const bool taa = aa && taaActive() && drawTaa();
-    if (taa != m_taaDrewLast)
+    if (taa != m_taaDrewLast && !m_hiddenFrame)
     {
         // The other resolve's history is a frame of a different kind.
         m_taaDrewLast = taa;
@@ -4614,9 +4652,10 @@ void OpenGLRenderSystem::drawTonemap()
         // UI draws next, on the composite, and must not go through SMAA or the resolve.
         const OpenGLLinkedProgram* temporal = m_programs ? m_programs->get("temporal") : nullptr;
         const int write = m_temporalWrite == 0 ? 0 : 1;
+        // A frame that is not shown stays spatial: the history is the shown camera's.
         const bool useTemporal = temporal && m_targets.temporalReady() && m_targets.depthSampleId() != 0 &&
-                                 m_targets.temporalFbo(write) != 0;
-        if (!useTemporal)
+                                 m_targets.temporalFbo(write) != 0 && !m_hiddenFrame;
+        if (!useTemporal && !m_hiddenFrame)
         {
             static bool logged = false;
             if (!logged)
@@ -5449,7 +5488,9 @@ void OpenGLRenderSystem::drawMotionVectors()
     // the resolve. Everything else is placed by the camera.
     std::vector<Mover> movers;
     m_hullMotion.clear();
-    if (m_temporalValid)
+    // A frame that is not shown measures no motion and leaves the worlds of the last shown
+    // one as they are.
+    if (m_temporalValid && !m_hiddenFrame)
     {
         // A pose drawn in several spans goes up once.
         std::unordered_map<MotionKey, std::uint32_t, MotionKeyHash> prevOffsets;
@@ -5504,22 +5545,25 @@ void OpenGLRenderSystem::drawMotionVectors()
         }
     }
 
-    m_motionWorld.clear();
-    ++m_motionStamp;
-    for (const OpaqueDraw& draw : m_opaqueDraws)
+    if (!m_hiddenFrame)
     {
-        if (!draw.motionObject)
+        m_motionWorld.clear();
+        ++m_motionStamp;
+        for (const OpaqueDraw& draw : m_opaqueDraws)
         {
-            continue;
+            if (!draw.motionObject)
+            {
+                continue;
+            }
+            const MotionKey key{draw.motionObject, draw.motionSlot};
+            m_motionWorld[key] = draw.world;
+            if (draw.poseCount > 0)
+            {
+                m_motionPoses.keep(key, &m_framePoses[draw.poseFirst], draw.poseCount, m_motionStamp);
+            }
         }
-        const MotionKey key{draw.motionObject, draw.motionSlot};
-        m_motionWorld[key] = draw.world;
-        if (draw.poseCount > 0)
-        {
-            m_motionPoses.keep(key, &m_framePoses[draw.poseFirst], draw.poseCount, m_motionStamp);
-        }
+        m_motionPoses.sweep(m_motionStamp);
     }
-    m_motionPoses.sweep(m_motionStamp);
 
     if (!m_targets.motionReady() || m_targets.motionFbo() == 0 || m_targets.depthId() == 0)
     {
@@ -6161,7 +6205,7 @@ bool OpenGLRenderSystem::virtualGeometryTarget(VirtualGeometryTarget& out) const
     std::memcpy(out.clip, m_rasterViewProj.m, sizeof(out.clip));
     // One history, the frame before, which the motion blur streaks from too
     // (drawMotionVectors).
-    if (m_temporalValid && m_targets.motionReady())
+    if (m_temporalValid && m_targets.motionReady() && !m_hiddenFrame)
     {
         const Matrix4 previous = jitteredClip(m_temporalPrev, m_taaJitterNdc[0], m_taaJitterNdc[1]);
         out.history = true;
@@ -7055,7 +7099,11 @@ void OpenGLRenderSystem::endFrame()
     {
         executePass(pass);
     }
-    ++m_taaFrame;
+    if (!m_hiddenFrame)
+    {
+        // The jitter's turn is the shown frames'.
+        ++m_taaFrame;
+    }
 
     if (m_compositeToTexture)
     {
@@ -7093,6 +7141,120 @@ bool OpenGLRenderSystem::requestHiddenCapture()
     }
     m_hiddenFrame = true;
     return true;
+}
+
+bool OpenGLRenderSystem::requestHiddenFrameInto(Texture* target)
+{
+    auto* gpu = target ? static_cast<OpenGLGpuTexture*>(target->gpu()) : nullptr;
+    // With the picture going to a texture (the editor) the back buffer does not hold it.
+    if (m_compositeToTexture || m_presentCaptureArmed || m_frameTargetBroken || !gpu || gpu->id() == 0 ||
+        gpu->sampler() != GpuSamplerMode::ClampLinear || gpu->format() != GpuTextureFormat::RGBA8Srgb || m_outputWidth <= 0 ||
+        m_outputHeight <= 0)
+    {
+        return false;
+    }
+    m_frameTarget = target;
+    m_hiddenFrame = true;
+    return true;
+}
+
+void OpenGLRenderSystem::blitBackBufferInto(Texture& target)
+{
+    auto* gpu = static_cast<OpenGLGpuTexture*>(target.gpu());
+    if (!gpu || gpu->id() == 0)
+    {
+        return;
+    }
+    GLint previousRead = 0;
+    GLint previousDraw = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousRead);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previousDraw);
+    const GLboolean srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB);
+    const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; ++i)
+    {
+    }
+    // The stored values go across as they are: the back buffer holds the encoded picture,
+    // and so does the texture.
+    if (srgb)
+    {
+        glDisable(GL_FRAMEBUFFER_SRGB);
+    }
+    if (scissor)
+    {
+        glDisable(GL_SCISSOR_TEST);
+    }
+    // A window with several samples a pixel is brought to one first, at its own size: a
+    // copy out of it may neither change the size nor turn the picture over.
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    GLint sampled = 0;
+    glGetIntegerv(GL_SAMPLE_BUFFERS, &sampled);
+    GLuint source = 0;
+    bool copied = true;
+    if (sampled > 0)
+    {
+        if (m_frameResolveFbo == 0)
+        {
+            glGenFramebuffers(1, &m_frameResolveFbo);
+            glGenRenderbuffers(1, &m_frameResolveColor);
+        }
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_frameResolveFbo);
+        if (m_frameResolveWidth != m_outputWidth || m_frameResolveHeight != m_outputHeight)
+        {
+            glBindRenderbuffer(GL_RENDERBUFFER, m_frameResolveColor);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, m_outputWidth, m_outputHeight);
+            glBindRenderbuffer(GL_RENDERBUFFER, 0);
+            glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, m_frameResolveColor);
+            m_frameResolveWidth = m_outputWidth;
+            m_frameResolveHeight = m_outputHeight;
+        }
+        copied = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        if (copied)
+        {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+            glReadBuffer(GL_BACK);
+            glBlitFramebuffer(
+                0, 0, m_outputWidth, m_outputHeight, 0, 0, m_outputWidth, m_outputHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            copied = glGetError() == GL_NO_ERROR;
+            source = m_frameResolveFbo;
+        }
+    }
+    if (copied)
+    {
+        if (m_frameTargetFbo == 0)
+        {
+            glGenFramebuffers(1, &m_frameTargetFbo);
+        }
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_frameTargetFbo);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gpu->id(), 0);
+        copied = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        if (copied)
+        {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
+            glReadBuffer(source == 0 ? GL_BACK : GL_COLOR_ATTACHMENT0);
+            // The back buffer's first row is the bottom one, the texture's the top one.
+            glBlitFramebuffer(
+                0, m_outputHeight, m_outputWidth, 0, 0, 0, target.width(), target.height(), GL_COLOR_BUFFER_BIT, GL_LINEAR);
+            copied = glGetError() == GL_NO_ERROR;
+        }
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    }
+    if (scissor)
+    {
+        glEnable(GL_SCISSOR_TEST);
+    }
+    if (srgb)
+    {
+        glEnable(GL_FRAMEBUFFER_SRGB);
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(previousRead));
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(previousDraw));
+    if (!copied)
+    {
+        // Said once; from now on the picture is read back instead.
+        m_frameTargetBroken = true;
+        logError("OpenGL: the back buffer could not be copied into a texture; camera screens read their picture back");
+    }
 }
 
 bool OpenGLRenderSystem::takePresentedCapture(Image& out)
@@ -7183,6 +7345,11 @@ void OpenGLRenderSystem::present()
             m_presentCapture = Image{};
         }
     }
+    if (m_frameTarget)
+    {
+        blitBackBufferInto(*m_frameTarget);
+        m_frameTarget = nullptr;
+    }
     if (m_hiddenFrame)
     {
         // Read from the back buffer and left there: the next frame is drawn over it.
@@ -7227,6 +7394,13 @@ void OpenGLRenderSystem::destroyGpuTextures()
     m_indirect.reset();
     m_indirectHistory.reset();
     m_indirectValid = false;
+    if (m_sideIndirectHistoryFbo != 0)
+    {
+        glDeleteFramebuffers(1, &m_sideIndirectHistoryFbo);
+        m_sideIndirectHistoryFbo = 0;
+    }
+    m_sideIndirectHistory.reset();
+    m_sideIndirectValid = false;
     if (m_sceneDepthFbo != 0)
     {
         glDeleteFramebuffers(1, &m_sceneDepthFbo);

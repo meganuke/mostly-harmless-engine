@@ -125,6 +125,8 @@ const char* objectKindName(mh::NodeObjectKind kind)
         return "Wind";
     case mh::NodeObjectKind::VideoPlayer:
         return "Video Player";
+    case mh::NodeObjectKind::CameraScreen:
+        return "Camera Screen";
     case mh::NodeObjectKind::MeshInstances:
         return "Mesh Instances";
     case mh::NodeObjectKind::Navigation:

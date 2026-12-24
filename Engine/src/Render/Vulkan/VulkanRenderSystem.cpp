@@ -721,6 +721,18 @@ void VulkanRenderSystem::beginFrame()
         m_shadowHistoryValid = false;
     }
 
+    if (m_hiddenFrame)
+    {
+        // Another camera's frame: the last slot, with nothing in it from the frames before.
+        m_frameIndex = kMaxFrames - 1;
+        m_temporal[m_frameIndex].valid = false;
+        m_indirectValid[m_frameIndex] = false;
+        m_motionWorld[m_frameIndex].clear();
+    }
+    else if (m_sideFrames > 0)
+    {
+        m_frameIndex = 0;
+    }
     Frame& frame = m_frames[m_frameIndex];
     noteCpuFenceBegin();
     const VkResult waited = vkWaitForFences(m_device.device(), 1, &frame.inFlight, VK_TRUE, kGpuWaitNs);
@@ -1062,7 +1074,8 @@ bool VulkanRenderSystem::taaActive() const
 {
     // The debug views skip the tonemap, and with it the resolve: a jittered frame would
     // only shake.
-    return antiAliasing() == AntiAliasing::Taa && !m_taaBroken && !debugGBuffer() && !debugOverdraw() &&
+    // Nor does a frame that is not shown take part: the history is the shown camera's.
+    return antiAliasing() == AntiAliasing::Taa && !m_taaBroken && !m_hiddenFrame && !debugGBuffer() && !debugOverdraw() &&
            m_pipelines.taaResolve() && m_pipelines.taaPresent() && m_pipelines.tonemapAa() && m_targets.aaReady() &&
            m_targets.bloomClearPass();
 }
@@ -1241,8 +1254,13 @@ void VulkanRenderSystem::forgetTexture(Texture* texture)
         }
     }
     // An open frame may have bound the set. Otherwise only the submitted frame can.
-    const uint32_t bin = m_frameOpen ? m_frameIndex : (m_frameIndex + kMaxFrames - 1) % kMaxFrames;
+    const uint32_t bin = m_frameOpen ? m_frameIndex : m_lastSlot;
     m_descriptors.dropTexture(texture, bin);
+    if (texture && texture == m_frameTarget)
+    {
+        // The frame that was to be put in it is no longer put anywhere.
+        m_frameTarget = nullptr;
+    }
     auto dynamic = texture ? m_dynamicUploads.find(texture) : m_dynamicUploads.end();
     if (dynamic != m_dynamicUploads.end())
     {
@@ -5626,7 +5644,7 @@ void VulkanRenderSystem::executePass(FramePassId pass)
                 m_descriptors.writeAa(m_frameIndex, m_targets.aaView(m_frameIndex));
             }
         }
-        if (pass == FramePassId::Tonemap && taa != m_taaDrewLast)
+        if (pass == FramePassId::Tonemap && taa != m_taaDrewLast && !m_hiddenFrame)
         {
             // The other resolve's history is a frame of a different kind.
             m_taaDrewLast = taa;
@@ -6307,6 +6325,12 @@ void VulkanRenderSystem::collectMotion()
         }
         poses.sweep(m_motionStamp);
     };
+    if (m_hiddenFrame)
+    {
+        // Not a frame the window shows: what was presented last stays what it was.
+        remember(worlds, slotPoses);
+        return;
+    }
     parallelFor(2, spreadMotion ? 1u : 2u, [&](std::uint32_t begin, std::uint32_t end, unsigned) {
         for (std::uint32_t which = begin; which < end; ++which)
         {
@@ -7404,6 +7428,7 @@ void VulkanRenderSystem::endFrame()
     {
         // No frame to hide: the next one is shown.
         m_hiddenFrame = false;
+        m_frameTarget = nullptr;
         return;
     }
 
@@ -7522,6 +7547,11 @@ void VulkanRenderSystem::endFrame()
         m_presentCopyRecorded = copyPresentedColor(frame.commandBuffer);
         m_presentCaptureArmed = false;
     }
+    if (m_frameTarget)
+    {
+        blitPresentedInto(frame.commandBuffer, m_frameTarget);
+        m_frameTarget = nullptr;
+    }
 
     vkEndCommandBuffer(frame.commandBuffer);
 
@@ -7583,9 +7613,16 @@ void VulkanRenderSystem::endFrame()
         // Not shown: the image stays acquired for the next frame.
         noteCpuPresentEnd();
         m_imageHeld = submitted == VK_SUCCESS;
-        m_frameIndex = (m_frameIndex + 1) % kMaxFrames;
+        // What this slot now holds is this camera's, which the next frame drawn in it is
+        // not: it starts over. The frames that are shown keep to the first slot meanwhile,
+        // and the jitter's turn is theirs.
+        m_temporal[m_frameIndex].valid = false;
+        m_indirectValid[m_frameIndex] = false;
+        m_motionWorld[m_frameIndex].clear();
+        m_lastSlot = m_frameIndex;
+        m_sideFrames = kSideFrames;
+        m_frameIndex = 0;
         m_frameOpen = false;
-        ++m_taaFrame;
         return;
     }
     const VkResult presented = m_device.queuePresent(present);
@@ -7599,7 +7636,18 @@ void VulkanRenderSystem::endFrame()
         m_needsResize = true;
     }
 
-    m_frameIndex = (m_frameIndex + 1) % kMaxFrames;
+    m_lastSlot = m_frameIndex;
+    if (m_sideFrames > 0)
+    {
+        // A frame of another camera was drawn not long ago: the last slot is kept for the
+        // next one.
+        --m_sideFrames;
+        m_frameIndex = 0;
+    }
+    else
+    {
+        m_frameIndex = (m_frameIndex + 1) % kMaxFrames;
+    }
     m_frameOpen = false;
     ++m_taaFrame;
 }
@@ -7632,6 +7680,99 @@ bool VulkanRenderSystem::requestHiddenCapture()
     }
     m_hiddenFrame = true;
     return true;
+}
+
+bool VulkanRenderSystem::requestHiddenFrameInto(Texture* target)
+{
+    auto* gpu = target ? static_cast<VulkanGpuTexture*>(target->gpu()) : nullptr;
+    if (!gpu || !gpu->image() || m_dynamicUploads.find(target) == m_dynamicUploads.end() || m_presentCaptureArmed)
+    {
+        return false;
+    }
+    // A blit between two sRGB formats keeps the picture; from a swapchain that holds the
+    // encoded values in a plain format it would encode them again.
+    const VkFormat format = m_swapchain.colorFormat();
+    const uint32_t width = m_swapchain.extent().width;
+    const uint32_t height = m_swapchain.extent().height;
+    if ((format != VK_FORMAT_B8G8R8A8_SRGB && format != VK_FORMAT_R8G8B8A8_SRGB) || !m_swapchain.supportsColorCopy() ||
+        width == 0 || height == 0)
+    {
+        return false;
+    }
+    VkFormatProperties from{};
+    VkFormatProperties to{};
+    vkGetPhysicalDeviceFormatProperties(m_device.physicalDevice(), format, &from);
+    vkGetPhysicalDeviceFormatProperties(m_device.physicalDevice(), VK_FORMAT_R8G8B8A8_SRGB, &to);
+    if ((from.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) == 0 ||
+        (from.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) == 0 ||
+        (to.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) == 0)
+    {
+        return false;
+    }
+    m_frameTarget = target;
+    m_hiddenFrame = true;
+    return true;
+}
+
+void VulkanRenderSystem::blitPresentedInto(VkCommandBuffer commandBuffer, Texture* target)
+{
+    auto* gpu = target ? static_cast<VulkanGpuTexture*>(target->gpu()) : nullptr;
+    const VkImage source = m_swapchain.image(m_imageIndex);
+    const uint32_t width = m_swapchain.extent().width;
+    const uint32_t height = m_swapchain.extent().height;
+    // The texture may have gone between the request and the end of the frame (forgetTexture).
+    if (!commandBuffer || !gpu || !gpu->image() || m_dynamicUploads.find(target) == m_dynamicUploads.end() ||
+        !m_swapchainColorReady || !source || width == 0 || height == 0)
+    {
+        return;
+    }
+    const VkPipelineStageFlags readers = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    VkImageMemoryBarrier toSrc{};
+    toSrc.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    toSrc.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    toSrc.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    toSrc.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    toSrc.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    toSrc.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toSrc.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toSrc.image = source;
+    toSrc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdPipelineBarrier(
+        commandBuffer, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+        &toSrc);
+    // This frame itself may have drawn with the texture (a screen in its own camera's view).
+    VkImageMemoryBarrier toDst = toSrc;
+    toDst.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toDst.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    toDst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toDst.image = gpu->image();
+    vkCmdPipelineBarrier(commandBuffer, readers, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &toDst);
+
+    VkImageBlit region{};
+    region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.srcOffsets[1] = {static_cast<int32_t>(width), static_cast<int32_t>(height), 1};
+    region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.dstOffsets[1] = {target->width(), target->height(), 1};
+    vkCmdBlitImage(
+        commandBuffer, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, gpu->image(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
+        VK_FILTER_LINEAR);
+
+    VkImageMemoryBarrier toRead = toDst;
+    toRead.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    toRead.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, readers, 0, 0, nullptr, 0, nullptr, 1, &toRead);
+    VkImageMemoryBarrier toPresent = toSrc;
+    toPresent.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    toPresent.dstAccessMask = 0;
+    toPresent.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    toPresent.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    vkCmdPipelineBarrier(
+        commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1,
+        &toPresent);
 }
 
 bool VulkanRenderSystem::takePresentedCapture(Image& out)

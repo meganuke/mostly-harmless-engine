@@ -111,6 +111,7 @@ set(MH_ENGINE_SOURCES
     ${MH_ENGINE_DIR}/Engine/src/Localization.cpp
     ${MH_ENGINE_DIR}/Engine/src/Video.cpp
     ${MH_ENGINE_DIR}/Engine/src/VideoPlayer.cpp
+    ${MH_ENGINE_DIR}/Engine/src/CameraScreen.cpp
     ${MH_ENGINE_DIR}/Engine/src/MeshInstances.cpp
     ${MH_ENGINE_DIR}/Engine/src/InstanceBatch.cpp
     ${MH_ENGINE_DIR}/Engine/src/Destructible.cpp

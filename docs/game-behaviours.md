@@ -230,6 +230,10 @@ See `docs/video.md` for the format.
 
 A session behaviour that opens a menu on a key should leave that key alone while `session->cutscene->playing()`: the key may be skipping the cutscene.
 
+## Camera screens
+
+A mesh that shows what another camera sees is a `CameraScreen` on the node (`asCameraScreen()`): `setCamera`, `setSize`, `setEvery`, `setWhenVisible`, and `texture()` for the picture. See `docs/camera-screen.md`.
+
 ## Text in the player's language
 
 Include `MostlyHarmless/Localization.h` (see `ARCHITECTURE.md`, Localization).

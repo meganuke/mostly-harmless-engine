@@ -159,6 +159,8 @@ public:
     void noteScreenOcclusion(int aoMode, bool cavity, bool contact) override;
     bool requestPresentedCapture() override;
     bool requestHiddenCapture() override;
+    bool presentedCaptureArmed() const override { return m_presentCaptureArmed; }
+    bool requestHiddenFrameInto(Texture* target) override;
     bool takePresentedCapture(Image& out) override;
 
 private:
@@ -505,6 +507,17 @@ private:
     Matrix4 m_indirectPrev = Matrix4::identity();
     bool m_indirectValid = false;
     bool m_indirectLogged = false;
+    // A frame that is not shown (requestHiddenCapture, requestHiddenFrameInto) is another
+    // camera's: it leaves the histories of the frames that are shown alone. The temporal
+    // resolve and the worlds the motion is measured from it does not touch; the indirect
+    // light's history, which its own indirect light writes, is put aside meanwhile, and one
+    // of its own stands in (swapSideHistory).
+    void swapSideHistory();
+    bool m_sideHistoryIn = false;
+    std::unique_ptr<Texture> m_sideIndirectHistory;
+    GLuint m_sideIndirectHistoryFbo = 0;
+    Matrix4 m_sideIndirectPrev = Matrix4::identity();
+    bool m_sideIndirectValid = false;
     // The light shafts' half-size picture: rgb the light, a the length of each ray.
     std::unique_ptr<Texture> m_shafts;
     GLuint m_shaftsFbo = 0;
@@ -697,6 +710,17 @@ private:
     bool m_skinDrawOverflow = false;
     bool m_skinBoneOverflow = false;
     bool readPresentedImage(Image& out);
+    // The back buffer scaled into a dynamic texture (requestHiddenFrameInto): the texture,
+    // the framebuffer it is attached to for the copy, and whether the copy once failed.
+    void blitBackBufferInto(Texture& target);
+    Texture* m_frameTarget = nullptr;
+    GLuint m_frameTargetFbo = 0;
+    bool m_frameTargetBroken = false;
+    // A window with several samples a pixel is brought to one here first, at its own size.
+    GLuint m_frameResolveFbo = 0;
+    GLuint m_frameResolveColor = 0;
+    int m_frameResolveWidth = 0;
+    int m_frameResolveHeight = 0;
     bool m_presentCaptureArmed = false;
     // The frame being drawn is captured and not swapped in (requestHiddenCapture).
     bool m_hiddenFrame = false;

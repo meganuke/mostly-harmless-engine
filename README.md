@@ -120,6 +120,7 @@ on an RTX 3070 at 1080p.*
 - Liquids and sand simulated on the GPU, with emitters, drains and floating bodies, and liquid
   surfaces.
 - Video on a mesh, in the UI and as a cutscene, with its audio in step.
+- Camera screens: a mesh that shows what another camera of the scene sees, every frame.
 
 ### Gameplay
 
@@ -210,8 +211,11 @@ What is not built yet. Nothing here is scheduled.
   by its own larger triangles (a virtual triangle of more than 256 pixels hides no cluster), something cheaper than its coarsest clusters for
   a mesh a few pixels wide, and a view coarsened to fit when its clusters are more than a
   frame's lists hold (those of the last nodes are left out).
-- Pictures from a camera (`Scene::requestCapture`): a size other than the window's, a
-  transparent background, and a camera that draws into a texture every frame.
+- Pictures from a camera (`Scene::requestCapture`): a size other than the window's and a
+  transparent background.
+- Camera screens (`CameraScreen`): a frame drawn at the screen's own size and not the
+  window's, a widget that shows one in the UI, screens of one camera sharing its picture,
+  and temporal anti-aliasing in what a screen shows.
 
 ### Gameplay
 

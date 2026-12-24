@@ -222,6 +222,17 @@ FrameSample Session::frame(mh::Scene& scene, float dt, bool updateScene, mh::ui:
     m_renderer->noteCpuUpdateMs(updateMs);
 
     const double wallStart = seconds();
+    // The frames of the scene's camera screens first, as the game draws them.
+    mh::drawCameraScreens(
+        scene, *m_renderer,
+        [&]() {
+            scene.draw(*m_renderer);
+            if (onDraw)
+            {
+                onDraw();
+            }
+        },
+        m_screens);
     m_renderer->beginFrame();
     scene.draw(*m_renderer);
     if (onDraw)

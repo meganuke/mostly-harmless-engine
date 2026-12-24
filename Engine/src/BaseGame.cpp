@@ -5,6 +5,7 @@
 #include "MostlyHarmless/Audio.h"
 
 #include "MostlyHarmless/Camera.h"
+#include "MostlyHarmless/CameraScreen.h"
 #include "MostlyHarmless/Config.h"
 #include "MostlyHarmless/GpuTexture.h"
 #include "MostlyHarmless/Hardware.h"
@@ -642,6 +643,7 @@ void BaseGame::runFrame()
             m_renderSystem->noteCpuUpdateMs(updateMs);
         }
         drawCaptureFrame();
+        drawCameraScreens();
         m_renderSystem->beginFrame();
         drawScene();
         onDraw();
@@ -961,6 +963,20 @@ void BaseGame::drawCaptureFrame()
     scene->endCaptureDraw();
     m_captureWait = 0;
     collectCapture();
+}
+
+void BaseGame::drawCameraScreens()
+{
+    Scene* scene = captureScene();
+    if (!scene || !m_renderSystem)
+    {
+        m_screenAwaited = nullptr;
+        return;
+    }
+    CameraScreenWait wait{m_screenAwaited, m_screenWait};
+    mh::drawCameraScreens(*scene, *m_renderSystem, [this]() { drawScene(); }, wait);
+    m_screenAwaited = wait.screen;
+    m_screenWait = wait.frames;
 }
 
 void BaseGame::collectCapture()

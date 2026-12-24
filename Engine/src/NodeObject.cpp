@@ -2,6 +2,7 @@
 
 #include "MostlyHarmless/Animator.h"
 #include "MostlyHarmless/Camera.h"
+#include "MostlyHarmless/CameraScreen.h"
 #include "MostlyHarmless/CharacterController.h"
 #include "MostlyHarmless/Collider.h"
 #include "MostlyHarmless/GameObject.h"
@@ -320,6 +321,16 @@ Wind* NodeObject::asWind()
 const Wind* NodeObject::asWind() const
 {
     return m_kind == NodeObjectKind::Wind ? static_cast<const Wind*>(this) : nullptr;
+}
+
+CameraScreen* NodeObject::asCameraScreen()
+{
+    return m_kind == NodeObjectKind::CameraScreen ? static_cast<CameraScreen*>(this) : nullptr;
+}
+
+const CameraScreen* NodeObject::asCameraScreen() const
+{
+    return m_kind == NodeObjectKind::CameraScreen ? static_cast<const CameraScreen*>(this) : nullptr;
 }
 
 VideoPlayer* NodeObject::asVideoPlayer()

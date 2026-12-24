@@ -465,6 +465,11 @@ public:
         const int levels = mips ? mipCountFor(width, height) : 1;
         wgpu::TextureDescriptor desc;
         desc.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst;
+        if (!mips)
+        {
+            // One level: a frame can be drawn into it (requestHiddenFrameInto).
+            desc.usage |= wgpu::TextureUsage::RenderAttachment;
+        }
         desc.dimension = wgpu::TextureDimension::e2D;
         desc.size = {static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height), 1};
         desc.format = format == GpuTextureFormat::RGBA8Srgb ? wgpu::TextureFormat::RGBA8UnormSrgb
@@ -798,6 +803,8 @@ public:
     void setFrameReadback(bool enabled) { m_readbackEveryFrame = enabled; }
     bool requestPresentedCapture() override;
     bool requestHiddenCapture() override;
+    bool presentedCaptureArmed() const override { return m_captureArmed; }
+    bool requestHiddenFrameInto(Texture* target) override;
     bool readPresentedCapture(int& width, int& height, const std::uint8_t*& rgba) override;
 
 private:
@@ -2059,6 +2066,14 @@ private:
     std::vector<std::uint8_t> m_capturePixels;
     // The frame being drawn is captured and not put on the canvas (requestHiddenCapture).
     bool m_hiddenFrame = false;
+    // Or it goes into a texture (requestHiddenFrameInto): the texture, and the pass that
+    // brings the offscreen picture to its size.
+    Texture* m_frameTarget = nullptr;
+    wgpu::ShaderModule m_frameTargetShader;
+    wgpu::RenderPipeline m_frameTargetPipeline;
+    bool m_frameTargetBroken = false;
+    bool createFrameTargetPipeline();
+    void drawOffscreenInto(wgpu::CommandEncoder& encoder, Texture& target);
 #if defined(__EMSCRIPTEN__)
     // The browser cannot wait for the GPU: the frame is copied to a buffer that is mapped
     // some frames later, and readPresentedCapture takes it from there.
@@ -3544,6 +3559,11 @@ void WebGpuRenderSystem::endFrame()
                 uiPass(readback);
             }
         }
+        if (m_frameTarget)
+        {
+            drawOffscreenInto(readback, *m_frameTarget);
+            m_frameTarget = nullptr;
+        }
         // Every timed pass is in this encoder: their times go out with it.
         resolveGpuStamps(readback);
 #if defined(__EMSCRIPTEN__)
@@ -3617,9 +3637,14 @@ void WebGpuRenderSystem::endFrame()
     // The occlusion counts this frame copied out: mapped once its commands are submitted.
     requestOcclusionReadback();
     requestGpuStampReadback();
-    // The next frame takes the next jitter.
-    ++m_taaFrame;
+    // The next frame that is shown takes the next jitter.
+    if (!m_hiddenFrame)
+    {
+        ++m_taaFrame;
+    }
     m_frameOpen = false;
+    // A frame with no picture to give put nothing in it.
+    m_frameTarget = nullptr;
     noteCpuRecordEnd();
 }
 
@@ -3748,6 +3773,146 @@ fn fs(in : VsOut) -> @location(0) vec4f {
 }
 
 #endif
+
+bool WebGpuRenderSystem::createFrameTargetPipeline()
+{
+    if (!m_device)
+    {
+        return false;
+    }
+    if (m_frameTargetPipeline)
+    {
+        return true;
+    }
+    static constexpr char kWgsl[] = R"(
+struct VsOut {
+    @builtin(position) pos : vec4f,
+    @location(0) uv : vec2f,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) vertexIndex : u32) -> VsOut {
+    var positions = array<vec2f, 3>(
+        vec2f(-1.0, -1.0),
+        vec2f( 3.0, -1.0),
+        vec2f(-1.0,  3.0));
+    var out : VsOut;
+    let clip = positions[vertexIndex];
+    out.pos = vec4f(clip, 0.0, 1.0);
+    // Clip Y is up and the texture row 0 is the top of the frame.
+    out.uv = vec2f(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
+    return out;
+}
+
+@group(0) @binding(0) var frameSampler : sampler;
+@group(0) @binding(1) var frameTexture : texture_2d<f32>;
+
+@fragment
+fn fs(in : VsOut) -> @location(0) vec4f {
+    // Four taps a quarter of a pixel of the target from its middle, each the mean of four
+    // pixels of the frame: a frame up to four times the target's size comes down whole.
+    let step = vec2f(dpdx(in.uv.x), dpdy(in.uv.y)) * 0.25;
+    var sum = textureSampleLevel(frameTexture, frameSampler, in.uv + vec2f(-step.x, -step.y), 0.0).rgb;
+    sum += textureSampleLevel(frameTexture, frameSampler, in.uv + vec2f(step.x, -step.y), 0.0).rgb;
+    sum += textureSampleLevel(frameTexture, frameSampler, in.uv + vec2f(-step.x, step.y), 0.0).rgb;
+    sum += textureSampleLevel(frameTexture, frameSampler, in.uv + vec2f(step.x, step.y), 0.0).rgb;
+    // The offscreen target holds the picture before the sRGB encode, which the target's
+    // format does as it is written.
+    return vec4f(sum * 0.25, 1.0);
+}
+)";
+    wgpu::ShaderSourceWGSL wgsl;
+    wgsl.code = kWgsl;
+    wgpu::ShaderModuleDescriptor moduleDesc;
+    moduleDesc.nextInChain = &wgsl;
+    m_device.PushErrorScope(wgpu::ErrorFilter::Validation);
+    m_frameTargetShader = m_device.CreateShaderModule(&moduleDesc);
+    if (!acceptShader("frame to texture shader") || !m_frameTargetShader)
+    {
+        m_frameTargetShader = nullptr;
+        return false;
+    }
+    wgpu::ColorTargetState target;
+    target.format = wgpu::TextureFormat::RGBA8UnormSrgb;
+    wgpu::FragmentState fragmentState;
+    fragmentState.module = m_frameTargetShader;
+    fragmentState.entryPoint = "fs";
+    fragmentState.targetCount = 1;
+    fragmentState.targets = &target;
+    wgpu::RenderPipelineDescriptor pipeline;
+    pipeline.vertex.module = m_frameTargetShader;
+    pipeline.vertex.entryPoint = "vs";
+    pipeline.primitive.topology = wgpu::PrimitiveTopology::TriangleList;
+    pipeline.primitive.frontFace = wgpu::FrontFace::CCW;
+    pipeline.primitive.cullMode = wgpu::CullMode::None;
+    pipeline.fragment = &fragmentState;
+    m_device.PushErrorScope(wgpu::ErrorFilter::Validation);
+    m_frameTargetPipeline = m_device.CreateRenderPipeline(&pipeline);
+    if (!acceptShader("frame to texture pipeline") || !m_frameTargetPipeline)
+    {
+        m_frameTargetPipeline = nullptr;
+        m_frameTargetShader = nullptr;
+        return false;
+    }
+    return true;
+}
+
+bool WebGpuRenderSystem::requestHiddenFrameInto(Texture* target)
+{
+    // Every GpuTexture this renderer makes is a WebGpuTexture.
+    auto* gpu = target ? static_cast<WebGpuTexture*>(target->gpu()) : nullptr;
+    if (!gpu || !gpu->view() || gpu->isCube() || gpu->format() != GpuTextureFormat::RGBA8Srgb ||
+        gpu->sampler() != GpuSamplerMode::ClampLinear || m_captureArmed || m_frameTargetBroken || !m_ready || !m_offscreen ||
+        m_width <= 0 || m_height <= 0)
+    {
+        return false;
+    }
+    if (!m_frameTargetPipeline && !createFrameTargetPipeline())
+    {
+        // Said by acceptShader; the caller reads the picture back from now on.
+        m_frameTargetBroken = true;
+        return false;
+    }
+    m_frameTarget = target;
+    m_hiddenFrame = true;
+    return true;
+}
+
+void WebGpuRenderSystem::drawOffscreenInto(wgpu::CommandEncoder& encoder, Texture& target)
+{
+    auto* gpu = static_cast<WebGpuTexture*>(target.gpu());
+    if (!gpu || !gpu->view() || !m_offscreenView || !m_linearSampler || !m_frameTargetPipeline)
+    {
+        return;
+    }
+    wgpu::BindGroupEntry entries[2]{};
+    entries[0].binding = 0;
+    entries[0].sampler = m_linearSampler;
+    entries[1].binding = 1;
+    entries[1].textureView = m_offscreenView;
+    wgpu::BindGroupDescriptor groupDesc;
+    groupDesc.layout = layoutOf(m_frameTargetPipeline, 0);
+    groupDesc.entryCount = 2;
+    groupDesc.entries = entries;
+    wgpu::BindGroup group = cachedGroup(groupDesc);
+    if (!group)
+    {
+        return;
+    }
+    wgpu::RenderPassColorAttachment color;
+    color.view = gpu->view();
+    color.loadOp = wgpu::LoadOp::Clear;
+    color.storeOp = wgpu::StoreOp::Store;
+    color.clearValue = {0.0, 0.0, 0.0, 1.0};
+    wgpu::RenderPassDescriptor pass;
+    pass.colorAttachmentCount = 1;
+    pass.colorAttachments = &color;
+    wgpu::RenderPassEncoder renderPass = encoder.BeginRenderPass(&pass);
+    renderPass.SetPipeline(m_frameTargetPipeline);
+    renderPass.SetBindGroup(0, group);
+    renderPass.Draw(3);
+    renderPass.End();
+}
 
 bool WebGpuRenderSystem::createDepthMirrorPipeline()
 {
@@ -10068,6 +10233,13 @@ void WebGpuRenderSystem::tonemapPass(wgpu::CommandEncoder& encoder)
         m_taaDrewLast = false;
         return;
     }
+    if (m_hiddenFrame)
+    {
+        // Another camera's frame: it stays spatial, and the histories of the frames that
+        // are shown are left as they are.
+        smaaPass(encoder, smaaGroup, m_offscreenView);
+        return;
+    }
     // Temporal anti-aliasing was decided in setViewProjection, with the jitter. Here it gets
     // its history and resolves, or gives up for good: a jittered frame resolved by SMAA
     // shakes, so that may happen once.
@@ -10168,7 +10340,9 @@ bool WebGpuRenderSystem::taaActive() const
 {
     // The debug view skips the tonemap, and with it the resolve: a jittered frame would
     // only shake.
-    return antiAliasing() == AntiAliasing::Taa && !m_taaBroken && !debugGBuffer() && m_taaResolvePipeline &&
+    // Nor does a frame that is not shown take part (requestHiddenCapture,
+    // requestHiddenFrameInto): the history is the shown camera's.
+    return antiAliasing() == AntiAliasing::Taa && !m_taaBroken && !m_hiddenFrame && !debugGBuffer() && m_taaResolvePipeline &&
            m_taaPresentPipeline && m_smaaPipeline && m_aaSourceView && m_motionPipe[0] && m_motionSkinPipe[0];
 }
 
@@ -10459,6 +10633,12 @@ void WebGpuRenderSystem::collectMotion()
     // motion. Blue and alpha take only a world matrix that changed: the blur gathers along
     // each pixel's own motion, so a limb crossing the body would stop at a hard edge.
     std::unordered_map<MotionKey, wgpu::Buffer, MotionKeyHash> prevPalettes;
+    if (m_hiddenFrame)
+    {
+        // A frame that is not shown measures no motion, and what was presented last stays
+        // what it was.
+        return;
+    }
     for (std::size_t i = 0; m_presentedValid && i < m_geometry.size(); ++i)
     {
         const GeometryDraw& draw = m_geometry[i];
@@ -11161,6 +11341,11 @@ void WebGpuRenderSystem::forgetTexture(Texture* texture)
 {
     // A kept bind group would hold the texture's memory past the engine letting go of it.
     dropCachedGroups();
+    if (texture && texture == m_frameTarget)
+    {
+        // The frame that was to be put in it is no longer put anywhere.
+        m_frameTarget = nullptr;
+    }
     // The scene's colour table is read at the tonemap: do not keep one that is gone.
     if (texture && texture == colorGradeLut())
     {
