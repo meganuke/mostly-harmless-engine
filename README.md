@@ -136,7 +136,8 @@ with WebGPU at 120 fps on an RTX 3070.*
 - Destructibles: a building made of the pieces of a kit, or cut from one model, whose blocks
   break under damage and, when they lose their supports, fall as chunks after a warning and
   say what they hit, how hard and who is to blame. While they stand: one body each, and one draw
-  for each kind of piece in the whole scene.
+  for each kind of piece in the whole scene. A solid model cut into blocks shows its inside where
+  it is cut, and each block has the pieces it breaks into.
 - Soft bodies: a mesh that falls, squashes and comes back to its shape, and holds up and pushes
   rigid bodies.
 - Navigation: a grid or a navigation mesh (Recast), agents that avoid each other, links, areas
@@ -226,7 +227,7 @@ What is not built yet. Nothing here is scheduled.
 - Tile maps: slopes that are one-way platforms.
 - Destructibles:
   - a chunk that breaks up when it lands, and a pose drawn between physics steps;
-  - blocks that break into rubble simulated on the GPU, and faces on the cuts of a mesh;
+  - blocks that break into rubble simulated on the GPU;
   - what has broken kept in a saved scene.
 - Networking: multiplayer between players, with reliable and unreliable messages, on the native
   players and in the browser.

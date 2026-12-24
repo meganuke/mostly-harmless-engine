@@ -2444,6 +2444,9 @@ def set_destructible(
     floorHeight: float | None = None,
     destroyedShare: float | None = None,
     layer: str | None = None,
+    fragments: int | None = None,
+    insideMaterial: str | None = None,
+    insideUvScale: float | None = None,
     warning: float | None = None,
     chunkSize: float | None = None,
     chunkLayer: str | None = None,
@@ -2465,15 +2468,19 @@ def set_destructible(
     block's box, maxSpan the most steps sideways from what holds it that a block stands at (0: any
     number), anchorHeight how far over the lowest underside a block still stands on the ground,
     floorHeight how tall a storey is and destroyedShare (0 to 1) the share of its weight under which
-    it counts as destroyed. warning is the seconds what has lost its supports still stands (0: none)
+    it counts as destroyed. fragments (0 to 64, default 8) is how many pieces a block breaks into;
+    insideMaterial is the library material of the inside, shown on the faces of the cuts of a mesh cut
+    into blocks and inside those pieces ("" for the first of the block's own), and insideUvScale how
+    many times a unit of length its texture repeats. warning is the seconds what has lost its supports still stands (0: none)
     and chunkSize how large a part falls as one body. layer, chunkLayer and smallChunkLayer are
     collision layers by name; a chunk lighter than smallChunkMass kilograms falls on smallChunkLayer
     and is no body once it lies (0: no chunk is light).
     Returns every setting, pieces (the meshes under the node that will be blocks) and cells (the cells
     of the grid over the mesh's box, the most blocks a cut can make).
     Errors: no_destructible_on_node, bad_source, like_not_found, like_has_no_mesh, bad_mesh,
-    bad_materials, bad_cell, bad_<a number's name>, bad_maxSpan, bad_layer, bad_chunkLayer,
-    bad_smallChunkLayer, mesh_not_found, material_not_found; nothing changes on an error.
+    bad_materials, bad_cell, bad_<a number's name>, bad_maxSpan, bad_fragments, bad_insideMaterial,
+    bad_layer, bad_chunkLayer, bad_smallChunkLayer, mesh_not_found, material_not_found; nothing
+    changes on an error.
     """
     params: dict[str, Any] = {"name": name}
     for key, val in (
@@ -2488,6 +2495,9 @@ def set_destructible(
         ("floorHeight", floorHeight),
         ("destroyedShare", destroyedShare),
         ("layer", layer),
+        ("fragments", fragments),
+        ("insideMaterial", insideMaterial),
+        ("insideUvScale", insideUvScale),
         ("warning", warning),
         ("chunkSize", chunkSize),
         ("chunkLayer", chunkLayer),

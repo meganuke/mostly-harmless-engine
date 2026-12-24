@@ -153,6 +153,7 @@ set(MH_SOURCES
     src/DungeonBuilder.cpp
     src/CityBuilder.cpp
     src/Destructible.cpp
+    src/Fracture.cpp
     src/Cutscene.cpp
     src/Log.cpp
     src/Layer.cpp

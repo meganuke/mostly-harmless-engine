@@ -48,7 +48,7 @@ set_destructible(name="Wall", source="cut", like="WallModel", cell=[1, 1, 1], bl
 delete_node(name="WallModel")
 ```
 
-The cut puts nothing on the faces it opens: where a block has gone the mesh is open, and the inside of a thick model shows. Whether a model cut this way stands and falls believably depends on the model; look at it in the running game.
+Where the model is a solid (its triangles close, sharing their corners) the cuts have faces: a hole left by a block that broke has solid sides, drawn with `insideMaterial`. A model that is a shell of sheets has none, and is open where a block has gone. Whether a model cut this way stands and falls believably depends on the model; look at it in the running game.
 
 ## Settings
 
@@ -66,6 +66,9 @@ All of them are arguments of `set_destructible`. Lengths are in the node's own s
 | `floorHeight` | `3` | How tall a storey is: which floor a block is in, for the `floorFell` event. |
 | `destroyedShare` | `0.25` | It counts as destroyed when what stands weighs no more than this share of the whole. |
 | `layer` | `"Environment"` | The collision layer of its body, by name. |
+| `fragments` | `8` | How many pieces a block breaks into, 0 to 64. Under 2: none. |
+| `insideMaterial` | none | The library material of the inside: the faces on the cuts of a model cut into blocks, and the faces inside the pieces of a block. None: the first material of the block's own. Opaque materials only. |
+| `insideUvScale` | `1` | How many times a unit of length the inside material's texture repeats. |
 | `warning` | `0.5` | Seconds what has lost its supports still stands before it comes off. 0: at once. |
 | `chunkSize` | `4` | How large a part falls as one body. |
 | `chunkLayer` | `"Environment"` | The layer of a falling chunk and of the chunks that lie. |
@@ -120,5 +123,5 @@ Each event has `by`, the node given with the damage that caused it. `docs/destru
 
 - What has broken is not written to the scene file: a scene that is loaded again stands whole.
 - A chunk does not break up when it lands, and is drawn where the physics step left it, not between steps.
-- A block that breaks leaves no rubble and no dust.
+- A block that breaks leaves no rubble and no dust. Its pieces are worked out (`Destructible::fractured`) for game code that wants to draw or throw them; the engine does not yet.
 - Nothing of a destructible shows in the editor's viewport as blocks: the pieces are plain nodes there.

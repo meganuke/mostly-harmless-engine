@@ -60,7 +60,8 @@ walls blown into tens of thousands of pieces that settle as rubble.
    layers, and what they hit with what force.
 4. **Scale and tools.** Whole streets measured in Bench, the scene file, the Inspector, MCP
    and the guide.
-5. **Fracture.** Each kind of block cut into fragments with faces inside, when it is imported.
+5. **Fracture.** Each kind of block cut into fragments with faces inside, worked out the first
+   time they are asked for and kept by kind; and faces on the cuts of a model cut into blocks.
 6. **Rubble on the GPU.** The simulation, the heaps, drawing by instances, shadows and the
    limit. A Bench case with a field of walls, on the three renderers.
 7. **Dust, sound and finish; the browser.**

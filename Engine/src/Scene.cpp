@@ -2952,6 +2952,9 @@ MH_SCENE_NOINLINE bool loadDestructibleObject(
     made->setWarning(number("warning", made->warning()));
     made->setChunkSize(number("chunkSize", made->chunkSize()));
     made->setSmallChunkMass(number("smallChunkMass", made->smallChunkMass()));
+    made->setInsideMaterialId(json.value("insideMaterial", ""));
+    made->setInsideUvScale(number("insideUvScale", made->insideUvScale()));
+    made->setFragments(static_cast<int>(number("fragments", static_cast<float>(made->fragments()))));
     const auto layerOf = [&json](const char* key, std::uint32_t fallback) {
         return json.contains(key) && json[key].is_number_unsigned() ? json[key].get<std::uint32_t>() : fallback;
     };
@@ -6138,6 +6141,15 @@ nlohmann::json writeNodeObject(
         json["warning"] = jsonNumber(destructible->warning());
         json["chunkSize"] = jsonNumber(destructible->chunkSize());
         json["chunkLayer"] = destructible->chunkLayer();
+        json["fragments"] = destructible->fragments();
+        if (!destructible->insideMaterialId().empty())
+        {
+            json["insideMaterial"] = destructible->insideMaterialId();
+        }
+        if (destructible->insideUvScale() != 1.f)
+        {
+            json["insideUvScale"] = jsonNumber(destructible->insideUvScale());
+        }
         if (destructible->smallChunkMass() > 0.f)
         {
             json["smallChunkMass"] = jsonNumber(destructible->smallChunkMass());
@@ -12553,6 +12565,12 @@ void Scene::submitEffects(RenderSystem& renderSystem)
               const auto& ids = destructible->materialIds();
               const std::string none;
               const auto materialOf = [&](std::size_t slot) -> const Material& {
+                  // The faces on the cuts have the inside material, or the first.
+                  if (static_cast<int>(slot) == destructible->cutInsidePart())
+                  {
+                      const std::string& inside = destructible->insideMaterialId();
+                      return softBodyMaterial(*this, !inside.empty() ? inside : (ids.empty() ? none : ids[0]));
+                  }
                   return softBodyMaterial(*this, slot < ids.size() && !ids[slot].empty() ? ids[slot] : (ids.empty() ? none : ids[0]));
               };
               if (standing)

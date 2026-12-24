@@ -11734,4 +11734,288 @@ CaseResult runT57(Session* session)
     return result;
 }
 
+// T58: the inside of what breaks. A wall 4 by 3 and 0.8 thick, one solid mesh, cut into
+// twelve blocks. Whole, nothing of its inside shows. A block out of its middle leaves a
+// hole whose sides are the faces on the cuts, drawn with the inside material. The pieces
+// that block breaks into, drawn where the block was, are the block again; pulled apart
+// they show their own faces inside.
+CaseResult runT58(Session* session)
+{
+    CaseResult result;
+    result.id = "T58";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mh-bench-t58";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    {
+        // The wall: a box with a normal for each face, its foot on the ground.
+        std::vector<mh::Vertex> corners;
+        std::vector<std::uint32_t> triangles;
+        const auto face = [&](const mh::vector3& a, const mh::vector3& b, const mh::vector3& c, const mh::vector3& d) {
+            const std::uint32_t first = static_cast<std::uint32_t>(corners.size());
+            const mh::vector3 normal = mh::cross(b - a, c - a).normalized();
+            for (const mh::vector3& at : {a, b, c, d})
+            {
+                mh::Vertex vertex;
+                vertex.position = at;
+                vertex.normal = normal;
+                vertex.tangent = (b - a).normalized();
+                vertex.bitangentSign = 1.f;
+                corners.push_back(vertex);
+            }
+            for (const std::uint32_t index : {0u, 1u, 2u, 0u, 2u, 3u})
+            {
+                triangles.push_back(first + index);
+            }
+        };
+        const float x = 2.f;
+        const float y = 3.f;
+        const float z = 0.4f;
+        face({-x, 0.f, z}, {x, 0.f, z}, {x, y, z}, {-x, y, z});
+        face({x, 0.f, -z}, {-x, 0.f, -z}, {-x, y, -z}, {x, y, -z});
+        face({x, 0.f, z}, {x, 0.f, -z}, {x, y, -z}, {x, y, z});
+        face({-x, 0.f, -z}, {-x, 0.f, z}, {-x, y, z}, {-x, y, -z});
+        face({-x, 0.f, -z}, {x, 0.f, -z}, {x, 0.f, z}, {-x, 0.f, z});
+        face({-x, y, z}, {x, y, z}, {x, y, -z}, {-x, y, -z});
+        mh::Mesh mesh;
+        mesh.setVertices(corners);
+        mesh.setIndices(triangles);
+        if (!mh::writeMeshBinary(mesh, dir / "wall.mhmesh"))
+        {
+            result.check(false, "files", "could not write the wall's mesh");
+            return result;
+        }
+    }
+    const fs::path scenePath = dir / "wall.json";
+    {
+        // Turned on its foot, so the sides of a hole in it are seen from the front.
+        std::ofstream out(scenePath, std::ios::binary | std::ios::trunc);
+        out << R"({"name": "wall", "kind": "world3d", "assets": [
+            {"id": "Wall", "type": "mesh", "file": "wall.mhmesh"},
+            {"id": "Face", "type": "material", "shader": "gbuffer", "albedoColor": [0.6, 0.6, 0.6], "roughness": 0.6},
+            {"id": "Inside", "type": "material", "shader": "gbuffer", "albedoColor": [0.85, 0.12, 0.08], "roughness": 0.6}],
+            "nodes": [{"name": "Wall", "rotation": [0, 35, 0], "objects": [{"type": "destructible", "source": "cut", "mesh": "Wall",
+                "materials": ["Face"], "cell": [1, 1, 1], "insideMaterial": "Inside", "fragments": 8, "maxSpan": 0, "warning": 0}]}]})";
+    }
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    if (!scene.load(scenePath, renderer, 16.f / 9.f))
+    {
+        result.check(false, "scene", "the wall's scene did not load");
+        return result;
+    }
+    scene.setPhysicsEnabled(true);
+    scene.lighting().ambient = {0.45f, 0.45f, 0.45f};
+    addSun(scene, false);
+    if (mh::Node* sunNode = scene.root().find("Sun"))
+    {
+        sunNode->setEulerDegrees({-40.f, 20.f, 0.f});
+    }
+    mh::Camera* camera = addCamera(scene, {0.f, 1.6f, 6.5f}, 50.f, 100.f);
+    if (camera)
+    {
+        camera->setBackground({0.1f, 0.2f, 0.6f});
+    }
+    mh::Node* wallNode = scene.root().find("Wall");
+    mh::Destructible* wall = nullptr;
+    if (wallNode)
+    {
+        for (const auto& object : wallNode->objects())
+        {
+            wall = object && object->asDestructible() ? object->asDestructible() : wall;
+        }
+    }
+    if (!wall || !camera)
+    {
+        result.check(false, "scene", "the scene has no destructible or no camera");
+        return result;
+    }
+    mh::Material faceMaterial;
+    prepareLit(faceMaterial);
+    faceMaterial.setAlbedoColor({0.6f, 0.6f, 0.6f});
+    mh::Material insideMaterial;
+    prepareLit(insideMaterial);
+    insideMaterial.setAlbedoColor({0.85f, 0.12f, 0.08f});
+    // The pieces of the block that went, drawn by the case itself: 0 not at all, 1 where the
+    // block was, 2 each moved away from the block's middle.
+    mh::Mesh pieceMesh;
+    const mh::Fractured* pieces = nullptr;
+    mh::Matrix4 blockPlace = mh::Matrix4::identity();
+    mh::vector3 blockMiddle;
+    int shown = 0;
+    session->onDraw = [&]() {
+        if (shown == 0 || !pieces)
+        {
+            return;
+        }
+        for (const mh::FracturePiece& piece : pieces->pieces)
+        {
+            const mh::vector3 away = shown == 2 ? (piece.centre - blockMiddle) * 2.5f : mh::vector3{};
+            const mh::Matrix4 world = blockPlace * mh::Matrix4::translation(away);
+            for (std::size_t part = 0; part < piece.ranges.size(); ++part)
+            {
+                if (piece.ranges[part].count > 0)
+                {
+                    renderer.drawMesh(
+                        pieceMesh, part + 1 == piece.ranges.size() ? insideMaterial : faceMaterial, world, piece.ranges[part].offset, piece.ranges[part].count);
+                }
+            }
+        }
+    };
+    const auto shoot = [&](mh::Image& shot, const char* name) {
+        for (int i = 0; i < 20; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+        }
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        const bool taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+        const char* dump = std::getenv("MH_BENCH_DUMP");
+        if (dump && taken)
+        {
+            const fs::path file = fs::path(dump) /
+                (std::string(session->rendererName()) + "-t58-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+            if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+            {
+                std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                std::fclose(out);
+            }
+        }
+        return taken;
+    };
+    // The share of the picture that is of the inside's red, and of the wall's grey.
+    const auto shares = [](const mh::Image& shot, float& red, float& grey) {
+        std::size_t reds = 0;
+        std::size_t greys = 0;
+        const std::size_t count = static_cast<std::size_t>(shot.width) * static_cast<std::size_t>(shot.height);
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const std::uint8_t* pixel = &shot.pixels[i * 4];
+            const int r = pixel[0];
+            const int g = pixel[1];
+            const int b = pixel[2];
+            reds += r - std::max(g, b) > 40 ? 1 : 0;
+            greys += std::abs(r - g) < 12 && std::abs(g - b) < 12 && r > 60 ? 1 : 0;
+        }
+        red = count > 0 ? static_cast<float>(reds) / static_cast<float>(count) : 0.f;
+        grey = count > 0 ? static_cast<float>(greys) / static_cast<float>(count) : 0.f;
+    };
+    const auto apart = [](const mh::Image& a, const mh::Image& b) {
+        if (a.width != b.width || a.height != b.height || a.pixels.size() != b.pixels.size() || a.pixels.empty())
+        {
+            return 255.f;
+        }
+        double sum = 0.0;
+        for (std::size_t i = 0; i < a.pixels.size(); ++i)
+        {
+            sum += (i % 4) == 3 ? 0.0 : std::abs(static_cast<int>(a.pixels[i]) - static_cast<int>(b.pixels[i]));
+        }
+        return static_cast<float>(sum / (static_cast<double>(a.pixels.size()) * 0.75));
+    };
+
+    mh::Image whole;
+    bool taken = shoot(whole, "whole");
+    float wholeRed = 0.f;
+    float wholeGrey = 0.f;
+    if (taken)
+    {
+        shares(whole, wholeRed, wholeGrey);
+    }
+    result.check(
+        taken && wall->built() && wall->blockCount() == 12 && wall->cutPartCount() == 2 && wall->cutInsidePart() == 1 && wholeRed < 0.0005f && wholeGrey > 0.05f,
+        "whole",
+        std::to_string(wall->blockCount()) + " blocks; the wall whole is " + num(wholeGrey * 100.f) + " % of the picture and the red of its inside " +
+            num(wholeRed * 100.f) + " %");
+    // The block in the middle of the wall, a little to one side.
+    int middle = -1;
+    for (int i = 0; i < wall->blockCount(); ++i)
+    {
+        const mh::vector3 at = wall->block(i).position;
+        if (std::fabs(at.x - 0.5f) < 0.1f && std::fabs(at.y - 1.5f) < 0.1f)
+        {
+            middle = i;
+        }
+    }
+    if (middle < 0 || !wall->breakBlock(middle))
+    {
+        result.check(false, "hole", "the wall has no block in its middle to break");
+        session->onDraw = nullptr;
+        fs::remove_all(dir, ec);
+        return result;
+    }
+    mh::Image hole;
+    taken = shoot(hole, "hole");
+    float holeRed = 0.f;
+    float holeGrey = 0.f;
+    if (taken)
+    {
+        shares(hole, holeRed, holeGrey);
+    }
+    result.extra["holeRed"] = holeRed;
+    result.check(
+        taken && wall->standingCount() == 11 && holeRed > 0.002f && holeGrey < wholeGrey - 0.005f,
+        "hole",
+        "with a block out of its middle the other " + std::to_string(wall->standingCount()) + " stand; the sides of the hole are " + num(holeRed * 100.f) +
+            " % of the picture in the inside's red, and the wall " + num(holeGrey * 100.f) + " %");
+
+    // The pieces the block breaks into.
+    pieces = wall->fractured(scene, middle);
+    float volume = 0.f;
+    if (pieces)
+    {
+        pieceMesh.setVertices(pieces->vertices);
+        pieceMesh.setIndices(pieces->indices);
+        for (const mh::FracturePiece& piece : pieces->pieces)
+        {
+            volume += piece.volume;
+        }
+        wall->blockWorld(middle, blockPlace);
+        blockMiddle = wall->block(middle).position;
+    }
+    result.check(
+        pieces && pieces->solid && pieces->pieces.size() == 8 && std::fabs(volume - 0.8f) < 0.01f,
+        "pieces",
+        pieces ? "the block breaks into " + std::to_string(pieces->pieces.size()) + " pieces that hold " + num(volume) + " cubic metres of its 0.8"
+               : std::string("the block has no pieces"));
+    mh::Image filled;
+    mh::Image pulled;
+    shown = 1;
+    taken = shoot(filled, "pieces-in-place");
+    shown = 2;
+    taken = shoot(pulled, "pieces-apart") && taken;
+    shown = 0;
+    float filledRed = 0.f;
+    float filledGrey = 0.f;
+    float pulledRed = 0.f;
+    float pulledGrey = 0.f;
+    if (taken)
+    {
+        shares(filled, filledRed, filledGrey);
+        shares(pulled, pulledRed, pulledGrey);
+    }
+    const float unlike = taken ? apart(filled, whole) : 255.f;
+    result.extra["piecesUnlikeWhole"] = unlike;
+    result.extra["piecesApartRed"] = pulledRed;
+    result.check(
+        taken && unlike < 1.f && filledRed < 0.001f,
+        "pieces in place",
+        "with its pieces drawn where the block was the picture is " + num(unlike) + " of 255 from the wall whole, " + num(filledRed * 100.f) +
+            " % of it red");
+    result.check(
+        taken && pulledRed > holeRed * 1.2f && pulledRed > 0.004f,
+        "pieces apart",
+        "pulled apart the pieces show their faces inside: " + num(pulledRed * 100.f) + " % of the picture is red, " + num(holeRed * 100.f) +
+            " % with the hole alone");
+    session->onDraw = nullptr;
+    fs::remove_all(dir, ec);
+    return result;
+}
+
 } // namespace bench

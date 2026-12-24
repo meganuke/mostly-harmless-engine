@@ -8095,6 +8095,28 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         const float warning = number("warning", 0.f, 60.f, destructible->warning());
         const float chunkSize = number("chunkSize", 0.1f, 1000.f, destructible->chunkSize());
         const float smallChunkMass = number("smallChunkMass", 0.f, 1.0e9f, destructible->smallChunkMass());
+        const float insideUvScale = number("insideUvScale", 0.001f, 1000.f, destructible->insideUvScale());
+        std::string insideMaterial = destructible->insideMaterialId();
+        if (params.contains("insideMaterial"))
+        {
+            if (!params["insideMaterial"].is_string())
+            {
+                return errResult(request, "bad_insideMaterial");
+            }
+            insideMaterial = params["insideMaterial"].get<std::string>();
+        }
+        int fragments = destructible->fragments();
+        if (params.contains("fragments"))
+        {
+            if (!params["fragments"].is_number_integer() || params["fragments"].get<int>() < 0 || params["fragments"].get<int>() > 64)
+            {
+                refused = refused.empty() ? "bad_fragments" : refused;
+            }
+            else
+            {
+                fragments = params["fragments"].get<int>();
+            }
+        }
         int maxSpan = destructible->maxSpan();
         if (params.contains("maxSpan"))
         {
@@ -8134,6 +8156,13 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 return errResult(request, "material_not_found");
             }
         }
+        if (!insideMaterial.empty() && !ensureMaterialInScene(insideMaterial))
+        {
+            return errResult(request, "material_not_found");
+        }
+        destructible->setInsideMaterialId(insideMaterial);
+        destructible->setInsideUvScale(insideUvScale);
+        destructible->setFragments(fragments);
         destructible->setSource(source);
         destructible->setMeshId(meshId);
         destructible->setMaterialIds(materials);
@@ -8217,6 +8246,9 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"floorHeight", destructible->floorHeight()},
              {"destroyedShare", destructible->destroyedShare()},
              {"layer", layerMaskName(destructible->layer())},
+             {"fragments", destructible->fragments()},
+             {"insideMaterial", destructible->insideMaterialId()},
+             {"insideUvScale", destructible->insideUvScale()},
              {"warning", destructible->warning()},
              {"chunkSize", destructible->chunkSize()},
              {"chunkLayer", layerMaskName(destructible->chunkLayer())},

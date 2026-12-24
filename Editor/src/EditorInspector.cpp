@@ -7327,6 +7327,49 @@ void Editor::drawDestructibleInspector(mh::Destructible& destructible)
     }
 
     ImGui::Separator();
+    int fragments = destructible.fragments();
+    if (ImGui::DragInt("Fragments", &fragments, 0.1f, 0, 64))
+    {
+        destructible.setFragments(fragments);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("How many pieces a block breaks into. Under 2: it is not broken into pieces.");
+    }
+    {
+        const std::string inside = destructible.insideMaterialId();
+        if (ImGui::BeginCombo("Inside material", inside.empty() ? "(as the first)" : inside.c_str()))
+        {
+            if (ImGui::Selectable("(as the first)", inside.empty()))
+            {
+                destructible.setInsideMaterialId("");
+            }
+            for (const auto& id : scene().materialAssetIds())
+            {
+                if (ImGui::Selectable(id.c_str(), id == inside) && ensureMaterialInScene(id))
+                {
+                    destructible.setInsideMaterialId(id);
+                }
+            }
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("What the inside is drawn with: the faces on the cuts of a mesh cut into blocks, and the faces\n"
+                              "inside the pieces a block breaks into. Opaque materials only.");
+        }
+        float insideScale = destructible.insideUvScale();
+        if (ImGui::DragFloat("Inside texture scale", &insideScale, 0.01f, 0.001f, 1000.f, "%.3f"))
+        {
+            destructible.setInsideUvScale(insideScale);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("How many times a unit of length the inside material's texture repeats.");
+        }
+    }
+
+    ImGui::Separator();
     float warning = destructible.warning();
     if (ImGui::DragFloat("Warning", &warning, 0.05f, 0.f, 60.f, "%.2f s"))
     {

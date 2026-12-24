@@ -913,6 +913,9 @@ The blocks are made when the game runs. The editor shows the meshes as they are,
 | `floorHeight` | number, 0.1 to 1000 | How tall a storey is. |
 | `destroyedShare` | number, 0 to 1 | The share of its weight under which it counts as destroyed. |
 | `layer` | string | The collision layer of its body, by name. |
+| `fragments` | int, 0 to 64 | How many pieces a block breaks into. Under 2: none. |
+| `insideMaterial` | string | The library material of the inside: the faces on the cuts of a mesh cut into blocks, and the faces inside the pieces of a block. `""`: the first material of the block's own. |
+| `insideUvScale` | number, 0.001 to 1000 | How many times a unit of length the inside material's texture repeats. |
 | `warning` | number, 0 to 60 | Seconds what has lost its supports still stands. 0: it comes off at once. |
 | `chunkSize` | number, 0.1 to 1000 | How large a part falls as one body. |
 | `chunkLayer` | string | The collision layer of a falling chunk and of the chunks that lie. |
@@ -926,7 +929,7 @@ Returns every setting, with the layers by name, and:
 - `pieces`: how many meshes under the node will be blocks with `source` at `pieces`.
 - `cells`: how many cells the grid has over the mesh's box, the most blocks a cut can make. 0 with no mesh.
 
-Errors: `no_destructible_on_node`, `bad_source`, `like_not_found`, `like_has_no_mesh`, `bad_mesh`, `bad_materials`, `bad_cell`, `bad_maxSpan`, `mesh_not_found`, `material_not_found`, and those above. Nothing changes on an error.
+Errors: `no_destructible_on_node`, `bad_source`, `like_not_found`, `like_has_no_mesh`, `bad_mesh`, `bad_materials`, `bad_cell`, `bad_maxSpan`, `bad_fragments`, `bad_insideMaterial`, `mesh_not_found`, `material_not_found`, and those above. Nothing changes on an error.
 
 ### `set_virtual_geometry`
 

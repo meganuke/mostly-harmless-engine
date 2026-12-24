@@ -9,7 +9,7 @@ This page covers the `Destructible` node object and what the physics world has f
 - Its blocks are one body of the physics world, a compound with a box for each block, however many blocks it has.
 - From pieces, its blocks are drawn as copies, and the same piece with the same materials goes in one draw for every destructible of the scene: two hundred buildings put together from the same three pieces are three draws, and three more into each shadow map that is drawn again.
 - Where a copy is on the screen is worked out by the GPU. A camera that moves makes the CPU write nothing; a copy is written to the GPU again when it moves (a chunk that falls), goes, or its destructible's node moves, and then only the copies of that destructible.
-- Cut from a mesh, the blocks that stand are one mesh, drawn once for each of its materials.
+- Cut from a mesh, the blocks that stand are one mesh, drawn once for each of its materials and once more for the faces of its cuts that show.
 - No block is a node, a collider or a body.
 
 On a renderer whose compute layer has no `instance_clip` program the CPU writes every copy whenever the camera moves, as a `MeshInstances` does, and on one that does not compute each copy is a draw of its own.
@@ -35,7 +35,8 @@ From pieces:
 Cut from a mesh:
 
 - The grid starts at the lowest corner of the mesh's bounds. A cell is `cell` across, up and deep; an axis has 64 cells at most, and a cell grows before the grid does.
-- A triangle that crosses cells is cut at their sides, with its texture coordinates, normals and colours carried to the cuts. Nothing is put on the cut: seen from where a block was, the mesh is open.
+- A triangle that crosses cells is cut at their sides, with its texture coordinates, normals and colours carried to the cuts.
+- Where the mesh is a solid the cuts have faces: see The inside.
 - A block is the box round what its cell got, so a cell that holds one face of a wall is a sheet.
 - `materials` lists the library material of each part of the mesh, as a mesh instance does.
 
@@ -85,6 +86,31 @@ Blocks that lose their supports, and touch each other, come down together.
 - `chunkCount()`, `chunkMoving(index)` and `chunkPlace(index, world)` tell how many chunks there are, falling or lying, and where one is.
 - A chunk stays whole when it lands. A building that loses its lowest storey drops as chunks of `chunkSize`, stands on them, and may fall over.
 
+## The inside
+
+What a destructible is made of has an inside, which shows where it is cut or broken. It is drawn with `insideMaterial`, a library material (none: the first material of the block's own), whose texture repeats `insideUvScale` times a unit of length across the face.
+
+A mesh is a solid where its triangles close: each has a neighbour across every edge, with the same corners to the last digit, facing the same way round. A plane through a solid leaves a closed line on it, and the face inside that line is what a cut shows. A sheet, a shell with a hole in it, or a mesh whose triangles meet along an edge without sharing its corners leaves a line that does not close, and gets no face there. A hollow inside a solid is filled over.
+
+**The faces on the cuts.** A mesh cut into blocks (`source` at `cut`) has such a face wherever a plane of the grid goes through its solid. A block shows the face of a cut only while the block across it is not beside it: once that block has broken, or is in another chunk. So a wall that stands whole draws none of them, and a hole in it has solid sides. The cell of a thick solid that no part of the surface reaches is no block: when the blocks round it go, the faces of the others show a hollow there.
+
+**The pieces of a block.** A block breaks into `fragments` pieces (8 unless set; under 2, none) that fit together as the block was: each keeps its part of the block's surface and has faces inside where it touched the others.
+
+```cpp
+// The pieces of a block, and where the block is: for whoever draws or throws them.
+const mh::Fractured* pieces = destructible->fractured(scene, block);
+mh::Matrix4 world;
+destructible->blockWorld(block, world);
+```
+
+- `fractured` gives the pieces in the space of the block's mesh: the piece's own for a building made of pieces, the cut mesh's for a block cut from one. `blockWorld` takes that space to the world, where the block stands or stood, or where its chunk has it.
+- They are worked out the first time they are asked for: once for each kind of piece (the same mesh breaks the same way everywhere), and once for each block of a cut mesh, from the mesh itself within the block's cell.
+- `Fractured` (`Fracture.h`) holds one list of vertices and indices and, for each piece, a run of indices for each part of the mesh and a last one for its faces inside, the box round it, and what it holds when the mesh is a solid.
+- A mesh that is no solid is broken the same way and gets the faces of its box inside, unless the box is flat.
+- The pieces are points of a grid over the block's box moved about a little: of a size, and a thin wall breaks across and not into leaves.
+
+`Fracture.h` has the two operations by themselves: `meshSection` (the faces of a mesh's section by a plane) and `fracture` / `fractureMesh`.
+
 ## Events
 
 What happened is in `events()` for one frame, the frame after it happened, whenever in that frame it is read. The same events are published on the node's own bus.
@@ -125,6 +151,9 @@ The object in a scene file is `"type": "destructible"`.
 | `anchorHeight` | number | `0.25` | How far over the lowest underside a block still stands on the ground. |
 | `maxSpan` | int | `3` | The most steps from its supports a block stands at. 0: any number. |
 | `destroyedShare` | number, 0 to 1 | `0.25` | The share of its weight under which the building counts as destroyed. |
+| `fragments` | int, 0 to 64 | `8` | How many pieces a block breaks into. Under 2: none. |
+| `insideMaterial` | string | absent | The library material of the inside: the faces on the cuts and inside the pieces. Absent: the first of the block's own. |
+| `insideUvScale` | number | `1` | How many times a unit of length the inside material's texture repeats. Written when it is not 1. |
 | `layer` | number | Environment | The layer bit of its body. |
 | `warning` | number | `0.5` | Seconds what has lost its supports still stands. 0: none. |
 | `chunkSize` | number | `4` | How large a part of the building falls as one chunk. |
@@ -139,6 +168,6 @@ The lengths are in the destructible's own space: under a node that is scaled the
 ## In the editor
 
 - **Create > Destructible** puts one on the selected node, the node the pieces are under. With no node selected it makes a new node.
-- The Inspector's **Destructible** section has every setting of the table above. With the blocks from the meshes under the node it shows how many pieces there are; with one mesh, cut, it has the mesh, a material for each of its parts and the cell, and shows how many cells the grid has.
+- The Inspector's **Destructible** section has every setting of the table above, the inside material and its texture scale among them. With the blocks from the meshes under the node it shows how many pieces there are; with one mesh, cut, it has the mesh, a material for each of its parts and the cell, and shows how many cells the grid has.
 - The editor does not build a destructible: nothing breaks in it, and the viewport shows the nodes as they are.
 - The MCP tools are `create_node(kind="destructible")` and `set_destructible` ([Editor MCP](editor-mcp.md)), and `docs/guide/destruction.md` is the guide's topic.

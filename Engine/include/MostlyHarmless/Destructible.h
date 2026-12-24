@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MostlyHarmless/Api.h"
+#include "MostlyHarmless/Fracture.h"
 #include "MostlyHarmless/Layer.h"
 #include "MostlyHarmless/Matrix4.h"
 #include "MostlyHarmless/Mesh.h"
@@ -8,9 +9,11 @@
 #include "MostlyHarmless/Quaternion.h"
 #include "MostlyHarmless/Vector3.h"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace mh
@@ -137,6 +140,18 @@ public:
     const std::vector<std::string>& materialIds() const { return m_materialIds; }
     void setCell(const vector3& size);
     const vector3& cell() const { return m_cell; }
+    // The inside of what it is made of, shown where it is cut or broken: the faces on the
+    // cuts of a mesh cut into blocks, and the faces inside the pieces a block breaks into.
+    // The library material they are drawn with (none: the first of the block's own), and how
+    // many times a unit of length its texture repeats: once unless set.
+    void setInsideMaterialId(std::string id);
+    const std::string& insideMaterialId() const { return m_insideMaterialId; }
+    void setInsideUvScale(float scale);
+    float insideUvScale() const { return m_insideUvScale; }
+    // How many pieces a block breaks into, 0 to 64: 8 unless set. Under 2: it is not broken
+    // into pieces.
+    void setFragments(int count);
+    int fragments() const { return m_fragments; }
 
     // What a block takes before it breaks, 1 or more: 100 unless set.
     void setBlockHealth(float health);
@@ -229,9 +244,13 @@ public:
     MeshInstances* drawKind(int index);
     // Cut from a mesh: one mesh of all its blocks, drawn in runs: run 0 is what stands, at
     // the node's place, and each run after it a chunk, where the chunk is. A part is a part
-    // of the mesh that was cut, with its place in materialIds. Null until it is built.
+    // of the mesh that was cut, with its place in materialIds; when the mesh is a solid
+    // there is one part more, the last, for the faces on the cuts (cutInsidePart), drawn
+    // with the inside material. A block shows the face of a cut only while the block across
+    // it is not beside it: gone, or in another chunk. Null until it is built.
     const Mesh* cutMesh();
-    int cutPartCount() const { return m_cutParts; }
+    int cutPartCount() const { return m_cutParts + (m_cutCapped ? 1 : 0); }
+    int cutInsidePart() const { return m_cutCapped ? m_cutParts : -1; }
     int cutRunCount() const { return m_cutBuilt ? 1 + static_cast<int>(m_chunks.size()) : 0; }
     // False when the run has nothing of that part to draw.
     bool cutRun(int run, int part, Matrix4& world, std::uint32_t& indexOffset, std::uint32_t& indexCount) const;
@@ -239,6 +258,15 @@ public:
     int chunkCount() const { return static_cast<int>(m_chunks.size()); }
     bool chunkMoving(int index) const;
     bool chunkPlace(int index, Matrix4& world) const;
+    // The pieces a block breaks into (Fracture.h), in the space of the block's mesh: its
+    // piece's own, or the cut mesh's. They are worked out the first time they are asked
+    // for, once for each kind of piece and once for each block of a cut mesh. The last
+    // part of the pieces is their faces inside. Null when the block has no mesh of its own
+    // (blocks given by setBlocks), when `fragments` is under 2, or when nothing came of it.
+    const Fractured* fractured(Scene& scene, int block);
+    // What takes that mesh to where the block is in the world: where it stands or stood,
+    // or where its chunk has it. False for a block there is not.
+    bool blockWorld(int block, Matrix4& world) const;
     // Gives the renderer its buffers back; the next draw makes them again.
     void releaseGpu();
 
@@ -260,6 +288,9 @@ private:
         std::unique_ptr<MeshInstances> copies;
         // The block each copy is of.
         std::vector<int> blocks;
+        // The pieces a block of this kind breaks into, once asked for.
+        std::unique_ptr<Fractured> pieces;
+        bool piecesTried = false;
     };
     struct Drawn
     {
@@ -391,6 +422,20 @@ private:
     int m_cutParts = 0;
     bool m_cutBuilt = false;
     bool m_cutStale = false;
+    // Cut: the faces on the cuts. For each block and each side of its cell (x-, x+, y-,
+    // y+, z-, z+) the triangles that close it there, and the block of the cell across, or
+    // -1. Capped: some block has such a face.
+    std::vector<std::array<std::vector<std::uint32_t>, 6>> m_cutCaps;
+    std::vector<std::array<int, 6>> m_cutBeside;
+    bool m_cutCapped = false;
+    // The cell of the grid each block was cut in: its lowest and highest corners.
+    std::vector<std::array<vector3, 2>> m_cutCells;
+    std::unordered_map<int, std::unique_ptr<Fractured>> m_cutPieces;
+    // The kind of piece each block was built as, kept when the block has gone.
+    std::vector<int> m_kindOf;
+    std::string m_insideMaterialId;
+    float m_insideUvScale = 1.f;
+    int m_fragments = 8;
 
     // The body: a compound of the world it was made in, and the node's pose it was made at.
     PhysicsWorld* m_world = nullptr;
