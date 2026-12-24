@@ -122,6 +122,16 @@ bool before(const vector3& a, const vector3& b)
 // triangle asks, so that two triangles that share the edge get the same point to the bit.
 vector3 crossing(const vector3& p, float sp, const vector3& q, float sq)
 {
+    // An end that is on the plane is the point, as it is: worked out from the other end it
+    // would come out a digit off, and differently for each edge that meets there.
+    if (sp == 0.f)
+    {
+        return p;
+    }
+    if (sq == 0.f)
+    {
+        return q;
+    }
     if (before(q, p))
     {
         return q + (p - q) * (sq / (sq - sp));
@@ -197,9 +207,87 @@ void triangulate(const std::vector<Point2>& points, std::vector<int>& order, std
     }
 }
 
+// A line round a hollow (clockwise) joined to the line round the solid it is in
+// (counter-clockwise), so that the two are one line that ears can be cut off: from the
+// hollow's point farthest along x straight on to the outer line, where a point is put for
+// it; round the hollow; and back. Nothing is in the way of that, the nearest thing along a
+// ray being what it is drawn to, and no two hollows are joined at one point. False when
+// the ray meets no outer line.
+bool bridge(std::vector<Point2>& points, std::vector<vector3>& places, std::vector<int>& outer, const std::vector<int>& hole)
+{
+    if (hole.size() < 3 || outer.size() < 3)
+    {
+        return false;
+    }
+    std::size_t start = 0;
+    for (std::size_t i = 1; i < hole.size(); ++i)
+    {
+        if (points[static_cast<std::size_t>(hole[i])].x > points[static_cast<std::size_t>(hole[start])].x)
+        {
+            start = i;
+        }
+    }
+    const Point2 from = points[static_cast<std::size_t>(hole[start])];
+    const std::size_t count = outer.size();
+    std::size_t edge = count;
+    float nearest = 3.0e38f;
+    float along = 0.f;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const Point2& a = points[static_cast<std::size_t>(outer[i])];
+        const Point2& b = points[static_cast<std::size_t>(outer[(i + 1) % count])];
+        if ((a.y > from.y) == (b.y > from.y))
+        {
+            continue;
+        }
+        const float t = (from.y - a.y) / (b.y - a.y);
+        const float x = a.x + t * (b.x - a.x);
+        if (x >= from.x && x < nearest)
+        {
+            nearest = x;
+            edge = i;
+            along = t;
+        }
+    }
+    if (edge == count)
+    {
+        return false;
+    }
+    const std::size_t a = static_cast<std::size_t>(outer[edge]);
+    const std::size_t b = static_cast<std::size_t>(outer[(edge + 1) % count]);
+    const int met = static_cast<int>(points.size());
+    points.push_back({nearest, from.y});
+    places.push_back(places[a] + (places[b] - places[a]) * along);
+    std::vector<int> joined;
+    joined.reserve(count + hole.size() + 3);
+    for (std::size_t i = 0; i <= edge; ++i)
+    {
+        joined.push_back(outer[i]);
+    }
+    joined.push_back(met);
+    for (std::size_t i = 0; i <= hole.size(); ++i)
+    {
+        joined.push_back(hole[(start + i) % hole.size()]);
+    }
+    joined.push_back(met);
+    for (std::size_t i = edge + 1; i < count; ++i)
+    {
+        joined.push_back(outer[i]);
+    }
+    outer.swap(joined);
+    return true;
+}
+
 // The lines the source's triangles leave on a plane, each from one point to the next with
 // the inside of the solid on its left as seen from where the normal points, joined into
-// closed loops; and those loops filled. Appends the faces, which look along the normal.
+// closed loops; and what is inside them filled. A loop that runs counter-clockwise is round
+// the solid, one that runs clockwise is round a hollow in it: the face is what is between a
+// loop and the hollows in it. Appends the faces, which look along the normal.
+//
+// The ends of the lines are joined when they are next to nothing apart, not only when they
+// are the same to the bit: a mesh that was itself cut (a block, with the faces of its cuts)
+// has corners that were worked out two ways and are a digit apart, and edges that end
+// part of the way along another.
 int section(const FractureSource& source, const Plane& plane, float uvScale, std::vector<Vertex>& out)
 {
     struct Segment
@@ -207,8 +295,43 @@ int section(const FractureSource& source, const Plane& plane, float uvScale, std
         vector3 from;
         vector3 to;
         bool used = false;
+        // It runs along a face of the mesh that lies in the plane.
+        bool lidded = false;
     };
     std::vector<Segment> segments;
+    vector3 low;
+    vector3 high;
+    // The edges of the triangles that lie in the plane and look along its normal, by their
+    // two ends: where the solid under the plane ends at the plane, with a face of its own.
+    struct LidKey
+    {
+        PointKey a;
+        PointKey b;
+        bool operator==(const LidKey& other) const { return a == other.a && b == other.b; }
+    };
+    struct LidKeyHash
+    {
+        std::size_t operator()(const LidKey& key) const { return PointKeyHash{}(key.a) * 31u + PointKeyHash{}(key.b); }
+    };
+    std::unordered_map<LidKey, int, LidKeyHash> lids;
+    const auto lidKey = [](const vector3& a, const vector3& b) { return before(a, b) ? LidKey{keyOf(a), keyOf(b)} : LidKey{keyOf(b), keyOf(a)}; };
+    for (std::size_t i = 0; i + 2 < source.indexCount; i += 3)
+    {
+        const std::uint32_t corner[3] = {source.indices[i], source.indices[i + 1], source.indices[i + 2]};
+        if (corner[0] >= source.vertexCount || corner[1] >= source.vertexCount || corner[2] >= source.vertexCount)
+        {
+            continue;
+        }
+        const vector3 p[3] = {source.vertices[corner[0]].position, source.vertices[corner[1]].position, source.vertices[corner[2]].position};
+        const float s[3] = {dot(plane.normal, p[0]) - plane.offset, dot(plane.normal, p[1]) - plane.offset, dot(plane.normal, p[2]) - plane.offset};
+        if (s[0] == 0.f && s[1] == 0.f && s[2] == 0.f && dot(cross(p[1] - p[0], p[2] - p[0]), plane.normal) > 0.f)
+        {
+            for (int edge = 0; edge < 3; ++edge)
+            {
+                ++lids[lidKey(p[edge], p[(edge + 1) % 3])];
+            }
+        }
+    }
     for (std::size_t i = 0; i + 2 < source.indexCount; i += 3)
     {
         const std::uint32_t corner[3] = {source.indices[i], source.indices[i + 1], source.indices[i + 2]};
@@ -246,29 +369,101 @@ int section(const FractureSource& source, const Plane& plane, float uvScale, std
         {
             std::swap(segment.from, segment.to);
         }
-        if (!(keyOf(segment.from) == keyOf(segment.to)))
+        // An edge of the triangle that lies in the plane, with a face in the plane beside it.
+        if (!lids.empty() && static_cast<int>(s[0] == 0.f) + static_cast<int>(s[1] == 0.f) + static_cast<int>(s[2] == 0.f) == 2)
         {
-            segments.push_back(segment);
+            segment.lidded = lids.find(lidKey(ends[0], ends[1])) != lids.end();
         }
+        for (const vector3& point : ends)
+        {
+            if (segments.empty() && &point == &ends[0])
+            {
+                low = point;
+                high = point;
+            }
+            low = {std::min(low.x, point.x), std::min(low.y, point.y), std::min(low.z, point.z)};
+            high = {std::max(high.x, point.x), std::max(high.y, point.y), std::max(high.z, point.z)};
+        }
+        segments.push_back(segment);
     }
     if (segments.size() < 3)
     {
         return 0;
     }
+    // Ends nearer than this are one point; a line shorter than half of it is none.
+    const vector3 span = high - low;
+    const float widest = std::max(span.x, std::max(span.y, span.z));
+    const float weld = std::max(widest * 2.0e-5f, 1.0e-7f);
+    segments.erase(
+        std::remove_if(
+            segments.begin(), segments.end(), [weld](const Segment& segment) { return (segment.to - segment.from).lengthSquared() <= weld * weld * 0.25f; }),
+        segments.end());
+    if (segments.size() < 3)
+    {
+        return 0;
+    }
+    // The beginnings of the lines by where they are, in cells twice that wide: a point's
+    // neighbours are in its cell or in one beside it.
+    const float grid = weld * 2.f;
+    const auto cellOf = [&low, grid](const vector3& point) {
+        PointKey key;
+        key.x = static_cast<std::uint32_t>(static_cast<std::int32_t>(std::floor((point.x - low.x) / grid)));
+        key.y = static_cast<std::uint32_t>(static_cast<std::int32_t>(std::floor((point.y - low.y) / grid)));
+        key.z = static_cast<std::uint32_t>(static_cast<std::int32_t>(std::floor((point.z - low.z) / grid)));
+        return key;
+    };
     std::unordered_multimap<PointKey, std::size_t, PointKeyHash> starts;
     starts.reserve(segments.size());
     for (std::size_t i = 0; i < segments.size(); ++i)
     {
-        starts.emplace(keyOf(segments[i].from), i);
+        starts.emplace(cellOf(segments[i].from), i);
     }
+    const auto following = [&](const vector3& point) {
+        std::size_t best = segments.size();
+        float nearest = weld * weld;
+        const PointKey middle = cellOf(point);
+        for (int dx = -1; dx <= 1; ++dx)
+        {
+            for (int dy = -1; dy <= 1; ++dy)
+            {
+                for (int dz = -1; dz <= 1; ++dz)
+                {
+                    PointKey key;
+                    key.x = middle.x + static_cast<std::uint32_t>(dx);
+                    key.y = middle.y + static_cast<std::uint32_t>(dy);
+                    key.z = middle.z + static_cast<std::uint32_t>(dz);
+                    const auto range = starts.equal_range(key);
+                    for (auto it = range.first; it != range.second; ++it)
+                    {
+                        const Segment& candidate = segments[it->second];
+                        const float distance = (candidate.from - point).lengthSquared();
+                        if (!candidate.used && distance <= nearest)
+                        {
+                            nearest = distance;
+                            best = it->second;
+                        }
+                    }
+                }
+            }
+        }
+        return best;
+    };
     vector3 u;
     vector3 v;
     planeAxes(plane.normal, u, v);
-    int added = 0;
-    std::vector<vector3> loop;
+    // Every loop that closes: its points on the plane, in the order it runs, without those
+    // that lie on the line between their neighbours.
+    struct Ring
+    {
+        std::vector<int> order;
+        float area = 0.f;
+        float farthest = 0.f;
+        int within = -1;
+    };
+    std::vector<Ring> rings;
+    std::vector<vector3> places;
     std::vector<Point2> flat;
-    std::vector<int> order;
-    std::vector<int> triangles;
+    std::vector<vector3> loop;
     for (std::size_t first = 0; first < segments.size(); ++first)
     {
         if (segments[first].used)
@@ -276,98 +471,152 @@ int section(const FractureSource& source, const Plane& plane, float uvScale, std
             continue;
         }
         loop.clear();
-        const PointKey home = keyOf(segments[first].from);
+        const vector3 home = segments[first].from;
         std::size_t at = first;
         bool closed = false;
+        bool lidded = true;
         while (true)
         {
             segments[at].used = true;
+            lidded = lidded && segments[at].lidded;
             loop.push_back(segments[at].from);
-            const PointKey end = keyOf(segments[at].to);
-            if (end == home)
+            const vector3 end = segments[at].to;
+            if (loop.size() >= 3 && (end - home).lengthSquared() <= weld * weld)
             {
                 closed = true;
                 break;
             }
-            std::size_t next = segments.size();
-            const auto range = starts.equal_range(end);
-            for (auto it = range.first; it != range.second; ++it)
-            {
-                if (!segments[it->second].used)
-                {
-                    next = it->second;
-                    break;
-                }
-            }
+            const std::size_t next = following(end);
             if (next == segments.size())
             {
                 break;
             }
             at = next;
         }
-        if (!closed || loop.size() < 3)
+        // A line that runs all the way along faces of the mesh in the plane is round a
+        // solid that ends there: its own face closes it, and the cut shows nothing more.
+        if (!closed || lidded)
         {
             continue;
         }
-        // On the plane, without the points that lie on the line between their neighbours.
-        flat.clear();
+        const std::size_t base = flat.size();
         float reach = 0.f;
         for (const vector3& point : loop)
         {
+            places.push_back(point);
             flat.push_back({dot(point, u), dot(point, v)});
-        }
-        for (const Point2& point : flat)
-        {
-            reach = std::max(reach, std::max(std::fabs(point.x - flat[0].x), std::fabs(point.y - flat[0].y)));
+            reach = std::max(reach, std::max(std::fabs(flat.back().x - flat[base].x), std::fabs(flat.back().y - flat[base].y)));
         }
         const float tiny = reach * reach * 1.0e-7f;
-        order.clear();
-        for (std::size_t i = 0; i < flat.size(); ++i)
+        Ring ring;
+        for (std::size_t i = 0; i < loop.size(); ++i)
         {
-            order.push_back(static_cast<int>(i));
+            ring.order.push_back(static_cast<int>(base + i));
         }
         bool dropped = true;
-        while (dropped && order.size() > 3)
+        while (dropped && ring.order.size() > 3)
         {
             dropped = false;
-            for (std::size_t i = 0; i < order.size() && order.size() > 3; ++i)
+            for (std::size_t i = 0; i < ring.order.size() && ring.order.size() > 3; ++i)
             {
-                const std::size_t count = order.size();
-                const Point2& a = flat[order[(i + count - 1) % count]];
-                const Point2& b = flat[order[i]];
-                const Point2& c = flat[order[(i + 1) % count]];
+                const std::size_t count = ring.order.size();
+                const Point2& a = flat[static_cast<std::size_t>(ring.order[(i + count - 1) % count])];
+                const Point2& b = flat[static_cast<std::size_t>(ring.order[i])];
+                const Point2& c = flat[static_cast<std::size_t>(ring.order[(i + 1) % count])];
                 // On the line, and between the two: a point that turns back is kept.
                 if (std::fabs(cross2(a, b, c)) <= tiny && (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y) >= 0.f)
                 {
-                    order.erase(order.begin() + static_cast<std::ptrdiff_t>(i));
+                    ring.order.erase(ring.order.begin() + static_cast<std::ptrdiff_t>(i));
                     dropped = true;
                     --i;
                 }
             }
         }
-        if (order.size() < 3)
+        if (ring.order.size() < 3)
         {
             continue;
         }
-        float area = 0.f;
-        for (std::size_t i = 0; i < order.size(); ++i)
+        ring.farthest = flat[static_cast<std::size_t>(ring.order[0])].x;
+        for (std::size_t i = 0; i < ring.order.size(); ++i)
         {
-            const Point2& a = flat[order[i]];
-            const Point2& b = flat[order[(i + 1) % order.size()]];
-            area += a.x * b.y - b.x * a.y;
+            const Point2& a = flat[static_cast<std::size_t>(ring.order[i])];
+            const Point2& b = flat[static_cast<std::size_t>(ring.order[(i + 1) % ring.order.size()])];
+            ring.area += a.x * b.y - b.x * a.y;
+            ring.farthest = std::max(ring.farthest, a.x);
         }
-        // A loop that goes the other way round is the edge of a hollow: filled over by the
-        // loop it is in.
-        if (area <= tiny)
+        if (std::fabs(ring.area) <= tiny)
         {
             continue;
+        }
+        rings.push_back(std::move(ring));
+    }
+    if (rings.empty())
+    {
+        return 0;
+    }
+    // A hollow belongs to the smallest loop round a solid that it is in.
+    const auto holds = [&flat](const Ring& ring, const Point2& point) {
+        bool in = false;
+        for (std::size_t i = 0; i < ring.order.size(); ++i)
+        {
+            const Point2& a = flat[static_cast<std::size_t>(ring.order[i])];
+            const Point2& b = flat[static_cast<std::size_t>(ring.order[(i + 1) % ring.order.size()])];
+            if ((a.y > point.y) != (b.y > point.y) && point.x < a.x + (point.y - a.y) * (b.x - a.x) / (b.y - a.y))
+            {
+                in = !in;
+            }
+        }
+        return in;
+    };
+    for (Ring& hollow : rings)
+    {
+        if (hollow.area > 0.f)
+        {
+            continue;
+        }
+        const Point2& point = flat[static_cast<std::size_t>(hollow.order[0])];
+        for (std::size_t i = 0; i < rings.size(); ++i)
+        {
+            if (rings[i].area > 0.f && holds(rings[i], point) && (hollow.within < 0 || rings[i].area < rings[static_cast<std::size_t>(hollow.within)].area))
+            {
+                hollow.within = static_cast<int>(i);
+            }
+        }
+    }
+    const float tinyAll = std::max(widest * widest * 1.0e-9f, 1.0e-14f);
+    int added = 0;
+    std::vector<int> order;
+    std::vector<int> triangles;
+    std::vector<const Ring*> hollows;
+    for (std::size_t i = 0; i < rings.size(); ++i)
+    {
+        if (rings[i].area <= 0.f)
+        {
+            continue;
+        }
+        order = rings[i].order;
+        // Its hollows, the one farthest along x first: its way to the outer line crosses
+        // no other.
+        hollows.clear();
+        for (const Ring& ring : rings)
+        {
+            if (ring.area < 0.f && ring.within == static_cast<int>(i))
+            {
+                hollows.push_back(&ring);
+            }
+        }
+        std::sort(hollows.begin(), hollows.end(), [](const Ring* a, const Ring* b) { return a->farthest > b->farthest; });
+        for (const Ring* hollow : hollows)
+        {
+            // One that finds no way to the outer line is filled over.
+            bridge(flat, places, order, hollow->order);
         }
         triangles.clear();
-        triangulate(flat, order, triangles, tiny);
+        triangulate(flat, order, triangles, tinyAll);
         for (const int index : triangles)
         {
             Vertex vertex;
-            vertex.position = loop[static_cast<std::size_t>(index)];
+            vertex.position = places[static_cast<std::size_t>(index)];
             vertex.normal = plane.normal;
             vertex.tangent = u;
             vertex.bitangentSign = 1.f;
@@ -424,6 +673,58 @@ int meshSection(const FractureSource& source, const vector3& normal, float offse
     return section(source, plane, uvScale, triangles);
 }
 
+bool isSolid(const FractureSource& source)
+{
+    if (!source.vertices || !source.indices || source.indexCount < 3)
+    {
+        return false;
+    }
+    // An edge and the one that runs back along it cancel: in a solid nothing is left.
+    struct EdgeKey
+    {
+        PointKey from;
+        PointKey to;
+        bool operator==(const EdgeKey& other) const { return from == other.from && to == other.to; }
+    };
+    struct EdgeKeyHash
+    {
+        std::size_t operator()(const EdgeKey& key) const { return PointKeyHash{}(key.from) * 31u + PointKeyHash{}(key.to); }
+    };
+    std::unordered_map<EdgeKey, int, EdgeKeyHash> edges;
+    edges.reserve(source.indexCount);
+    for (std::size_t i = 0; i + 2 < source.indexCount; i += 3)
+    {
+        const std::uint32_t corner[3] = {source.indices[i], source.indices[i + 1], source.indices[i + 2]};
+        if (corner[0] >= source.vertexCount || corner[1] >= source.vertexCount || corner[2] >= source.vertexCount)
+        {
+            continue;
+        }
+        for (int k = 0; k < 3; ++k)
+        {
+            const vector3& point = source.vertices[corner[k]].position;
+            const vector3& next = source.vertices[corner[(k + 1) % 3]].position;
+            if (keyOf(point) == keyOf(next))
+            {
+                continue;
+            }
+            if (before(point, next))
+            {
+                ++edges[EdgeKey{keyOf(point), keyOf(next)}];
+            }
+            else
+            {
+                --edges[EdgeKey{keyOf(next), keyOf(point)}];
+            }
+        }
+    }
+    bool solid = !edges.empty();
+    for (const auto& edge : edges)
+    {
+        solid = solid && edge.second == 0;
+    }
+    return solid;
+}
+
 float enclosedVolume(const Vertex* vertices, const std::uint32_t* indices, std::size_t indexCount)
 {
     if (!vertices || !indices || indexCount < 3)
@@ -466,22 +767,6 @@ bool fracture(const FractureSource& source, const FractureSettings& settings, Fr
     vector3 low;
     vector3 high;
     bool any = false;
-    // An edge and the one that runs back along it cancel: in a solid nothing is left.
-    struct EdgeKey
-    {
-        PointKey from;
-        PointKey to;
-        bool operator==(const EdgeKey& other) const { return from == other.from && to == other.to; }
-    };
-    struct EdgeKeyHash
-    {
-        std::size_t operator()(const EdgeKey& key) const
-        {
-            return PointKeyHash{}(key.from) * 31u + PointKeyHash{}(key.to);
-        }
-    };
-    std::unordered_map<EdgeKey, int, EdgeKeyHash> edges;
-    const auto edgeKey = [](const vector3& a, const vector3& b) { return EdgeKey{keyOf(a), keyOf(b)}; };
     for (const FractureRange& part : parts)
     {
         for (std::uint32_t i = part.offset; i + 2 < part.offset + part.count; i += 3)
@@ -491,9 +776,9 @@ bool fracture(const FractureSource& source, const FractureSettings& settings, Fr
             {
                 continue;
             }
-            for (int k = 0; k < 3; ++k)
+            for (const std::uint32_t index : corner)
             {
-                const vector3& point = source.vertices[corner[k]].position;
+                const vector3& point = source.vertices[index].position;
                 if (!any)
                 {
                     low = point;
@@ -502,19 +787,6 @@ bool fracture(const FractureSource& source, const FractureSettings& settings, Fr
                 }
                 low = {std::min(low.x, point.x), std::min(low.y, point.y), std::min(low.z, point.z)};
                 high = {std::max(high.x, point.x), std::max(high.y, point.y), std::max(high.z, point.z)};
-                const vector3& next = source.vertices[corner[(k + 1) % 3]].position;
-                if (keyOf(point) == keyOf(next))
-                {
-                    continue;
-                }
-                if (before(point, next))
-                {
-                    ++edges[edgeKey(point, next)];
-                }
-                else
-                {
-                    --edges[edgeKey(next, point)];
-                }
             }
         }
     }
@@ -522,27 +794,89 @@ bool fracture(const FractureSource& source, const FractureSettings& settings, Fr
     {
         return false;
     }
-    bool solid = !edges.empty();
-    for (const auto& edge : edges)
-    {
-        solid = solid && edge.second == 0;
-    }
+    const bool solid = source.solid >= 0 ? source.solid != 0 : isSolid(source);
     // The sides of the box the pieces are kept in, when there is one.
     std::vector<Plane> walls;
+    // The triangles that have something to give: all of them, or those with a part in the
+    // box. Each by its first index and its part.
+    struct Candidate
+    {
+        std::uint32_t first = 0;
+        std::size_t part = 0;
+    };
+    std::vector<Candidate> candidates;
+    std::vector<Vertex> polygon;
+    std::vector<Vertex> scratch;
     if (settings.within)
     {
-        low = {std::max(low.x, settings.withinMin.x), std::max(low.y, settings.withinMin.y), std::max(low.z, settings.withinMin.z)};
-        high = {std::min(high.x, settings.withinMax.x), std::min(high.y, settings.withinMax.y), std::min(high.z, settings.withinMax.z)};
-        if (high.x < low.x || high.y < low.y || high.z < low.z)
-        {
-            return false;
-        }
         for (int axis = 0; axis < 3; ++axis)
         {
             vector3 along;
             (axis == 0 ? along.x : (axis == 1 ? along.y : along.z)) = 1.f;
             walls.push_back(Plane{along, dot(along, settings.withinMax)});
             walls.push_back(Plane{along * -1.f, -dot(along, settings.withinMin)});
+        }
+        // The pieces are spread over what the mesh has in the box, not over the box: a
+        // thin wall along one side of a cell is broken across, as a thin wall is.
+        bool inBox = false;
+        for (std::size_t p = 0; p < parts.size(); ++p)
+        {
+            for (std::uint32_t i = parts[p].offset; i + 2 < parts[p].offset + parts[p].count; i += 3)
+            {
+                const std::uint32_t corner[3] = {source.indices[i], source.indices[i + 1], source.indices[i + 2]};
+                if (corner[0] >= source.vertexCount || corner[1] >= source.vertexCount || corner[2] >= source.vertexCount)
+                {
+                    continue;
+                }
+                const vector3& a = source.vertices[corner[0]].position;
+                const vector3& b = source.vertices[corner[1]].position;
+                const vector3& c = source.vertices[corner[2]].position;
+                if (std::max(a.x, std::max(b.x, c.x)) < settings.withinMin.x || std::min(a.x, std::min(b.x, c.x)) > settings.withinMax.x ||
+                    std::max(a.y, std::max(b.y, c.y)) < settings.withinMin.y || std::min(a.y, std::min(b.y, c.y)) > settings.withinMax.y ||
+                    std::max(a.z, std::max(b.z, c.z)) < settings.withinMin.z || std::min(a.z, std::min(b.z, c.z)) > settings.withinMax.z)
+                {
+                    continue;
+                }
+                polygon.assign({source.vertices[corner[0]], source.vertices[corner[1]], source.vertices[corner[2]]});
+                for (std::size_t w = 0; w < walls.size() && polygon.size() >= 3; ++w)
+                {
+                    keep(polygon, scratch, walls[w]);
+                }
+                if (!hasArea(polygon))
+                {
+                    continue;
+                }
+                candidates.push_back({i, p});
+                for (const Vertex& vertex : polygon)
+                {
+                    const vector3& point = vertex.position;
+                    if (!inBox)
+                    {
+                        low = point;
+                        high = point;
+                        inBox = true;
+                    }
+                    low = {std::min(low.x, point.x), std::min(low.y, point.y), std::min(low.z, point.z)};
+                    high = {std::max(high.x, point.x), std::max(high.y, point.y), std::max(high.z, point.z)};
+                }
+            }
+        }
+        if (!inBox)
+        {
+            return false;
+        }
+    }
+    else
+    {
+        for (std::size_t p = 0; p < parts.size(); ++p)
+        {
+            for (std::uint32_t i = parts[p].offset; i + 2 < parts[p].offset + parts[p].count; i += 3)
+            {
+                if (source.indices[i] < source.vertexCount && source.indices[i + 1] < source.vertexCount && source.indices[i + 2] < source.vertexCount)
+                {
+                    candidates.push_back({i, p});
+                }
+            }
         }
     }
     const vector3 size = high - low;
@@ -613,8 +947,6 @@ bool fracture(const FractureSource& source, const FractureSettings& settings, Fr
     const auto planeAt = [](std::size_t i, std::size_t j) { return j < i ? j : j - 1; };
     const std::size_t lists = parts.size() + 1;
     std::vector<std::vector<std::vector<Vertex>>> made(count, std::vector<std::vector<Vertex>>(lists));
-    std::vector<Vertex> polygon;
-    std::vector<Vertex> scratch;
     const auto addPolygon = [&](std::vector<Vertex>& list) {
         for (std::size_t k = 1; k + 1 < polygon.size(); ++k)
         {
@@ -623,43 +955,40 @@ bool fracture(const FractureSource& source, const FractureSettings& settings, Fr
             list.push_back(polygon[k + 1]);
         }
     };
-    for (std::size_t p = 0; p < parts.size(); ++p)
+    std::vector<Vertex> kept;
+    for (const Candidate& candidate : candidates)
     {
-        for (std::uint32_t i = parts[p].offset; i + 2 < parts[p].offset + parts[p].count; i += 3)
+        // What the triangle has in the box, once; then what each piece has of that.
+        kept.assign({source.vertices[source.indices[candidate.first]], source.vertices[source.indices[candidate.first + 1]],
+                     source.vertices[source.indices[candidate.first + 2]]});
+        for (std::size_t w = 0; w < walls.size() && kept.size() >= 3; ++w)
         {
-            const std::uint32_t corner[3] = {source.indices[i], source.indices[i + 1], source.indices[i + 2]};
-            if (corner[0] >= source.vertexCount || corner[1] >= source.vertexCount || corner[2] >= source.vertexCount)
+            keep(kept, scratch, walls[w]);
+        }
+        if (kept.size() < 3)
+        {
+            continue;
+        }
+        for (std::size_t piece = 0; piece < count; ++piece)
+        {
+            polygon = kept;
+            for (std::size_t k = 0; k < planes[piece].size() && polygon.size() >= 3; ++k)
             {
-                continue;
+                keep(polygon, scratch, planes[piece][k]);
             }
-            for (std::size_t piece = 0; piece < count; ++piece)
+            if (hasArea(polygon))
             {
-                polygon.assign({source.vertices[corner[0]], source.vertices[corner[1]], source.vertices[corner[2]]});
-                for (const Plane& wall : walls)
-                {
-                    keep(polygon, scratch, wall);
-                    if (polygon.size() < 3)
-                    {
-                        break;
-                    }
-                }
-                for (std::size_t k = 0; k < planes[piece].size() && polygon.size() >= 3; ++k)
-                {
-                    keep(polygon, scratch, planes[piece][k]);
-                }
-                if (hasArea(polygon))
-                {
-                    addPolygon(made[piece][p]);
-                }
+                addPolygon(made[piece][candidate.part]);
             }
         }
     }
 
-    // The faces inside: between each two pieces, the section of the solid by the plane
-    // between them, kept by each to its own cell and seen by each from its own side. Of a
-    // source that is no solid, the section of its box.
+    // The faces inside: between each two pieces, the section of the source by the plane
+    // between them, kept by each to its own cell and seen by each from its own side. The
+    // section is what the source's own lines close on that plane, whether or not all of it
+    // is a solid: a sheet in the same mesh takes nothing from the solid beside it. Only
+    // where a source that is no solid closes no line at all is the section its box's.
     const bool boxed = !solid && std::min(size.x, std::min(size.y, size.z)) >= 0.02f;
-    if (solid || boxed)
     {
         std::vector<Vertex> faces;
         std::vector<Vertex> back;
@@ -669,11 +998,7 @@ bool fracture(const FractureSource& source, const FractureSettings& settings, Fr
             {
                 const Plane& plane = planes[i][planeAt(i, j)];
                 faces.clear();
-                if (solid)
-                {
-                    section(source, plane, settings.uvScale, faces);
-                }
-                else
+                if (section(source, plane, settings.uvScale, faces) == 0 && boxed)
                 {
                     // A square on the plane wider than the box, cut down to it.
                     vector3 u;
@@ -742,7 +1067,7 @@ bool fracture(const FractureSource& source, const FractureSettings& settings, Fr
         }
         // And where the sides of the box go through the solid: the section there, shared
         // out among the pieces that reach it.
-        for (std::size_t w = 0; solid && w < walls.size(); ++w)
+        for (std::size_t w = 0; w < walls.size(); ++w)
         {
             faces.clear();
             if (section(source, walls[w], settings.uvScale, faces) == 0)

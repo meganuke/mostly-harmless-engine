@@ -322,9 +322,9 @@ void Destructible::setBlocks(std::vector<DestructibleBlock> blocks)
     m_cutRanges.clear();
     m_cutCaps.clear();
     m_cutBeside.clear();
-    m_cutCells.clear();
     m_cutPieces.clear();
     m_cutCapped = false;
+    m_cutSolid = -1;
     m_cutBuilt = false;
     m_cutStale = false;
     m_blocks = std::move(blocks);
@@ -1280,6 +1280,8 @@ void Destructible::buildFromCut(Scene& scene)
             }
             int low[3];
             int high[3];
+            const vector3 facing = cross(
+                vertices[corner[1]].position - vertices[corner[0]].position, vertices[corner[2]].position - vertices[corner[0]].position);
             for (int axis = 0; axis < 3; ++axis)
             {
                 const float a = along(vertices[corner[0]].position, axis);
@@ -1287,6 +1289,14 @@ void Destructible::buildFromCut(Scene& scene)
                 const float c = along(vertices[corner[2]].position, axis);
                 low[axis] = cellOf(std::min(a, std::min(b, c)), axis);
                 high[axis] = cellOf(std::max(a, std::max(b, c)), axis);
+                // A face that lies on a plane of the grid is of the cell behind it: the top
+                // of a floor at the plane belongs to the floor, not to the air over it.
+                if (a == b && b == c && low[axis] > 0 && a == along(box.min, axis) + static_cast<float>(low[axis]) * step[axis] &&
+                    along(facing, axis) > 0.f)
+                {
+                    --low[axis];
+                    --high[axis];
+                }
             }
             if (low[0] == high[0] && low[1] == high[1] && low[2] == high[2])
             {
@@ -1496,7 +1506,7 @@ void Destructible::buildFromCut(Scene& scene)
     m_cutIndices.clear();
     m_cutCaps.assign(keys.size(), {});
     m_cutBeside.assign(keys.size(), {-1, -1, -1, -1, -1, -1});
-    m_cutCells.assign(keys.size(), {});
+    m_cutSolid = -1;
     m_cutPieces.clear();
     m_cutCapped = false;
     std::unordered_map<int, int> blockOf;
@@ -1508,13 +1518,6 @@ void Destructible::buildFromCut(Scene& scene)
     {
         const int key = keys[i];
         const int at[3] = {key % cells[0], (key / cells[0]) % cells[1], key / (cells[0] * cells[1])};
-        // The outermost cells take what is past the grid too.
-        const float far = 1.0e9f;
-        const auto edgeOf = [&](int axis, int index) {
-            return index <= 0 ? -far : (index >= cells[axis] ? far : along(box.min, axis) + static_cast<float>(index) * step[axis]);
-        };
-        m_cutCells[i][0] = {edgeOf(0, at[0]), edgeOf(1, at[1]), edgeOf(2, at[2])};
-        m_cutCells[i][1] = {edgeOf(0, at[0] + 1), edgeOf(1, at[1] + 1), edgeOf(2, at[2] + 1)};
         for (int side = 0; side < 6; ++side)
         {
             int beside[3] = {at[0], at[1], at[2]};
@@ -1723,25 +1726,73 @@ const Fractured* Destructible::fractured(Scene& scene, int block)
         {
             return known->second.get();
         }
-        // From the mesh itself, in the block's cell: the faces on the block's cuts and the
-        // faces inside its pieces are then all sections of the one solid.
+        // From the block's own triangles: its part of the mesh's surface, part by part, and
+        // the faces on its cuts as one part more. Together they close when the mesh is a
+        // solid, though their corners were worked out two ways and are a digit apart, which
+        // the cutting allows for; and they are few, where the mesh may be many.
         const std::size_t at = static_cast<std::size_t>(block);
-        const Mesh* mesh = m_meshId.empty() ? nullptr : scene.mesh(m_meshId);
+        if (m_cutSolid < 0)
+        {
+            const Mesh* mesh = m_meshId.empty() ? nullptr : scene.mesh(m_meshId);
+            FractureSource whole;
+            if (mesh)
+            {
+                whole.vertices = mesh->vertices();
+                whole.vertexCount = mesh->vertexCount();
+                whole.indices = mesh->indices();
+                whole.indexCount = mesh->indexCount();
+            }
+            m_cutSolid = mesh && isSolid(whole) ? 1 : 0;
+        }
+        std::vector<std::uint32_t> indices;
+        std::vector<FractureRange> parts;
+        for (std::size_t p = 0; p < static_cast<std::size_t>(m_cutParts); ++p)
+        {
+            FractureRange range;
+            range.offset = static_cast<std::uint32_t>(indices.size());
+            if (at < m_cutIndices.size() && p < m_cutIndices[at].size())
+            {
+                indices.insert(indices.end(), m_cutIndices[at][p].begin(), m_cutIndices[at][p].end());
+            }
+            range.count = static_cast<std::uint32_t>(indices.size()) - range.offset;
+            parts.push_back(range);
+        }
+        FractureRange cuts;
+        cuts.offset = static_cast<std::uint32_t>(indices.size());
+        if (at < m_cutCaps.size())
+        {
+            for (const std::vector<std::uint32_t>& side : m_cutCaps[at])
+            {
+                indices.insert(indices.end(), side.begin(), side.end());
+            }
+        }
+        cuts.count = static_cast<std::uint32_t>(indices.size()) - cuts.offset;
+        parts.push_back(cuts);
+        FractureSource source;
+        source.vertices = m_cutMesh.vertices();
+        source.vertexCount = m_cutMesh.vertexCount();
+        source.indices = indices.data();
+        source.indexCount = indices.size();
+        source.parts = parts.data();
+        source.partCount = static_cast<int>(parts.size());
+        source.solid = m_cutSolid;
+        settings.seed = static_cast<std::uint32_t>(block) * 7919u + 1u;
         auto made = std::make_unique<Fractured>();
-        if (!mesh || at >= m_cutCells.size())
+        if (!fracture(source, settings, *made))
         {
             made.reset();
         }
         else
         {
-            settings.seed = static_cast<std::uint32_t>(block) * 7919u + 1u;
-            settings.within = true;
-            settings.withinMin = m_cutCells[at][0];
-            settings.withinMax = m_cutCells[at][1];
-            if (!fractureMesh(*mesh, settings, *made))
+            // The faces on the block's cuts and the faces inside its pieces are one part,
+            // the inside: they are one after the other in each piece.
+            for (FracturePiece& piece : made->pieces)
             {
-                made.reset();
+                const std::size_t last = piece.ranges.size() - 1;
+                piece.ranges[last - 1].count += piece.ranges[last].count;
+                piece.ranges.pop_back();
             }
+            made->parts = m_cutParts;
         }
         return m_cutPieces.emplace(block, std::move(made)).first->second.get();
     }

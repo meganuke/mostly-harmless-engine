@@ -19,9 +19,11 @@ class Mesh;
 //
 // A mesh is a solid here when its triangles close: every one of them has a neighbour
 // across each edge, facing the same way round. Where a plane goes through a solid the
-// triangles it crosses leave a closed line on it, and the face inside that line is what
-// the cut shows. A mesh that is a sheet, or a shell with a hole, leaves a line that does
-// not close, and gets no face there.
+// triangles it crosses leave closed lines on it, and what is inside them is what the cut
+// shows: a line round the solid, less the lines round the hollows in it (a room in a
+// building that is one closed mesh with its walls' two sides). That goes line by line,
+// not mesh by mesh: a sheet of one side in the same mesh as a solid, or a shell with a hole,
+// leaves a line that does not close, and only that line gets no face.
 
 // A run of indices: a part of a mesh, drawn with one material.
 struct FractureRange
@@ -40,14 +42,23 @@ struct FractureSource
     std::size_t indexCount = 0;
     const FractureRange* parts = nullptr;
     int partCount = 0;
+    // Whether it is a solid, when whoever gives it knows: 1 it is, 0 it is not. -1: found
+    // out from its edges (isSolid), which a mesh that was itself cut does not pass, its
+    // corners being a digit apart, though it closes.
+    int solid = -1;
 };
+
+// Every edge of the source has its return: the same two corners, to the bit, the other way.
+MH_API bool isSolid(const FractureSource& source);
 
 // The faces of the source's section by a plane (the points p where dot(normal, p) is
 // offset), as vertices three a triangle appended to `triangles`. They face along the
-// normal: they close what is kept on the side the normal points away from. Each closed
-// line the triangles leave on the plane is filled; a line inside another (the hollow of a
-// pipe) is filled over. Texture coordinates are the place on the plane times uvScale, so a
-// texture repeats every 1 / uvScale units. Returns how many triangles it added.
+// normal: they close what is kept on the side the normal points away from. What is inside
+// each closed line the triangles leave on the plane is filled, less the hollows in it (the
+// bore of a pipe is left open). The ends of the lines are joined when they are next to
+// nothing apart, so a mesh whose corners are a digit off closes too. Texture coordinates
+// are the place on the plane times uvScale, so a texture repeats every 1 / uvScale units.
+// Returns how many triangles it added.
 MH_API int meshSection(const FractureSource& source, const vector3& normal, float offset, float uvScale, std::vector<Vertex>& triangles);
 
 struct FractureSettings
@@ -59,9 +70,9 @@ struct FractureSettings
     // Of the faces inside (meshSection).
     float uvScale = 1.f;
     // With `within`, only what the mesh has in this box is broken up: the pieces are those
-    // of that part, and where a side of the box goes through the solid they have a face
-    // there too. It is how a block of a mesh cut along a grid is broken: from the mesh
-    // itself, in the block's cell.
+    // of that part, spread over what the mesh has there and not over the box, and where a
+    // side of the box goes through the solid they have a face there too. Every plane is
+    // still looked for through the whole mesh: for a large one, cut the part out first.
     bool within = false;
     vector3 withinMin;
     vector3 withinMax;
@@ -93,10 +104,11 @@ struct Fractured
 
 // Breaks a mesh into pieces that fit together as the mesh was: the cells nearest each of
 // settings.pieces points spread through its box. A piece keeps the part of the surface in
-// its cell, cut at the cell's sides, and has faces inside where it touched its neighbours.
-// A source that is not a solid is cut the same way and gets the faces of its box in place
-// of its own section, unless that box is flat. False, with `out` empty, when the source has
-// no triangle. A piece that got nothing is left out, so there may be fewer than asked.
+// its cell, cut at the cell's sides, and has faces inside where it touched its neighbours:
+// the source's own section there. Where a source that is not a solid closes no line on the
+// plane between two pieces, they get the section of its box instead, unless that box is
+// flat. False, with `out` empty, when the source has no triangle. A piece that got nothing
+// is left out, so there may be fewer than asked.
 MH_API bool fracture(const FractureSource& source, const FractureSettings& settings, Fractured& out);
 // The same of a mesh, its parts being its sub-meshes.
 MH_API bool fractureMesh(const Mesh& mesh, const FractureSettings& settings, Fractured& out);

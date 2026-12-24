@@ -11431,14 +11431,118 @@ void testFracture()
         CHECK(near(areaOf(cut, {0.f, 1.f, 0.f}, facing), 3.f, 1.0e-3f) && facing);
         CHECK(near(mh::enclosedVolume(ell.vertices.data(), ell.indices.data(), ell.indices.size()), 3.f, 1.0e-3f));
 
-        // A hollow inside a solid is filled over; a box with no lid leaves a line that does
-        // not close, and no face.
+        // A hollow inside a solid is left open: the face is what is between the line round
+        // the solid and the line round the hollow, a ring of 4 less 1. Two hollows, and a
+        // hollow that is not in the middle, the same.
         Soup hollow;
         box(hollow, {0.f, 0.f, 0.f}, {1.f, 1.f, 1.f});
         box(hollow, {0.f, 0.f, 0.f}, {0.5f, 0.5f, 0.5f}, true);
         cut.clear();
         mh::meshSection(hollow.source(), {0.f, 1.f, 0.f}, 0.f, 1.f, cut);
-        CHECK(near(areaOf(cut, {0.f, 1.f, 0.f}, facing), 4.f, 1.0e-3f) && facing);
+        CHECK(near(areaOf(cut, {0.f, 1.f, 0.f}, facing), 3.f, 1.0e-3f) && facing);
+        {
+            // No face of it is over the hollow.
+            bool clear = true;
+            for (std::size_t i = 0; i + 2 < cut.size(); i += 3)
+            {
+                const mh::vector3 middle = (cut[i].position + cut[i + 1].position + cut[i + 2].position) * (1.f / 3.f);
+                clear = clear && (std::fabs(middle.x) > 0.5f || std::fabs(middle.z) > 0.5f);
+            }
+            CHECK(clear);
+        }
+        Soup rooms;
+        box(rooms, {0.f, 0.f, 0.f}, {3.f, 1.f, 2.f});
+        box(rooms, {-1.5f, 0.f, 0.3f}, {1.f, 0.8f, 1.2f}, true);
+        box(rooms, {1.6f, 0.f, -0.9f}, {0.9f, 0.8f, 0.6f}, true);
+        cut.clear();
+        mh::meshSection(rooms.source(), {0.f, 1.f, 0.f}, 0.1f, 1.f, cut);
+        CHECK(near(areaOf(cut, {0.f, 1.f, 0.f}, facing), 24.f - 4.8f - 2.16f, 2.0e-3f) && facing);
+        // And a solid inside a hollow is a face of its own.
+        box(rooms, {-1.5f, 0.f, 0.3f}, {0.25f, 0.5f, 0.25f});
+        cut.clear();
+        mh::meshSection(rooms.source(), {0.f, 1.f, 0.f}, 0.1f, 1.f, cut);
+        CHECK(near(areaOf(cut, {0.f, 1.f, 0.f}, facing), 24.f - 4.8f - 2.16f + 0.25f, 2.0e-3f) && facing);
+
+        // A solid that ends at the plane closes there with a face of its own, and the cut
+        // shows nothing: a slab whose top is the plane, from under it and from over it; and a
+        // box that stands on the plane. Through the slab's middle it shows its section.
+        {
+            Soup slab;
+            box(slab, {0.3f, 2.5f, -0.7f}, {2.f, 0.5f, 2.f});
+            cut.clear();
+            CHECK(mh::meshSection(slab.source(), {0.f, 1.f, 0.f}, 3.f, 1.f, cut) == 0);
+            CHECK(mh::meshSection(slab.source(), {0.f, -1.f, 0.f}, -3.f, 1.f, cut) == 0);
+            CHECK(mh::meshSection(slab.source(), {0.f, 1.f, 0.f}, 2.f, 1.f, cut) == 0);
+            CHECK(mh::meshSection(slab.source(), {0.f, 1.f, 0.f}, 2.5f, 1.f, cut) == 2 && near(areaOf(cut, {0.f, 1.f, 0.f}, facing), 16.f, 1.0e-3f));
+            // A pillar on the slab, of the same mesh: at the plane between them the pillar
+            // goes on over it and the slab does not, so nothing goes through, and no face.
+            box(slab, {-0.7f, 4.5f, -1.7f}, {0.5f, 1.5f, 0.5f});
+            cut.clear();
+            CHECK(mh::meshSection(slab.source(), {0.f, 1.f, 0.f}, 3.f, 1.f, cut) == 0);
+            // Every edge has its return, in each of them.
+            CHECK(mh::isSolid(slab.source()));
+            Soup open;
+            box(open, {0.f, 0.f, 0.f}, {1.f, 1.f, 1.f}, false, 63u & ~8u);
+            CHECK(!mh::isSolid(open.source()) && !mh::isSolid(mh::FractureSource{}));
+        }
+
+        // A solid with a ring of corners on the plane itself: a column of seven sides in
+        // two lengths, cut where the lengths meet. Its numbers are not round ones: an edge
+        // that ends on the plane has to give that end, whichever triangle asks.
+        {
+            Soup column;
+            const float heights[3] = {0.137f, 3.f, 5.91f};
+            mh::vector3 ring[3][7];
+            for (int level = 0; level < 3; ++level)
+            {
+                for (int i = 0; i < 7; ++i)
+                {
+                    const float angle = 0.31f + static_cast<float>(i) * 0.8975979f;
+                    const float reach = 0.7f + 0.13f * static_cast<float>((i * 3) % 5);
+                    ring[level][i] = {0.173f + reach * std::cos(angle), heights[level], -0.291f - reach * std::sin(angle)};
+                }
+            }
+            float outline = 0.f;
+            for (int i = 0; i < 7; ++i)
+            {
+                const int next = (i + 1) % 7;
+                for (int level = 0; level < 2; ++level)
+                {
+                    face(column, ring[level][i], ring[level][next], ring[level + 1][next], ring[level + 1][i], false);
+                }
+                // The ends, as fans about their first corner.
+                if (i >= 1 && i < 6)
+                {
+                    face(column, ring[2][0], ring[2][i], ring[2][i + 1], ring[2][i + 1], false);
+                    face(column, ring[0][0], ring[0][i + 1], ring[0][i], ring[0][i], false);
+                }
+                outline += ring[1][i].z * ring[1][next].x - ring[1][i].x * ring[1][next].z;
+            }
+            outline = std::fabs(outline) * 0.5f;
+            for (const float level : {3.f, 1.71f})
+            {
+                cut.clear();
+                CHECK(mh::meshSection(column.source(), {0.f, 1.f, 0.f}, level, 1.f, cut) >= 5);
+                CHECK(near(areaOf(cut, {0.f, 1.f, 0.f}, facing), outline, 2.0e-3f) && facing);
+            }
+            // Many such columns, each a little elsewhere: every one closes.
+            int closed = 0;
+            for (int trial = 0; trial < 200; ++trial)
+            {
+                Soup moved;
+                const mh::vector3 shift{0.0137f * static_cast<float>(trial), 0.f, 0.0291f * static_cast<float>(trial % 37)};
+                for (mh::Vertex vertex : column.vertices)
+                {
+                    vertex.position = vertex.position + shift;
+                    moved.vertices.push_back(vertex);
+                }
+                moved.indices = column.indices;
+                cut.clear();
+                mh::meshSection(moved.source(), {0.f, 1.f, 0.f}, 3.f, 1.f, cut);
+                closed += near(areaOf(cut, {0.f, 1.f, 0.f}, facing), outline, 5.0e-3f) ? 1 : 0;
+            }
+            CHECK(closed == 200);
+        }
         Soup open;
         box(open, {0.f, 0.f, 0.f}, {1.f, 1.f, 1.f}, false, 63u & ~8u);
         cut.clear();
@@ -11605,6 +11709,90 @@ void testFracture()
         CHECK(!mh::fracture(wall.source(), settings, broken) && broken.pieces.empty());
     }
     {
+        // A solid with a hollow, in pieces: they hold what is between the two, 8 less 1,
+        // each closed.
+        Soup hollow;
+        box(hollow, {0.f, 0.f, 0.f}, {1.f, 1.f, 1.f});
+        box(hollow, {0.f, 0.f, 0.f}, {0.5f, 0.5f, 0.5f}, true);
+        mh::FractureSettings settings;
+        settings.pieces = 8;
+        mh::Fractured broken;
+        CHECK(mh::fracture(hollow.source(), settings, broken) && broken.solid && broken.pieces.size() == 8);
+        float volume = 0.f;
+        float widest = 0.f;
+        for (const mh::FracturePiece& piece : broken.pieces)
+        {
+            volume += piece.volume;
+            widest = std::max(widest, opening(broken, piece));
+        }
+        CHECK(near(volume, 7.f, 0.01f) && widest < 2.0e-3f);
+    }
+    {
+        // One open edge does not take the faces inside from the rest: an L that is a solid
+        // and, in the same mesh as another part, a sheet of one side beside it. The pieces
+        // that have none of the sheet close, on the L's own section and not on its box's.
+        Soup both;
+        const mh::vector3 outline[6] = {{0.f, 0.f, 0.f}, {2.f, 0.f, 0.f}, {2.f, 0.f, -1.f}, {1.f, 0.f, -1.f}, {1.f, 0.f, -2.f}, {0.f, 0.f, -2.f}};
+        for (int i = 0; i < 6; ++i)
+        {
+            const mh::vector3 a = outline[i];
+            const mh::vector3 b = outline[(i + 1) % 6];
+            face(both, a + mh::vector3{0.f, -1.f, 0.f}, b + mh::vector3{0.f, -1.f, 0.f}, b, a, false);
+        }
+        for (const float y : {0.f, -1.f})
+        {
+            const mh::vector3 lift{0.f, y, 0.f};
+            const bool floor = y < 0.f;
+            face(both, outline[0] + lift, outline[1] + lift, outline[2] + lift, mh::vector3{0.f, y, -1.f}, floor);
+            face(both, mh::vector3{0.f, y, -1.f}, outline[3] + lift, outline[4] + lift, outline[5] + lift, floor);
+        }
+        const std::uint32_t solidEnd = static_cast<std::uint32_t>(both.indices.size());
+        face(both, {1.3f, -0.9f, -1.6f}, {1.9f, -0.9f, -1.6f}, {1.9f, -0.1f, -1.6f}, {1.3f, -0.1f, -1.6f}, false);
+        const mh::FractureRange parts[2] = {{0, solidEnd}, {solidEnd, static_cast<std::uint32_t>(both.indices.size()) - solidEnd}};
+        mh::FractureSource source = both.source();
+        source.parts = parts;
+        source.partCount = 2;
+        mh::FractureSettings settings;
+        settings.pieces = 10;
+        mh::Fractured broken;
+        CHECK(mh::fracture(source, settings, broken) && !broken.solid && broken.parts == 2);
+        float widest = 0.f;
+        int whole = 0;
+        float inside = 0.f;
+        for (const mh::FracturePiece& piece : broken.pieces)
+        {
+            if (piece.ranges[1].count == 0)
+            {
+                widest = std::max(widest, opening(broken, piece));
+                ++whole;
+            }
+        }
+        inside = surfaceOf(broken, 2);
+        CHECK(whole >= 5 && widest < 2.0e-3f && inside > 1.f);
+    }
+    {
+        // A cell of a grid with a thin wall along one of its sides: the cell is 2 by 3 by 2
+        // and the wall has 0.3 of it. Its pieces are spread over the wall, not over the
+        // cell: as many as asked, each through the wall and none a leaf of it.
+        Soup wall;
+        box(wall, {0.f, 1.5f, 0.85f}, {4.f, 1.5f, 0.15f});
+        mh::FractureSettings settings;
+        settings.pieces = 8;
+        settings.within = true;
+        settings.withinMin = {0.f, 0.f, -1.f};
+        settings.withinMax = {2.f, 3.f, 1.f};
+        mh::Fractured broken;
+        CHECK(mh::fracture(wall.source(), settings, broken) && broken.pieces.size() == 8);
+        bool through = true;
+        float volume = 0.f;
+        for (const mh::FracturePiece& piece : broken.pieces)
+        {
+            through = through && piece.halfExtents.z > 0.149f && piece.halfExtents.x > 0.1f && piece.halfExtents.y > 0.1f;
+            volume += piece.volume;
+        }
+        CHECK(through && near(volume, 2.f * 3.f * 0.3f, 2.0e-3f));
+    }
+    {
         // No solid: a box with no lid is cut as it is, with the faces of its box inside; a
         // flat sheet has none; nothing is nothing.
         Soup open;
@@ -11626,6 +11814,168 @@ void testFracture()
         Soup none;
         CHECK(!mh::fracture(none.source(), settings, broken) && broken.pieces.empty());
     }
+}
+
+// A model cut into blocks whose own faces lie on the planes of the cuts: a floor 4 by 4 and
+// 3 thick, its top at the height the grid is cut at (the grid starts at the model's foot,
+// and a cell is 3 high), and a pillar on it. And what asking for a block's pieces costs in
+// a model of many triangles.
+void testDestructibleCutOnPlanes()
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mh-engine-tests" / "destructible-planes";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const auto objectOf = [](mh::Node* node) {
+        mh::Destructible* found = nullptr;
+        if (node)
+        {
+            for (const auto& object : node->objects())
+            {
+                found = object && object->asDestructible() ? object->asDestructible() : found;
+            }
+        }
+        return found;
+    };
+    // A box of quads: `across` of them along each side, so its faces are many triangles.
+    const auto addBox = [](mh::Mesh& mesh, std::vector<mh::Vertex>& corners, std::vector<std::uint32_t>& triangles, const mh::vector3& low, const mh::vector3& high,
+                           int across) {
+        (void)mesh;
+        const auto side = [&](const mh::vector3& origin, const mh::vector3& u, const mh::vector3& v) {
+            const mh::vector3 normal = mh::cross(u, v).normalized();
+            for (int j = 0; j < across; ++j)
+            {
+                for (int i = 0; i < across; ++i)
+                {
+                    const std::uint32_t first = static_cast<std::uint32_t>(corners.size());
+                    for (const auto& at : {std::pair<int, int>{i, j}, {i + 1, j}, {i + 1, j + 1}, {i, j + 1}})
+                    {
+                        mh::Vertex vertex;
+                        vertex.position = origin + u * (static_cast<float>(at.first) / static_cast<float>(across)) +
+                                          v * (static_cast<float>(at.second) / static_cast<float>(across));
+                        // The same corner from two faces is the same to the bit, as a
+                        // modelling program writes it.
+                        vertex.position = {std::round(vertex.position.x * 8192.f) / 8192.f, std::round(vertex.position.y * 8192.f) / 8192.f,
+                                           std::round(vertex.position.z * 8192.f) / 8192.f};
+                        vertex.normal = normal;
+                        vertex.tangent = u.normalized();
+                        corners.push_back(vertex);
+                    }
+                    triangles.insert(triangles.end(), {first, first + 1, first + 2, first, first + 2, first + 3});
+                }
+            }
+        };
+        const mh::vector3 size = high - low;
+        const mh::vector3 x{size.x, 0.f, 0.f};
+        const mh::vector3 y{0.f, size.y, 0.f};
+        const mh::vector3 z{0.f, 0.f, size.z};
+        side(low + z, x, y);
+        side(low + x, x * -1.f, y);
+        side(low + x + z, z * -1.f, y);
+        side(low, z, y);
+        side(low, x, z);
+        side(low + y + z, x, z * -1.f);
+    };
+    {
+        mh::Mesh mesh;
+        std::vector<mh::Vertex> corners;
+        std::vector<std::uint32_t> triangles;
+        addBox(mesh, corners, triangles, {0.f, 0.f, 0.f}, {4.f, 3.f, 4.f}, 1);
+        addBox(mesh, corners, triangles, {0.f, 3.f, 0.f}, {1.f, 6.f, 1.f}, 1);
+        mesh.setVertices(corners);
+        mesh.setIndices(triangles);
+        CHECK(mh::writeMeshBinary(mesh, dir / "floor.mhmesh"));
+    }
+    {
+        // A wall 40 by 20 and 1 thick, of 96 000 triangles.
+        mh::Mesh mesh;
+        std::vector<mh::Vertex> corners;
+        std::vector<std::uint32_t> triangles;
+        addBox(mesh, corners, triangles, {0.f, 0.f, 0.f}, {40.f, 20.f, 1.f}, 89);
+        mesh.setVertices(corners);
+        mesh.setIndices(triangles);
+        CHECK(mesh.indexCount() / 3 > 90000 && mh::writeMeshBinary(mesh, dir / "big.mhmesh"));
+    }
+    const fs::path scenePath = dir / "planes.json";
+    {
+        std::ofstream out(scenePath, std::ios::binary | std::ios::trunc);
+        out << R"({"name": "planes", "kind": "world3d",
+            "assets": [{"id": "Floor", "type": "mesh", "file": "floor.mhmesh"}, {"id": "Big", "type": "mesh", "file": "big.mhmesh"},
+                       {"id": "Stone", "type": "material", "shader": "gbuffer"}],
+            "nodes": [{"name": "Floor", "objects": [{"type": "destructible", "source": "cut", "mesh": "Floor", "materials": ["Stone"], "cell": [2, 3, 2],
+                           "warning": 0, "maxSpan": 0, "rubble": false}]},
+                      {"name": "Big", "position": [100, 0, 0], "objects": [{"type": "destructible", "source": "cut", "mesh": "Big", "materials": ["Stone"],
+                           "cell": [2, 2, 2], "warning": 0, "maxSpan": 0, "rubble": false}]}]})";
+    }
+    NullRenderSystem renderer;
+    mh::Scene scene;
+    scene.physics().setSingleThreaded(true);
+    CHECK(scene.load(scenePath, renderer, 1.f));
+    mh::Destructible* floor = objectOf(scene.root().find("Floor"));
+    mh::Destructible* big = objectOf(scene.root().find("Big"));
+    CHECK(floor && big);
+    if (!floor || !big)
+    {
+        return;
+    }
+    scene.update(1.f / 60.f);
+    // The floor in the four cells under the cut and the pillar in one over it: the floor's
+    // top is the floor's, so no cell over the cut has a sheet of it for a block.
+    CHECK(floor->built() && floor->blockCount() == 5);
+    const auto surface = [&](mh::Destructible* of, int part) {
+        const mh::Mesh* mesh = of->cutMesh();
+        mh::Matrix4 placed;
+        std::uint32_t offset = 0;
+        std::uint32_t count = 0;
+        if (!mesh || !of->cutRun(0, part, placed, offset, count))
+        {
+            return 0.f;
+        }
+        float area = 0.f;
+        for (std::uint32_t i = offset; i + 2 < offset + count; i += 3)
+        {
+            const mh::vector3& a = mesh->vertices()[mesh->indices()[i]].position;
+            const mh::vector3& b = mesh->vertices()[mesh->indices()[i + 1]].position;
+            const mh::vector3& c = mesh->vertices()[mesh->indices()[i + 2]].position;
+            area += mh::cross(b - a, c - a).length() * 0.5f;
+        }
+        return area;
+    };
+    // The floor's 80 and the pillar's 14.
+    CHECK(near(surface(floor, 0), 80.f + 14.f, 0.01f) && floor->cutInsidePart() == 1 && near(surface(floor, 1), 0.f, 0.001f));
+    const int pillar = floor->blockAt({0.5f, 4.5f, 0.5f});
+    const int under = floor->blockAt({0.5f, 1.5f, 0.5f});
+    CHECK(pillar >= 0 && under >= 0 && pillar != under && near3(floor->block(pillar).halfExtents, {0.5f, 1.5f, 0.5f}) &&
+          near3(floor->block(under).halfExtents, {1.f, 1.5f, 1.f}));
+    // The pillar goes: the floor is whole, its top with it, and no cut shows, the pillar
+    // having stood on the floor and not gone through it.
+    CHECK(floor->breakBlock(pillar) && floor->standingCount() == 4);
+    CHECK(near(surface(floor, 0), 80.f, 0.01f) && near(surface(floor, 1), 0.f, 0.001f));
+    // A quarter of the floor goes, with its 4 of the top, 4 of the underside and 12 of the
+    // sides: the two quarters beside it show the 2 by 3 they had against it.
+    CHECK(floor->breakBlock(under) && near(surface(floor, 0), 60.f, 0.01f) && near(surface(floor, 1), 12.f, 0.01f));
+
+    // The pieces of a block of the large wall are those of the block, and are had from the
+    // block's own triangles: asking for ten blocks' is no work on the model's 96 000.
+    CHECK(big->built() && big->blockCount() == 200);
+    const auto start = std::chrono::steady_clock::now();
+    int solids = 0;
+    float volume = 0.f;
+    for (int i = 0; i < 10; ++i)
+    {
+        const mh::Fractured* pieces = big->fractured(scene, 37 + i * 13);
+        solids += pieces && pieces->solid && pieces->pieces.size() == 8 ? 1 : 0;
+        for (std::size_t p = 0; pieces && p < pieces->pieces.size(); ++p)
+        {
+            volume += pieces->pieces[p].volume;
+        }
+    }
+    const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    std::printf("the pieces of ten blocks of a model of 96 000 triangles: %.1f ms\n", took);
+    // Each block is 2 by 2 of a wall 1 thick.
+    CHECK(solids == 10 && near(volume, 10.f * 4.f, 0.05f));
+    fs::remove_all(dir, ec);
 }
 
 // The pieces of every destructible of a scene are drawn together, a list for each kind of
@@ -39954,6 +40304,7 @@ int main()
     testFog();
     testDestructible();
     testDestructibleCollapse();
+    testDestructibleCutOnPlanes();
     testDestructibleBatches();
     testFracture();
     testRubble();

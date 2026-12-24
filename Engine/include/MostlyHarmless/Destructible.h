@@ -296,9 +296,10 @@ public:
     bool chunkPlace(int index, Matrix4& world) const;
     // The pieces a block breaks into (Fracture.h), in the space of the block's mesh: its
     // piece's own, or the cut mesh's. They are worked out the first time they are asked
-    // for, once for each kind of piece and once for each block of a cut mesh. The last
-    // part of the pieces is their faces inside. Null when the block has no mesh of its own
-    // (blocks given by setBlocks), when `fragments` is under 2, or when nothing came of it.
+    // for, once for each kind of piece and once for each block of a cut mesh, from the
+    // block's own triangles and the faces on its cuts. The last part of the pieces is
+    // their faces inside. Null when the block has no mesh of its own (blocks given by
+    // setBlocks), when `fragments` is under 2, or when nothing came of it.
     const Fractured* fractured(Scene& scene, int block);
     // What takes that mesh to where the block is in the world: where it stands or stood,
     // or where its chunk has it. False for a block there is not.
@@ -466,8 +467,8 @@ private:
     std::vector<std::array<std::vector<std::uint32_t>, 6>> m_cutCaps;
     std::vector<std::array<int, 6>> m_cutBeside;
     bool m_cutCapped = false;
-    // The cell of the grid each block was cut in: its lowest and highest corners.
-    std::vector<std::array<vector3, 2>> m_cutCells;
+    // Whether the mesh that was cut is a solid: -1 until it is asked.
+    int m_cutSolid = -1;
     std::unordered_map<int, std::unique_ptr<Fractured>> m_cutPieces;
     // A block that has gone, to be scattered as rubble by the next update: where its mesh
     // was, where the damage came from if it was damage, and how fast it was moving.

@@ -12973,6 +12973,19 @@ void collectPrefabAssets(
                     meshes.push_back(mesh);
                 }
             }
+            // A destructible: the mesh it is cut from and the material of its inside. Its
+            // other materials are under `materials`, as a mesh's are.
+            if (type == "destructible")
+            {
+                if (object.contains("mesh") && object["mesh"].is_string() && !object["mesh"].get<std::string>().empty())
+                {
+                    meshes.push_back(object["mesh"].get<std::string>());
+                }
+                if (object.contains("insideMaterial") && object["insideMaterial"].is_string() && !object["insideMaterial"].get<std::string>().empty())
+                {
+                    materials.push_back(object["insideMaterial"].get<std::string>());
+                }
+            }
             if (object.contains("material") && object["material"].is_string())
             {
                 const std::string id = object["material"].get<std::string>();

@@ -36,6 +36,7 @@ Cut from a mesh:
 
 - The grid starts at the lowest corner of the mesh's bounds. A cell is `cell` across, up and deep; an axis has 64 cells at most, and a cell grows before the grid does.
 - A triangle that crosses cells is cut at their sides, with its texture coordinates, normals and colours carried to the cuts.
+- A face of the mesh that lies on a plane of the grid belongs to the cell behind it: the top of a floor at the height of a cut is the floor's, and the cell over it gets no sheet of it for a block.
 - Where the mesh is a solid the cuts have faces: see The inside.
 - A block is the box round what its cell got, so a cell that holds one face of a wall is a sheet.
 - `materials` lists the library material of each part of the mesh, as a mesh instance does.
@@ -90,7 +91,12 @@ Blocks that lose their supports, and touch each other, come down together.
 
 What a destructible is made of has an inside, which shows where it is cut or broken. It is drawn with `insideMaterial`, a library material (none: the first material of the block's own), whose texture repeats `insideUvScale` times a unit of length across the face.
 
-A mesh is a solid where its triangles close: each has a neighbour across every edge, with the same corners to the last digit, facing the same way round. A plane through a solid leaves a closed line on it, and the face inside that line is what a cut shows. A sheet, a shell with a hole in it, or a mesh whose triangles meet along an edge without sharing its corners leaves a line that does not close, and gets no face there. A hollow inside a solid is filled over.
+A mesh is a solid where its triangles close: each has a neighbour across every edge, facing the same way round. A plane through a solid leaves closed lines on it, and what is inside them is what a cut shows:
+
+- A line round the solid is filled, less the lines round the hollows in it. A building that is one closed mesh with a room modelled inside, its walls having two sides, shows the thickness of its walls and not a face across the room.
+- It goes line by line, not mesh by mesh. A sheet of one side in the same mesh as a solid (a poster, a pane of glass), or a shell with a hole in it, leaves a line that does not close, and only that line gets no face.
+- A solid that ends at the plane, with a face of its own there (the top of a floor at the height of the cut), is closed by that face: the cut shows nothing more, and nothing where another solid only stands on it.
+- The ends of the lines are joined when they are next to nothing apart, so corners that are a digit off still close.
 
 **The faces on the cuts.** A mesh cut into blocks (`source` at `cut`) has such a face wherever a plane of the grid goes through its solid. A block shows the face of a cut only while the block across it is not beside it: once that block has broken, or is in another chunk. So a wall that stands whole draws none of them, and a hole in it has solid sides. The cell of a thick solid that no part of the surface reaches is no block: when the blocks round it go, the faces of the others show a hollow there.
 
@@ -104,12 +110,12 @@ destructible->blockWorld(block, world);
 ```
 
 - `fractured` gives the pieces in the space of the block's mesh: the piece's own for a building made of pieces, the cut mesh's for a block cut from one. `blockWorld` takes that space to the world, where the block stands or stood, or where its chunk has it.
-- They are worked out the first time they are asked for: once for each kind of piece (the same mesh breaks the same way everywhere), and once for each block of a cut mesh, from the mesh itself within the block's cell.
+- They are worked out the first time they are asked for: once for each kind of piece (the same mesh breaks the same way everywhere), and once for each block of a cut mesh, from the block's own triangles and the faces on its cuts. What that costs goes by the block, not by the model: ten blocks of a model of 96 000 triangles take about 40 ms, most of it finding out once whether the model is a solid.
 - `Fractured` (`Fracture.h`) holds one list of vertices and indices and, for each piece, a run of indices for each part of the mesh and a last one for its faces inside, the box round it, and what it holds when the mesh is a solid.
-- A mesh that is no solid is broken the same way and gets the faces of its box inside, unless the box is flat.
+- The faces inside are the mesh's own section between the pieces, wherever its lines close there. Where a mesh that is no solid closes none, the pieces get the section of its box instead, unless the box is flat.
 - The pieces are points of a grid over the block's box moved about a little: of a size, and a thin wall breaks across and not into leaves.
 
-`Fracture.h` has the two operations by themselves: `meshSection` (the faces of a mesh's section by a plane) and `fracture` / `fractureMesh`.
+`Fracture.h` has the operations by themselves: `meshSection` (the faces of a mesh's section by a plane), `fracture` / `fractureMesh`, and `isSolid`. `fracture` can keep to what a mesh has in a box (`FractureSettings::within`); every plane is then still looked for through the whole mesh, so for a large one it is slower than cutting the part out first.
 
 ## Rubble
 

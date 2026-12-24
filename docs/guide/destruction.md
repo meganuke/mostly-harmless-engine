@@ -48,7 +48,7 @@ set_destructible(name="Wall", source="cut", like="WallModel", cell=[1, 1, 1], bl
 delete_node(name="WallModel")
 ```
 
-Where the model is a solid (its triangles close, sharing their corners) the cuts have faces: a hole left by a block that broke has solid sides, drawn with `insideMaterial`. A model that is a shell of sheets has none, and is open where a block has gone. Whether a model cut this way stands and falls believably depends on the model; look at it in the running game.
+Where the model is a solid (its triangles close) the cuts have faces: a hole left by a block that broke has solid sides, drawn with `insideMaterial`. A room modelled inside the solid stays open, and the cut shows the thickness of the walls round it. A model that is a shell of sheets has no such faces, and is open where a block has gone; a sheet in the same mesh as a solid (a poster, a pane) takes nothing from the solid. Whether a model cut this way stands and falls believably depends on the model; look at it in the running game.
 
 ## Settings
 
