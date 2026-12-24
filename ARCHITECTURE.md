@@ -210,7 +210,7 @@ Anything that hangs off a node implements `NodeObject`:
 | `Light` | Point, directional or spot; world pose from the node. |
 | `Camera` | View = inverse(node world); projection from fov, aspect and clip. |
 
-The subsystems below add more node objects (`VideoPlayer`, `MeshInstances`, `Navigation`, `NavAgent`, `DungeonBuilder`, `Cloth`, `Rope`, `SpringBones`, `LiquidVolume`, `LiquidEmitter`, `LiquidSurface`, `ExpressionRig`, `Puppet`, `Swarm`, `SwarmSpawner`, and others).
+The subsystems below add more node objects (`VideoPlayer`, `MeshInstances`, `Navigation`, `NavAgent`, `DungeonBuilder`, `Cloth`, `Rope`, `SpringBones`, `TailAnimator`, `Wind`, `LiquidVolume`, `LiquidEmitter`, `LiquidSurface`, `ExpressionRig`, `Puppet`, `Swarm`, `SwarmSpawner`, and others).
 
 One node can hold several objects, so scene JSON uses an `objects` array, not a single `mesh` or `light` key on the node.
 
@@ -620,7 +620,7 @@ The shape comes from the mesh, in its bind pose (`meshFaceFrame`, kept per mesh 
 - When the mesh has a skeleton with a head bone (`meshHeadBinding`: a node named Head, `mixamorig:Head`, `J_Bip_C_Head`, and so on; not HeadTop_End, Forehead or Eye) and at least 8 vertices are bound to it by half their weight, only those vertices count. One material for a whole character still gets the head's shape.
 - When the head is not bound, the head is the skeleton node whose name scores best. When too few vertices are on the head itself, those on the head or on nodes under it count.
 - The centre is the middle of their bounding box.
-- Forward is their mean normal where it is clear (a face that is its own part) and +Z otherwise, the way a glTF, FBX or Unity character faces, since a closed head's normals cancel.
+- Forward is their mean normal where it is clear (a face that is its own part) and +Z otherwise, the way a glTF or FBX character faces, since a closed head's normals cancel.
 
 The parts of one face share one shape. Every drawn range on the same head of the same skeleton (the head's path and the bind pose of the nodes up to the root) adds its vertices, posed by the skin's bind palette so that parts stored in different spaces meet. Each part draws that shape taken back through its main binding into its own mesh space. A part joins when it is first drawn.
 
@@ -733,11 +733,11 @@ The sky can be a picture instead of its three colours (`SkyImage.h`). The keys a
 
 #### Layout
 
-The picture is one equirectangular panorama or six square faces of one size. They are laid out as Unity lays out Skybox/Panoramic and Skybox/6 Sided, so a sky made for Unity goes in slot for slot and looks the same:
+The picture is one equirectangular panorama or six square faces of one size:
 
-- The face slots are +X, -X, +Y, -Y, +Z, -Z in engine axes (Unity's with x negated), each seen from inside and upright. Up has its top edge toward -Z and down toward +Z.
+- The face slots `right`, `left`, `up`, `down`, `front` and `back` are +X, -X, +Y, -Y, +Z, -Z in engine axes, each seen from inside and upright. Up has its top edge toward -Z and down toward +Z.
 - The panorama's top row is straight up and its centre column looks toward -X.
-- The rotation turns the picture about +Y with the sign of Unity's Rotation.
+- The rotation turns the picture about +Y, counter-clockwise seen from above: at 90 degrees the right face shows toward -Z.
 
 `testSkyImage` pins this layout.
 
@@ -803,7 +803,7 @@ The fog's shade (`FogSettings::shadow`, 0 by default) is the same march's:
 
 - The fog pass has given every pixel the fog's whole colour. Each step of the sun's march takes back the share of the fog it stands for (the rise of `mhFogOpacity` since the step before) whose light does not reach it: the sun's glow by the sun's maps, when the glow's light is the sun that casts them, and the rest of the colour by the sky occluder's map (`mhShaftSkyOpen`). `mhFogColorParts` gives the two parts.
 - So the march's picture can be under 0. The pass that adds it holds what it takes to what the fog gave that pixel (`mhShaftsOverFog`), since at the edge of something near the upsample may bring the shade of what is far.
-- It runs with the light shafts off too, to the shafts' `distance`. A background the fog leaves clear (Unity's three modes) takes no shade.
+- It runs with the light shafts off too, to the shafts' `distance`. A background the fog leaves clear (the `linear`, `exponential` and `exponentialSquared` modes) takes no shade.
 
 The fog's light from point and spot lights (`FogSettings::lightGlow`, 0 by default) is the march of those lights: with it over 0 the block lists, after the lights that light the air, the nearest of the other point and spot lights in the places those leave of the six, so the lights that light the air are the same ones with the glow and without it; and each step gives the fog its share there (the same rise of `mhFogOpacity`) of the light as a surface would take it, by the light's shadow map, a quarter of it at a `lightGlow` of 1. A light that lights the fog alone has an air amount of 0. Before a background that the fog leaves clear (every mode but Height) the march adds what the fog takes of the lamps and not what it loses to the shade: no fog was given there to take from, and the lamps' light is light all the same.
 
@@ -839,7 +839,7 @@ A scene can fade what is far into a colour (`Fog.h`; `globalLighting.fog`, off b
 
 There are four modes:
 
-- `linear`, `exponential` and `exponentialSquared` use Unity's formulas and numbers, so a Unity scene's fog comes in as it is. Like Unity they measure the depth along the view and leave the background clear.
+- `linear` has no fog before `start` and all of it at `end`, `exponential` covers `1 - e^(-density d)` and `exponentialSquared` covers `1 - e^(-(density d)^2)`. The three measure the depth `d` along the view and leave the background clear.
 - `height`, the default, is a density at a world height that thins upward by `e^(-heightFalloff h)`, integrated along each ray from `start` metres in closed form. The horizon goes into it and the sky overhead stays clear.
 
 Colour:
@@ -1561,6 +1561,51 @@ Each update:
 The skin is not posed from the scene's nodes but from the clip (`Animator::skinPalette`), so the rotations are also handed to the Animator (`setBoneRotations`), which puts them in the place of the clip's for the joints of that name in every palette. They are kept in a table beside the Animator, by its address, so the size of the `Animator` class does not change.
 
 Nothing swings in the editor, where the scene does not step.
+
+### Tail animator
+
+`TailAnimator` is a node object for chains of bones that move as one thing: tails, tentacles, ears, hair, a spine. Like `SpringBones` it draws nothing, is not simulated by the physics world, sits on a node of the character and finds the character and the bones the same way. Its settings are one struct (`TailAnimatorSettings`); its state is behind a pointer, so the class is the size of that pointer.
+
+A chain is a line of bones, each the parent of the next, given by its first bone and, optionally, its last (otherwise the first child of each bone is followed). It has one point for each bone's origin and one for the tip. A value that changes along the chain (`slithery`, `weight`, `gravity`, the bones' `radius` and others) is read once for each point from its setting and that setting's curve. A chain whose first bone is under a bone of another chain of the same object hangs from it (`hangChains`): the chains are worked out by level, and one that hangs takes its parent's matrix from where the other's bones were just put (`placed`), not from the nodes.
+
+An update is in three parts, so that the middle one can run off the frame's thread:
+
+- `prepare`, on the frame's thread: finds the bones again when the tree changed, fades with the distance, and stops there with nothing to do when the weight is none, it is too far, or (`onlyWhenVisible`) no chain's box is in the camera's frustum. Otherwise it reads what the motion needs from the nodes: each bone's rotation and position, which are the animation's unless they are still what this object wrote; its parent's matrix; the colliders' places; the target; the scene's wind where each chain starts.
+- `simulate`, on any thread: touches no node. The pose the motion starts from is made of numbers (`begin`): each bone's rotation in its parent (with `ignoreAnimation`, toward the one it had when first found; the first bone's with `rotationOffset` and the swing of `waving`; all of them bent by `reach` when `ik` is on), then each bone's rotation in the world and where the animation puts each point (`forward`). The ticks of this update run (`run`, `step`), each with the first bone where it was at that tick's time between the last update and this one, so a tick rate that is not the frame rate still sees an even movement. Then how the bones are turned and moved onto the points is worked out (`write`).
+- `apply`, on the frame's thread: writes the bones' rotations and positions to their nodes (not with `skinOnly`) and hands them to the Animator.
+
+`TailAnimator::update` does the three in a row. A scene does not call it: `Scene::updateTails`, at the start of `updateEffects` and only while the scene steps, updates the winds, then all the active tail animators together. They are put in waves (`orderTails`): one that moves a bone another one's chain hangs from, or a node that carries another one's collider or target, is in a wave before it (`movedNodes`, `watchedNodes`). Each wave is prepared, simulated with `parallelFor` when its tail animators have 256 bones or more between them, and applied. One that is no longer in the frame lists (its node was made inactive) has its poses taken from the Animator.
+
+One tick, for each point from the first that moves to the tip:
+
+- It goes on with a share of the speed it had (`keep`, from `springiness` and `slithery`; less while it touches a collider when `slippery` is under 1).
+- Where it is pulled to is the point before it plus the bone's vector, turned by one of two rotations or a blend of them by `slithery`: the rotation the animation gives the bone before (a chain that holds its shape), or the rotation the bone before that one was given at the last tick times the bone's own rotation in its parent (a chain where a turn takes one tick to pass each bone). `curving` adds a turn to either, and `tangle` makes the second one's turn away from the first larger or smaller.
+- Gravity and wind turn that place about the point before, divided by how hard the point is pulled, so a steady push bends the chain by a steady angle.
+- The point goes a share of the way there (`pull`, from `curling`), is slowed by `reactionSpeed`, is pushed out of what it collides with, and is held to its bone's length (`maxStretching`), to a plane (`axis2D`) and to an angle from the animated direction (`angleLimit`, or a range about one axis). It is then pushed out again: where the limits and a collider cannot both be had, the collider is.
+- With `deflection`, a second copy of the chain's state (`plain`) is run without it; a bone bent there past `deflectionAngle` marks a bend, and the points before a bend in the first copy are laid toward the point past it.
+
+Which point is the first that moves is `firstBone`: the second (the first bone turns onto it), the third (`anchor`: the first bone is as the animation has it), or the first itself (`free`: the first bone's origin is pulled to where the animation has it and held to its distance from its parent).
+
+What a point is pushed out of (`collide`):
+
+- The object's own shapes. `gapTo` gives how far a point is outside one and the way out; it is the only place that knows the shapes, and with `collide2D` it measures on the XY plane. With `collisionShape` `chain` the bone is held out too (`pushEdgeOut`): the place along the bone that is deepest in a shape is found by thirds, the gap being convex along it, and the bone's far end is moved by that depth over its share of the way.
+- With `collideWorld`, the scene's solid bodies (`pushOutOfWorld`), through `PhysicsWorld::capsuleContacts`, a narrow-phase query that returns, for each body a capsule is inside of, the way out and the depth. A ray from where the point was a tick before stops one that would cross a static body. The query only reads the world, so it runs on the pool; the scene makes one call first on the frame's thread, which is the one that puts the broad phase in order after bodies changed.
+- With `collideChains`, the points of the object's other chains, each giving way by half, and never closer than the animation puts them.
+- A touch is remembered for a few ticks and felt by the next two points: while it lasts a point takes `reflect` for its `slithery`. With `collisionDamping` what a point feels of a touch comes and goes slowly, what it was pushed is taken out of its speed, and it is pulled less hard when let go.
+
+After the points, each bone's rotation is worked out again from them, the shortest turn from where the bone points given the bone before to where its point is, and kept (smoothed by `rotationRelevancy`) as what the bones after it follow at the next tick. That turn carries a roll of the bone before to every bone at once; with `rollLag` each bone keeps a rotation of its own (`rolled`) that goes only part of the way to the one before's each tick, and the difference about the bone's own line is added when the bone is written.
+
+`reach` is a cyclic coordinate descent with a weight, an angle limit and a twist limit for each bone, from the last bone to the first or the other way (`ikInvert`). A bone whose end is past a target that is straight ahead has no turn that brings it nearer, so it is turned to one side, which folds the chain. `ikContinuous` starts from the bend of the frame before, `ikSmoothing` eases the target, `ikAlignEnd` turns the last bone as the target is and bends the others again for its end, and `ikStretch` makes the bones' vectors longer by what is left to the target, shared out by how much each points at it.
+
+The points are kept as places from the first bone at the last two ticks, and shown between them by how far the update is past the last tick, added to where the first bone is now. Shown this way a character moving steadily carries its tail without the lag of one tick that points kept in the world would have.
+
+The scene's structure version changes whenever a node comes or goes anywhere, and the bones are then found again by name. A chain found again with the same bones keeps its state and the animated pose it had, so a tail neither starts over nor takes the pose it was last given for the animation's each time something is spawned. One found with fewer or more bones keeps the state of the ones it still has.
+
+The rotations and positions are handed to the Animator with `setBonePoses`, which keeps a list for each owner beside the one of `setBoneRotations`; `skinPalette` poses with all of them in one list (the rotations first, then the owners in the order they came, the first of a name being the one used), and a pose with a position moves the joint as well. An owner that goes takes its list away with `Animator::dropBonePoses`, which needs no Animator: it marks the entry, and the Animator makes its palette again when it next asks for one. An Animator takes its entry away when it is destroyed.
+
+`Wind` is a node object with no state but three clocks: `Scene::windAt` adds up the active ones at a place, each the way its node points turned by a wandering noise, times a gust, plus turbulence, times a noise of the place. `TailSkin.h` makes a skin for a mesh that has none: a chain of nodes along a line, each vertex bound to the bone it is nearest to and, near a joint, to the next one as well.
+
+`Content/TailAnimator.json` of the repository is a sample: a creature of boxes that runs in a circle, with a tail of seven bones that hangs under gravity and lies on the floor (a plane collider), two antennae on a second tail animator with other settings, and a wind.
 
 ## Liquids
 

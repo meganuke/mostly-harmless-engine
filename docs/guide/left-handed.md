@@ -1,6 +1,6 @@
-# Coordinates of pieces that come from Unity
+# Coordinates of pieces that come from a left-handed engine
 
-How to convert the position, rotation and scale of a piece placed in a Unity scene so that it lands in the same place in this engine.
+How to convert the position, rotation and scale of a piece placed in a scene of a left-handed engine, one that negates X when it imports an FBX, so that it lands in the same place in this engine.
 
 ## Who applies the rule
 
@@ -10,9 +10,9 @@ For this engine's own axes and units, see `guide(topic="engine")`.
 
 ## The conversion
 
-Unity negates X when it imports that FBX. To place the same piece in this engine:
+The other engine negates X when it imports that FBX. To place the same piece in this engine:
 
-| Value | Unity | This engine |
+| Value | The other engine | This engine |
 |---|---|---|
 | Position | `(x, y, z)` | `(−x, y, z)` |
 | Rotation | quaternion `(x, y, z, w)` | quaternion `(x, −y, −z, w)`, then converted to euler in YXZ order |

@@ -119,6 +119,10 @@ const char* objectKindName(mh::NodeObjectKind kind)
         return "Rope";
     case mh::NodeObjectKind::SpringBones:
         return "Spring Bones";
+    case mh::NodeObjectKind::TailAnimator:
+        return "Tail Animator";
+    case mh::NodeObjectKind::Wind:
+        return "Wind";
     case mh::NodeObjectKind::VideoPlayer:
         return "Video Player";
     case mh::NodeObjectKind::MeshInstances:

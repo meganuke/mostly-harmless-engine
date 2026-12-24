@@ -1,6 +1,6 @@
 #version 330 core
 
-// Unity Particles/Standard Unlit (_ALPHABLEND_ON):
+// Unlit and alpha blended:
 // albedo = sample(albedo) * particle color.
 // This draws into the HDR buffer with premultiplied blending, so map the
 // authored color through the inverse of the GT tonemap. A fully covered

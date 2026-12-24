@@ -159,7 +159,7 @@ A node is addressed by the `path` that `list_nodes` returns, such as `Root/Child
 | Terrain, lines, 2D, fog | `set_terrain`, `set_line`, `set_sprite`, `set_tilemap`, `set_reactive_fog` |
 | Sound and animation | `set_sound`, `set_animator` |
 | Physics | `set_collider`, `set_character`, `get_physics_layers`, `set_physics_layers`, `set_joint`, `set_vehicle`, `set_ragdoll`, `set_soft_body`, `set_destructible` |
-| Cloth, rope, spring bones | `set_cloth`, `set_rope`, `set_spring_bones` |
+| Cloth, rope, spring bones, tail animator, wind | `set_cloth`, `set_rope`, `set_spring_bones`, `set_tail_animator`, `set_wind`, `skin_mesh_chain` |
 | Liquids | `set_liquid_volume`, `set_liquid_emitter`, `set_liquid_surface` |
 | Swarm | `set_swarm`, `set_swarm_spawner` |
 | Navigation | `set_navigation`, `set_nav_agent` |

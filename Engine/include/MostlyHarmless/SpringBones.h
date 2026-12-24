@@ -50,8 +50,7 @@ struct SpringBoneCollider
 // character beside it. The bones are found by name under the character. It writes the
 // bones' rotations to their nodes and hands them to the Animator, which poses the skin.
 //
-// stiffness, drag and force are per tick of 1/60 s, as in the SpringBone scripts common in
-// Unity projects, so a rig made for one carries over: stiffness is how far (metres) the tip is pulled
+// stiffness, drag and force are per tick of 1/60 s: stiffness is how far (metres) the tip is pulled
 // toward where the animation points the bone, drag the share of its speed it loses, force a
 // push in the world (gravity is a small negative y). It needs no physics world and runs
 // whenever the scene updates; in the editor, which does not update the scene, nothing swings.

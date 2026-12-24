@@ -394,6 +394,7 @@
   },
   "scenes": [
     "LightTest.json",
+    "TailAnimator.json",
     "Untitled.json",
     "VirtualGeometry.json",
     "scene.json"

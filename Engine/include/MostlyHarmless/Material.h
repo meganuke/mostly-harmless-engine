@@ -83,7 +83,7 @@ public:
     // True when any slot holds texture.
     bool usesTexture(const Texture* texture) const;
 
-    // Unity rendering mode. Off keeps the solid g-buffer shader. On blends the
+    // The rendering mode. Off keeps the solid g-buffer shader. On blends the
     // albedo color over the picture. A texture is optional.
     void setTransparent(bool on) { m_transparent = on; }
     bool transparent() const { return m_transparent; }
@@ -137,7 +137,7 @@ public:
     }
     float emissiveIntensity() const { return m_emissiveIntensity; }
 
-    // Named property façade (Unity-ish aliases → fixed fields). Unknown names → false.
+    // Named property façade (aliases → fixed fields). Unknown names → false.
     bool hasProperty(const char* name) const;
     bool setColor(const char* name, const vector3& rgb);
     bool getColor(const char* name, vector3& out) const;

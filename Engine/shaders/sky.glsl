@@ -27,8 +27,8 @@ bool mhSkyPictureOn()
     return MH_SKY(9).x > 0.5;
 }
 
-// A direction in the picture's own axes: turned back by the picture's turn about +Y. The
-// sign is Unity's: at a Rotation of 90 what a Unity skybox shows toward -Z, this shows too.
+// A direction in the picture's own axes: turned back by the picture's turn about +Y. At
+// a rotation of 90 the picture's +X, the right face, shows toward -Z.
 vec3 mhSkyPictureDir(vec3 dir)
 {
     float c = MH_SKY(10).x;

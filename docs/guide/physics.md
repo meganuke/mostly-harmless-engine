@@ -1,6 +1,6 @@
 # Physics
 
-This topic covers physics through MCP: colliders, the character controller, collision layers, joints, rag dolls, cloth and rope, spring bones, and mesh instances.
+This topic covers physics through MCP: colliders, the character controller, collision layers, joints, rag dolls, cloth and rope, spring bones, tail animators, the wind, and mesh instances.
 
 ## When physics runs
 
@@ -431,6 +431,75 @@ Garments cannot be made from a mesh of your own: a cloth is always a sheet or a 
 Every ball applies to every bone.
 
 The answer has `missing`: the names in `bones` and `colliders` that have no node under the character.
+
+## Tail animator
+
+`create_node(kind="tailAnimator", parent=<the character>)` and `set_tail_animator` make chains of bones the character already has (a tail, ears, tentacles, antennae, hair, a spine) trail, whip and wave after the animation.
+
+- Each bone follows the bone before it, so a turn of the first bone travels down the chain. Spring bones are for bones that only swing each by itself; a tail animator is for a chain that moves as one thing.
+- The result shows on the character's own mesh. Nothing new is drawn.
+- It works in the game, without physics. In the editor it does not move.
+- The node goes as a child of the character, next to its Animator. The bones are found by name under the character. A chain of plain nodes with no Animator works too.
+
+### Chains and colliders
+
+- `chains` is the list of chains. An entry is the name of the first bone that moves, or `{"start", "end"}`. Without `end` the first child of each bone is followed down to a bone with no children.
+- One tail animator can have many chains with the same settings: every lock of hair, both ears.
+- A chain may hang from another: a fin on a tail, a branch on a branch. Give each its own chain; the one whose first bone is under a bone of the other goes with it, in the same tail animator or in two.
+- `colliders` are shapes the bones do not pass through: `{"node", "shape", "offset", "radius", "height", "halfSize"}`. `shape` is `sphere`, `capsule`, `box` or `plane`. A `plane` on a node at floor height keeps a tail from going through the floor.
+- A collider's node is looked for under the character and then in the whole scene.
+- Both lists replace the previous ones.
+- `collideWorld: true` also keeps the bones out of the solid colliders the scene already has (`set_collider`, tile maps, terrain, characters), so a tail lies on the level with no collider of its own. The character's own colliders are passed through; `worldIgnore` names more nodes to pass through and `worldLayers` is a mask of collision layers. The scene's `physicsEnabled` has to be on.
+- In a 2D game set `collide2D: true`, and `axis2D` to the axis that points at the camera.
+- `collisionShape: "chain"` holds the whole bones out of the colliders, not only their origins: use it when a thin collider slips between two bones. `collideChains: true` keeps the chains of the node apart.
+
+### Settings
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `firstBone` | `turn`: it turns and its origin stays. `anchor`: it stays as the animation has it. `free`: its origin trails too. | `turn` |
+| `slithery` | 0: each bone holds to the animation, like a branch. 1: each follows the one before, like a tentacle. | 1 |
+| `curling` | How long the bones take to get to their place. Higher curls more. | 0.5 |
+| `springiness` | Bounce. | 0 |
+| `weight` | 0 (animation only) to 1. | 1 |
+| `maxStretching` | 0 keeps the bones' length, 1 lets them stretch freely. | 0.375 |
+| `angleLimit` | Degrees a bone may turn from the animation. 181 is no limit. | 181 |
+| `gravity` | A pull in world space. `[0, -1, 0]` bends a slack tail a little, `[0, -10, 0]` lets it hang. | `[0, 0, 0]` |
+| `waving` | The first bone swings by itself, with `wavingSpeed` and `wavingRange`. | true |
+| `wind` | A push in world space, in the units of `gravity`. | `[0, 0, 0]` |
+| `radius` | Distance a bone keeps from the colliders, in metres. | 0.05 |
+| `ik`, `ikTarget` | The chain bends for its tip to touch the node named. | false |
+
+- A setting with a `...Curve` beside it (`slitheryCurve`, `weightCurve`, `gravityCurve`...) changes along the chain: `[1, 0.2]` multiplies it by 1 at the first bone and by 0.2 at the tip.
+- For a stiff tail that only sways, lower `slithery` and `curling`. For hair, set `waving` to false and give it `gravity`.
+- `rotationOnly: true` keeps every bone's length exactly; `skinOnly: true` leaves the bones' nodes alone and moves the skin only, which is cheaper when nothing is attached to the bones.
+- `onlyWhenVisible: true` and `maxDistance` stop the work for tails nobody sees. Many tail animators are worked out on several threads by themselves.
+- `set_tail_animator` takes every setting of the scene file's object; `docs/physics.md` lists them all.
+
+The answer has `missing`: the names in `chains`, `colliders` and `ikTarget` that have no node.
+
+### A mesh with no bones
+
+`skin_mesh_chain(name=<the node that draws the mesh>, bones=8, axis="-z")` gives a mesh with no skeleton a chain of bones and a tail animator on it: a tail or a tentacle modelled as one mesh.
+
+- `axis` is the side of the mesh the chain runs along (`auto` is its longest), and its sign where the chain starts: start it where the mesh is attached.
+- It makes a new mesh in the library and bone nodes under the node. Save the scene before calling it.
+- Then configure the `Tail Animator` child it made with `set_tail_animator`.
+
+## Wind
+
+`create_node(kind="wind")` and `set_wind` make the wind of the scene. It blows the way its node points (its -Z): turn the node with `set_transform`. Every tail animator takes it, as much as its `windInfluence` says.
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `strength` | The push, in the units of a tail animator's `gravity`. 1 leans a slack tail a little, 10 carries it flat. | 1 |
+| `wander` | Degrees it turns away from where the node points. | 45 |
+| `gusts` | How much the strength comes and goes, 0 to 1. | 0.5 |
+| `turbulence` | A push that keeps changing its way, as a share of the strength. | 0.3 |
+| `variation`, `variationSize` | How much it differs from place to place, and metres between two places with a wind of their own. | 0.3, 10 |
+| `radius` | Over 0: only inside a ball of that radius round the node. | 0 |
+
+Several winds add up. A tail animator also has a wind of its own (`wind`), for one that no other should feel.
 
 ## Mesh instances
 

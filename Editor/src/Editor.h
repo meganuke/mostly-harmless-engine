@@ -52,6 +52,9 @@ class Vehicle;
 class SoftBody;
 class Ragdoll;
 class SpringBones;
+class TailAnimator;
+class Wind;
+struct ChainSkinOptions;
 class ExpressionRig;
 class Puppet;
 class LiquidEmitter;
@@ -141,6 +144,8 @@ private:
     void queueCreateCloth();
     void queueCreateRope();
     void queueCreateSpringBones();
+    void queueCreateTailAnimator();
+    void queueCreateWind();
     void queueCreateExpressionRig();
     void queueCreateVideoPlayer();
     void queueCreatePuppet();
@@ -616,6 +621,8 @@ private:
     void drawSoftBodyInspector(mh::SoftBody& soft);
     void drawRagdollInspector(mh::Ragdoll& ragdoll);
     void drawSpringBonesInspector(mh::SpringBones& springs);
+    void drawTailAnimatorInspector(mh::TailAnimator& tail);
+    void drawWindInspector(mh::Wind& wind);
     void drawExpressionRigInspector(mh::ExpressionRig& rig);
     void drawPuppetInspector(mh::Puppet& puppet);
     // The puppet editor (EditorPuppet.cpp): a window to make a puppet's meshes, parameters
@@ -709,6 +716,12 @@ private:
     // back. False when the node has no such object or its mesh is not in the library.
     bool meshNodeToVirtual(mh::Node& node);
     bool virtualNodeToMesh(mh::Node& node);
+    // Gives the mesh a node draws a chain of bones (TailSkin.h): cooks the skinned mesh into
+    // the library, draws it in place of the other, makes the bones' nodes under the node, an
+    // Animator on it when it has none in reach, and a Tail animator on the chain. axis: the
+    // line the bones follow ("auto", "x", "-z"...), used when options has no line of its own.
+    // False with an error code when it cannot.
+    bool skinNodeMeshToChain(mh::Node& node, mh::ChainSkinOptions options, const std::string& axis, nlohmann::json& out, std::string& error);
     bool refreshImportedTexture(const std::string& textureId, std::string* error = nullptr);
     bool refreshImportedAudio(const std::string& audioId, std::string* error = nullptr);
     void drawLibrarySelectionPreview();
@@ -951,6 +964,8 @@ private:
         CreateCloth,
         CreateRope,
         CreateSpringBones,
+        CreateTailAnimator,
+        CreateWind,
         CreateExpressionRig,
         CreateVideoPlayer,
         CreatePuppet,

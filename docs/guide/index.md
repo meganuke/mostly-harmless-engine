@@ -62,7 +62,7 @@ Building a scene:
 | `scene-editing` | Listing and importing assets, placing them, looking at the result, materials |
 | `virtual-geometry` | Dense meshes drawn by clusters at the detail the view needs: the cook, placing them, materials, effects, colliders, memory |
 | `prefabs` | Listing, instantiating, saving and editing prefabs; copies and linked instances |
-| `unity` | Converting the position, rotation and scale of a piece placed in a Unity scene |
+| `left-handed` | Converting the position, rotation and scale of a piece placed in a scene of a left-handed engine, one that negates X when it imports an FBX |
 | `visual-style` | The visual styles and their options, the colour grade, sky and background, per-mesh effects |
 | `lights-camera` | Lights, the camera's projection, depth of field and vignette |
 | `particles` | The particle emitter and all of `set_particle`, emitter trees, the Effekseer importer |
@@ -76,7 +76,7 @@ Simulation and characters:
 
 | Topic | What it covers |
 | --- | --- |
-| `physics` | Colliders, the character controller, collision layers, joints, vehicles, rag dolls, soft bodies, cloth and rope, spring bones, mesh instances |
+| `physics` | Colliders, the character controller, collision layers, joints, vehicles, rag dolls, soft bodies, cloth and rope, spring bones, tail animators, the wind, mesh instances |
 | `navigation` | The walkable floor (mesh or grid), links, areas and agents |
 | `swarm` | Crowds simulated on the GPU, spawners, statuses, the API to fight them |
 | `liquids` | Liquid volumes and emitters, sand, liquid surfaces, buoyancy |

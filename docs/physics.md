@@ -1,8 +1,8 @@
 # Physics
 
-This is the reference of the engine's physics for someone writing a game: how the world is stepped, the node objects that take part in it (`Collider`, `CharacterController`, `Joint`, `Vehicle`, `Ragdoll`, `Cloth`, `Rope`, `SpringBones`), the queries, and the limits. The physics library is Jolt, linked into the engine DLL; game code uses only the `mh::` classes below and never includes a Jolt header.
+This is the reference of the engine's physics for someone writing a game: how the world is stepped, the node objects that take part in it (`Collider`, `CharacterController`, `Joint`, `Vehicle`, `Ragdoll`, `Cloth`, `Rope`, `SpringBones`, `TailAnimator`, `Wind`), the queries, and the limits. The physics library is Jolt, linked into the engine DLL; game code uses only the `mh::` classes below and never includes a Jolt header.
 
-To set these objects up in the editor through MCP, see `guide(topic="physics")` and `docs/editor-mcp.md` (`set_collider`, `set_character`, `set_joint`, `set_vehicle`, `set_ragdoll`, `set_cloth`, `set_rope`, `set_spring_bones`, `get_physics_layers`, `set_physics_layers`, `set_scene_settings`).
+To set these objects up in the editor through MCP, see `guide(topic="physics")` and `docs/editor-mcp.md` (`set_collider`, `set_character`, `set_joint`, `set_vehicle`, `set_ragdoll`, `set_cloth`, `set_rope`, `set_spring_bones`, `set_tail_animator`, `set_wind`, `skin_mesh_chain`, `get_physics_layers`, `set_physics_layers`, `set_scene_settings`).
 
 ## Where things are
 
@@ -16,6 +16,9 @@ To set these objects up in the editor through MCP, see `guide(topic="physics")` 
 | `Ragdoll.h` | `Ragdoll`, `RagdollBone` |
 | `Cloth.h`, `Rope.h`, `SoftBody.h` | `Cloth`, `Rope`, `ClothPin`, `SoftBody`, `SoftBodyDesc`, `SoftLattice` |
 | `SpringBones.h` | `SpringBones`, `SpringBoneEntry`, `SpringBoneCollider` |
+| `TailAnimator.h` | `TailAnimator`, `TailAnimatorSettings`, `TailChain`, `TailCollider` |
+| `Wind.h` | `Wind`, `WindSettings` |
+| `TailSkin.h` | `skinMeshToChain`, `chainSkinLine`, `addSkinNodes`, `ChainSkinOptions` |
 | `Layer.h` | Layer bits and the collision table |
 
 Each `Scene` owns a `PhysicsWorld`. A game reaches it through the scene:
@@ -30,7 +33,7 @@ PhysicsWorld& Scene::localPhysics();
 
 A behaviour gets there from its node: `node()->scene()->physics()`.
 
-The physics objects are node objects. To find one on a node, walk `node.objects()` and use `asCollider()`, `asCharacterController()`, `asJoint()`, `asVehicle()`, `asRagdoll()`, `asCloth()`, `asRope()` or `asSpringBones()`; each returns null for an object of another kind.
+The physics objects are node objects. To find one on a node, walk `node.objects()` and use `asCollider()`, `asCharacterController()`, `asJoint()`, `asVehicle()`, `asRagdoll()`, `asCloth()`, `asRope()`, `asSpringBones()`, `asTailAnimator()` or `asWind()`; each returns null for an object of another kind.
 
 `Scene` creates them:
 
@@ -43,6 +46,8 @@ CharacterController* addCharacter(Node* node);
 Node* createClothNode(Node* parent, std::string name);
 Node* createRopeNode(Node* parent, std::string name);
 Node* createSpringBonesNode(Node* parent, std::string name);
+Node* createTailAnimatorNode(Node* parent, std::string name);
+Node* createWindNode(Node* parent, std::string name);
 Node* createRagdollNode(Node* parent, std::string name);
 ```
 
@@ -86,7 +91,7 @@ static constexpr int kMaxTicksPerStep = 4;
 1. The nodes of dynamic bodies and characters go back to their simulated pose (`restoreRenderPoses`), so game code reads the simulated pose, not the drawn one.
 2. `onUpdate` of the game and of the behaviours runs. A behaviour sets a character's desired velocity here.
 3. The fixed ticks of this frame are counted (same 1/60 s, same cap of 4, same 0.25 s clamp).
-4. `Scene::update(dt)` runs: animation, then spring bones, ragdolls, cloth and rope (which hand their pinned points and wind to the world), soft bodies (which move their node and deform its mesh from the last step), particles and the rest. It does not integrate physics in the game.
+4. `Scene::update(dt)` runs: animation, then the wind and the tail animators, spring bones, ragdolls, cloth and rope (which hand their pinned points and wind to the world), soft bodies (which move their node and deform its mesh from the last step), particles and the rest. It does not integrate physics in the game.
 5. For each counted tick, in order: `onFixedUpdate(1/60)` of the behaviours, then exactly one physics step. A velocity set in `onFixedUpdate` therefore applies to exactly one step, and a vehicle reads its driver input at the start of each step.
 6. In a frame with no tick, bodies are still synced to their nodes without integrating, so queries and kinematic bodies see nodes moved this frame.
 7. The drawn pose is written to the nodes (`publishRenderPoses`), then `onLateUpdate` runs. A camera that follows a physics object belongs in `onLateUpdate`.
@@ -1171,6 +1176,224 @@ bool tipPosition(const std::string& name, vector3& out) const;
 - `simulatedBoneCount()` counts the bones that swing after the last update: entries whose bone was found and has a child, with the bones of their chains.
 - `tipPosition(name, out)` gives the world position of that bone's tip, and false when the bone does not swing.
 
+## Tail animator
+
+`TailAnimator` gives procedural motion to chains of bones a character already has: tails, tentacles, ears, antennae, hair, a spine. It is not simulated by the physics world and runs whether or not the scene's physics is enabled. It stays out of its own colliders and, with `collideWorld`, out of the scene's.
+
+It differs from `SpringBones` in what a bone follows. There each bone is a pendulum of its own. Here each bone follows the bone before it, so a turn of the first bone travels down the chain, which trails and whips behind the character; and the first bone can swing by itself. Nothing new is drawn: the mesh is the character's own.
+
+It goes on a node of the character: the node that has the `Animator`, or a child of the character beside it. The bones are found by name under the character. A chain of plain nodes with no `Animator` works the same.
+
+### How it runs
+
+- A chain is a line of bones, each the parent of the next. It has a point for each bone's origin and one for the tip of the last bone.
+- The first bone's origin stays where the animation puts it (`firstBone` `"turn"`); with `"anchor"` the whole first bone stays as the animation has it and the chain trails from its end, and with `"free"` its origin trails too, at the distance it has from its parent. Each other point keeps some of its speed (`springiness`) and is pulled (`curling`) to where the bone before puts it: by how the animation turns that bone, or by how the bone before that one was turned at the last tick (`slithery`), which is what sends a turn down the chain one bone a tick.
+- Gravity and wind turn the place a point is pulled to about the point before it. The point is then held out of the colliders, to its bone's length (`maxStretching`) and to the angle limit.
+- The bones are turned onto the points and moved to them, so a bone is longer while its point is further than its length. With `rotationOnly` they are only turned and keep their length exactly.
+- A chain whose first bone is under a bone of another chain hangs from it: it is worked out after that one, from where that one's bone is this same update. The other chain may be of the same object or of another tail animator.
+- It runs after the animation, in ticks of 1 / `updateRate` s (at most 4 a frame), and shows the points part of the way between the last two ticks. The points are kept as places from the first bone, so a character that moves steadily carries its tail with no extra lag.
+- A character that moves more than 1 m in one update takes its points along.
+- With a `weight` of 0, faded out (`setFaded`), or further than `maxDistance` from the camera, the bones are the animation's and nothing is worked out. The motion starts over from the animated pose when it comes back. With `onlyWhenVisible` it also does nothing while the chain is out of the camera's view, and then goes on from the shape it had.
+- A chain that is given fewer or more bones while it moves (`setChains`) goes on with the bones it keeps.
+- It runs while the scene runs. In the editor nothing moves.
+- The scene updates all of its tail animators together, after the animation and before the spring bones: the poses are read on the frame's thread, the motion of each is worked out on the job pool (`Jobs.h`) when there are enough of them, and the bones are written on the frame's thread. One that moves a bone another one's chain hangs from, or a node that carries another one's collider or target, is done before it.
+
+Colliders:
+
+- `colliders` are shapes of its own, carried by nodes. `radius` is how far a bone's origin stays from them; with `collisionShape` `"chain"` the whole bone is held out, as a capsule from each origin to the next, so nothing thin passes between two origins.
+- With `collideWorld` the bones also stay out of the solid colliders of the scene's physics (`Collider`, tile maps, terrain, character controllers) of the layers in `worldLayers`. Triggers are passed through, and so are the colliders of the node the character's own body is on and of the nodes in `worldIgnore`, with what is under them. A point that would cross a static collider in one tick is stopped at it. The scene's physics has to be enabled.
+- With `collide2D` every collider is taken by its outline on the world's XY plane, whatever its depth, and the bones are pushed along that plane only: for a 2D game.
+- With `collideChains` the chains of one object stay out of one another, each giving way by half.
+- A point that touches takes `reflect` as its `slithery` for a few ticks and keeps `slippery` of its speed. With `collisionDamping` the touch comes and goes slowly, the push is not taken for speed, and the point comes back slowly when let go: a chain that shakes against a collider stops shaking.
+
+What the animation wants of a bone is what is found on its node each frame, unless that is still what this object wrote the frame before (a bone with no track), in which case what it had is kept. With `ignoreAnimation` the pose the bones had when they were first found is used in its place. The rotation and position of each bone are written to its node and handed to the `Animator` (`setBonePoses`), which poses the skin. With `skinOnly` they go to the `Animator` alone and the nodes stay as the animation has them, which costs less for a chain nothing hangs from. Several tail animators, spring bones and a ragdoll can move bones of the same character; a bone named by two of them takes the spring bones' or the ragdoll's, then the first tail animator's.
+
+### JSON
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `type` | string | required | `"tailAnimator"` |
+| `chains` | array | `[]` | The chains. Each entry is a bone's name, or an object. |
+| `colliders` | array of objects | `[]` | Shapes the bones stay out of. |
+| `firstBone` | string | `"turn"` | What the first bone does: `"turn"` (it turns, its origin stays), `"anchor"` (it stays as the animation has it and the chain trails from its end) or `"free"` (its origin trails too). |
+| `slithery` | number | `1` | 0: each bone holds to where the animation points it, like a branch. 1: each bone follows the bone before it, so a turn travels down the chain, like a tentacle or an animal's tail. Up to 1.2, which follows later still. |
+| `curling` | number | `0.5` | 0: the points hurry to where they are pulled. 1: they take their time and the chain curls more. |
+| `springiness` | number | `0` | How much of its speed a point keeps: 0 settles at once, 1 bounces. |
+| `reactionSpeed` | number | `0.9` | Under 1 the points go to their place more slowly, as under water. |
+| `rotationRelevancy` | number | `1` | Under 1 the turn the next bones follow comes more slowly: a lazier chain. |
+| `smoothing` | string | `"accelerating"` | How a point or a turn arrives when the two values above are under 1: `"quick"` (a share of the way each tick), `"accelerating"` (gathers speed and slows down on arriving) or `"linear"` (at one speed). |
+| `sustain` | number | `0` | Over 0 the start of the chain is kicked against the way its middle moves, so it goes on swinging for a while after a move. |
+| `unifyBendiness` | number | `0` | Over 0, chains of few long bones and of many short ones bend about the same. |
+| `tangle` | number | `0` | -1 to 1. Over 0 each bone makes more of the turn the one before gives it, so a swing winds up toward the tip and the chain knots. Under 0 it makes less, and a swing dies out along the chain. It needs `slithery`. |
+| `rollLag` | number | `0` | 0 to 1. Over 0 a roll of the first bone about the chain travels down it as a twist, the later the higher. At 0 every bone rolls at once with the animation. |
+| `weight` | number | `1` | 0 leaves the animation as it is, 1 is the whole motion. |
+| `ignoreAnimation` | number | `0` | 0: the motion is on top of what the animation does with the bones. 1: the bones are taken as they were when they were first found, whatever a clip does with them. |
+| `maxStretching` | number | `0.375` | How far a bone may get longer than it is: 0 not at all, 1 as far as it is pulled. |
+| `angleLimit` | number | `181` | The most a bone turns away from where the animation points it, in degrees. 180 and over is no limit. |
+| `angleLimitAxis` | `[x, y, z]` | `[0, 0, 0]` | Not zero: only the turn about this axis of the bone is held to `angleLimit`. |
+| `angleLimitRange` | `[least, most]` | `[0, 0]` | With an axis: the least and the most the bone turns about it, in degrees, in place of the same `angleLimit` both ways. Two equal numbers: not used. |
+| `limitSmoothing` | number | `0.5` | 0 stops at the angle limit at once, 1 is brought back softly. |
+| `motionInfluence` | number | `1` | How much of the character's own movement the chain feels, 0 to 1.5. At 0 the chain goes with the character and only turns move it. |
+| `motionInfluenceY` | number | `1` | The same for the movement up and down, used when `motionInfluence` is not 1: a jump. |
+| `axis2D` | integer | `0` | 0: free. 1, 2 or 3: the bones do not move along the X, Y or Z of the bone before them. |
+| `rotationOnly` | bool | `false` | The bones only turn: they are never moved, and keep the length the animation gives them exactly. `maxStretching` then only says how loosely they follow. |
+| `rotationOffset` | `[x, y, z]` | `[0, 0, 0]` | Turns the first bone, in degrees about its own axes. |
+| `curving` | `[x, y, z]` | `[0, 0, 0]` | Turns each bone a little more than the one before, in degrees: a curl. |
+| `gravity` | `[x, y, z]` | `[0, 0, 0]` | A pull in the world. `[0, -1, 0]` bends a slack tail a little, `[0, -10, 0]` lets it hang. |
+| `lengthMultiplier` | number | `1` | 1 is the length the bones have. |
+| `endOffset` | `[x, y, z]` | `[0, 0, 0]` | Where the last bone ends, from its origin and along its own axes. Zero: where its first child is, or as far as the bone before is long. |
+| `waving` | bool | `true` | The first bone swings by itself. |
+| `wave` | string | `"noise"` | `"sine"`, or `"noise"`, which never repeats. |
+| `wavingSpeed` | number | `3` | |
+| `wavingRange` | number | `0.8` | 1 is a swing of about 30 degrees. |
+| `wavingAxis` | `[x, y, z]` | `[1, 1, 1]` | How much of the swing goes about each axis of the first bone. |
+| `wavingCosine` | bool | `false` | `"sine"` only: a second, slower wave on top. |
+| `wavingCycle` | number | `0` | 0: each chain starts somewhere of its own, taken from its first bone's name. Another value: where the wave starts, so chains given the same number wave together. |
+| `wavingAlternate` | number | `1` | `"noise"` only: another number, another wave. |
+| `wind` | `[x, y, z]` | `[0, 0, 0]` | A push in the world, in the units of `gravity`. |
+| `windGusts` | number | `0.5` | How much the wind's strength comes and goes: 0 steady, 1 from none to twice. |
+| `windTurbulence` | number | `0` | A push that keeps changing its way, as a share of the wind's strength. |
+| `windSpeed` | number | `1` | How fast the gusts and the turbulence change. |
+| `windInfluence` | number | `1` | How much of the scene's wind it takes (Wind, below), on top of its own. |
+| `radius` | number | `0.05` | How far a bone's origin stays from a collider, in metres. |
+| `radiusFromLength` | number | `0` | Over 0: the radius is this share of the length of the bone before, in place of `radius`. |
+| `collisionShape` | string | `"points"` | `"points"`: a ball at each bone's origin. `"chain"`: the whole bones, as capsules. |
+| `slippery` | number | `1` | How much of its speed a point that touches a collider keeps: 1 slides, 0 sticks. |
+| `reflect` | number | `0` | The `slithery` a bone takes while it touches a collider: 0 lies along it, 1 bounces off. |
+| `collisionDamping` | number | `0` | 0: a touch acts at once. Up to 1 it comes and goes slowly and does not throw the point off. |
+| `cheapCollision` | bool | `false` | A point stops at the first collider that touches it. Cheaper; it shakes between two. |
+| `collide2D` | bool | `false` | Every collider is taken by its outline on the world's XY plane. |
+| `collideChains` | bool | `false` | The chains of this object stay out of one another. |
+| `collideWorld` | bool | `false` | The bones stay out of the solid colliders of the scene's physics too. |
+| `worldLayers` | integer | all | With `collideWorld`: a mask of the collision layers that count (`Layer.h`). |
+| `worldIgnore` | array of strings | `[]` | With `collideWorld`: nodes whose colliders, and those of the nodes under them, are passed through. |
+| `deflection` | number | `0` | Over 0, the bones before a bend made by a collider are laid toward the point past the bend, so the chain straightens toward it. |
+| `deflectionAngle` | number | `10` | The bend, in degrees, deflection starts at. 1 to 89. |
+| `deflectionSmooth` | number | `0` | 0 at once, 1 comes and goes slowly. |
+| `deflectOnlyCollisions` | bool | `true` | False: any bend counts, not only one against a collider. |
+| `ik` | bool | `false` | The chain bends for its tip to touch a point. |
+| `ikTarget` | string | `""` | The node it reaches for: looked for under the character, then in the whole scene. |
+| `ikBlend` | number | `1` | 0 to 1. |
+| `ikIterations` | integer | `2` | 1 to 32. |
+| `ikWeight` | number | `0.65` | How much of each turn a bone takes: the first bone this much, the last about a quarter of it. |
+| `ikAngleLimit` | number | `40` | The most a bone turns from the animation to reach, in degrees; the first third of the chain less. 180 and over is no limit. |
+| `ikTwistLimit` | number | `181` | The most a bone twists about itself to reach, in degrees. 180 and over is no limit. |
+| `ikInvert` | bool | `false` | The bones are turned from the first to the last in place of from the last to the first: the chain points at the target sooner and curls less. |
+| `ikContinuous` | bool | `false` | It goes on from the bend it had the frame before in place of from the animation: with few iterations it settles on a better one, and it does not come back by itself. |
+| `ikSmoothing` | number | `0` | Over 0 the point reached for is followed late, about this many half seconds. |
+| `ikStretch` | number | `0` | Over 0 the bones get longer to reach a target out of reach, each by up to this share of its length. `maxStretching` has to let them. |
+| `ikAlignEnd` | number | `0` | 1: the last bone turns as the target node is turned, and its end touches it. |
+| `timeScale` | number | `1` | How fast time goes for the chain: 0.5 is slow motion, 0 holds it still. |
+| `updateRate` | number | `60` | Ticks a second, 10 to 240. The values above are tuned for 60. |
+| `maxTicks` | integer | `4` | The most ticks in one frame, 1 to 16. A longer frame drops the rest. |
+| `prewarm` | bool | `false` | It starts settled, as if it had been running for a second. |
+| `maxDistance` | number | `0` | Over 0: further than this from the scene's camera, in metres, it fades to the animation and stops working. |
+| `distanceMargin` | number | `0` | Once near it stops only past `maxDistance` and this share of it, so it does not come and go at the edge. |
+| `distanceFrom` | string | `""` | The node the distance is measured from, in place of the camera. |
+| `distanceFlat` | bool | `false` | The distance is measured on the ground, without the height. |
+| `fadeTime` | number | `0.75` | Seconds that fade takes. |
+| `onlyWhenVisible` | bool | `false` | It does nothing while the chain is out of the camera's view. A shadow that is in view stays still meanwhile. |
+| `skinOnly` | bool | `false` | The motion goes to the skin alone and the bones' nodes stay as the animation has them. It needs an `Animator`. |
+
+These settings also take a curve along the chain, under the setting's name followed by `Curve`: `slitheryCurve`, `curlingCurve`, `springinessCurve`, `reactionSpeedCurve`, `rotationRelevancyCurve`, `weightCurve`, `curvingCurve`, `gravityCurve`, `radiusCurve`, `slipperyCurve`, `reflectCurve`, `collisionDampingCurve`, `ikStretchCurve`, and `lengthCurve` for `lengthMultiplier`. The setting is multiplied by its curve, which is read at 0 for the first bone and at 1 for the tip. `ikWeightCurve` and `ikAngleLimitCurve` multiply `ikWeight` and `ikAngleLimit` the same way, and while they have keys they take the place of the weight falling off along the chain and of the first bones turning less. `deflectionFalloff` is a curve too: how much of the deflection each bone before the bend takes, read from 0 at the first bone to 1 at the bend. A curve is a list of keys, each `{ "t", "v" }` with `"interp"` and `"in"`/`"out"` as a particle's curve has them, or a list of numbers spread evenly from the first bone to the tip (`[1, 0.2]`). A curve with no keys, the default, is 1 everywhere, and is not written.
+
+An object in `chains`:
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `start` | string | required | The first bone that moves. |
+| `end` | string | `""` | The last one, a node under `start`. Empty: the first child of each bone is followed, down to a bone that has none. |
+
+An object in `colliders`:
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `node` | string | required | The node that carries it: looked for under the character, then in the whole scene. |
+| `shape` | string | `"sphere"` | `"sphere"`, `"capsule"`, `"box"` or `"plane"`. |
+| `offset` | `[x, y, z]` | `[0, 0, 0]` | From the node's origin, in metres, along the node's own axes. The node's scale is not applied. |
+| `radius` | number | `0.1` | Sphere and capsule. |
+| `height` | number | `0.5` | Capsule: between the centres of its two balls, along the node's Y. |
+| `halfSize` | `[x, y, z]` | `[0.25, 0.25, 0.25]` | Box. |
+
+A plane goes through the point across the node's Y, and the bones stay on the side Y points to: a floor. Every collider applies to every chain.
+
+`gravity` and `wind` are numbers near 1. The motion is worked out per tick, so another `updateRate` than 60 makes it slower or faster.
+
+### C++ interface
+
+```cpp
+void setSettings(const TailAnimatorSettings& settings);
+const TailAnimatorSettings& settings() const;
+void setChains(std::vector<TailChain> chains);
+void setColliders(std::vector<TailCollider> colliders);
+void setWeight(float weight);
+void setIkTargetPosition(const vector3& position);
+void clearIkTargetPosition();
+void setFaded(bool faded);
+bool faded() const;
+void update(float dt);
+void resetSimulation();
+int resolvedChainCount() const;
+int simulatedBoneCount() const;
+int resolvedColliderCount() const;
+bool pointPosition(const std::string& name, vector3& out) const;
+bool tipPosition(const std::string& start, vector3& out) const;
+```
+
+- `TailAnimatorSettings` has one member a JSON key above, with the same name; `setSettings` brings values out of range into it. To change one, copy `settings()`, change the copy and set it.
+- `setWeight` changes the settings' `weight` alone.
+- `setIkTargetPosition` gives a point in the world to reach for in place of the node `ikTarget` names; `ik` has to be on.
+- `setFaded(true)` fades the motion out to the animation in `fadeTime`, and `setFaded(false)` back in.
+- `update(dt)` is one update by itself, for a tail animator in a scene that is not being updated. The scene calls `refresh`, `prepare`, `simulate` and `apply` in its place, for all of its tail animators together.
+- `resetSimulation()` puts every point back on its bone; the next update starts from the animated pose.
+- `resolvedChainCount()` counts the chains whose bones were found at the last update, `simulatedBoneCount()` the bones of all of them, `resolvedColliderCount()` the colliders whose node was found.
+- `pointPosition(name, out)` gives where the point that carries that bone is shown, in the world, and false when no chain has the bone. `tipPosition(start, out)` gives where the chain that starts at that bone ends.
+- `readTailAnimatorSettings`, `writeTailAnimatorSettings`, `readTailChains`, `writeTailChains`, `readTailColliders` and `writeTailColliders` (`TailAnimator.h`) turn the settings and the two lists into the JSON above and back.
+
+## Wind
+
+`Wind` is the wind of a scene. It blows the way its node points (its -Z), wandering round that, and every `TailAnimator` takes as much of it as its `windInfluence` says, on top of the wind of its own settings. Several add up. It draws nothing and moves nothing by itself, and it blows while the scene runs.
+
+### JSON
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `type` | string | required | `"wind"` |
+| `strength` | number | `1` | The push at its mean, in the units of a tail animator's `gravity`: 1 leans a slack tail a little, 10 carries it flat. |
+| `wander` | number | `45` | How far the wind turns away from where the node points, to each side, in degrees, 0 to 180. It tilts up and down a sixth of that. |
+| `wanderSpeed` | number | `0.25` | How fast it wanders. |
+| `gusts` | number | `0.5` | How much the strength comes and goes: 0 steady, 1 from none to twice. |
+| `gustSpeed` | number | `1` | |
+| `turbulence` | number | `0.3` | A push that keeps changing its way, as a share of the strength. |
+| `turbulenceSpeed` | number | `1` | |
+| `variation` | number | `0.3` | How much the strength differs from place to place, 0 to 1: gusts that cross a field. |
+| `variationSize` | number | `10` | How far apart two places are, in metres, that have a wind of their own. |
+| `radius` | number | `0` | Over 0: it blows inside a ball of this radius round the node, less toward its edge. 0: everywhere. |
+
+### C++ interface
+
+```cpp
+void setSettings(const WindSettings& settings);
+const WindSettings& settings() const;
+vector3 at(const vector3& position) const;
+```
+
+`Scene::windAt(position)` adds up every active `Wind` at a place of the world: for anything of a game that the wind should move.
+
+## A mesh given a chain of bones
+
+`TailSkin.h` gives a mesh that has no bones a chain of them, so a tail animator, a clip or a behaviour can move it: a tail, a tentacle or a blade of grass modelled as one mesh with no skeleton. The editor does it from the Tail animator's inspector and with `skin_mesh_chain`, which also cook the mesh into the library.
+
+```cpp
+bool chainSkinLine(const Mesh& mesh, const std::string& axis, vector3& from, vector3& to);
+bool skinMeshToChain(const Mesh& source, const ChainSkinOptions& options, Mesh& out, std::string* error = nullptr);
+Node* addSkinNodes(Node& parent, const MeshSkin& skin);
+```
+
+- `chainSkinLine` gives the line through the middle of the mesh's box along an axis: `"x"`, `"-x"`, `"y"`, `"-y"`, `"z"`, `"-z"`, the sign being the way the chain goes, or `"auto"`, the longest side.
+- `skinMeshToChain` makes `out` a copy of `source` with `options.bones` bones (1 to 128) of the same length from `options.from` to `options.to`, or with a bone from each of `options.points` to the next. Each vertex follows the bone it is nearest to; within `options.smoothness` (0 to 1) of a joint it follows both. The bones are named `options.name` and a number (`Tail0`, `Tail1`...), each the parent of the next, and a last node `TailEnd` marks where the last bone ends. It refuses a mesh that has a skin (`"already_skinned"`), one with no vertices (`"empty_mesh"`) and a line with no length (`"bad_line"`).
+- `addSkinNodes` makes a node under `parent` for each node of a skin, in its bind pose. The mesh is drawn by an object of `parent`, with an `Animator` on it; a tail animator under `parent` takes the chain `{ "start": "Tail0", "end": "Tail7" }`.
+
 ## Queries
 
 All queries are methods of `PhysicsWorld`. They can be called at any time from game code.
@@ -1250,6 +1473,10 @@ bool overlapSphere(const vector3& center, float radius,
                    std::vector<Node*>& out,
                    std::uint32_t layerMask = kLayerAll) const;
 
+void capsuleContacts(const vector3& a, const vector3& b, float radius,
+                     std::vector<CapsuleContact>& out,
+                     std::uint32_t layerMask = kLayerAll,
+                     const std::vector<const Node*>* ignore = nullptr) const;
 void overlapMovers(const vector3& center, float radius,
                    std::vector<Node*>& out,
                    std::uint32_t layerMask = kLayerAll) const;
@@ -1258,6 +1485,7 @@ void overlappingTriggers(const Node* node, std::vector<Node*>& out) const;
 ```
 
 - `overlapSphere` fills `out` with every active node whose collider or character touches the sphere, each once, and returns whether there is any. It tests exact shapes, triggers included.
+- `capsuleContacts` fills `out` with the solid bodies a capsule is inside of, and for each the way out of it (`normal`, of length one), how far along it (`depth`, in metres), a point of the body's surface and the node. The capsule is two balls of `radius` with their centres at `a` and `b`; the same point twice is a ball. A mesh gives a contact for each triangle touched. Triggers are left out, a one-way platform counts only from above, and the bodies of the nodes in `ignore`, with those under them, are passed through.
 - `overlapMovers` fills `out` with the nodes whose moving body (dynamic, kinematic or a character) has its bounding box within `radius` of `center`. It tests bounds only, skips static bodies and triggers, and is cheap over a large area, where `overlapSphere` would test every triangle of the level in reach.
 - `overlappingTriggers` is described under Triggers.
 - All three clear `out` first.
@@ -1356,5 +1584,7 @@ What is not supported:
 - A `Collider` and a `CharacterController` on the same node.
 - Cloth and rope acting on rigid bodies, or colliding with each other.
 - Spring bones colliding with scene colliders.
+- A tail animator colliding with a soft body, a cloth, a rope or a liquid: with `collideWorld` it stays out of colliders and characters only.
+- A tail animator pushing what it touches: bodies are not moved by it.
 - Gravity saved per scene. Set it from code when the scene starts.
 - Simulation in the editor.

@@ -30,7 +30,7 @@ struct Image
     bool empty() const { return pixels.empty() || width <= 0 || height <= 0; }
     static constexpr int bytesPerPixel() { return 4; }
 
-    // DirectX/Unity +Y-down to OpenGL +Y-up (invert green).
+    // DirectX +Y-down to OpenGL +Y-up (invert green).
     void convertDirectXNormalToOpenGL()
     {
         for (std::size_t i = 1; i < pixels.size(); i += static_cast<std::size_t>(bytesPerPixel()))

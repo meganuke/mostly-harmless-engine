@@ -31,6 +31,9 @@
 #include "MostlyHarmless/Vehicle.h"
 #include "MostlyHarmless/Ragdoll.h"
 #include "MostlyHarmless/SpringBones.h"
+#include "MostlyHarmless/TailAnimator.h"
+#include "MostlyHarmless/TailSkin.h"
+#include "MostlyHarmless/Wind.h"
 #include "MostlyHarmless/GameObject.h"
 #include "MostlyHarmless/Layer.h"
 #include "MostlyHarmless/Light.h"
@@ -741,6 +744,14 @@ void appendObjectKinds(const mh::Node& node, nlohmann::json& kinds)
         else if (object->asSpringBones())
         {
             kinds.push_back("springBones");
+        }
+        else if (object->asTailAnimator())
+        {
+            kinds.push_back("tailAnimator");
+        }
+        else if (object->asWind())
+        {
+            kinds.push_back("wind");
         }
         else if (object->asSwarm())
         {
@@ -1584,6 +1595,14 @@ void appendNodeDetailProps(const mh::Scene& scene, const mh::Node& node, nlohman
         {
             kinds.push_back("springBones");
         }
+        else if (object->asTailAnimator())
+        {
+            kinds.push_back("tailAnimator");
+        }
+        else if (object->asWind())
+        {
+            kinds.push_back("wind");
+        }
         else if (object->asSwarm())
         {
             kinds.push_back("swarm");
@@ -2285,6 +2304,14 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         else if (kind == "springBones" || kind == "springbones")
         {
             created = scene().createSpringBonesNode(parent, name.empty() ? "Spring Bones" : name);
+        }
+        else if (kind == "tailAnimator" || kind == "tailanimator")
+        {
+            created = scene().createTailAnimatorNode(parent, name.empty() ? "Tail Animator" : name);
+        }
+        else if (kind == "wind")
+        {
+            created = scene().createWindNode(parent, name.empty() ? "Wind" : name);
         }
         else if (kind == "liquidVolume" || kind == "liquidvolume")
         {
@@ -3883,6 +3910,228 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"bones", boneList},
              {"colliderCount", static_cast<int>(springs->colliders().size())},
              {"missing", missing}});
+    }
+
+    if (type == "set_tail_animator")
+    {
+        std::string nodeResolveError;
+        mh::Node* node = resolveNode(scene(), params.value("name", ""), &nodeResolveError);
+        if (!node)
+        {
+            return errResult(request, nodeResolveError.empty() ? "node_not_found" : nodeResolveError);
+        }
+        mh::TailAnimator* tail = nullptr;
+        for (const auto& object : node->objects())
+        {
+            if (object && object->asTailAnimator())
+            {
+                tail = object->asTailAnimator();
+            }
+        }
+        if (!tail)
+        {
+            return errResult(request, "no_tail_animator_on_node");
+        }
+        // Parsed whole before anything is set: a refused call changes nothing.
+        std::vector<mh::TailChain> chains;
+        const bool hasChains = params.contains("chains");
+        if (hasChains && !mh::readTailChains(params["chains"], chains))
+        {
+            return errResult(request, "bad_chains");
+        }
+        std::vector<mh::TailCollider> colliders;
+        const bool hasColliders = params.contains("colliders");
+        if (hasColliders && !mh::readTailColliders(params["colliders"], colliders))
+        {
+            return errResult(request, "bad_colliders");
+        }
+        mh::TailAnimatorSettings settings = tail->settings();
+        const std::string bad = mh::readTailAnimatorSettings(params, settings);
+        if (!bad.empty())
+        {
+            // "slitheryCurve" is refused as bad_slithery_curve.
+            std::string code = "bad_";
+            for (const char c : bad)
+            {
+                if (c >= 'A' && c <= 'Z')
+                {
+                    code += '_';
+                    code += static_cast<char>(c - 'A' + 'a');
+                }
+                else
+                {
+                    code += c;
+                }
+            }
+            return errResult(request, code);
+        }
+        tail->setSettings(settings);
+        if (hasChains)
+        {
+            tail->setChains(std::move(chains));
+        }
+        if (hasColliders)
+        {
+            tail->setColliders(std::move(colliders));
+        }
+        // Which names the scene has no node for. The bones are looked for under the node's
+        // parent: the character. (In Play they are looked for under the nearest node with an
+        // Animator.) A collider's node and the one reached for may be anywhere in the scene.
+        mh::Node* character = node->parent() ? node->parent() : node;
+        nlohmann::json missing = nlohmann::json::array();
+        for (const mh::TailChain& chain : tail->chains())
+        {
+            mh::Node* first = character->find(chain.start);
+            if (!first)
+            {
+                missing.push_back(chain.start);
+            }
+            else if (!chain.end.empty() && !first->find(chain.end))
+            {
+                missing.push_back(chain.end);
+            }
+        }
+        const auto anywhere = [&](const std::string& name) {
+            return character->find(name) != nullptr || scene().root().find(name) != nullptr;
+        };
+        for (const mh::TailCollider& collider : tail->colliders())
+        {
+            if (!anywhere(collider.node))
+            {
+                missing.push_back(collider.node);
+            }
+        }
+        if (!tail->settings().ikTarget.empty() && !anywhere(tail->settings().ikTarget))
+        {
+            missing.push_back(tail->settings().ikTarget);
+        }
+        return okResult(
+            request,
+            {{"name", node->name()},
+             {"path", nodePath(*node)},
+             {"chains", mh::writeTailChains(tail->chains())},
+             {"colliders", mh::writeTailColliders(tail->colliders())},
+             {"settings", mh::writeTailAnimatorSettings(tail->settings())},
+             {"missing", missing}});
+    }
+
+    if (type == "set_wind")
+    {
+        std::string nodeResolveError;
+        mh::Node* node = resolveNode(scene(), params.value("name", ""), &nodeResolveError);
+        if (!node)
+        {
+            return errResult(request, nodeResolveError.empty() ? "node_not_found" : nodeResolveError);
+        }
+        mh::Wind* wind = nullptr;
+        for (const auto& object : node->objects())
+        {
+            if (object && object->asWind())
+            {
+                wind = object->asWind();
+            }
+        }
+        if (!wind)
+        {
+            return errResult(request, "no_wind_on_node");
+        }
+        mh::WindSettings settings = wind->settings();
+        const std::string bad = mh::readWindSettings(params, settings);
+        if (!bad.empty())
+        {
+            std::string code = "bad_";
+            for (const char c : bad)
+            {
+                if (c >= 'A' && c <= 'Z')
+                {
+                    code += '_';
+                    code += static_cast<char>(c - 'A' + 'a');
+                }
+                else
+                {
+                    code += c;
+                }
+            }
+            return errResult(request, code);
+        }
+        wind->setSettings(settings);
+        nlohmann::json result = mh::writeWindSettings(wind->settings());
+        result["name"] = node->name();
+        result["path"] = nodePath(*node);
+        return okResult(request, result);
+    }
+
+    if (type == "skin_mesh_chain")
+    {
+        std::string nodeResolveError;
+        mh::Node* node = resolveNode(scene(), params.value("name", ""), &nodeResolveError);
+        if (!node)
+        {
+            return errResult(request, nodeResolveError.empty() ? "node_not_found" : nodeResolveError);
+        }
+        const auto vec3Of = [](const nlohmann::json& value, mh::vector3& out) {
+            if (!value.is_array() || value.size() != 3 || !value[0].is_number() || !value[1].is_number() || !value[2].is_number())
+            {
+                return false;
+            }
+            out = {value[0].get<float>(), value[1].get<float>(), value[2].get<float>()};
+            return true;
+        };
+        mh::ChainSkinOptions options;
+        if (params.contains("bones") && !params["bones"].is_number_integer())
+        {
+            return errResult(request, "bad_bones");
+        }
+        options.bones = params.value("bones", options.bones);
+        if (options.bones < 1 || options.bones > 128)
+        {
+            return errResult(request, "bad_bones");
+        }
+        if (params.contains("smoothness") && !params["smoothness"].is_number())
+        {
+            return errResult(request, "bad_smoothness");
+        }
+        options.smoothness = params.value("smoothness", options.smoothness);
+        if (params.contains("boneName") && (!params["boneName"].is_string() || params["boneName"].get<std::string>().empty()))
+        {
+            return errResult(request, "bad_bone_name");
+        }
+        options.name = params.value("boneName", options.name);
+        if (params.contains("axis") && !params["axis"].is_string())
+        {
+            return errResult(request, "bad_axis");
+        }
+        const std::string axis = params.value("axis", std::string("auto"));
+        if (params.contains("from") != params.contains("to") ||
+            (params.contains("from") && (!vec3Of(params["from"], options.from) || !vec3Of(params["to"], options.to))))
+        {
+            return errResult(request, "bad_line");
+        }
+        if (params.contains("points"))
+        {
+            if (!params["points"].is_array() || params["points"].size() < 2)
+            {
+                return errResult(request, "bad_points");
+            }
+            for (const auto& item : params["points"])
+            {
+                mh::vector3 point;
+                if (!vec3Of(item, point))
+                {
+                    return errResult(request, "bad_points");
+                }
+                options.points.push_back(point);
+            }
+        }
+        nlohmann::json made;
+        std::string error;
+        if (!skinNodeMeshToChain(*node, options, axis, made, error))
+        {
+            return errResult(request, error.empty() ? "skin_failed" : error);
+        }
+        made["name"] = node->name();
+        made["path"] = nodePath(*node);
+        return okResult(request, made);
     }
 
     if (type == "import_puppet")
@@ -14072,7 +14321,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             sky.ambientIntensity = std::max(0.f, sky.ambientIntensity);
             sky.sunSize = std::clamp(sky.sunSize, 0.f, 45.f);
         }
-        // The sky's picture (SkyImage.h): panorama, faces by Unity's slot names, rotation.
+        // The sky's picture (SkyImage.h): panorama, faces by their slot names, rotation.
         // An empty string clears a name. Checked before anything is written, like the rest.
         mh::SkyImageSettings skyImage = scene().lighting().skyImage;
         if (hasSky)

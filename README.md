@@ -132,6 +132,10 @@ with WebGPU at 120 fps on an RTX 3070.*
   fields edited in the inspector, level scripts and session scripts.
 - Physics with Jolt: colliders, a character controller, collision layers, queries, joints, rag
   dolls, cloth, rope and spring bones.
+- Tail animator: chains of bones a character already has (tails, tentacles, ears, hair) trail,
+  whip and wave after the animation, with limits, reaching, colliders of their own and the
+  scene's, a wind for the whole scene, and a tool that gives a mesh with no skeleton a chain of
+  bones. Many are worked out on several threads.
 - Vehicles: wheels with suspension, an engine, a gear box, differentials and steering.
 - Destructibles: a building made of the pieces of a kit, or cut from one model, whose blocks
   break under damage and, when they lose their supports, fall as chunks after a warning and
@@ -186,7 +190,7 @@ What is not built yet. Nothing here is scheduled.
   - light shafts are covered by the transparent draws in front of the air they light;
   - reactive fog volumes, the UI and distortion particles are not fogged;
   - an orthographic camera's height fog starts at the camera's position;
-  - a fog colour from a Unity project in Gamma space is not converted.
+  - a fog colour authored in gamma space is not converted.
 - Sky picture: a cooked cube to shorten loading, BC7 compression (a 2048 cube takes 134 MB in
   RGBA8), and HDR pictures (`.hdr`, `.exr`).
 - Texture compression: the BC7 compressor writes one of the format's eight modes (mode 6), so

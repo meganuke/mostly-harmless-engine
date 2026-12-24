@@ -46,10 +46,21 @@ struct BoneRotation
     quaternion rotation;
 };
 
+// A bone's place in its parent, by the bone's name: its rotation and, with hasPosition, where
+// its origin is.
+struct BonePose
+{
+    std::string bone;
+    quaternion rotation;
+    vector3 position{};
+    bool hasPosition = false;
+};
+
 class MH_API Animator : public NodeObject
 {
 public:
     Animator();
+    ~Animator() override;
 
     // Rotations that take the place of the clip's for the bones named, in every palette
     // this Animator works out from now on (skinPalette): how something that moves bones
@@ -57,6 +68,14 @@ public:
     // not from the scene's nodes. Kept until set again; an empty list clears them. Kept
     // outside the object, so the size of the class does not change.
     void setBoneRotations(const std::vector<BoneRotation>& rotations);
+    // The same for one owner among several (a TailAnimator each): every owner keeps a list of
+    // its own, which takes the place of the one it gave before, and an empty list takes it
+    // away. A pose may move the bone as well as turn it. A bone named in the list of
+    // setBoneRotations too takes that one; one named by two owners takes the first's.
+    void setBonePoses(const void* owner, const std::vector<BonePose>& poses);
+    // Takes an owner's list away from whichever Animator has it, without the Animator at
+    // hand: what an owner calls when it goes, since the Animator may be gone before it.
+    static void dropBonePoses(const void* owner);
 
     void setClip(std::string clip);
     const std::string& clip() const { return m_clip; }

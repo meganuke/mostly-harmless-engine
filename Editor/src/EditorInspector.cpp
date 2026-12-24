@@ -35,6 +35,9 @@
 #include "MostlyHarmless/Vehicle.h"
 #include "MostlyHarmless/Ragdoll.h"
 #include "MostlyHarmless/SpringBones.h"
+#include "MostlyHarmless/TailAnimator.h"
+#include "MostlyHarmless/TailSkin.h"
+#include "MostlyHarmless/Wind.h"
 #include "MostlyHarmless/Layer.h"
 
 #include <cstdio>
@@ -1136,7 +1139,7 @@ void Editor::drawTerrainInspector(mh::Terrain& terrain)
     {
         needsRegen = true;
     }
-    ImGui::TextDisabled("Unity-shaped: noise units across the map");
+    ImGui::TextDisabled("Noise units across the map");
 
     int octaves = terrain.octaves();
     if (ImGui::DragInt("Octaves", &octaves, 1, 1, 16))
@@ -8259,6 +8262,509 @@ void Editor::drawSpringBonesInspector(mh::SpringBones& springs)
     ImGui::TextDisabled("It swings in Play.");
 }
 
+void Editor::drawTailAnimatorInspector(mh::TailAnimator& tail)
+{
+    ImGui::TextWrapped("Chains of bones the character already has (a tail, ears, tentacles, hair) trail and wave "
+                       "after the animation. Put this node under the character, beside its Animator.");
+    mh::TailAnimatorSettings s = tail.settings();
+    bool changed = false;
+    const auto tip = [](const char* text) {
+        if (text && ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("%s", text);
+        }
+    };
+    const auto slider = [&](const char* label, float& value, float low, float high, const char* text) {
+        changed |= ImGui::SliderFloat(label, &value, low, high);
+        tip(text);
+    };
+    const auto drag = [&](const char* label, float& value, float speed, float low, float high, const char* text) {
+        changed |= ImGui::DragFloat(label, &value, speed, low, high);
+        tip(text);
+    };
+    const auto vector = [&](const char* label, mh::vector3& value, float speed, const char* text) {
+        float xyz[3] = {value.x, value.y, value.z};
+        if (ImGui::DragFloat3(label, xyz, speed))
+        {
+            value = {xyz[0], xyz[1], xyz[2]};
+            changed = true;
+        }
+        tip(text);
+    };
+    const auto flag = [&](const char* label, bool& value, const char* text) {
+        changed |= ImGui::Checkbox(label, &value);
+        tip(text);
+    };
+    // A value's curve along the chain: off is the same value for every bone.
+    const auto along = [&](const char* id, mh::AnimCurve& curve) {
+        ImGui::PushID(id);
+        bool on = !curve.keys.empty();
+        const std::vector<mh::AnimCurve::Key> before = curve.keys;
+        if (ImGui::Checkbox("Along the chain", &on))
+        {
+            if (!on)
+            {
+                curve.keys.clear();
+            }
+            changed = true;
+        }
+        tip("A curve that multiplies the value: read at the left for the first bone, at the right for the tip.");
+        if (on)
+        {
+            drawAnimCurveEditor("curve", curve, nullptr);
+            bool same = before.size() == curve.keys.size();
+            for (std::size_t k = 0; same && k < before.size(); ++k)
+            {
+                const mh::AnimCurve::Key& a = before[k];
+                const mh::AnimCurve::Key& b = curve.keys[k];
+                same = a.t == b.t && a.v == b.v && a.interp == b.interp && a.inTangent == b.inTangent &&
+                       a.outTangent == b.outTangent && a.autoTangent == b.autoTangent;
+            }
+            changed |= !same;
+        }
+        ImGui::PopID();
+    };
+
+    ImGui::Separator();
+    ImGui::TextDisabled("Chains (%d)", static_cast<int>(tail.chains().size()));
+    std::vector<mh::TailChain> chains = tail.chains();
+    bool chainsChanged = false;
+    int removeChain = -1;
+    for (int i = 0; i < static_cast<int>(chains.size()); ++i)
+    {
+        ImGui::PushID(i);
+        mh::TailChain& chain = chains[static_cast<std::size_t>(i)];
+        char first[128] = {};
+        std::snprintf(first, sizeof(first), "%s", chain.start.c_str());
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.4f);
+        if (ImGui::InputText("##start", first, sizeof(first)))
+        {
+            chain.start = first;
+            chainsChanged = true;
+        }
+        tip("The first bone that moves: the name of a bone node.");
+        ImGui::SameLine();
+        char last[128] = {};
+        std::snprintf(last, sizeof(last), "%s", chain.end.c_str());
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
+        if (ImGui::InputTextWithHint("##end", "to the last bone", last, sizeof(last)))
+        {
+            chain.end = last;
+            chainsChanged = true;
+        }
+        tip("The last bone. Empty: the first child of each bone is followed down to a bone with none.");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("x"))
+        {
+            removeChain = i;
+        }
+        ImGui::PopID();
+    }
+    if (removeChain >= 0)
+    {
+        chains.erase(chains.begin() + removeChain);
+        chainsChanged = true;
+    }
+    if (ImGui::SmallButton("Add chain"))
+    {
+        chains.push_back({});
+        chainsChanged = true;
+    }
+    if (chainsChanged)
+    {
+        tail.setChains(std::move(chains));
+    }
+    // A mesh with no bones: it is given a chain of them, and this object is left as it is.
+    mh::Node* holder = tail.node();
+    mh::Node* owner = holder ? holder->parent() : nullptr;
+    const mh::GameObject* plain = nullptr;
+    if (owner)
+    {
+        for (const auto& object : owner->objects())
+        {
+            plain = plain ? plain : (object ? object->asGameObject() : nullptr);
+        }
+    }
+    if (plain && plain->mesh() && !plain->mesh()->hasSkin() && ImGui::TreeNode("Give the parent's mesh bones"))
+    {
+        static int count = 8;
+        static int axis = 0;
+        static float smoothness = 0.8f;
+        static const char* kAxes[] = {"auto", "x", "-x", "y", "-y", "z", "-z"};
+        ImGui::TextWrapped("The mesh of %s has no bones. This makes a copy of it with a chain of bones along one of its "
+                           "axes, draws that one in its place, and adds a Tail animator on the chain.", owner->name().c_str());
+        ImGui::SliderInt("Bones", &count, 1, 64);
+        ImGui::Combo("Along", &axis, "The longest side\0X\0-X\0Y\0-Y\0Z\0-Z\0");
+        tip("The chain starts at the low end of the axis; with a minus, at the high end.");
+        ImGui::SliderFloat("Smoothness", &smoothness, 0.f, 1.f);
+        tip("How much two neighbouring bones share the mesh where they meet: 0 folds, 1 bends.");
+        if (ImGui::Button("Give it bones"))
+        {
+            mh::ChainSkinOptions options;
+            options.bones = count;
+            options.smoothness = smoothness;
+            nlohmann::json made;
+            std::string error;
+            skinNodeMeshToChain(*owner, options, kAxes[axis], made, error);
+        }
+        ImGui::TreePop();
+    }
+
+    if (ImGui::CollapsingHeader("Motion", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        ImGui::PushID("motion");
+        int firstBone = static_cast<int>(s.firstBone);
+        if (ImGui::Combo("First bone", &firstBone, "Turns\0Stays\0Trails too\0"))
+        {
+            s.firstBone = static_cast<mh::TailFirstBone>(firstBone);
+            changed = true;
+        }
+        tip("Turns: it turns, and its origin stays where the animation puts it.\nStays: it is as the animation has it, "
+            "and the chain trails from its end.\nTrails too: its origin trails as well.");
+        slider("Slithery", s.slithery, 0.f, 1.2f,
+               "0: each bone holds to where the animation points it, like a branch.\n1: each bone follows the one "
+               "before it, like a tentacle or an animal's tail.");
+        along("slithery", s.slitheryCurve);
+        slider("Curling", s.curling, 0.f, 1.f, "0: the bones hurry to their place. 1: they take their time and the chain curls more.");
+        along("curling", s.curlingCurve);
+        slider("Springiness", s.springiness, 0.f, 1.f, "How much of its speed a bone keeps: 0 settles at once, 1 bounces.");
+        along("springiness", s.springinessCurve);
+        slider("Reaction speed", s.reactionSpeed, 0.f, 1.f, "Under 1 the bones go to their place more slowly, as under water.");
+        along("reaction", s.reactionSpeedCurve);
+        slider("Rotation relevancy", s.rotationRelevancy, 0.f, 1.f, "Under 1 a turn travels down the chain more slowly.");
+        along("rotation", s.rotationRelevancyCurve);
+        int smoothing = static_cast<int>(s.smoothing);
+        if (ImGui::Combo("Smoothing", &smoothing, "Quick\0Accelerating\0Linear\0"))
+        {
+            s.smoothing = static_cast<mh::TailSmoothing>(smoothing);
+            changed = true;
+        }
+        tip("How a bone goes to its place when the two speeds above are under 1.");
+        slider("Sustain", s.sustain, 0.f, 1.f, "Over 0 the chain goes on swinging for a while after a move.");
+        slider("Unify bendiness", s.unifyBendiness, 0.f, 1.f,
+               "Over 0, chains of few long bones and of many short ones bend about the same.");
+        slider("Tangle", s.tangle, -1.f, 1.f,
+               "Over 0 each bone makes more of the turn the one before gives it, and the chain knots.\nUnder 0 less, and a "
+               "swing dies out along it.");
+        slider("Roll lag", s.rollLag, 0.f, 1.f, "Over 0 a roll of the first bone travels down the chain as a twist.");
+        slider("Weight", s.weight, 0.f, 1.f, "0 leaves the animation as it is, 1 is the whole motion.");
+        along("weight", s.weightCurve);
+        slider("Ignore animation", s.ignoreAnimation, 0.f, 1.f,
+               "1: the bones are taken as they were when the scene started, whatever a clip does with them.");
+        ImGui::PopID();
+    }
+    if (ImGui::CollapsingHeader("Limits"))
+    {
+        ImGui::PushID("limits");
+        slider("Max stretching", s.maxStretching, 0.f, 1.f, "How far a bone may get longer: 0 not at all, 1 as far as it is pulled.");
+        slider("Angle limit", s.angleLimit, 1.f, 181.f, "The most a bone turns from where the animation points it, in degrees. 181: no limit.");
+        vector("Angle limit axis", s.angleLimitAxis, 0.01f, "Not zero: only the turn about this axis of the bone is limited.");
+        float range[2] = {s.angleLimitRange.x, s.angleLimitRange.y};
+        if (ImGui::DragFloat2("Angle range", range, 0.5f, -180.f, 180.f))
+        {
+            s.angleLimitRange = {range[0], range[1]};
+            changed = true;
+        }
+        tip("With an axis: the least and the most it turns about it, in degrees. Two equal numbers: the angle limit both ways.");
+        slider("Limit smoothing", s.limitSmoothing, 0.f, 1.f, "0 stops at the limit at once, 1 is brought back softly.");
+        slider("Motion influence", s.motionInfluence, 0.f, 1.5f,
+               "How much of the character's own movement the chain feels. 0: only turns move it.");
+        slider("Motion influence Y", s.motionInfluenceY, 0.f, 1.f, "The same for the movement up and down, when the one above is not 1.");
+        if (ImGui::Combo("Flat (2D)", &s.axis2D, "Off\0X\0Y\0Z\0"))
+        {
+            changed = true;
+        }
+        tip("The bones do not move along that axis of the bone before them.");
+        flag("Bones only turn", s.rotationOnly, "The bones are never moved: they keep the length the animation gives them exactly.");
+        ImGui::PopID();
+    }
+    if (ImGui::CollapsingHeader("Shape"))
+    {
+        ImGui::PushID("shape");
+        vector("Rotation offset", s.rotationOffset, 0.5f, "Turns the first bone, in degrees.");
+        vector("Curving", s.curving, 0.25f, "Turns each bone a little more than the one before, in degrees: a curl.");
+        along("curving", s.curvingCurve);
+        vector("Gravity", s.gravity, 0.02f, "A pull in the world. (0, -1, 0) bends a slack tail a little, (0, -10, 0) lets it hang.");
+        along("gravity", s.gravityCurve);
+        drag("Length", s.lengthMultiplier, 0.01f, 0.f, 10.f, "1 is the length the bones have.");
+        along("length", s.lengthCurve);
+        vector("End offset", s.endOffset, 0.005f,
+               "Where the last bone ends, along its own axes. Zero: where its first child is, or as far as the bone before is long.");
+        ImGui::PopID();
+    }
+    if (ImGui::CollapsingHeader("Waving"))
+    {
+        ImGui::PushID("waving");
+        flag("Waving", s.waving, "The first bone swings by itself.");
+        int wave = static_cast<int>(s.wave);
+        if (ImGui::Combo("Wave", &wave, "Sine\0Noise\0"))
+        {
+            s.wave = static_cast<mh::TailWave>(wave);
+            changed = true;
+        }
+        drag("Speed", s.wavingSpeed, 0.05f, 0.f, 50.f, nullptr);
+        drag("Range", s.wavingRange, 0.01f, 0.f, 10.f, nullptr);
+        vector("Axis", s.wavingAxis, 0.01f, "How much of the swing goes about each axis of the first bone.");
+        flag("Second wave", s.wavingCosine, "Sine only: a second, slower wave on top.");
+        drag("Cycle", s.wavingCycle, 0.05f, -1000.f, 1000.f,
+             "0: each chain starts somewhere of its own. Another value: chains given the same number wave together.");
+        drag("Alternate", s.wavingAlternate, 0.05f, -1000.f, 1000.f, "Noise only: another number, another wave.");
+        ImGui::PopID();
+    }
+    if (ImGui::CollapsingHeader("Wind"))
+    {
+        ImGui::PushID("wind");
+        vector("Wind", s.wind, 0.02f, "A push in the world, in the units of gravity.");
+        slider("Gusts", s.windGusts, 0.f, 1.f, "How much its strength comes and goes.");
+        drag("Turbulence", s.windTurbulence, 0.01f, 0.f, 10.f, "A push that keeps changing its way, as a share of the wind's strength.");
+        drag("Speed", s.windSpeed, 0.02f, 0.f, 20.f, "How fast the gusts and the turbulence change.");
+        drag("Scene wind", s.windInfluence, 0.01f, 0.f, 10.f, "How much of the wind of the scene's Wind nodes it takes, on top of its own.");
+        ImGui::PopID();
+    }
+    if (ImGui::CollapsingHeader("Colliders"))
+    {
+        ImGui::PushID("colliders");
+        drag("Bone radius", s.radius, 0.001f, 0.f, 5.f, "How far a bone's origin stays from a collider, in metres.");
+        drag("Radius from length", s.radiusFromLength, 0.01f, 0.f, 10.f,
+             "Over 0: the radius is this share of the length of the bone before, in place of the one above.");
+        along("radius", s.radiusCurve);
+        int held = static_cast<int>(s.collisionShape);
+        if (ImGui::Combo("Held out", &held, "The bones' origins\0The whole bones\0"))
+        {
+            s.collisionShape = static_cast<mh::TailCollisionShape>(held);
+            changed = true;
+        }
+        tip("The whole bones: a capsule from each origin to the next, so nothing thin passes between two of them.");
+        slider("Slippery", s.slippery, 0.f, 1.f, "How much of its speed a bone that touches a collider keeps.");
+        along("slippery", s.slipperyCurve);
+        slider("Reflect", s.reflect, 0.f, 1.f, "0: a bone that touches a collider lies along it. 1: it bounces off.");
+        along("reflect", s.reflectCurve);
+        slider("Damping", s.collisionDamping, 0.f, 1.f,
+               "Over 0 a touch comes and goes slowly and does not throw the bone off: a chain that shakes against a collider stops.");
+        along("damping", s.collisionDampingCurve);
+        flag("First collider only", s.cheapCollision, "A bone stops at the first collider that touches it. Cheaper; it shakes between two.");
+        flag("Flat (2D game)", s.collide2D, "Everything is taken by its outline on the world's XY plane, whatever its depth.");
+        flag("Its own chains", s.collideChains, "The chains of this object stay out of one another.");
+        flag("The scene's colliders", s.collideWorld,
+             "The bones stay out of the solid colliders of the scene's physics too. The character's own are passed through.");
+        if (s.collideWorld)
+        {
+            if (ImGui::TreeNode("Layers##TailWorld"))
+            {
+                for (int i = 0; i < mh::kLayerCount; ++i)
+                {
+                    bool on = (s.worldLayers & (1u << i)) != 0;
+                    if (ImGui::Checkbox(mh::kLayerNames[i], &on))
+                    {
+                        s.worldLayers = on ? (s.worldLayers | (1u << i)) : (s.worldLayers & ~(1u << i));
+                        changed = true;
+                    }
+                }
+                ImGui::TreePop();
+            }
+            std::string joined;
+            for (const std::string& name : s.worldIgnore)
+            {
+                joined += (joined.empty() ? "" : ", ") + name;
+            }
+            char names[512] = {};
+            std::snprintf(names, sizeof(names), "%s", joined.c_str());
+            if (ImGui::InputText("Passed through", names, sizeof(names)))
+            {
+                s.worldIgnore.clear();
+                std::string name;
+                for (const char* c = names;; ++c)
+                {
+                    if (*c == ',' || *c == 0)
+                    {
+                        const std::size_t first = name.find_first_not_of(' ');
+                        const std::size_t last = name.find_last_not_of(' ');
+                        if (first != std::string::npos)
+                        {
+                            s.worldIgnore.push_back(name.substr(first, last - first + 1));
+                        }
+                        name.clear();
+                        if (*c == 0)
+                        {
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        name += *c;
+                    }
+                }
+                changed = true;
+            }
+            tip("Nodes whose colliders, and those of the nodes under them, are passed through: names with commas between.");
+        }
+        ImGui::TextDisabled("Its own colliders");
+        std::vector<mh::TailCollider> colliders = tail.colliders();
+        bool collidersChanged = false;
+        int removeCollider = -1;
+        for (int i = 0; i < static_cast<int>(colliders.size()); ++i)
+        {
+            ImGui::PushID(i);
+            ImGui::Separator();
+            mh::TailCollider& collider = colliders[static_cast<std::size_t>(i)];
+            char name[128] = {};
+            std::snprintf(name, sizeof(name), "%s", collider.node.c_str());
+            if (ImGui::InputText("Node", name, sizeof(name)))
+            {
+                collider.node = name;
+                collidersChanged = true;
+            }
+            tip("The node that carries it: looked for under the character, then in the whole scene.");
+            int shape = static_cast<int>(collider.shape);
+            if (ImGui::Combo("Shape", &shape, "Sphere\0Capsule\0Box\0Plane\0"))
+            {
+                collider.shape = static_cast<mh::TailColliderShape>(shape);
+                collidersChanged = true;
+            }
+            float offset[3] = {collider.offset.x, collider.offset.y, collider.offset.z};
+            if (ImGui::DragFloat3("Offset", offset, 0.005f))
+            {
+                collider.offset = {offset[0], offset[1], offset[2]};
+                collidersChanged = true;
+            }
+            if (collider.shape == mh::TailColliderShape::Sphere || collider.shape == mh::TailColliderShape::Capsule)
+            {
+                collidersChanged |= ImGui::DragFloat("Radius", &collider.radius, 0.005f, 0.f, 50.f);
+            }
+            if (collider.shape == mh::TailColliderShape::Capsule)
+            {
+                collidersChanged |= ImGui::DragFloat("Height", &collider.height, 0.005f, 0.f, 50.f);
+                tip("Between the two balls' centres, along the node's Y.");
+            }
+            if (collider.shape == mh::TailColliderShape::Box)
+            {
+                float half[3] = {collider.halfSize.x, collider.halfSize.y, collider.halfSize.z};
+                if (ImGui::DragFloat3("Half size", half, 0.005f, 0.f, 100.f))
+                {
+                    collider.halfSize = {half[0], half[1], half[2]};
+                    collidersChanged = true;
+                }
+            }
+            if (ImGui::SmallButton("Remove"))
+            {
+                removeCollider = i;
+            }
+            ImGui::PopID();
+        }
+        if (removeCollider >= 0)
+        {
+            colliders.erase(colliders.begin() + removeCollider);
+            collidersChanged = true;
+        }
+        if (ImGui::SmallButton("Add collider"))
+        {
+            colliders.push_back({});
+            collidersChanged = true;
+        }
+        if (collidersChanged)
+        {
+            tail.setColliders(std::move(colliders));
+        }
+        ImGui::PopID();
+    }
+    if (ImGui::CollapsingHeader("Deflection"))
+    {
+        ImGui::PushID("deflection");
+        slider("Deflection", s.deflection, 0.f, 1.f, "A chain bent by a collider straightens toward the bend.");
+        slider("Start angle", s.deflectionAngle, 1.f, 89.f, "The bend, in degrees, it starts at.");
+        slider("Smooth", s.deflectionSmooth, 0.f, 1.f, "0 at once, 1 comes and goes slowly.");
+        flag("Only against colliders", s.deflectOnlyCollisions, "Off: any bend counts.");
+        ImGui::TextDisabled("Falloff");
+        along("falloff", s.deflectionFalloff);
+        ImGui::PopID();
+    }
+    if (ImGui::CollapsingHeader("Reaching"))
+    {
+        ImGui::PushID("reaching");
+        flag("Reach", s.ik, "The chain bends for its tip to touch a point.");
+        char target[128] = {};
+        std::snprintf(target, sizeof(target), "%s", s.ikTarget.c_str());
+        if (ImGui::InputText("Target", target, sizeof(target)))
+        {
+            s.ikTarget = target;
+            changed = true;
+        }
+        tip("The node it reaches for: looked for under the character, then in the whole scene.");
+        slider("Blend", s.ikBlend, 0.f, 1.f, nullptr);
+        changed |= ImGui::SliderInt("Iterations", &s.ikIterations, 1, 32);
+        slider("Bone weight", s.ikWeight, 0.f, 1.f, "How much of each turn a bone takes: the first bone this much, the last about a quarter of it.");
+        along("ikWeight", s.ikWeightCurve);
+        slider("Angle limit##reach", s.ikAngleLimit, 0.f, 181.f, "The most a bone turns from the animation to reach, in degrees; the first bones less.");
+        along("ikAngle", s.ikAngleLimitCurve);
+        slider("Twist limit", s.ikTwistLimit, 0.f, 181.f, "The most a bone twists about itself to reach, in degrees. 181: no limit.");
+        flag("From the first bone", s.ikInvert, "The bones are turned from the first to the last: the chain points at the target sooner and curls less.");
+        flag("Goes on from the last bend", s.ikContinuous, "It starts each frame from the bend it had, not from the animation.");
+        drag("Smoothing", s.ikSmoothing, 0.01f, 0.f, 10.f, "Over 0 the target is followed late.");
+        drag("Stretch", s.ikStretch, 0.01f, 0.f, 5.f, "Over 0 the bones get longer for a target out of reach, each by up to this share of its length.");
+        along("ikStretch", s.ikStretchCurve);
+        slider("Align the end", s.ikAlignEnd, 0.f, 1.f, "1: the last bone turns as the target node is turned.");
+        ImGui::PopID();
+    }
+    if (ImGui::CollapsingHeader("Running"))
+    {
+        ImGui::PushID("running");
+        drag("Time scale", s.timeScale, 0.01f, 0.f, 10.f, "How fast time goes for the chain: 0.5 is slow motion, 0 holds it still.");
+        drag("Update rate", s.updateRate, 1.f, 10.f, 240.f, "Ticks a second. The motion is tuned for 60.");
+        changed |= ImGui::SliderInt("Most ticks a frame", &s.maxTicks, 1, 16);
+        flag("Prewarm", s.prewarm, "It starts settled, as if it had been running for a second.");
+        drag("Max distance", s.maxDistance, 0.5f, 0.f, 100000.f,
+             "Over 0: further than this from the camera, in metres, it fades to the animation and stops working.");
+        slider("Distance margin", s.distanceMargin, 0.f, 1.f, "Once near it stops only past the distance and this share of it.");
+        char from[128] = {};
+        std::snprintf(from, sizeof(from), "%s", s.distanceFrom.c_str());
+        if (ImGui::InputText("Distance from", from, sizeof(from)))
+        {
+            s.distanceFrom = from;
+            changed = true;
+        }
+        tip("The node the distance is measured from, in place of the camera.");
+        flag("Distance on the ground", s.distanceFlat, "The distance is measured without the height.");
+        drag("Fade time", s.fadeTime, 0.01f, 0.f, 10.f, "Seconds that fade takes.");
+        flag("Only when in view", s.onlyWhenVisible, "It does nothing while the chain is out of the camera's view.");
+        flag("To the skin only", s.skinOnly,
+             "The motion goes to the skin alone and the bones' nodes stay as the animation has them.\nCheaper, for a chain nothing hangs from.");
+        ImGui::PopID();
+    }
+    if (changed)
+    {
+        tail.setSettings(s);
+    }
+    ImGui::TextDisabled("It moves in Play.");
+}
+
+void Editor::drawWindInspector(mh::Wind& wind)
+{
+    ImGui::TextWrapped("The wind of the scene. It blows the way this node points (-Z), and the tail animators take it.");
+    mh::WindSettings s = wind.settings();
+    bool changed = false;
+    const auto drag = [&](const char* label, float& value, float speed, float low, float high, const char* text) {
+        changed |= ImGui::DragFloat(label, &value, speed, low, high);
+        if (text && ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("%s", text);
+        }
+    };
+    drag("Strength", s.strength, 0.02f, 0.f, 100.f, "In the units of a tail animator's gravity: 1 leans a slack tail a little, 10 carries it flat.");
+    drag("Wander", s.wander, 0.5f, 0.f, 180.f, "How far it turns away from where the node points, to each side, in degrees.");
+    drag("Wander speed", s.wanderSpeed, 0.01f, 0.f, 20.f, nullptr);
+    drag("Gusts", s.gusts, 0.01f, 0.f, 1.f, "How much the strength comes and goes: 0 steady, 1 from none to twice.");
+    drag("Gust speed", s.gustSpeed, 0.01f, 0.f, 20.f, nullptr);
+    drag("Turbulence", s.turbulence, 0.01f, 0.f, 10.f, "A push that keeps changing its way, as a share of the strength.");
+    drag("Turbulence speed", s.turbulenceSpeed, 0.01f, 0.f, 20.f, nullptr);
+    drag("Variation", s.variation, 0.01f, 0.f, 1.f, "How much the strength differs from place to place.");
+    drag("Variation size", s.variationSize, 0.1f, 0.01f, 10000.f, "How far apart two places are, in metres, that have a wind of their own.");
+    drag("Radius", s.radius, 0.1f, 0.f, 100000.f, "Over 0: it blows inside a ball of this radius round the node. 0: everywhere.");
+    if (changed)
+    {
+        wind.setSettings(s);
+    }
+}
+
 void Editor::drawRagdollInspector(mh::Ragdoll& ragdoll)
 {
     bool active = ragdoll.active();
@@ -12522,7 +13028,7 @@ void Editor::drawMaterialSlots(mh::Material& material, bool editTextures)
         if (std::strcmp(slot, "normal") == 0)
         {
             ImGui::TextDisabled("Linear tangent-space map, not sRGB.");
-            ImGui::Checkbox("DirectX / Unity (convert to OpenGL)", &m_importDirectXNormal);
+            ImGui::Checkbox("DirectX (convert to OpenGL)", &m_importDirectXNormal);
         }
         ImGui::PopID();
     }

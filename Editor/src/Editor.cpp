@@ -38,6 +38,9 @@
 #include "MostlyHarmless/Vehicle.h"
 #include "MostlyHarmless/Ragdoll.h"
 #include "MostlyHarmless/SpringBones.h"
+#include "MostlyHarmless/TailAnimator.h"
+#include "MostlyHarmless/TailSkin.h"
+#include "MostlyHarmless/Wind.h"
 #include "MostlyHarmless/Layer.h"
 
 #include <cstdio>
@@ -640,7 +643,7 @@ std::vector<std::string> listSkyPictures(const std::filesystem::path& folder)
     return files;
 }
 
-// Sets of six faces among those pictures, named as Unity skyboxes name them: a common start
+// Sets of six faces among those pictures, found by the names of the files: a common start
 // and _Right, _Left, _Up, _Down, _Front, _Back (any case, any of _ - or space before it).
 // Each set is its start and the six files in face order.
 std::vector<std::pair<std::string, std::array<std::string, 6>>> skyFaceSets(const std::vector<std::string>& files)
@@ -3212,6 +3215,22 @@ void Editor::drawInspector()
             if (drawNodeObjectSectionHeader("Spring bones", object.get(), toRemove))
             {
                 drawSpringBonesInspector(*springs);
+            }
+        }
+        else if (mh::TailAnimator* tail = object->asTailAnimator())
+        {
+            drew = true;
+            if (drawNodeObjectSectionHeader("Tail animator", object.get(), toRemove))
+            {
+                drawTailAnimatorInspector(*tail);
+            }
+        }
+        else if (mh::Wind* wind = object->asWind())
+        {
+            drew = true;
+            if (drawNodeObjectSectionHeader("Wind", object.get(), toRemove))
+            {
+                drawWindInspector(*wind);
             }
         }
         else if (mh::Puppet* puppet = object->asPuppet())
@@ -6907,8 +6926,8 @@ void Editor::drawSceneSettingsModal()
         {
             ImGui::SetTooltip(
                 "One equirectangular picture, twice as wide as high, from the project's\n"
-                "skies folder. Laid out as Unity's Skybox/Panoramic: the top row is straight\n"
-                "up and the centre column looks toward -X. It wins over the six faces.");
+                "skies folder. The top row is straight up and the centre column looks\n"
+                "toward -X. It wins over the six faces.");
         }
         if (ImGui::TreeNode("Six faces##Sky"))
         {
@@ -6935,7 +6954,7 @@ void Editor::drawSceneSettingsModal()
             {
                 ImGui::SetTooltip(
                     "Six pictures in the skies folder that share a start and end in _Right,\n"
-                    "_Left, _Up, _Down, _Front and _Back: the slots of Unity's Skybox/6 Sided.");
+                    "_Left, _Up, _Down, _Front and _Back: one for each face.");
             }
             static const char* const kFaceLabels[mh::kSkyFaceCount] = {
                 "Right (+X)##SkyFace", "Left (-X)##SkyFace", "Up (+Y)##SkyFace",
@@ -6945,14 +6964,14 @@ void Editor::drawSceneSettingsModal()
                 pictureCombo(kFaceLabels[face], skyPicture.faces[face]);
             }
             ImGui::TextDisabled(
-                "Square pictures of one size, placed as Unity places them: each seen\n"
-                "from inside, upright. Used when no panorama is named.");
+                "Square pictures of one size, each seen from inside, upright.\n"
+                "Used when no panorama is named.");
             ImGui::TreePop();
         }
         ImGui::SliderFloat("Rotation (deg)##Sky", &skyPicture.rotation, -180.f, 180.f, "%.0f");
         if (ImGui::IsItemHovered())
         {
-            ImGui::SetTooltip("Turns the picture about the vertical, as the Rotation of a Unity skybox.");
+            ImGui::SetTooltip("Turns the picture about the vertical: at 90 the right face shows toward -Z.");
         }
         if (skyPicture.named())
         {
@@ -6985,11 +7004,10 @@ void Editor::drawSceneSettingsModal()
         bool fogChanged = ImGui::Checkbox("Scene fog", &fog.enabled);
         ImGui::TextDisabled(
             "Far things fade into a colour: surfaces, transparents, particles, water.\n"
-            "Height fog reaches the background too; Unity's three modes leave it clear.");
+            "Height fog reaches the background too; the other three modes leave it clear.");
         if (fog.enabled)
         {
-            static const char* const kModes[] = {"Height", "Linear (Unity)", "Exponential (Unity)",
-                                                 "Exponential squared (Unity)"};
+            static const char* const kModes[] = {"Height", "Linear", "Exponential", "Exponential squared"};
             static const mh::FogMode kModeValues[] = {mh::FogMode::Height, mh::FogMode::Linear,
                                                       mh::FogMode::Exponential, mh::FogMode::ExponentialSquared};
             int current = 0;
@@ -7006,8 +7024,8 @@ void Editor::drawSceneSettingsModal()
             {
                 ImGui::SetTooltip(
                     "Height: thick below Height, thinning above it, from Start on, over the\n"
-                    "horizon too. The Unity modes take a Unity scene's fog values as they are:\n"
-                    "they measure the depth along the view and leave the background clear.");
+                    "horizon too. Linear, Exponential and Exponential squared measure the\n"
+                    "depth along the view and leave the background clear.");
             }
             float color[3] = {fog.color.x, fog.color.y, fog.color.z};
             if (ImGui::ColorEdit3("Colour##Fog", color, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR))
@@ -7738,6 +7756,14 @@ void Editor::drawCreateMenuItems()
     {
         queueCreateSpringBones();
     }
+    if (ImGui::MenuItem("Tail animator"))
+    {
+        queueCreateTailAnimator();
+    }
+    if (ImGui::MenuItem("Wind"))
+    {
+        queueCreateWind();
+    }
     if (ImGui::MenuItem("Expression rig"))
     {
         queueCreateExpressionRig();
@@ -7947,6 +7973,18 @@ void Editor::queueCreateRope()
 void Editor::queueCreateSpringBones()
 {
     m_pendingOp = HierarchyOp::CreateSpringBones;
+    m_pendingOpNode = createParent();
+}
+
+void Editor::queueCreateTailAnimator()
+{
+    m_pendingOp = HierarchyOp::CreateTailAnimator;
+    m_pendingOpNode = createParent();
+}
+
+void Editor::queueCreateWind()
+{
+    m_pendingOp = HierarchyOp::CreateWind;
     m_pendingOpNode = createParent();
 }
 
@@ -8287,6 +8325,20 @@ void Editor::flushHierarchyEdits()
         break;
     case HierarchyOp::CreateSpringBones:
         if (mh::Node* created = scene().createSpringBonesNode(node, "Spring Bones"))
+        {
+            clearUiSelection();
+            m_selected = created;
+        }
+        break;
+    case HierarchyOp::CreateTailAnimator:
+        if (mh::Node* created = scene().createTailAnimatorNode(node, "Tail Animator"))
+        {
+            clearUiSelection();
+            m_selected = created;
+        }
+        break;
+    case HierarchyOp::CreateWind:
+        if (mh::Node* created = scene().createWindNode(node, "Wind"))
         {
             clearUiSelection();
             m_selected = created;
@@ -12031,6 +12083,119 @@ bool Editor::meshNodeToVirtual(mh::Node& node)
         return false;
     }
     node.attach(std::move(drawn));
+    return true;
+}
+
+bool Editor::skinNodeMeshToChain(
+    mh::Node& node, mh::ChainSkinOptions options, const std::string& axis, nlohmann::json& out, std::string& error)
+{
+    out = nlohmann::json::object();
+    error.clear();
+    const auto fail = [&](const char* code, const std::string& status) {
+        error = code;
+        setStatus(status, 6.0);
+        return false;
+    };
+    if (m_prefabEdit)
+    {
+        return fail("prefab_edit_active", "Finish prefab edit (Save or Close) before giving a mesh bones");
+    }
+    if (scene().sourcePath().empty())
+    {
+        return fail("no_scene_path", "Save the scene before giving a mesh bones");
+    }
+    mh::GameObject* drawn = nullptr;
+    for (const auto& object : node.objects())
+    {
+        drawn = drawn ? drawn : (object ? object->asGameObject() : nullptr);
+    }
+    mh::Mesh* source = drawn ? drawn->mesh() : nullptr;
+    if (!source)
+    {
+        return fail("no_mesh_on_node", "The node draws no mesh");
+    }
+    if (options.name.empty())
+    {
+        options.name = "Tail";
+    }
+    if (node.find(options.name + "0"))
+    {
+        return fail("bones_exist", "The node already has a bone called " + options.name + "0");
+    }
+    if (options.points.empty() && (options.from - options.to).lengthSquared() < 1.0e-12f &&
+        !mh::chainSkinLine(*source, axis.empty() ? std::string("auto") : axis, options.from, options.to))
+    {
+        return fail("bad_axis", "The axis is one of auto, x, -x, y, -y, z, -z");
+    }
+    mh::Mesh skinned;
+    std::string why;
+    if (!mh::skinMeshToChain(*source, options, skinned, &why))
+    {
+        return fail(why.empty() ? "skin_failed" : why.c_str(), "The mesh could not be given bones: " + why);
+    }
+    std::string stem = scene().idOf(source);
+    stem = (stem.empty() ? node.name() : stem) + "_chain";
+    for (char& c : stem)
+    {
+        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-'))
+        {
+            c = '_';
+        }
+    }
+    const std::string id = m_library.uniqueId(stem);
+    const std::string fileName = id + ".mhmesh";
+    const auto contentDir = scene().sourcePath().parent_path();
+    const auto meshPath = projectCookedPath(contentDir, fileName);
+    std::error_code ec;
+    std::filesystem::create_directories(meshPath.parent_path(), ec);
+    if (!mh::writeMeshBinary(skinned, meshPath))
+    {
+        return fail("write_failed", "Failed to write " + pathToUtf8(meshPath));
+    }
+    LibraryAsset asset;
+    asset.id = id;
+    asset.type = "mesh";
+    asset.file = projectContentRelative(fileName);
+    asset.name = id;
+    if (!m_library.add(std::move(asset)) || !ensureMeshInScene(id) || !scene().mesh(id) || !scene().mesh(id)->skin())
+    {
+        return fail("library_failed", "Failed to add the mesh " + id + " to the library");
+    }
+    mh::Mesh* cooked = scene().mesh(id);
+    drawn->setMesh(cooked);
+    mh::addSkinNodes(node, *cooked->skin());
+    // The skin is posed by an Animator on the node, over it or right under it.
+    bool posed = false;
+    for (const mh::Node* above = &node; above && !posed; above = above->parent())
+    {
+        for (const auto& object : above->objects())
+        {
+            posed = posed || (object && object->asAnimator());
+        }
+    }
+    if (!posed)
+    {
+        scene().addAnimator(&node);
+    }
+    const std::size_t bones = cooked->skin()->bindings.size();
+    const std::string first = options.name + "0";
+    const std::string last = options.name + std::to_string(bones - 1);
+    mh::Node* holder = scene().createTailAnimatorNode(&node, "Tail Animator");
+    for (const auto& object : holder ? holder->objects() : node.objects())
+    {
+        if (mh::TailAnimator* tail = object ? object->asTailAnimator() : nullptr)
+        {
+            tail->setChains({{first, bones > 1 ? last : first}});
+        }
+    }
+    out = {
+        {"meshId", id},
+        {"bones", static_cast<int>(bones)},
+        {"firstBone", first},
+        {"lastBone", last},
+        {"tailAnimator", holder ? holder->name() : std::string()},
+    };
+    setStatus("Gave " + node.name() + " a chain of " + std::to_string(bones) + " bones", 4.0);
     return true;
 }
 

@@ -124,7 +124,7 @@ Returns the guide for agents. It reads files under `docs/guide/` and does not ca
 | --- | --- | --- |
 | `topic` | string, optional | Left out: returns `docs/guide/index.md`, which says how to work and lists the topics. A topic name returns `docs/guide/<topic>.md`. `all` returns every topic. |
 
-Topic names: `index`, `engine`, `rendering`, `build`, `project`, `unity`, `lod`, `visual-style`, `ui`, `scene-editing`, `lights-camera`, `particles`, `terrain-sprites-lines`, `sound`, `physics`, `navigation`, `dungeon`, `swarm`, `characters`, `liquids`, `behaviours`, `input`, `localization`, `video`, `game-window`, `saves`, `prefabs`, `debugging`, `limits`, `tools`.
+Topic names: `index`, `engine`, `rendering`, `build`, `project`, `left-handed`, `lod`, `visual-style`, `ui`, `scene-editing`, `lights-camera`, `particles`, `terrain-sprites-lines`, `sound`, `physics`, `navigation`, `dungeon`, `swarm`, `characters`, `liquids`, `behaviours`, `input`, `localization`, `video`, `game-window`, `saves`, `prefabs`, `debugging`, `limits`, `tools`.
 
 The same texts are MCP resources: `mh-guide://index`, `mh-guide://ui` and so on.
 
@@ -263,7 +263,7 @@ Lists every node of the open scene. It takes no arguments.
 
 Each node has its `name`, `path`, `parent` and the kinds of objects on it. A node also carries `meshId`, `materialId`, `clip` and `textureFile` when it has them, `video` (the clip of a video player), `ghost` when it is not 0 and `ghostColor` when it is not white.
 
-The object kinds reported include `terrain`, `swarm`, `swarmSpawner`, `meshInstances`, `navigation`, `navAgent`, `dungeonBuilder`, `cityBuilder`, `destructible`, `liquidVolume`, `liquidEmitter`, `liquidSurface`, `expressionRig`, `puppet`, `cloth`, `springBones`, `rope`, `joint`, `ragdoll`, `videoPlayer` and `animator`.
+The object kinds reported include `terrain`, `swarm`, `swarmSpawner`, `meshInstances`, `navigation`, `navAgent`, `dungeonBuilder`, `cityBuilder`, `destructible`, `liquidVolume`, `liquidEmitter`, `liquidSurface`, `expressionRig`, `puppet`, `cloth`, `springBones`, `tailAnimator`, `wind`, `rope`, `joint`, `ragdoll`, `videoPlayer` and `animator`.
 
 ### `get_node`
 
@@ -348,6 +348,8 @@ Creates one node, or attaches a component to the parent node for the kinds that 
 | `rope` | A 3 m rope with a free end. | `set_rope` |
 | `ragdoll` | A ragdoll with its bones found by name when the character is a humanoid named the usual way. `parent` is the character. | `set_ragdoll` |
 | `springBones` | Spring bones with no bones listed. `parent` is the character. | `set_spring_bones` |
+| `tailAnimator` | A tail animator with no chain listed. `parent` is the character. | `set_tail_animator` |
+| `wind` | The wind of the scene, blowing the way the node points. | `set_wind` |
 | `swarm` | A swarm, a crowd simulated on the GPU. | `set_swarm` |
 | `swarmSpawner` | A swarm spawner. `parent` is the swarm's node or one under it. | `set_swarm_spawner` |
 | `meshInstances` | Mesh instances: one mesh drawn many times in one call. | `set_mesh_instances` |
@@ -391,14 +393,14 @@ Each item has these keys:
 
 A bad item becomes an error entry in the result and the rest still run. The result includes the `path` of each node created. Refuses while a prefab is open for editing.
 
-### Coordinates of transforms that come from Unity
+### Coordinates of transforms that come from a left-handed engine
 
-This rule is for the script that places Unity transforms with `create_nodes` or `set_transform`. It is not a tool.
+This rule is for the script that places, with `create_nodes` or `set_transform`, transforms taken from a scene of a left-handed engine, one that negates X when it imports an FBX. It is not a tool.
 
-FBX import keeps the file's axes: a Y-up file keeps `(x, y, z)`. Unity negates X when it imports the same FBX. So, for an FBX placed as Unity placed it:
+FBX import keeps the file's axes: a Y-up file keeps `(x, y, z)`. The left-handed engine negates X when it imports the same FBX. So, for an FBX placed as that engine placed it:
 
 - Send the position `(x, y, z)` as `(-x, y, z)`.
-- Send a Unity quaternion `(x, y, z, w)` as `(x, -y, -z, w)`, then convert that quaternion to YXZ euler angles.
+- Send that engine's quaternion `(x, y, z, w)` as `(x, -y, -z, w)`, then convert that quaternion to YXZ euler angles.
 - Do not negate a single euler component.
 - Scale stays `(x, y, z)`.
 
@@ -1120,7 +1122,7 @@ The scene's fog, saved as `globalLighting.fog`.
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `enabled` | bool | Turns the fog on. |
-| `mode` | string | `height` (the default), or Unity's `linear`, `exponential`, `exponentialSquared`. |
+| `mode` | string | `height` (the default), `linear`, `exponential` or `exponentialSquared`. |
 | `color` | `[r, g, b]`, linear | The colour of the fog. |
 | `skyColor` | bool, default `true` | With the scene sky on, the fog takes the sky's colour along each direction (the picture blurred, or the three colours) times `color`, and below the horizon the sky at the horizon. Off, or with no sky, `color` alone. |
 | `density` | number, per metre, default 0.02 | Used by `exponential`, `exponentialSquared` and `height`. |
@@ -1135,7 +1137,7 @@ The scene's fog, saved as `globalLighting.fog`.
 
 - `shadow` and `lightGlow` work through the light shafts' march, with the shafts on or off, as far from the camera as their `distance`. The glow is shaded by the shadow maps of the sun, when the glow's light is the one that casts them; the rest of the colour by the scene sky's `occlusion`; a lamp's light by the lamp's own shadow map.
 - The fog over a transparent material, a particle or water takes both: as much of what the march found behind that pixel as the fog in front of the draw is of the fog there.
-- Unity's three modes use Unity's formulas and numbers, so the fog of a Unity scene's RenderSettings comes in as it is. `fogColor` is gamma in Unity: give its linear value. Like Unity they measure the depth along the view and leave the background clear.
+- `linear` has no fog before `start` and all of it at `end`, `exponential` covers `1 - e^(-density d)` and `exponentialSquared` covers `1 - e^(-(density d)^2)`. The three measure the depth `d` along the view and leave the background clear. `color` is linear: convert a colour authored in gamma space.
 - Height fog is integrated along each ray and reaches the background, so the horizon goes into it while the sky overhead stays clear.
 - The fog covers the lit surfaces, the background, transparent surfaces, particles, water and sprites, on OpenGL, Vulkan and WebGPU.
 - The flat keys `fogEnabled`, `fogColor` and `fogDensity` are read too.
@@ -1161,7 +1163,7 @@ With the sky on, the scene `ambient` lights only what is covered, and `ambientIn
 A picture for the sky:
 
 - The panorama wins over the faces.
-- Both follow Unity's layouts (Skybox/Panoramic and Skybox/6 Sided), so a Unity skybox goes in slot for slot. The face slots are +X, -X, +Y, -Y, +Z, -Z in engine axes, each seen from inside and upright. The centre column of the panorama looks toward -X. `rotation` has the sign of Unity's Rotation.
+- The face slots `right`, `left`, `up`, `down`, `front`, `back` are +X, -X, +Y, -Y, +Z, -Z in engine axes, each seen from inside and upright. The top row of the panorama is straight up and its centre column looks toward -X. `rotation` turns the picture counter-clockwise seen from above: at 90 the right face shows toward -Z.
 - With a picture, the background, the ambient light and the reflections come from it. `intensity` scales it, `ambientIntensity` is how much of it lights the scene, `ground` is unused, and the sun disc is still drawn where the first directional light points (`sunSize` 0 hides it).
 - The scene builds the cube the next frame the editor draws. The reply's `sky.pictureSize` is the cube edge of the last frame, 0 while none is loaded. A file that fails is logged.
 - Naming the same files again reloads them.
@@ -2124,6 +2126,72 @@ Sets Spring bones on a node (`create_node(kind="springBones", parent=<the charac
 Returns the settings, the bone names and `missing`: the names with no node under the node's parent.
 
 Errors: `no_spring_bones_on_node`, `bad_bones`, `bad_colliders`, `bad_force`. A refused call changes nothing.
+
+### `set_tail_animator`
+
+Sets a Tail animator on a node (`create_node(kind="tailAnimator", parent=<the character>)`): chains of bones the character already has (a tail, ears, tentacles, antennae, hair, a spine) trail, whip and wave after the animation and move its own mesh. Each bone follows the bone before it, so a turn travels down the chain; for bones that only have to swing each by itself use `set_spring_bones`. It moves in Play and needs no physics. A chain of plain nodes with no Animator works the same.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | The node. |
+| `chains` | list | The chains of bones. Replaces the list before. |
+| `colliders` | list of objects | Shapes the bones stay out of. Replaces the list before. |
+| every setting | | One argument a setting of the scene file's `tailAnimator` object, with the same name, type and range: `docs/physics.md`, Tail animator. A setting that is not given keeps its value. |
+
+- A `chains` item is a first bone's name, or `{start, end?}`. Without `end` the first child of each bone is followed down to a bone with none. A chain whose first bone is under a bone of another chain, of this node or of another tail animator, hangs from it.
+- A `colliders` item is `{node, shape?, offset?, radius?, height?, halfSize?}`. `shape` is `sphere`, `capsule`, `box` or `plane`; `offset` is `[x, y, z]` in metres along the node's axes; a plane is a floor across the node's Y. The node is looked for under the character, then in the whole scene.
+- A setting with a `...Curve` argument beside it is multiplied by that curve along the chain. A curve is a list of numbers spread evenly from the first bone to the tip (`[1, 0.2]`), or of keys `{t, v, interp?}`; `[]` takes it away.
+- The settings most used: `slithery` (0 a branch, 1 a tentacle), `curling`, `springiness`, `weight`, `maxStretching` (0 keeps the bones' length), `angleLimit`, `gravity`, `waving` with `wavingSpeed` and `wavingRange`, `wind`, `radius`, `ik` with `ikTarget`.
+- `collideWorld` holds the bones out of the scene's solid physics colliders too (the ones `set_collider` makes, tile maps, terrain, characters); `worldLayers` is a mask of collision layers and `worldIgnore` a list of node names whose colliders are passed through. `collide2D` is for a 2D game, `collideChains` keeps the chains of the node apart, and `collisionShape` `"chain"` holds the whole bones out and not only their origins.
+
+Returns `chains`, `colliders`, `settings` (every setting as it is now) and `missing`: the names with no node. A chain's bones are looked for under the node's parent.
+
+Errors: `no_tail_animator_on_node`, `bad_chains`, `bad_colliders`, and `bad_<setting>` for a setting of the wrong kind (`bad_gravity`, `bad_slithery_curve`). A refused call changes nothing.
+
+### `set_wind`
+
+Sets the wind of the scene on a node (`create_node(kind="wind")`). It blows the way the node points (its -Z; turn the node with `set_transform`) and every tail animator takes as much of it as its `windInfluence` says. Several winds add up. It blows in Play.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | The node. |
+| `strength` | number, default 1 | The push, in the units of a tail animator's `gravity`: 1 leans a slack tail a little, 10 carries it flat. |
+| `wander` | number, default 45 | Degrees the wind turns away from where the node points, to each side. 0 to 180. |
+| `wanderSpeed` | number, default 0.25 | How fast it wanders. |
+| `gusts` | number, default 0.5 | How much the strength comes and goes: 0 steady, 1 from none to twice. |
+| `gustSpeed` | number, default 1 | |
+| `turbulence` | number, default 0.3 | A push that keeps changing its way, as a share of the strength. |
+| `turbulenceSpeed` | number, default 1 | |
+| `variation` | number, default 0.3 | How much the strength differs from place to place. 0 to 1. |
+| `variationSize` | number, default 10 | Metres between two places with a wind of their own. |
+| `radius` | number, default 0 | Over 0: it blows only inside a ball of that radius round the node. |
+
+Returns the settings.
+
+Errors: `no_wind_on_node`, `bad_<setting>` for a value that is not a number. A refused call changes nothing.
+
+### `skin_mesh_chain`
+
+Gives the mesh a node draws a chain of bones, so a tail animator can move it: for a tail, a tentacle, a rope or a blade of grass modelled as one mesh with no skeleton.
+
+- It cooks a copy of the mesh with the bones into the library and draws it on the node in place of the other.
+- It makes the bones' nodes under the node: `Tail0`, `Tail1`... each the parent of the next, and `TailEnd`, which marks where the last bone ends.
+- It puts an Animator on the node when there is none on it or over it, and adds a `Tail Animator` child with the chain already set. Configure the motion with `set_tail_animator` on that child.
+- The scene has to be saved first.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | The node that draws the mesh. |
+| `bones` | integer, default 8 | How many, 1 to 128, of the same length. |
+| `axis` | string, default `auto` | The line the bones follow through the middle of the mesh's box: `auto` (its longest side), `x`, `-x`, `y`, `-y`, `z`, `-z`. The chain starts at the low end of the axis, or with a minus at the high end: put the start where the mesh is attached. |
+| `start`, `end` | `[x, y, z]` | The line in the mesh's own space, in place of `axis`. Both or neither. |
+| `points` | list of `[x, y, z]` | A bent line, in place of the others: a bone from each point to the next. |
+| `smoothness` | number, default 0.8 | 0 to 1: how much two neighbouring bones share the mesh where they meet. 0 folds. |
+| `boneName` | string, default `Tail` | What the bones are called before their number. |
+
+Returns `meshId` (the new mesh), `bones`, `firstBone`, `lastBone` and `tailAnimator` (the child's name).
+
+Errors: `no_mesh_on_node`, `already_skinned`, `bones_exist` (the node already has a bone of that name), `bad_bones`, `bad_axis`, `bad_line`, `bad_points`, `bad_smoothness`, `bad_bone_name`, `empty_mesh`, `no_scene_path`, `prefab_edit_active`, `write_failed`, `library_failed`. A refused call changes nothing.
 
 ## Liquids
 

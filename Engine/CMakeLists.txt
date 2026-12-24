@@ -137,6 +137,9 @@ set(MH_SOURCES
     src/SoftBody.cpp
     src/SoftBodyShapes.cpp
     src/SpringBones.cpp
+    src/TailAnimator.cpp
+    src/TailSkin.cpp
+    src/Wind.cpp
     src/Import/StbImageImporter.cpp
     src/Import/TextureCodec.cpp
     src/Input.cpp

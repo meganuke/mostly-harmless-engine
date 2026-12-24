@@ -97,6 +97,9 @@
 #include "MostlyHarmless/Rope.h"
 #include "MostlyHarmless/SoftBody.h"
 #include "MostlyHarmless/SpringBones.h"
+#include "MostlyHarmless/TailAnimator.h"
+#include "MostlyHarmless/TailSkin.h"
+#include "MostlyHarmless/Wind.h"
 #include "MostlyHarmless/Jobs.h"
 #include "SdlGamepads.h"
 #include "MostlyHarmless/InputRouter.h"
@@ -9405,7 +9408,7 @@ void testFog()
         fog.skyColor = true;
     }
 
-    // How much of a point the fog covers. Unity's three measure the depth along the view.
+    // How much of a point the fog covers. The three by distance measure the depth along the view.
     const mh::vector3 origin{0.f, 0.f, 0.f};
     const mh::vector3 forward{0.f, 0.f, -1.f};
     auto opacity = [&](const mh::FogSettings& settings, const mh::vector3& point, bool background) {
@@ -13240,11 +13243,11 @@ float skyByteLinear(std::uint8_t byte)
     return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
 }
 
-// The sky's picture (SkyImage.h): where Unity's skybox layouts put each part of a picture,
+// The sky's picture (SkyImage.h): where its two layouts put each part of a picture,
 // the cube made from it, the light it gives, and how a scene names and loads it.
 void testSkyImage()
 {
-    // The face slots are Unity's, in GPU cube order.
+    // The face slots, in GPU cube order.
     const char* names[6] = {"right", "left", "up", "down", "front", "back"};
     for (int face = 0; face < mh::kSkyFaceCount; ++face)
     {
@@ -13252,26 +13255,25 @@ void testSkyImage()
     }
     CHECK(mh::skyFaceName(6) == nullptr);
 
-    // Measured in Unity with Skybox/6 Sided: looking along Unity +X shows Left, upright and
-    // unmirrored; Unity +Z shows Front; looking up with Unity -Z at the top of the screen
-    // shows Up upright; looking down with Unity +Z at the top shows Down. The engine's x is
-    // Unity's negated.
+    // The six faces: looking along -X shows Left, upright and unmirrored; +Z shows Front;
+    // looking up with -Z at the top of the screen shows Up upright; looking down with +Z
+    // at the top shows Down.
     float u = 0.f;
     float v = 0.f;
     CHECK(mh::skyFacePicture({1.f, 0.f, 0.f}, u, v) == 0 && near(u, 0.5f) && near(v, 0.5f));
     CHECK(mh::skyFacePicture({-1.f, 0.f, 0.f}, u, v) == 1);
     CHECK(mh::skyFacePicture({0.f, 0.f, 1.f}, u, v) == 4);
     CHECK(mh::skyFacePicture({0.f, 0.f, -1.f}, u, v) == 5);
-    // Looking along +Z (Unity's view of Front), the screen's right is Unity +X, engine -X.
+    // Looking along +Z (the view of Front), the screen's right is -X.
     CHECK(mh::skyFacePicture({-0.5f, 0.3f, 1.f}, u, v) == 4 && u > 0.5f && v < 0.5f);
-    // Looking along engine -X (Unity's +X, the Left slot), the screen's right is -Z.
+    // Looking along -X (the Left slot), the screen's right is -Z.
     CHECK(mh::skyFacePicture({-1.f, 0.f, -0.5f}, u, v) == 1 && u > 0.5f);
     // Up: top edge toward -Z, right toward -X. Down: top edge toward +Z, right toward -X.
     CHECK(mh::skyFacePicture({-0.4f, 1.f, -0.5f}, u, v) == 2 && v < 0.5f && u > 0.5f);
     CHECK(mh::skyFacePicture({-0.4f, -1.f, 0.5f}, u, v) == 3 && v < 0.5f && u > 0.5f);
 
-    // Measured in Unity with Skybox/Panoramic: the centre column looks along Unity +X,
-    // a quarter of the way in along +Z, three quarters along -Z; u grows to the right.
+    // The panorama: the centre column looks along -X, a quarter of the way in along +Z,
+    // three quarters along -Z; u grows to the right.
     mh::skyPanoramaPicture({-1.f, 0.f, 0.f}, u, v);
     CHECK(near(u, 0.5f) && near(v, 0.5f));
     mh::skyPanoramaPicture({0.f, 0.f, 1.f}, u, v);
@@ -13389,7 +13391,7 @@ void testSkyImage()
     const mh::vector3 aboveHorizon = mh::vector3{1.f, 0.15f, 0.f};
     CHECK(mh::skyCubeTexel(cube, aboveHorizon, cube.info.roughLevel).x > mh::skyCubeTexel(cube, aboveHorizon, roughest).x);
 
-    // A panorama of four quarters, as the Unity probe painted it.
+    // A panorama of four quarters.
     mh::Image panorama;
     panorama.width = 512;
     panorama.height = 256;
@@ -18765,7 +18767,7 @@ void testWebGpuClear()
 
     // The sky's picture (SkyImage.h) on this renderer. Each colour byte is 188, linear 0.5,
     // so a channel that is on reads skyByte. The left face (-X) has four quarters, red,
-    // green, blue and yellow from its top-left corner as Unity shows it from inside; right
+    // green, blue and yellow from its top-left corner as it shows from inside; right
     // (+X) is cyan, up (+Y) magenta, the rest grey. The camera looks along -X from the
     // first sky test, where screen left is +Z: each quarter shows in its own corner. Turned
     // 180 degrees the same view shows the right face. Looking up shows the up face.
@@ -18911,7 +18913,7 @@ void testWebGpuClear()
 
     // The scene's fog (Fog.h) on this renderer, in green. Linear from 0 to a millimetre
     // covers every surface whole: the cube in the middle is the fog's colour, and the
-    // background, which Unity's modes leave clear, keeps the camera's grey. Height fog
+    // background, which the modes by distance leave clear, keeps the camera's grey. Height fog
     // with no falloff never thins, so there the background is green too. A red transparent
     // box in front of the cube, blended or added, is fogged in its own shader: under full
     // fog none of its red shows.
@@ -30671,6 +30673,1482 @@ void testSpringBones()
     }
 }
 
+// TailAnimator: chains of bones that trail after the animation, their limits, colliders, swing
+// and reach, the poses the Animator takes for the skin from several owners, and the scene file.
+void testTailAnimator()
+{
+    const float stepDt = 1.f / 60.f;
+    const auto originOf = [](const mh::Node& node) {
+        const mh::Matrix4& world = node.worldMatrix();
+        return mh::vector3{world.m[12], world.m[13], world.m[14]};
+    };
+    const auto tailOn = [](mh::Node* holder) -> mh::TailAnimator* {
+        mh::TailAnimator* tail = nullptr;
+        for (const auto& object : holder->objects())
+        {
+            tail = object && object->asTailAnimator() ? object->asTailAnimator() : tail;
+        }
+        return tail;
+    };
+    // A tail of four bones behind a body: Character / Body / T0 / T1 / T2 / T3, half a metre a
+    // bone along -Z. Its tip is half a metre past T3.
+    struct Rig
+    {
+        mh::Scene scene;
+        mh::Node* character = nullptr;
+        mh::Node* body = nullptr;
+        mh::Node* bones[4] = {};
+        mh::TailAnimator* tail = nullptr;
+    };
+    const auto build = [&](Rig& rig, bool animated) {
+        rig.character = rig.scene.createEmptyNode(&rig.scene.root(), "Character");
+        if (animated)
+        {
+            rig.character->attach(std::make_unique<mh::Animator>());
+        }
+        rig.body = rig.scene.createEmptyNode(rig.character, "Body");
+        rig.body->setPosition({0.f, 1.f, 0.f});
+        mh::Node* above = rig.body;
+        for (int i = 0; i < 4; ++i)
+        {
+            rig.bones[i] = rig.scene.createEmptyNode(above, "T" + std::to_string(i));
+            rig.bones[i]->setPosition({0.f, 0.f, i == 0 ? -0.2f : -0.5f});
+            above = rig.bones[i];
+        }
+        rig.tail = tailOn(rig.scene.createTailAnimatorNode(rig.character, "Tail Animator"));
+    };
+    const auto run = [&](Rig& rig, int updates) {
+        for (int i = 0; i < updates; ++i)
+        {
+            rig.scene.update(stepDt);
+        }
+    };
+
+    // The chain, at rest, moved, stopped, and taken along by a jump.
+    {
+        Rig rig;
+        build(rig, false);
+        CHECK(rig.tail != nullptr);
+        mh::TailAnimatorSettings settings = rig.tail->settings();
+        CHECK(settings.waving && near(settings.slithery, 1.f) && near(settings.maxStretching, 0.375f));
+        settings.waving = false;
+        rig.tail->setSettings(settings);
+        rig.tail->setChains({{"T0", ""}, {"Nowhere", ""}});
+        run(rig, 1);
+        CHECK(rig.tail->resolvedChainCount() == 1 && rig.tail->simulatedBoneCount() == 4);
+        mh::vector3 tip;
+        mh::vector3 point;
+        CHECK(rig.tail->tipPosition("T0", tip) && !rig.tail->tipPosition("T1", tip));
+        CHECK(rig.tail->pointPosition("T2", point) && !rig.tail->pointPosition("Body", point));
+
+        // At rest it stays where the pose puts it, and so do the nodes.
+        run(rig, 120);
+        CHECK(rig.tail->tipPosition("T0", tip) && near(tip.x, 0.f, 0.001f) && near(tip.y, 1.f, 0.001f) && near(tip.z, -2.2f, 0.001f));
+        CHECK(near(originOf(*rig.bones[3]).z, -1.7f, 0.001f) && near(originOf(*rig.bones[3]).x, 0.f, 0.001f));
+
+        // The character moves along +X: the tail trails behind, more the further down.
+        for (int i = 1; i <= 10; ++i)
+        {
+            rig.character->setPosition({0.1f * static_cast<float>(i), 0.f, 0.f});
+            rig.scene.update(stepDt);
+        }
+        CHECK(rig.tail->tipPosition("T0", tip) && tip.x < 0.8f && tip.x > -0.2f);
+        const float first = originOf(*rig.bones[1]).x;
+        const float last = originOf(*rig.bones[3]).x;
+        CHECK(first < 1.f && last < first);
+        // The first bone stays on the body.
+        CHECK(near(originOf(*rig.bones[0]).x, 1.f, 0.0001f) && near(originOf(*rig.bones[0]).z, -0.2f, 0.0001f));
+
+        // Left alone it comes back behind the body.
+        run(rig, 600);
+        CHECK(rig.tail->tipPosition("T0", tip) && near(tip.x, 1.f, 0.02f) && near(tip.z, -2.2f, 0.02f));
+        CHECK(near(originOf(*rig.bones[3]).x, 1.f, 0.02f) && near(originOf(*rig.bones[3]).z, -1.7f, 0.02f));
+
+        // A node comes into the scene somewhere else while the tail is trailing: the chain is
+        // found again and goes on from where it was, with the pose it had before as its rest.
+        for (int i = 1; i <= 6; ++i)
+        {
+            rig.character->setPosition({1.f + 0.1f * static_cast<float>(i), 0.f, 0.f});
+            rig.scene.update(stepDt);
+        }
+        mh::vector3 before;
+        CHECK(rig.tail->tipPosition("T0", before) && before.x < 1.5f);
+        rig.scene.createEmptyNode(&rig.scene.root(), "Bystander");
+        rig.scene.update(stepDt);
+        CHECK(rig.tail->tipPosition("T0", tip) && (tip - before).length() < 0.2f && tip.x < 1.55f);
+        run(rig, 600);
+        CHECK(rig.tail->tipPosition("T0", tip) && near(tip.x, 1.6f, 0.02f) && near(tip.z, -2.2f, 0.02f));
+
+        // A jump of the character takes the tail along.
+        rig.character->setPosition({30.f, 0.f, 0.f});
+        rig.scene.update(stepDt);
+        CHECK(rig.tail->tipPosition("T0", tip) && near(tip.x, 30.f, 0.05f) && near(tip.z, -2.2f, 0.05f));
+
+        // Weight 0 leaves the pose alone even while it moves, and the motion starts over after.
+        rig.tail->setWeight(0.f);
+        rig.character->setPosition({30.5f, 0.f, 0.f});
+        rig.scene.update(stepDt);
+        CHECK(near(originOf(*rig.bones[3]).x, 30.5f, 0.0001f) && near(originOf(*rig.bones[3]).z, -1.7f, 0.0001f));
+        rig.tail->setWeight(1.f);
+        run(rig, 2);
+        CHECK(rig.tail->tipPosition("T0", tip) && near(tip.x, 30.5f, 0.01f));
+
+        // A chain given by its two ends, and one of a single bone.
+        rig.tail->setChains({{"T0", "T2"}, {"T3", "T3"}, {"T1", "Body"}});
+        run(rig, 1);
+        CHECK(rig.tail->resolvedChainCount() == 2 && rig.tail->simulatedBoneCount() == 4);
+        CHECK(rig.tail->tipPosition("T0", tip) && near(tip.z, -1.7f, 0.01f));
+        CHECK(rig.tail->tipPosition("T3", tip) && near(tip.z, -2.2f, 0.01f));
+    }
+
+    // Bones that keep their length, and a limit on how far each turns.
+    {
+        Rig rig;
+        build(rig, false);
+        mh::TailAnimatorSettings settings = rig.tail->settings();
+        settings.waving = false;
+        settings.maxStretching = 0.f;
+        rig.tail->setSettings(settings);
+        rig.tail->setChains({{"T0", ""}});
+        run(rig, 2);
+        bool kept = true;
+        for (int i = 1; i <= 20; ++i)
+        {
+            rig.character->setPosition({0.15f * static_cast<float>(i), 0.f, 0.f});
+            rig.scene.update(stepDt);
+            for (int b = 1; b < 4; ++b)
+            {
+                kept = kept && near((originOf(*rig.bones[b]) - originOf(*rig.bones[b - 1])).length(), 0.5f, 0.02f);
+            }
+        }
+        CHECK(kept);
+        // It did trail: the bones turned.
+        CHECK(originOf(*rig.bones[3]).x < 2.7f);
+
+        settings.angleLimit = 20.f;
+        settings.limitSmoothing = 0.f;
+        rig.tail->setSettings(settings);
+        rig.tail->resetSimulation();
+        bool held = true;
+        for (int i = 1; i <= 20; ++i)
+        {
+            rig.character->setPosition({3.f + 0.15f * static_cast<float>(i), 0.f, 0.f});
+            rig.scene.update(stepDt);
+            mh::vector3 a;
+            mh::vector3 b;
+            held = held && rig.tail->pointPosition("T0", a) && rig.tail->pointPosition("T1", b);
+            const mh::vector3 way = (b - a).normalized();
+            // No more than 20 degrees from straight back.
+            held = held && way.z < -std::cos(20.5f * 3.14159265f / 180.f);
+        }
+        CHECK(held);
+    }
+
+    // The first bone swings by itself, gravity lets the tail hang, and wind pushes it.
+    {
+        Rig rig;
+        build(rig, false);
+        rig.tail->setChains({{"T0", ""}});
+        run(rig, 90);
+        mh::vector3 tip;
+        float furthest = 0.f;
+        for (int i = 0; i < 240; ++i)
+        {
+            rig.scene.update(stepDt);
+            CHECK(rig.tail->tipPosition("T0", tip));
+            furthest = std::max(furthest, (tip - mh::vector3{0.f, 1.f, -2.2f}).length());
+        }
+        CHECK(furthest > 0.05f && furthest < 2.5f);
+        CHECK(std::isfinite(tip.x) && std::isfinite(tip.y) && std::isfinite(tip.z));
+
+        mh::TailAnimatorSettings settings = rig.tail->settings();
+        settings.waving = false;
+        settings.gravity = {0.f, -4.f, 0.f};
+        rig.tail->setSettings(settings);
+        run(rig, 600);
+        CHECK(rig.tail->tipPosition("T0", tip) && tip.y < 0.8f && near(tip.x, 0.f, 0.01f));
+        const float hanging = tip.y;
+
+        settings.gravity = {};
+        settings.wind = {2.f, 0.f, 0.f};
+        settings.windGusts = 0.f;
+        rig.tail->setSettings(settings);
+        run(rig, 600);
+        CHECK(rig.tail->tipPosition("T0", tip) && tip.x > 0.2f && tip.y > hanging);
+    }
+
+    // Colliders: a floor the hanging tail lies on, and a ball it goes round.
+    {
+        Rig rig;
+        build(rig, false);
+        mh::Node* floor = rig.scene.createEmptyNode(&rig.scene.root(), "Floor");
+        floor->setPosition({0.f, 0.6f, 0.f});
+        mh::TailAnimatorSettings settings = rig.tail->settings();
+        settings.waving = false;
+        settings.gravity = {0.f, -4.f, 0.f};
+        settings.radius = 0.05f;
+        rig.tail->setSettings(settings);
+        rig.tail->setChains({{"T0", ""}});
+        mh::TailCollider plane;
+        plane.node = "Floor";
+        plane.shape = mh::TailColliderShape::Plane;
+        mh::TailCollider nowhere;
+        nowhere.node = "Nowhere";
+        rig.tail->setColliders({plane, nowhere});
+        run(rig, 300);
+        CHECK(rig.tail->resolvedColliderCount() == 1);
+        bool above = true;
+        mh::vector3 at;
+        for (const char* name : {"T1", "T2", "T3"})
+        {
+            above = above && rig.tail->pointPosition(name, at) && at.y >= 0.65f - 0.005f;
+        }
+        above = above && rig.tail->tipPosition("T0", at) && at.y >= 0.65f - 0.005f;
+        CHECK(above);
+        // It does hang down to the floor.
+        CHECK(at.y < 0.8f);
+
+        // A ball where the tail would lie, and a box: no bone's origin is inside either.
+        mh::TailCollider ball;
+        ball.node = "Body";
+        ball.offset = {0.f, 0.f, -1.2f};
+        ball.radius = 0.3f;
+        mh::TailCollider box;
+        box.node = "Body";
+        box.shape = mh::TailColliderShape::Box;
+        box.offset = {0.f, 0.f, -2.f};
+        box.halfSize = {0.2f, 0.2f, 0.2f};
+        mh::TailCollider capsule;
+        capsule.node = "Body";
+        capsule.shape = mh::TailColliderShape::Capsule;
+        capsule.offset = {0.f, 0.f, -0.7f};
+        capsule.radius = 0.1f;
+        capsule.height = 0.4f;
+        settings.gravity = {};
+        settings.deflection = 1.f;
+        rig.tail->setSettings(settings);
+        rig.tail->setColliders({ball, box, capsule});
+        run(rig, 300);
+        CHECK(rig.tail->resolvedColliderCount() == 3);
+        bool outside = true;
+        for (const char* name : {"T1", "T2", "T3"})
+        {
+            outside = outside && rig.tail->pointPosition(name, at);
+            outside = outside && std::isfinite(at.x) && std::isfinite(at.y) && std::isfinite(at.z);
+            outside = outside && (at - mh::vector3{0.f, 1.f, -1.2f}).length() >= 0.35f - 0.005f;
+            const mh::vector3 inBox = at - mh::vector3{0.f, 1.f, -2.f};
+            outside = outside && (std::fabs(inBox.x) > 0.2f || std::fabs(inBox.y) > 0.2f || std::fabs(inBox.z) > 0.2f);
+            // The capsule stands on the tail's own line, where T1 would be.
+            const mh::vector3 onAxis{0.f, std::min(std::max(at.y, 0.8f), 1.2f), -0.7f};
+            outside = outside && (at - onAxis).length() >= 0.15f - 0.005f;
+        }
+        CHECK(outside);
+    }
+
+    // Reaching: the chain bends for its tip to touch a node.
+    {
+        Rig rig;
+        build(rig, false);
+        mh::Node* goal = rig.scene.createEmptyNode(&rig.scene.root(), "Goal");
+        goal->setPosition({1.2f, 1.f, -1.2f});
+        mh::TailAnimatorSettings settings = rig.tail->settings();
+        settings.waving = false;
+        settings.ik = true;
+        settings.ikTarget = "Goal";
+        settings.ikIterations = 12;
+        settings.ikWeight = 1.f;
+        settings.ikAngleLimit = 181.f;
+        rig.tail->setSettings(settings);
+        rig.tail->setChains({{"T0", ""}});
+        run(rig, 300);
+        mh::vector3 tip;
+        CHECK(rig.tail->tipPosition("T0", tip) && (tip - mh::vector3{1.2f, 1.f, -1.2f}).length() < 0.25f);
+        // A point given by the game takes the node's place.
+        rig.tail->setIkTargetPosition({-1.2f, 1.f, -1.2f});
+        run(rig, 300);
+        CHECK(rig.tail->tipPosition("T0", tip) && (tip - mh::vector3{-1.2f, 1.f, -1.2f}).length() < 0.25f);
+        // With a limit it reaches less far.
+        settings.ikAngleLimit = 10.f;
+        rig.tail->setSettings(settings);
+        run(rig, 300);
+        CHECK(rig.tail->tipPosition("T0", tip) && (tip - mh::vector3{-1.2f, 1.f, -1.2f}).length() > 0.4f && tip.x < -0.05f);
+    }
+
+    // The Animator poses the skin from the clip, not from the nodes: it takes the poses, a list
+    // an owner, and a pose may move a bone.
+    {
+        mh::Mesh mesh;
+        mh::MeshSkin skin;
+        skin.nodes.resize(2);
+        skin.nodes[0].path = "Root";
+        skin.nodes[1].path = "Root/Bone";
+        skin.nodes[1].parent = 0;
+        skin.nodes[1].position = {0.f, 1.f, 0.f};
+        skin.bindings.resize(2);
+        skin.bindings[0].node = 0;
+        skin.bindings[0].offset = mh::Matrix4::identity();
+        skin.bindings[1].node = 1;
+        skin.bindings[1].offset = mh::Matrix4::identity();
+        mesh.setSkin(std::move(skin));
+        mh::Animator animator;
+        const std::vector<mh::Matrix4>* palette = animator.skinPalette(mesh);
+        CHECK(palette && near((*palette)[1].m[0], 1.f) && near((*palette)[1].m[13], 1.f));
+        const mh::quaternion quarter = mh::quaternion::fromAxisAngle({0.f, 0.f, 1.f}, 90.f);
+        int first = 0;
+        int second = 0;
+        mh::BonePose moved;
+        moved.bone = "Bone";
+        moved.rotation = quarter;
+        moved.position = {0.f, 2.f, 0.f};
+        moved.hasPosition = true;
+        animator.setBonePoses(&first, {moved});
+        CHECK(!animator.skinPaletteHeld(mesh));
+        palette = animator.skinPalette(mesh);
+        CHECK(palette && near((*palette)[1].m[0], 0.f, 0.001f) && near((*palette)[1].m[1], 1.f, 0.001f) && near((*palette)[1].m[13], 2.f));
+        // A second owner of the same bone: the first one's stays.
+        mh::BonePose plain;
+        plain.bone = "Bone";
+        animator.setBonePoses(&second, {plain});
+        palette = animator.skinPalette(mesh);
+        CHECK(palette && near((*palette)[1].m[1], 1.f, 0.001f) && near((*palette)[1].m[13], 2.f));
+        // The first owner goes, with no Animator at hand: the second one's shows.
+        CHECK(animator.skinPaletteHeld(mesh));
+        mh::Animator::dropBonePoses(&first);
+        CHECK(!animator.skinPaletteHeld(mesh));
+        palette = animator.skinPalette(mesh);
+        CHECK(palette && near((*palette)[1].m[0], 1.f) && near((*palette)[1].m[13], 1.f));
+        // setBoneRotations comes before any owner's.
+        animator.setBoneRotations({{"Bone", quarter}});
+        palette = animator.skinPalette(mesh);
+        CHECK(palette && near((*palette)[1].m[1], 1.f, 0.001f) && near((*palette)[1].m[13], 1.f));
+        animator.setBoneRotations({});
+        palette = animator.skinPalette(mesh);
+        CHECK(palette && near((*palette)[1].m[0], 1.f));
+        animator.setBonePoses(&second, {});
+        palette = animator.skinPalette(mesh);
+        CHECK(palette && near((*palette)[1].m[0], 1.f) && near((*palette)[1].m[13], 1.f));
+    }
+
+    // A character with an Animator: the tail's poses reach its skin, and leave with the tail.
+    {
+        Rig rig;
+        build(rig, true);
+        mh::Animator* animator = nullptr;
+        for (const auto& object : rig.character->objects())
+        {
+            animator = object && object->asAnimator() ? object->asAnimator() : animator;
+        }
+        mh::Mesh mesh;
+        mh::MeshSkin skin;
+        skin.nodes.resize(3);
+        skin.nodes[0].path = "Body";
+        skin.nodes[1].path = "Body/T0";
+        skin.nodes[1].parent = 0;
+        skin.nodes[2].path = "Body/T0/T1";
+        skin.nodes[2].parent = 1;
+        skin.nodes[2].position = {0.f, 0.f, -0.5f};
+        skin.bindings.resize(1);
+        skin.bindings[0].node = 2;
+        skin.bindings[0].offset = mh::Matrix4::identity();
+        mesh.setSkin(std::move(skin));
+        mh::TailAnimatorSettings settings = rig.tail->settings();
+        settings.waving = false;
+        rig.tail->setSettings(settings);
+        rig.tail->setChains({{"T0", ""}});
+        run(rig, 2);
+        const std::vector<mh::Matrix4>* palette = animator ? animator->skinPalette(mesh) : nullptr;
+        CHECK(palette && near((*palette)[0].m[12], 0.f, 0.001f) && near((*palette)[0].m[14], -0.5f, 0.001f));
+        for (int i = 1; i <= 10; ++i)
+        {
+            rig.character->setPosition({0.1f * static_cast<float>(i), 0.f, 0.f});
+            rig.scene.update(stepDt);
+        }
+        palette = animator ? animator->skinPalette(mesh) : nullptr;
+        // T1 trails toward -X of where the clip has it.
+        CHECK(palette && (*palette)[0].m[12] < -0.02f);
+        // The tail's node is taken out of the scene: the skin is the clip's again.
+        mh::Node* holder = rig.character->find("Tail Animator");
+        CHECK(holder != nullptr);
+        rig.scene.destroyNode(holder);
+        rig.scene.update(stepDt);
+        palette = animator ? animator->skinPalette(mesh) : nullptr;
+        CHECK(palette && near((*palette)[0].m[12], 0.f, 0.001f) && near((*palette)[0].m[14], -0.5f, 0.001f));
+    }
+
+    // The scene file.
+    {
+        const nlohmann::json world = nlohmann::json::parse(R"({
+            "name": "tails", "kind": "world3d", "nodes": [
+              { "name": "Hero", "children": [
+                { "name": "Tail0", "children": [ { "name": "Tail1", "position": [0, 0, -0.3], "children": [
+                    { "name": "Tail2", "position": [0, 0, -0.3] } ] } ] },
+                { "name": "Ear", "children": [ { "name": "EarTip", "position": [0, 0.1, 0] } ] },
+                { "name": "Tail Animator", "objects": [{ "type": "tailAnimator",
+                    "chains": ["Tail0", { "start": "Ear", "end": "EarTip" }, 7],
+                    "colliders": [{ "node": "Hero", "shape": "capsule", "offset": [0, 0.5, 0], "radius": 0.2, "height": 0.6 },
+                                  { "node": "Ground", "shape": "plane" }, { "shape": "box" }],
+                    "slithery": 0.6, "slitheryCurve": [1, 0.5], "curling": 0.7, "springiness": 0.3,
+                    "reactionSpeed": 0.5, "rotationRelevancy": 0.8, "smoothing": "linear", "sustain": 0.2,
+                    "unifyBendiness": 0.4, "weight": 0.9,
+                    "weightCurve": [{ "t": 0, "v": 0.5, "interp": "smooth" }, { "t": 1, "v": 1 }],
+                    "maxStretching": 0.1, "angleLimit": 45, "angleLimitAxis": [1, 0, 0], "limitSmoothing": 0.2,
+                    "motionInfluence": 0.5, "motionInfluenceY": 0.25, "axis2D": 3,
+                    "rotationOffset": [0, 10, 0], "curving": [5, 0, 0], "gravity": [0, -1, 0], "lengthMultiplier": 1.5,
+                    "endOffset": [0, 0, -0.2], "waving": false, "wave": "sine", "wavingSpeed": 2, "wavingRange": 0.5,
+                    "wavingAxis": [0, 1, 0], "wavingCosine": true, "wavingCycle": 3, "wavingAlternate": 2,
+                    "wind": [1, 0, 0], "windGusts": 0.25, "windTurbulence": 0.5, "windSpeed": 2,
+                    "radius": 0.03, "slippery": 0.5, "reflect": 0.75,
+                    "deflection": 0.5, "deflectionAngle": 20, "deflectionSmooth": 0.3, "deflectOnlyCollisions": false,
+                    "ik": true, "ikTarget": "Ground", "ikBlend": 0.5, "ikIterations": 4, "ikWeight": 0.8, "ikAngleLimit": 30,
+                    "updateRate": 30, "prewarm": true, "maxDistance": 40, "fadeTime": 1.5,
+                    "slitheryBad": 3, "curlingCurve": "nothing" }] } ] },
+              { "name": "Ground" },
+              { "name": "Plain", "objects": [{ "type": "tailAnimator" }] }
+            ] })");
+        NullRenderSystem renderer;
+        mh::Scene scene;
+        CHECK(scene.load(world, "tails-scene.json", renderer, 1.6f));
+        const auto dir = std::filesystem::temp_directory_path() / "mh-engine-tests";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        const auto path = dir / "tails.json";
+        CHECK(scene.save(path));
+        std::ifstream in(path);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+        mh::Scene reloaded;
+        CHECK(reloaded.load(nlohmann::json::parse(text), "tails-scene.json", renderer, 1.6f));
+        std::filesystem::remove(path, ec);
+        for (mh::Scene* each : {&scene, &reloaded})
+        {
+            mh::Node* holder = each->root().find("Tail Animator");
+            mh::TailAnimator* tail = holder ? tailOn(holder) : nullptr;
+            CHECK(tail != nullptr);
+            if (!tail)
+            {
+                continue;
+            }
+            const mh::TailAnimatorSettings& s = tail->settings();
+            CHECK(tail->chains().size() == 2 && tail->chains()[0].start == "Tail0" && tail->chains()[0].end.empty());
+            CHECK(tail->chains()[1].start == "Ear" && tail->chains()[1].end == "EarTip");
+            CHECK(tail->colliders().size() == 2 && tail->colliders()[0].shape == mh::TailColliderShape::Capsule);
+            CHECK(near(tail->colliders()[0].offset.y, 0.5f) && near(tail->colliders()[0].radius, 0.2f) && near(tail->colliders()[0].height, 0.6f));
+            CHECK(tail->colliders()[1].node == "Ground" && tail->colliders()[1].shape == mh::TailColliderShape::Plane);
+            CHECK(near(s.slithery, 0.6f) && s.slitheryCurve.keys.size() == 2 && near(s.slitheryCurve.evaluate(0.5f), 0.75f));
+            CHECK(near(s.curling, 0.7f) && s.curlingCurve.keys.empty() && near(s.springiness, 0.3f));
+            CHECK(near(s.reactionSpeed, 0.5f) && near(s.rotationRelevancy, 0.8f) && s.smoothing == mh::TailSmoothing::Linear);
+            CHECK(near(s.sustain, 0.2f) && near(s.unifyBendiness, 0.4f) && near(s.weight, 0.9f));
+            CHECK(s.weightCurve.keys.size() == 2 && s.weightCurve.keys[0].interp == mh::CurveInterp::Smooth && near(s.weightCurve.keys[0].v, 0.5f));
+            CHECK(near(s.maxStretching, 0.1f) && near(s.angleLimit, 45.f) && near(s.angleLimitAxis.x, 1.f) && near(s.limitSmoothing, 0.2f));
+            CHECK(near(s.motionInfluence, 0.5f) && near(s.motionInfluenceY, 0.25f) && s.axis2D == 3);
+            CHECK(near(s.rotationOffset.y, 10.f) && near(s.curving.x, 5.f) && near(s.gravity.y, -1.f) && near(s.lengthMultiplier, 1.5f));
+            CHECK(near(s.endOffset.z, -0.2f) && !s.waving && s.wave == mh::TailWave::Sine && near(s.wavingSpeed, 2.f));
+            CHECK(near(s.wavingRange, 0.5f) && near(s.wavingAxis.y, 1.f) && near(s.wavingAxis.x, 0.f) && s.wavingCosine);
+            CHECK(near(s.wavingCycle, 3.f) && near(s.wavingAlternate, 2.f));
+            CHECK(near(s.wind.x, 1.f) && near(s.windGusts, 0.25f) && near(s.windTurbulence, 0.5f) && near(s.windSpeed, 2.f));
+            CHECK(near(s.radius, 0.03f) && near(s.slippery, 0.5f) && near(s.reflect, 0.75f));
+            CHECK(near(s.deflection, 0.5f) && near(s.deflectionAngle, 20.f) && near(s.deflectionSmooth, 0.3f) && !s.deflectOnlyCollisions);
+            CHECK(s.ik && s.ikTarget == "Ground" && near(s.ikBlend, 0.5f) && s.ikIterations == 4 && near(s.ikWeight, 0.8f));
+            CHECK(near(s.ikAngleLimit, 30.f) && near(s.updateRate, 30.f) && s.prewarm && near(s.maxDistance, 40.f) && near(s.fadeTime, 1.5f));
+            each->update(stepDt);
+            // Tail0 with the two bones below it, and the ear with its tip.
+            CHECK(tail->resolvedChainCount() == 2 && tail->simulatedBoneCount() == 5 && tail->resolvedColliderCount() == 2);
+            mh::Node* plainNode = each->root().find("Plain");
+            mh::TailAnimator* plain = plainNode ? tailOn(plainNode) : nullptr;
+            CHECK(plain && plain->chains().empty() && plain->colliders().empty() && plain->settings().waving);
+            CHECK(plain && near(plain->settings().angleLimit, 181.f) && near(plain->settings().updateRate, 60.f));
+        }
+        // What a setting refuses, and what it brings into range.
+        mh::TailAnimatorSettings settings;
+        CHECK(mh::readTailAnimatorSettings(nlohmann::json::parse(R"({ "slithery": 0.5, "gravity": [0, 1] })"), settings) == "gravity");
+        CHECK(near(settings.slithery, 0.5f) && near(settings.gravity.y, 0.f));
+        CHECK(mh::readTailAnimatorSettings(nlohmann::json::parse(R"({ "wave": "square" })"), settings) == "wave");
+        CHECK(mh::readTailAnimatorSettings(nlohmann::json::parse(R"({ "radiusCurve": [1, "a"] })"), settings) == "radiusCurve");
+        CHECK(mh::readTailAnimatorSettings(nlohmann::json::parse(R"({ "radiusCurve": [] , "ik": false })"), settings).empty());
+        mh::TailAnimator loose;
+        settings.slithery = 5.f;
+        settings.weight = -1.f;
+        settings.updateRate = 1.f;
+        settings.ikIterations = 500;
+        loose.setSettings(settings);
+        CHECK(near(loose.settings().slithery, 1.2f) && near(loose.settings().weight, 0.f));
+        CHECK(near(loose.settings().updateRate, 10.f) && loose.settings().ikIterations == 32);
+        std::vector<mh::TailChain> chains;
+        CHECK(!mh::readTailChains(nlohmann::json::parse(R"(["A", { "end": "B" }])"), chains) && chains.size() == 1);
+        std::vector<mh::TailCollider> colliders;
+        CHECK(!mh::readTailColliders(nlohmann::json::parse(R"([{ "node": "A", "shape": "cone" }])"), colliders) && colliders.empty());
+    }
+}
+
+// TailAnimator, the rest: what the first bone does, bones that only turn, tangle and roll, the
+// colliders of the scene's physics, of a 2D game, of the other chains and along the bones,
+// the whole of reaching, chains that hang from chains, the scene's wind, when it stops
+// working, and a mesh given a chain of bones.
+void testTailAnimatorExtras()
+{
+    const float stepDt = 1.f / 60.f;
+    const auto originOf = [](const mh::Node& node) {
+        const mh::Matrix4& world = node.worldMatrix();
+        return mh::vector3{world.m[12], world.m[13], world.m[14]};
+    };
+    const auto tailOn = [](mh::Node* holder) -> mh::TailAnimator* {
+        mh::TailAnimator* tail = nullptr;
+        for (const auto& object : holder->objects())
+        {
+            tail = object && object->asTailAnimator() ? object->asTailAnimator() : tail;
+        }
+        return tail;
+    };
+    // Character / Body / T0 .. T3 along -Z, as in testTailAnimator; `side` moves the tail's
+    // root along X on the body, and `prefix` names its bones.
+    struct Rig
+    {
+        mh::Scene scene;
+        mh::Node* character = nullptr;
+        mh::Node* body = nullptr;
+        mh::Node* bones[4] = {};
+        mh::TailAnimator* tail = nullptr;
+    };
+    const auto addBones = [](Rig& rig, const std::string& prefix, float side, mh::Node** out) {
+        mh::Node* above = rig.body;
+        for (int i = 0; i < 4; ++i)
+        {
+            mh::Node* bone = rig.scene.createEmptyNode(above, prefix + std::to_string(i));
+            bone->setPosition(i == 0 ? mh::vector3{side, 0.f, -0.2f} : mh::vector3{0.f, 0.f, -0.5f});
+            above = bone;
+            if (out)
+            {
+                out[i] = bone;
+            }
+        }
+    };
+    const auto build = [&](Rig& rig, bool animated) {
+        rig.character = rig.scene.createEmptyNode(&rig.scene.root(), "Character");
+        if (animated)
+        {
+            rig.character->attach(std::make_unique<mh::Animator>());
+        }
+        rig.body = rig.scene.createEmptyNode(rig.character, "Body");
+        rig.body->setPosition({0.f, 1.f, 0.f});
+        addBones(rig, "T", 0.f, rig.bones);
+        rig.tail = tailOn(rig.scene.createTailAnimatorNode(rig.character, "Tail Animator"));
+        mh::TailAnimatorSettings settings = rig.tail->settings();
+        settings.waving = false;
+        rig.tail->setSettings(settings);
+        rig.tail->setChains({{"T0", ""}});
+    };
+    const auto run = [&](Rig& rig, int updates) {
+        for (int i = 0; i < updates; ++i)
+        {
+            rig.scene.update(stepDt);
+        }
+    };
+    const auto walk = [&](Rig& rig, float from, int updates, float pace) {
+        for (int i = 1; i <= updates; ++i)
+        {
+            rig.character->setPosition({from + pace * static_cast<float>(i), 0.f, 0.f});
+            rig.scene.update(stepDt);
+        }
+    };
+    const auto set = [](Rig& rig, const std::function<void(mh::TailAnimatorSettings&)>& change) {
+        mh::TailAnimatorSettings settings = rig.tail->settings();
+        change(settings);
+        rig.tail->setSettings(settings);
+    };
+
+    // What the first bone does.
+    {
+        Rig rig;
+        build(rig, false);
+        set(rig, [](mh::TailAnimatorSettings& s) { s.firstBone = mh::TailFirstBone::Anchor; });
+        run(rig, 2);
+        walk(rig, 0.f, 10, 0.1f);
+        // It stays as the animation has it, and its end with it; the rest trails.
+        const mh::quaternion kept = rig.bones[0]->rotation();
+        CHECK(near(kept.x, 0.f) && near(kept.y, 0.f) && near(kept.z, 0.f));
+        CHECK(near(originOf(*rig.bones[1]).x, 1.f, 0.0005f) && originOf(*rig.bones[3]).x < 0.95f);
+
+        set(rig, [](mh::TailAnimatorSettings& s) { s.firstBone = mh::TailFirstBone::Free; });
+        rig.tail->resetSimulation();
+        run(rig, 2);
+        walk(rig, 1.f, 10, 0.1f);
+        // Its own origin trails, about as far from the body as it is.
+        const mh::vector3 first = originOf(*rig.bones[0]);
+        CHECK(first.x < 1.98f && first.x > 1.5f);
+        CHECK((first - originOf(*rig.body)).length() < 0.2f * 2.f);
+        run(rig, 600);
+        CHECK(near(originOf(*rig.bones[0]).x, 2.f, 0.01f) && near(originOf(*rig.bones[0]).z, -0.2f, 0.01f));
+    }
+
+    // Bones that only turn, and a pose that is not the clip's.
+    {
+        Rig rig;
+        build(rig, false);
+        set(rig, [](mh::TailAnimatorSettings& s) { s.rotationOnly = true; });
+        run(rig, 2);
+        bool rigid = true;
+        for (int i = 1; i <= 20; ++i)
+        {
+            rig.character->setPosition({0.15f * static_cast<float>(i), 0.f, 0.f});
+            rig.scene.update(stepDt);
+            for (int b = 1; b < 4; ++b)
+            {
+                const mh::vector3 place = rig.bones[b]->position();
+                rigid = rigid && place.x == 0.f && place.y == 0.f && place.z == -0.5f;
+            }
+        }
+        CHECK(rigid && originOf(*rig.bones[3]).x < 2.8f);
+
+        // A clip bends T1 every frame; with ignoreAnimation the chain is as it was first found.
+        Rig posed;
+        build(posed, false);
+        set(posed, [](mh::TailAnimatorSettings& s) { s.ignoreAnimation = 1.f; });
+        run(posed, 2);
+        const mh::quaternion bent = mh::quaternion::fromAxisAngle({0.f, 1.f, 0.f}, 60.f);
+        for (int i = 0; i < 120; ++i)
+        {
+            posed.bones[1]->setRotation(bent);
+            posed.scene.update(stepDt);
+        }
+        mh::vector3 tip;
+        CHECK(posed.tail->tipPosition("T0", tip) && near(tip.x, 0.f, 0.01f) && near(tip.z, -2.2f, 0.01f));
+        set(posed, [](mh::TailAnimatorSettings& s) { s.ignoreAnimation = 0.f; });
+        for (int i = 0; i < 300; ++i)
+        {
+            posed.bones[1]->setRotation(bent);
+            posed.scene.update(stepDt);
+        }
+        CHECK(posed.tail->tipPosition("T0", tip) && std::fabs(tip.x) > 0.8f);
+    }
+
+    // Tangle makes more of a swing toward the tip, or less; rollLag sends a roll down late.
+    {
+        float reach[3] = {};
+        const float tangle[3] = {-1.f, 0.f, 1.f};
+        for (int which = 0; which < 3; ++which)
+        {
+            Rig rig;
+            build(rig, false);
+            set(rig, [&](mh::TailAnimatorSettings& s) {
+                s.tangle = tangle[which];
+                s.maxStretching = 0.f;
+            });
+            run(rig, 2);
+            for (int i = 0; i < 240; ++i)
+            {
+                rig.body->setEulerDegrees({0.f, 25.f * std::sin(static_cast<float>(i) * 0.12f), 0.f});
+                rig.scene.update(stepDt);
+                mh::vector3 tip;
+                rig.tail->tipPosition("T0", tip);
+                CHECK(std::isfinite(tip.x) && std::isfinite(tip.z));
+                // How far the tip is from where the animation has it.
+                const mh::Matrix4& body = rig.body->worldMatrix();
+                const mh::vector3 posed{body.m[12] - body.m[8] * 2.2f, body.m[13] - body.m[9] * 2.2f, body.m[14] - body.m[10] * 2.2f};
+                reach[which] = std::max(reach[which], (tip - posed).length());
+            }
+        }
+        CHECK(reach[2] > reach[1] * 1.1f && reach[0] < reach[1] * 0.9f);
+
+        const auto upOf = [](const mh::Node& node) {
+            const mh::Matrix4& world = node.worldMatrix();
+            return mh::vector3{world.m[4], world.m[5], world.m[6]}.normalized();
+        };
+        Rig rolls;
+        build(rolls, false);
+        run(rolls, 2);
+        rolls.body->setEulerDegrees({0.f, 0.f, 90.f});
+        run(rolls, 2);
+        // With no lag every bone rolls with the body at once.
+        const mh::vector3 rolled = upOf(*rolls.body);
+        CHECK(mh::dot(upOf(*rolls.bones[3]), rolled) > 0.99f);
+        rolls.body->setEulerDegrees({0.f, 0.f, 0.f});
+        set(rolls, [](mh::TailAnimatorSettings& s) { s.rollLag = 1.f; });
+        rolls.tail->resetSimulation();
+        run(rolls, 2);
+        rolls.body->setEulerDegrees({0.f, 0.f, 90.f});
+        run(rolls, 3);
+        CHECK(mh::dot(upOf(*rolls.bones[0]), rolled) > mh::dot(upOf(*rolls.bones[3]), rolled) + 0.2f);
+        CHECK(mh::dot(upOf(*rolls.bones[3]), rolled) < 0.5f);
+        run(rolls, 900);
+        CHECK(mh::dot(upOf(*rolls.bones[3]), rolled) > 0.98f);
+        // The roll moved no point.
+        CHECK(near(originOf(*rolls.bones[3]).x, 0.f, 0.01f) && near(originOf(*rolls.bones[3]).y, 1.f, 0.01f));
+    }
+
+    // An axis held to another angle each way.
+    {
+        Rig rig;
+        build(rig, false);
+        set(rig, [](mh::TailAnimatorSettings& s) {
+            s.angleLimitAxis = {0.f, 1.f, 0.f};
+            s.angleLimitRange = {-5.f, 40.f};
+            s.limitSmoothing = 0.f;
+        });
+        run(rig, 2);
+        float most[2] = {};
+        for (int way = 0; way < 2; ++way)
+        {
+            for (int i = 1; i <= 30; ++i)
+            {
+                rig.character->translate({way == 0 ? 0.15f : -0.15f, 0.f, 0.f});
+                rig.scene.update(stepDt);
+                mh::vector3 a;
+                mh::vector3 b;
+                rig.tail->pointPosition("T0", a);
+                rig.tail->pointPosition("T1", b);
+                const mh::vector3 lies = (b - a).normalized();
+                most[way] = std::max(most[way], std::fabs(std::atan2(lies.x, -lies.z)) * 180.f / 3.14159265f);
+            }
+            run(rig, 120);
+        }
+        const float small = std::min(most[0], most[1]);
+        const float large = std::max(most[0], most[1]);
+        CHECK(small < 5.6f && large > 12.f && large < 40.6f);
+    }
+
+    // The bones held out of a collider, not only their origins, and a touch that is damped.
+    {
+        const auto gap = [](const mh::vector3& a, const mh::vector3& b, const mh::vector3& centre) {
+            const mh::vector3 along = b - a;
+            const float t = std::min(std::max(mh::dot(centre - a, along) / mh::dot(along, along), 0.f), 1.f);
+            return (centre - (a + along * t)).length();
+        };
+        const mh::vector3 centre{0.f, 0.93f, -0.95f};
+        float least[2] = {};
+        for (int which = 0; which < 2; ++which)
+        {
+            Rig rig;
+            build(rig, false);
+            mh::TailCollider ball;
+            ball.node = "Body";
+            ball.offset = {0.f, -0.07f, -0.95f};
+            ball.radius = 0.1f;
+            rig.tail->setColliders({ball});
+            set(rig, [&](mh::TailAnimatorSettings& s) {
+                s.radius = 0.02f;
+                s.collisionShape = which == 0 ? mh::TailCollisionShape::Points : mh::TailCollisionShape::Chain;
+                s.collisionDamping = which == 0 ? 0.f : 1.f;
+                s.slipperyCurve.keys = {{0.f, 1.f}, {1.f, 0.5f}};
+            });
+            run(rig, 300);
+            least[which] = gap(originOf(*rig.bones[1]), originOf(*rig.bones[2]), centre);
+            CHECK(std::isfinite(least[which]));
+        }
+        // The ball is between two origins: it touches neither, and the bone goes through it.
+        CHECK(least[0] < 0.08f && least[1] > 0.12f - 0.005f);
+    }
+
+    // A 2D game: a collider far behind the chain still stands in its way.
+    {
+        for (int which = 0; which < 2; ++which)
+        {
+            Rig rig;
+            build(rig, false);
+            mh::TailCollider ball;
+            ball.node = "Body";
+            // A little to one side of the chain, so it is plain which way it is pushed.
+            ball.offset = {0.12f, 5.f, -1.2f};
+            ball.radius = 0.3f;
+            rig.tail->setColliders({ball});
+            // The chain lies along -Z; seen from the side its depth is Y here, so the scene is
+            // turned: the body is laid on its back and the chain hangs along -Y.
+            rig.body->setEulerDegrees({-90.f, 0.f, 0.f});
+            set(rig, [&](mh::TailAnimatorSettings& s) {
+                s.collide2D = which == 1;
+                s.cheapCollision = which == 1;
+            });
+            run(rig, 300);
+            // The ball is 5 m in front (+Z of the world), at the height of T2.
+            const mh::vector3 at = originOf(*rig.bones[2]);
+            const mh::vector3 ballAt{0.12f, 1.f - 1.2f, 5.f};
+            const float flat = mh::vector3{at.x - ballAt.x, at.y - ballAt.y, 0.f}.length();
+            CHECK(which == 0 ? near(flat, 0.12f, 0.01f) : flat > 0.35f - 0.01f);
+            CHECK(near(at.z, 0.f, 0.02f));
+        }
+    }
+
+    // Chains of one object that stay out of one another.
+    {
+        float pushed[2] = {};
+        for (int which = 0; which < 2; ++which)
+        {
+            Rig rig;
+            rig.character = rig.scene.createEmptyNode(&rig.scene.root(), "Character");
+            rig.body = rig.scene.createEmptyNode(rig.character, "Body");
+            rig.body->setPosition({0.f, 1.f, 0.f});
+            mh::Node* right[4] = {};
+            addBones(rig, "A", -0.15f, rig.bones);
+            addBones(rig, "B", 0.15f, right);
+            rig.tail = tailOn(rig.scene.createTailAnimatorNode(rig.character, "Tail Animator"));
+            mh::TailAnimatorSettings settings = rig.tail->settings();
+            settings.waving = false;
+            settings.radius = 0.1f;
+            settings.collideChains = which == 1;
+            rig.tail->setSettings(settings);
+            rig.tail->setChains({{"A0", ""}, {"B0", ""}});
+            // A ball beside the left chain pushes it into the right one.
+            mh::TailCollider ball;
+            ball.node = "Body";
+            ball.offset = {-0.45f, 0.f, -0.95f};
+            ball.radius = 0.5f;
+            rig.tail->setColliders({ball});
+            run(rig, 300);
+            CHECK(rig.tail->resolvedChainCount() == 2 && originOf(*rig.bones[1]).x > -0.08f);
+            pushed[which] = originOf(*right[1]).x - 0.15f;
+            if (which == 1)
+            {
+                CHECK((originOf(*right[1]) - originOf(*rig.bones[1])).length() > 0.2f - 0.02f);
+            }
+        }
+        CHECK(std::fabs(pushed[0]) < 0.002f && pushed[1] > 0.02f);
+    }
+
+    // The colliders of the scene's physics: a floor, a layer it does not count, the
+    // character's own body, and the query itself.
+    {
+        Rig rig;
+        build(rig, false);
+        rig.scene.setPhysicsEnabled(true);
+        mh::Node* floor = rig.scene.createEmptyNode(&rig.scene.root(), "Ground");
+        floor->setPosition({0.f, 0.3f, 0.f});
+        mh::Collider* slab = rig.scene.addCollider(floor);
+        slab->setShape(mh::ColliderShape::Box);
+        slab->setHalfExtents({10.f, 0.3f, 10.f});
+        slab->setLayer(mh::kLayerEnvironment);
+        // The body the character moves with: a ball the tail's root is inside of.
+        mh::Collider* own = rig.scene.addCollider(rig.character);
+        own->setShape(mh::ColliderShape::Sphere);
+        own->setRadius(0.6f);
+        own->setCenter({0.f, 1.f, 0.f});
+        own->setMotionType(mh::MotionType::Kinematic);
+        own->setLayer(mh::kLayerCharacters);
+        set(rig, [](mh::TailAnimatorSettings& s) { s.gravity = {0.f, -4.f, 0.f}; });
+        run(rig, 300);
+        mh::vector3 tip;
+        CHECK(rig.tail->tipPosition("T0", tip) && tip.y < 0.5f);
+        const float free = tip.y;
+
+        std::vector<mh::CapsuleContact> contacts;
+        rig.scene.physics().capsuleContacts({3.f, 0.65f, 0.f}, {3.f, 0.65f, 0.f}, 0.1f, contacts);
+        CHECK(contacts.size() == 1 && contacts[0].node == floor && contacts[0].normal.y > 0.99f && near(contacts[0].depth, 0.05f, 0.005f));
+        rig.scene.physics().capsuleContacts({3.f, 0.9f, 0.f}, {3.f, 0.65f, 0.f}, 0.1f, contacts);
+        CHECK(!contacts.empty() && contacts[0].normal.y > 0.99f);
+        const std::vector<const mh::Node*> skip{floor};
+        rig.scene.physics().capsuleContacts({3.f, 0.65f, 0.f}, {3.f, 0.65f, 0.f}, 0.1f, contacts, mh::kLayerAll, &skip);
+        CHECK(contacts.empty());
+        rig.scene.physics().capsuleContacts({3.f, 0.65f, 0.f}, {3.f, 0.65f, 0.f}, 0.1f, contacts, mh::kLayerCharacters);
+        CHECK(contacts.empty());
+
+        set(rig, [](mh::TailAnimatorSettings& s) {
+            s.collideWorld = true;
+            s.radius = 0.05f;
+        });
+        run(rig, 300);
+        bool above = rig.tail->tipPosition("T0", tip) && tip.y >= 0.65f - 0.01f && tip.y < free + 0.4f;
+        for (int b = 1; b < 4; ++b)
+        {
+            above = above && originOf(*rig.bones[b]).y >= 0.65f - 0.01f;
+        }
+        CHECK(above);
+        // The ball round the body did not push the first bones out of it.
+        CHECK((originOf(*rig.bones[1]) - originOf(*rig.body)).length() < 0.75f);
+        set(rig, [](mh::TailAnimatorSettings& s) { s.worldLayers = mh::kLayerCharacters; });
+        run(rig, 300);
+        CHECK(rig.tail->tipPosition("T0", tip) && near(tip.y, free, 0.02f));
+        set(rig, [](mh::TailAnimatorSettings& s) {
+            s.worldLayers = mh::kLayerAll;
+            s.worldIgnore = {"Ground"};
+        });
+        run(rig, 300);
+        CHECK(rig.tail->tipPosition("T0", tip) && near(tip.y, free, 0.02f));
+        // Along the bones too, and by its outline: the floor still holds it.
+        set(rig, [](mh::TailAnimatorSettings& s) {
+            s.worldIgnore.clear();
+            s.collisionShape = mh::TailCollisionShape::Chain;
+        });
+        run(rig, 300);
+        CHECK(rig.tail->tipPosition("T0", tip) && tip.y >= 0.65f - 0.01f);
+    }
+
+    // The whole of reaching.
+    {
+        const mh::vector3 goalAt{1.2f, 1.f, -1.2f};
+        const auto reaching = [&](Rig& rig, const std::function<void(mh::TailAnimatorSettings&)>& more) {
+            build(rig, false);
+            mh::Node* goal = rig.scene.createEmptyNode(&rig.scene.root(), "Goal");
+            goal->setPosition(goalAt);
+            set(rig, [&](mh::TailAnimatorSettings& s) {
+                s.ik = true;
+                s.ikTarget = "Goal";
+                s.ikIterations = 12;
+                s.ikWeight = 1.f;
+                s.ikAngleLimit = 181.f;
+                more(s);
+            });
+            return goal;
+        };
+        mh::vector3 tip;
+        {
+            Rig rig;
+            reaching(rig, [](mh::TailAnimatorSettings& s) { s.ikInvert = true; });
+            run(rig, 300);
+            CHECK(rig.tail->tipPosition("T0", tip) && (tip - goalAt).length() < 0.25f);
+        }
+        for (int which = 0; which < 2; ++which)
+        {
+            // A target on the chain's own line, nearer than its end: it has to fold.
+            Rig rig;
+            mh::Node* goal = reaching(rig, [&](mh::TailAnimatorSettings& s) { s.ikInvert = which == 1; });
+            goal->setPosition({0.f, 1.f, -1.5f});
+            run(rig, 300);
+            CHECK(rig.tail->tipPosition("T0", tip) && (tip - mh::vector3{0.f, 1.f, -1.5f}).length() < 0.25f);
+        }
+        {
+            Rig rig;
+            reaching(rig, [](mh::TailAnimatorSettings& s) {
+                s.ikContinuous = true;
+                s.ikIterations = 1;
+            });
+            run(rig, 300);
+            CHECK(rig.tail->tipPosition("T0", tip) && (tip - goalAt).length() < 0.25f);
+        }
+        {
+            // The target is followed late.
+            Rig rig;
+            mh::Node* goal = reaching(rig, [](mh::TailAnimatorSettings& s) { s.ikSmoothing = 1.f; });
+            run(rig, 300);
+            goal->setPosition({-1.2f, 1.f, -1.2f});
+            run(rig, 3);
+            CHECK(rig.tail->tipPosition("T0", tip) && tip.x > 0.8f);
+            run(rig, 600);
+            CHECK(rig.tail->tipPosition("T0", tip) && (tip - mh::vector3{-1.2f, 1.f, -1.2f}).length() < 0.25f);
+        }
+        {
+            // Bones that get longer for a target out of reach: 3 m from a root 2 m of chain.
+            const mh::vector3 farAt{0.f, 1.f, -3.2f};
+            float left[2] = {};
+            for (int which = 0; which < 2; ++which)
+            {
+                Rig rig;
+                mh::Node* goal = reaching(rig, [&](mh::TailAnimatorSettings& s) {
+                    s.ikStretch = which == 0 ? 0.f : 0.6f;
+                    s.maxStretching = 1.f;
+                });
+                goal->setPosition(farAt);
+                run(rig, 300);
+                CHECK(rig.tail->tipPosition("T0", tip));
+                left[which] = (tip - farAt).length();
+            }
+            CHECK(left[0] > 0.9f && left[1] < 0.2f);
+        }
+        {
+            // The last bone turned as the target is, its end on it.
+            Rig rig;
+            mh::Node* goal = reaching(rig, [](mh::TailAnimatorSettings& s) { s.ikAlignEnd = 1.f; });
+            goal->setEulerDegrees({0.f, -90.f, 0.f});
+            run(rig, 400);
+            const mh::Matrix4& last = rig.bones[3]->worldMatrix();
+            const mh::Matrix4& wanted = goal->worldMatrix();
+            const mh::vector3 points = mh::vector3{-last.m[8], -last.m[9], -last.m[10]}.normalized();
+            const mh::vector3 asked = mh::vector3{-wanted.m[8], -wanted.m[9], -wanted.m[10]}.normalized();
+            CHECK(mh::dot(points, asked) > 0.97f);
+            CHECK(rig.tail->tipPosition("T0", tip) && (tip - goalAt).length() < 0.3f);
+        }
+        {
+            // A curve of weights that leaves the first bone out, and a limit on the twist.
+            Rig rig;
+            reaching(rig, [](mh::TailAnimatorSettings& s) {
+                s.ikWeightCurve.keys = {{0.f, 0.f}, {0.34f, 1.f}, {1.f, 1.f}};
+                s.ikAngleLimitCurve.keys = {{0.f, 1.f}, {1.f, 1.f}};
+                s.ikAngleLimit = 120.f;
+                s.ikTwistLimit = 5.f;
+            });
+            run(rig, 300);
+            const mh::vector3 first = (originOf(*rig.bones[1]) - originOf(*rig.bones[0])).normalized();
+            CHECK(first.z < -0.999f);
+            CHECK(rig.tail->tipPosition("T0", tip) && tip.x > 0.5f);
+        }
+    }
+
+    // A chain that hangs from another: of the same object, and of another one.
+    {
+        for (int which = 0; which < 2; ++which)
+        {
+            Rig rig;
+            build(rig, false);
+            set(rig, [](mh::TailAnimatorSettings& s) { s.maxStretching = 0.f; });
+            mh::TailAnimator* second = rig.tail;
+            if (which == 0)
+            {
+                rig.tail->setChains({{"T2", "T3"}, {"T0", "T1"}});
+            }
+            else
+            {
+                // The one that is first in the tree moves the end of the chain.
+                rig.tail->setChains({{"T2", "T3"}});
+                second = tailOn(rig.scene.createTailAnimatorNode(rig.character, "Root Tail"));
+                second->setSettings(rig.tail->settings());
+                second->setChains({{"T0", "T1"}});
+            }
+            run(rig, 2);
+            CHECK(rig.tail->resolvedChainCount() + (which == 1 ? second->resolvedChainCount() : 0) == 2);
+            bool joined = true;
+            for (int i = 1; i <= 20; ++i)
+            {
+                rig.character->setPosition({0.15f * static_cast<float>(i), 0.f, 0.f});
+                rig.scene.update(stepDt);
+                for (int b = 1; b < 4; ++b)
+                {
+                    joined = joined && near((originOf(*rig.bones[b]) - originOf(*rig.bones[b - 1])).length(), 0.5f, 0.02f);
+                }
+                // Where the second chain starts is where its point says, this same frame.
+                mh::vector3 start;
+                joined = joined && rig.tail->pointPosition("T2", start) && (start - originOf(*rig.bones[2])).length() < 0.002f;
+            }
+            CHECK(joined);
+            CHECK(originOf(*rig.bones[1]).x < 2.99f && originOf(*rig.bones[3]).x < originOf(*rig.bones[1]).x - 0.1f);
+        }
+    }
+
+    // A chain that is cut goes on with the bones it keeps.
+    {
+        Rig rig;
+        build(rig, false);
+        run(rig, 2);
+        walk(rig, 0.f, 12, 0.12f);
+        mh::vector3 before;
+        CHECK(rig.tail->pointPosition("T2", before) && before.x < 1.35f);
+        rig.tail->setChains({{"T0", "T2"}});
+        run(rig, 1);
+        mh::vector3 after;
+        CHECK(rig.tail->simulatedBoneCount() == 3 && rig.tail->pointPosition("T2", after));
+        CHECK((after - before).length() < 0.15f && after.x < 1.35f);
+    }
+
+    // The scene's wind.
+    {
+        Rig rig;
+        build(rig, false);
+        mh::Node* windNode = rig.scene.createWindNode(&rig.scene.root(), "Wind");
+        mh::Wind* wind = nullptr;
+        for (const auto& object : windNode->objects())
+        {
+            wind = object && object->asWind() ? object->asWind() : wind;
+        }
+        CHECK(wind != nullptr);
+        mh::WindSettings air;
+        air.strength = 4.f;
+        air.wander = 0.f;
+        air.gusts = 0.f;
+        air.turbulence = 0.f;
+        air.variation = 0.f;
+        wind->setSettings(air);
+        // It blows the way its node points: turned a quarter, along +X.
+        windNode->setEulerDegrees({0.f, -90.f, 0.f});
+        run(rig, 400);
+        const mh::vector3 blows = rig.scene.windAt({0.f, 1.f, 0.f});
+        CHECK(near(blows.x, 4.f, 0.01f) && near(blows.y, 0.f, 0.01f) && near(blows.z, 0.f, 0.01f));
+        mh::vector3 tip;
+        CHECK(rig.tail->tipPosition("T0", tip) && tip.x > 0.4f);
+        set(rig, [](mh::TailAnimatorSettings& s) { s.windInfluence = 0.f; });
+        run(rig, 400);
+        CHECK(rig.tail->tipPosition("T0", tip) && near(tip.x, 0.f, 0.01f));
+        // Inside a ball only, and not the same everywhere.
+        set(rig, [](mh::TailAnimatorSettings& s) { s.windInfluence = 1.f; });
+        air.radius = 3.f;
+        wind->setSettings(air);
+        windNode->setPosition({50.f, 0.f, 0.f});
+        run(rig, 400);
+        CHECK(rig.tail->tipPosition("T0", tip) && near(tip.x, 0.f, 0.01f));
+        CHECK(rig.scene.windAt({50.f, 0.f, 0.f}).length() > 3.9f && rig.scene.windAt({54.f, 0.f, 0.f}).length() == 0.f);
+        air.radius = 0.f;
+        air.variation = 1.f;
+        air.gusts = 1.f;
+        air.turbulence = 0.5f;
+        air.wander = 60.f;
+        wind->setSettings(air);
+        float least = 1.0e9f;
+        float most = 0.f;
+        for (int i = 0; i < 300; ++i)
+        {
+            rig.scene.update(stepDt * 4.f);
+            const float here = rig.scene.windAt({static_cast<float>(i) * 0.7f, 0.f, 3.f}).length();
+            CHECK(std::isfinite(here));
+            least = std::min(least, here);
+            most = std::max(most, here);
+        }
+        CHECK(most > 4.5f && least < 3.5f && most < 30.f);
+        // A wind under a node that is not active blows nothing.
+        windNode->setActive(false);
+        CHECK(rig.scene.windAt({0.f, 0.f, 0.f}).length() == 0.f);
+
+        mh::WindSettings read;
+        CHECK(mh::readWindSettings(mh::writeWindSettings(air), read).empty() && near(read.wander, 60.f) && near(read.strength, 4.f));
+        CHECK(mh::readWindSettings(nlohmann::json::parse(R"({ "gusts": "strong" })"), read) == "gusts");
+        const nlohmann::json world = nlohmann::json::parse(R"({ "name": "air", "kind": "world3d", "nodes": [
+            { "name": "Breeze", "rotation": [0, 90, 0], "objects": [{ "type": "wind", "strength": 2.5, "radius": 8, "wander": 500 }] } ] })");
+        NullRenderSystem renderer;
+        mh::Scene loaded;
+        CHECK(loaded.load(world, "air-scene.json", renderer, 1.6f));
+        mh::Node* breeze = loaded.root().find("Breeze");
+        CHECK(breeze != nullptr);
+        const nlohmann::json saved = breeze ? loaded.exportNode(*breeze) : nlohmann::json::object({{"objects", {nlohmann::json::object()}}});
+        const nlohmann::json object = saved.contains("objects") && !saved["objects"].empty() ? saved["objects"][0] : nlohmann::json::object();
+        CHECK(object.contains("strength") && object.contains("wander") && object.contains("gusts") && object.contains("radius"));
+        if (!object.contains("gusts"))
+        {
+            return;
+        }
+        CHECK(object["type"] == "wind" && near(object["strength"].get<float>(), 2.5f) && near(object["radius"].get<float>(), 8.f));
+        CHECK(near(object["wander"].get<float>(), 180.f) && near(object["gusts"].get<float>(), 0.5f));
+    }
+
+    // When it stops working: time, distance, a fade asked for, the camera's view, the skin alone.
+    {
+        Rig rig;
+        build(rig, false);
+        set(rig, [](mh::TailAnimatorSettings& s) { s.timeScale = 0.f; });
+        run(rig, 2);
+        walk(rig, 0.f, 10, 0.1f);
+        mh::vector3 tip;
+        // Time stands still for it: it goes with the body as it is.
+        CHECK(rig.tail->tipPosition("T0", tip) && near(tip.x, 1.f, 0.001f));
+        set(rig, [](mh::TailAnimatorSettings& s) {
+            s.timeScale = 1.f;
+            s.maxTicks = 1;
+        });
+        rig.scene.update(0.5f);
+        CHECK(rig.tail->tipPosition("T0", tip) && std::isfinite(tip.x));
+
+        // Far from a node, on the ground or not, with a margin once it is near.
+        mh::Node* watcher = rig.scene.createEmptyNode(&rig.scene.root(), "Watcher");
+        set(rig, [](mh::TailAnimatorSettings& s) {
+            s.maxDistance = 5.f;
+            s.distanceFrom = "Watcher";
+            s.distanceMargin = 0.2f;
+            s.fadeTime = 0.f;
+        });
+        const auto trails = [&](float pace) {
+            rig.tail->resetSimulation();
+            run(rig, 2);
+            const float from = rig.character->position().x;
+            walk(rig, from, 10, pace);
+            const bool trailed = std::fabs(originOf(*rig.bones[3]).x - (from + pace * 10.f)) > 0.02f;
+            rig.character->setPosition({from, 0.f, 0.f});
+            run(rig, 2);
+            return trailed;
+        };
+        rig.character->setPosition({0.f, 0.f, 0.f});
+        watcher->setPosition({0.f, 1.f, 2.8f});
+        CHECK(trails(0.1f));
+        watcher->setPosition({0.f, 1.f, 5.4f});
+        CHECK(trails(0.1f));
+        watcher->setPosition({0.f, 1.f, 9.f});
+        CHECK(!trails(0.1f));
+        watcher->setPosition({0.f, 1.f, 5.4f});
+        CHECK(!trails(0.1f));
+        watcher->setPosition({0.f, 30.f, 0.f});
+        CHECK(!trails(0.1f));
+        set(rig, [](mh::TailAnimatorSettings& s) { s.distanceFlat = true; });
+        CHECK(trails(0.1f));
+        rig.tail->setFaded(true);
+        CHECK(rig.tail->faded() && !trails(0.1f));
+        rig.tail->setFaded(false);
+        CHECK(trails(0.1f));
+    }
+    {
+        // Out of the camera's view it does nothing, and goes on from the shape it had.
+        Rig rig;
+        build(rig, false);
+        mh::Node* eye = rig.scene.createCameraNode(&rig.scene.root(), "Eye");
+        eye->setPosition({0.f, 1.f, 10.f});
+        set(rig, [](mh::TailAnimatorSettings& s) { s.onlyWhenVisible = true; });
+        run(rig, 2);
+        walk(rig, 0.f, 10, 0.1f);
+        mh::vector3 seen;
+        CHECK(rig.tail->tipPosition("T0", seen) && seen.x < 0.8f);
+        // Behind the camera.
+        rig.character->setPosition({1.f, 0.f, 40.f});
+        rig.scene.update(stepDt);
+        mh::vector3 unseen;
+        CHECK(rig.tail->tipPosition("T0", unseen) && unseen.x == seen.x && unseen.z == seen.z);
+        rig.character->setPosition({1.f, 0.f, 0.f});
+        rig.scene.update(stepDt);
+        CHECK(rig.tail->tipPosition("T0", unseen) && (unseen - seen).length() < 0.3f);
+    }
+    {
+        // The skin alone: the nodes stay as the animation has them.
+        Rig rig;
+        build(rig, true);
+        mh::Animator* animator = nullptr;
+        for (const auto& object : rig.character->objects())
+        {
+            animator = object && object->asAnimator() ? object->asAnimator() : animator;
+        }
+        mh::Mesh mesh;
+        mh::MeshSkin skin;
+        skin.nodes.resize(3);
+        skin.nodes[0].path = "Body";
+        skin.nodes[1].path = "Body/T0";
+        skin.nodes[1].parent = 0;
+        skin.nodes[2].path = "Body/T0/T1";
+        skin.nodes[2].parent = 1;
+        skin.nodes[2].position = {0.f, 0.f, -0.5f};
+        skin.bindings.resize(1);
+        skin.bindings[0].node = 2;
+        skin.bindings[0].offset = mh::Matrix4::identity();
+        mesh.setSkin(std::move(skin));
+        set(rig, [](mh::TailAnimatorSettings& s) { s.skinOnly = true; });
+        run(rig, 2);
+        walk(rig, 0.f, 10, 0.1f);
+        const std::vector<mh::Matrix4>* palette = animator ? animator->skinPalette(mesh) : nullptr;
+        CHECK(palette && (*palette)[0].m[12] < -0.02f);
+        CHECK(near(originOf(*rig.bones[3]).x, 1.f, 0.0001f) && near(originOf(*rig.bones[3]).z, -1.7f, 0.0001f));
+        // Under a node that is not active any more, the skin is the clip's again.
+        rig.character->find("Tail Animator")->setActive(false);
+        rig.scene.update(stepDt);
+        palette = animator ? animator->skinPalette(mesh) : nullptr;
+        CHECK(palette && near((*palette)[0].m[12], 0.f, 0.001f));
+    }
+
+    // Many at once, on the pool: the same as one by one.
+    {
+        const auto herd = [&](bool spread, std::vector<mh::vector3>& tips) {
+            mh::Scene scene;
+            std::vector<mh::TailAnimator*> tails;
+            std::vector<mh::Node*> bodies;
+            for (int c = 0; c < 80; ++c)
+            {
+                mh::Node* character = scene.createEmptyNode(&scene.root(), "Character" + std::to_string(c));
+                character->setPosition({static_cast<float>(c) * 3.f, 0.f, 0.f});
+                mh::Node* above = character;
+                for (int i = 0; i < 6; ++i)
+                {
+                    above = scene.createEmptyNode(above, "T" + std::to_string(i));
+                    above->setPosition({0.f, i == 0 ? 1.f : 0.f, i == 0 ? 0.f : -0.3f});
+                }
+                mh::TailAnimator* tail = tailOn(scene.createTailAnimatorNode(character, "Tail Animator"));
+                mh::TailAnimatorSettings settings = tail->settings();
+                settings.wavingCycle = 1.f + static_cast<float>(c);
+                settings.gravity = {0.f, -2.f, 0.f};
+                tail->setSettings(settings);
+                tail->setChains({{"T0", ""}});
+                tails.push_back(tail);
+                bodies.push_back(character);
+            }
+            for (int i = 0; i < 90; ++i)
+            {
+                for (std::size_t c = 0; c < bodies.size(); ++c)
+                {
+                    bodies[c]->translate({0.f, 0.f, 0.02f * static_cast<float>(c % 5)});
+                }
+                if (spread)
+                {
+                    scene.update(stepDt);
+                }
+                else
+                {
+                    // What the scene does, one at a time.
+                    scene.setPhysicsStepping(false);
+                    scene.update(stepDt);
+                    scene.setPhysicsStepping(true);
+                    for (mh::TailAnimator* tail : tails)
+                    {
+                        tail->update(stepDt);
+                    }
+                }
+            }
+            for (mh::TailAnimator* tail : tails)
+            {
+                mh::vector3 tip;
+                CHECK(tail->tipPosition("T0", tip));
+                tips.push_back(tip);
+            }
+        };
+        std::vector<mh::vector3> together;
+        std::vector<mh::vector3> apart;
+        herd(true, together);
+        herd(false, apart);
+        bool same = together.size() == apart.size() && together.size() == 80;
+        for (std::size_t i = 0; same && i < together.size(); ++i)
+        {
+            same = (together[i] - apart[i]).length() < 1.0e-4f;
+        }
+        CHECK(same);
+    }
+
+    // A mesh with no bones given a chain of them.
+    {
+        // A strip along -Z, 2 m long, of 8 pieces.
+        mh::Mesh strip;
+        std::vector<mh::Vertex> vertices;
+        std::vector<std::uint32_t> indices;
+        for (int i = 0; i <= 8; ++i)
+        {
+            for (int side = 0; side < 2; ++side)
+            {
+                mh::Vertex vertex;
+                vertex.position = {side == 0 ? -0.1f : 0.1f, 0.f, -0.25f * static_cast<float>(i)};
+                vertex.normal = {0.f, 1.f, 0.f};
+                vertices.push_back(vertex);
+            }
+            if (i > 0)
+            {
+                const std::uint32_t a = static_cast<std::uint32_t>(i * 2 - 2);
+                indices.insert(indices.end(), {a, a + 1, a + 2, a + 1, a + 3, a + 2});
+            }
+        }
+        strip.setVertices(vertices);
+        strip.setIndices(indices);
+        strip.addSubMesh({"hide", 0, static_cast<std::uint32_t>(indices.size())});
+
+        mh::ChainSkinOptions options;
+        CHECK(mh::chainSkinLine(strip, "auto", options.from, options.to) && near(options.from.z, -2.f) && near(options.to.z, 0.f));
+        CHECK(mh::chainSkinLine(strip, "-z", options.from, options.to) && near(options.from.z, 0.f) && near(options.to.z, -2.f));
+        CHECK(!mh::chainSkinLine(strip, "w", options.from, options.to) && !mh::chainSkinLine(mh::Mesh(), "x", options.from, options.to));
+        options.bones = 4;
+        options.smoothness = 1.f;
+        mh::Mesh skinned;
+        std::string why;
+        CHECK(mh::skinMeshToChain(strip, options, skinned, &why) && why.empty());
+        const mh::MeshSkin* skin = skinned.skin();
+        CHECK(skinned.hasSkin() && skin && skin->nodes.size() == 5 && skin->bindings.size() == 4);
+        CHECK(skin && skin->nodes[0].path == "Tail0" && skin->nodes[3].path == "Tail0/Tail1/Tail2/Tail3" && skin->nodes[4].path.find("TailEnd") != std::string::npos);
+        CHECK(skinned.vertexCount() == strip.vertexCount() && skinned.indexCount() == strip.indexCount());
+        CHECK(skinned.subMeshes().size() == 1 && skinned.subMeshes()[0].material == "hide");
+        bool whole = skin != nullptr;
+        for (std::uint32_t v = 0; whole && v < skinned.vertexCount(); ++v)
+        {
+            float sum = 0.f;
+            for (int slot = 0; slot < 4; ++slot)
+            {
+                sum += skin->weights[v * 4 + static_cast<std::uint32_t>(slot)];
+            }
+            whole = near(sum, 1.f, 1.0e-4f);
+        }
+        CHECK(whole);
+        if (skin)
+        {
+            // The middle of the second bone is all its own; where two meet, half of each.
+            CHECK(skin->joints[6 * 4] == 1 && near(skin->weights[6 * 4], 1.f));
+            CHECK(near(skin->weights[8 * 4], 0.5f, 0.01f) && near(skin->weights[8 * 4 + 1], 0.5f, 0.01f));
+            CHECK(skin->joints[0] == 0 && near(skin->weights[0], 1.f) && skin->joints[16 * 4] == 3 && near(skin->weights[16 * 4], 1.f));
+        }
+        // In its bind pose it is the mesh it was.
+        std::vector<mh::Matrix4> palette;
+        std::vector<mh::Vertex> deformed;
+        CHECK(mh::poseSkin(skinned, nullptr, 0.f, palette) && palette.size() == 4);
+        mh::deformSkinnedMesh(skinned, palette, deformed);
+        bool still = deformed.size() == vertices.size();
+        for (std::size_t v = 0; still && v < deformed.size(); ++v)
+        {
+            still = (deformed[v].position - vertices[v].position).length() < 1.0e-4f;
+        }
+        CHECK(still);
+        mh::Mesh again;
+        CHECK(!mh::skinMeshToChain(skinned, options, again, &why) && why == "already_skinned");
+        options.to = options.from;
+        CHECK(!mh::skinMeshToChain(strip, options, again, &why) && why == "bad_line");
+        options.points = {{0.f, 0.f, 0.f}, {0.f, 0.f, -1.f}, {0.5f, 0.f, -2.f}};
+        CHECK(mh::skinMeshToChain(strip, options, again, &why) && again.skin() && again.skin()->bindings.size() == 2);
+
+        // Its bones as nodes, and a tail animator on them: the skin moves.
+        mh::Scene scene;
+        mh::Node* holder = scene.createEmptyNode(&scene.root(), "Creature");
+        mh::Animator* animator = static_cast<mh::Animator*>(holder->attach(std::make_unique<mh::Animator>()));
+        mh::Node* first = mh::addSkinNodes(*holder, *skin);
+        CHECK(first && first->name() == "Tail0" && holder->find("TailEnd") && near(holder->find("Tail2")->position().z, -0.5f));
+        mh::TailAnimator* tail = tailOn(scene.createTailAnimatorNode(holder, "Tail Animator"));
+        mh::TailAnimatorSettings settings = tail->settings();
+        settings.waving = false;
+        tail->setSettings(settings);
+        tail->setChains({{"Tail0", "Tail3"}});
+        scene.update(stepDt);
+        CHECK(tail->simulatedBoneCount() == 4);
+        mh::vector3 tip;
+        CHECK(tail->tipPosition("Tail0", tip) && near(tip.z, -2.f, 0.001f));
+        for (int i = 1; i <= 10; ++i)
+        {
+            holder->setPosition({0.1f * static_cast<float>(i), 0.f, 0.f});
+            scene.update(stepDt);
+        }
+        const std::vector<mh::Matrix4>* posed = animator->skinPalette(skinned);
+        CHECK(posed && posed->size() == 4);
+        if (posed)
+        {
+            mh::deformSkinnedMesh(skinned, *posed, deformed);
+            // The far end of the strip trails behind where the holder has gone.
+            CHECK(deformed.size() == vertices.size() && deformed.back().position.x < 0.1f - 0.3f && near(deformed[0].position.x, -0.1f, 0.01f));
+        }
+    }
+
+    // The scene file's new keys.
+    {
+        const nlohmann::json world = nlohmann::json::parse(R"({
+            "name": "tails2", "kind": "world3d", "nodes": [
+              { "name": "Hero", "children": [
+                { "name": "Tail0", "children": [ { "name": "Tail1", "position": [0, 0, -0.3] } ] },
+                { "name": "Tail Animator", "objects": [{ "type": "tailAnimator", "chains": ["Tail0"],
+                    "firstBone": "free", "tangle": -0.5, "rollLag": 0.25, "ignoreAnimation": 0.5,
+                    "angleLimitAxis": [0, 1, 0], "angleLimitRange": [30, -10], "rotationOnly": true, "windInfluence": 0.5,
+                    "radiusFromLength": 0.4, "collisionShape": "chain", "slipperyCurve": [1, 0], "reflectCurve": [0, 1],
+                    "collisionDamping": 0.6, "collisionDampingCurve": [1, 0.5], "cheapCollision": true, "collide2D": true,
+                    "collideChains": true, "collideWorld": true, "worldLayers": 6, "worldIgnore": ["Hero", "Shield"],
+                    "ik": true, "ikWeightCurve": [1, 0.2], "ikAngleLimitCurve": [0.5, 1], "ikTwistLimit": 20, "ikInvert": true,
+                    "ikContinuous": true, "ikSmoothing": 0.5, "ikStretch": 0.3, "ikStretchCurve": [0, 1], "ikAlignEnd": 0.75,
+                    "timeScale": 0.5, "maxTicks": 2, "distanceMargin": 0.1, "distanceFrom": "Hero", "distanceFlat": true,
+                    "onlyWhenVisible": true, "skinOnly": true }] } ] } ] })");
+        NullRenderSystem renderer;
+        mh::Scene scene;
+        CHECK(scene.load(world, "tails2-scene.json", renderer, 1.6f));
+        const auto dir = std::filesystem::temp_directory_path() / "mh-engine-tests";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        const auto path = dir / "tails2.json";
+        CHECK(scene.save(path));
+        std::ifstream in(path);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+        std::filesystem::remove(path, ec);
+        mh::Scene reloaded;
+        CHECK(reloaded.load(nlohmann::json::parse(text), "tails2-scene.json", renderer, 1.6f));
+        for (mh::Scene* each : {&scene, &reloaded})
+        {
+            mh::Node* holder = each->root().find("Tail Animator");
+            mh::TailAnimator* tail = holder ? tailOn(holder) : nullptr;
+            CHECK(tail != nullptr);
+            if (!tail)
+            {
+                continue;
+            }
+            const mh::TailAnimatorSettings& s = tail->settings();
+            CHECK(s.firstBone == mh::TailFirstBone::Free && near(s.tangle, -0.5f) && near(s.rollLag, 0.25f) && near(s.ignoreAnimation, 0.5f));
+            CHECK(near(s.angleLimitRange.x, -10.f) && near(s.angleLimitRange.y, 30.f) && s.rotationOnly && near(s.windInfluence, 0.5f));
+            CHECK(near(s.radiusFromLength, 0.4f) && s.collisionShape == mh::TailCollisionShape::Chain && s.slipperyCurve.keys.size() == 2);
+            CHECK(s.reflectCurve.keys.size() == 2 && near(s.collisionDamping, 0.6f) && s.collisionDampingCurve.keys.size() == 2);
+            CHECK(s.cheapCollision && s.collide2D && s.collideChains && s.collideWorld && s.worldLayers == 6u);
+            CHECK(s.worldIgnore.size() == 2 && s.worldIgnore[1] == "Shield");
+            CHECK(s.ikWeightCurve.keys.size() == 2 && s.ikAngleLimitCurve.keys.size() == 2 && near(s.ikTwistLimit, 20.f) && s.ikInvert);
+            CHECK(s.ikContinuous && near(s.ikSmoothing, 0.5f) && near(s.ikStretch, 0.3f) && s.ikStretchCurve.keys.size() == 2 && near(s.ikAlignEnd, 0.75f));
+            CHECK(near(s.timeScale, 0.5f) && s.maxTicks == 2 && near(s.distanceMargin, 0.1f) && s.distanceFrom == "Hero" && s.distanceFlat);
+            CHECK(s.onlyWhenVisible && s.skinOnly);
+            // Every one of them at once, for a second.
+            for (int i = 0; i < 60; ++i)
+            {
+                each->update(stepDt);
+            }
+            mh::vector3 tip;
+            CHECK(tail->resolvedChainCount() == 1 && tail->tipPosition("Tail0", tip) && std::isfinite(tip.x) && std::isfinite(tip.y) && std::isfinite(tip.z));
+        }
+        mh::TailAnimatorSettings settings;
+        CHECK(mh::readTailAnimatorSettings(nlohmann::json::parse(R"({ "firstBone": "last" })"), settings) == "firstBone");
+        CHECK(mh::readTailAnimatorSettings(nlohmann::json::parse(R"({ "worldLayers": -1 })"), settings) == "worldLayers");
+        CHECK(mh::readTailAnimatorSettings(nlohmann::json::parse(R"({ "worldIgnore": ["a", 3] })"), settings) == "worldIgnore");
+        CHECK(mh::readTailAnimatorSettings(nlohmann::json::parse(R"({ "angleLimitRange": [1] })"), settings) == "angleLimitRange");
+        CHECK(mh::readTailAnimatorSettings(nlohmann::json::parse(R"({ "collisionShape": "ball" })"), settings) == "collisionShape");
+    }
+}
+
 // parallelFor: every item once, worker indices that are never shared, and calls from inside
 // a body or from another thread while the pool is busy.
 void testJobs()
@@ -31650,7 +33128,7 @@ public:
     }
 };
 
-void testParticleUnityModules()
+void testParticleModules()
 {
     mh::Mesh unused;
     const mh::Matrix4 view = mh::Matrix4::identity(); // camera at the origin, looking down -Z
@@ -32062,7 +33540,7 @@ void testParticleUnityModules()
         emitter->setSizeSeparateAxes(true);
         emitter->sizeOverLifetimeY().curve.mode = mh::CurveMode::Constant;
         emitter->sizeOverLifetimeY().curve.constant = 0.5f;
-        const auto path = std::filesystem::temp_directory_path() / "mh-engine-tests" / "particles-unity.json";
+        const auto path = std::filesystem::temp_directory_path() / "mh-engine-tests" / "particles-modules.json";
         std::error_code ec;
         std::filesystem::create_directories(path.parent_path(), ec);
         CHECK(saved.save(path));
@@ -40265,6 +41743,14 @@ int main()
         }
         return 0;
     }
+    // MH_TEST_ONLY=tail runs the tail animator's checks alone.
+    if (const char* only = std::getenv("MH_TEST_ONLY"); only && std::string(only) == "tail")
+    {
+        testTailAnimator();
+        testTailAnimatorExtras();
+        std::printf(g_failed ? "%d check(s) failed\n" : "tail checks passed\n", g_failed);
+        return g_failed ? 1 : 0;
+    }
     // MH_TEST_ONLY=video runs the video checks alone.
     if (const char* only = std::getenv("MH_TEST_ONLY"); only && std::string(only) == "video")
     {
@@ -40294,6 +41780,8 @@ int main()
     testPuppetGlow();
     testPuppetLitMesh();
     testSpringBones();
+    testTailAnimator();
+    testTailAnimatorExtras();
     testFrustumAndShadowSlots();
     testSelectFrameLights();
     testDirectionalCascades();
@@ -40412,7 +41900,7 @@ int main()
     testWindowResolution();
     testParticleColliders();
     testParticlePrefabsAndSubEmitters();
-    testParticleUnityModules();
+    testParticleModules();
     testParticleBirthSubEmitter();
     testParticleCurvesForcesLod();
     testParticleRulesAndDrawOptions();
