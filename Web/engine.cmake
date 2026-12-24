@@ -100,6 +100,9 @@ set(MH_ENGINE_SOURCES
     ${MH_ENGINE_DIR}/Engine/src/SoftBody.cpp
     ${MH_ENGINE_DIR}/Engine/src/SoftBodyShapes.cpp
     ${MH_ENGINE_DIR}/Engine/src/SpringBones.cpp
+    ${MH_ENGINE_DIR}/Engine/src/TailAnimator.cpp
+    ${MH_ENGINE_DIR}/Engine/src/TailSkin.cpp
+    ${MH_ENGINE_DIR}/Engine/src/Wind.cpp
     ${MH_ENGINE_DIR}/Engine/src/Import/StbImageImporter.cpp
     ${MH_ENGINE_DIR}/Engine/src/Import/TextureCodec.cpp
     ${MH_ENGINE_DIR}/Engine/src/Input.cpp
