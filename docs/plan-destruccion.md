@@ -80,5 +80,5 @@ effect.
 - Spikes when much comes off at once: many bodies made in one frame. It may have to be spread
   over frames.
 - Nothing is measured yet. Stages 4 and 6 end with numbers.
-- The asset library is mostly Unreal and Unity packages: the models for `Showcase5` have to be
-  taken out of them first.
+- The asset library is mostly packages made for other engines: the models for `Showcase5`
+  have to be taken out of them first.
