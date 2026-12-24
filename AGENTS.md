@@ -45,6 +45,9 @@ cmake --build --preset debug --target Editor Game
   is in use, say so; do not close the user's programs.
 - Do not edit engine sources while a web build (`Editor.exe --build-web`) is compiling: a build
   that mixes two states of the sources crashes at run time.
+- A new engine source file is listed twice: in `Engine/CMakeLists.txt` and, for the browser
+  player, in `Web/engine.cmake`. Left out of the second, the engine builds and the web build
+  does not link.
 
 ## Test
 

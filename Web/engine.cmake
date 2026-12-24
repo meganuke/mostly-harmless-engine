@@ -109,6 +109,10 @@ set(MH_ENGINE_SOURCES
     ${MH_ENGINE_DIR}/Engine/src/Video.cpp
     ${MH_ENGINE_DIR}/Engine/src/VideoPlayer.cpp
     ${MH_ENGINE_DIR}/Engine/src/MeshInstances.cpp
+    ${MH_ENGINE_DIR}/Engine/src/InstanceBatch.cpp
+    ${MH_ENGINE_DIR}/Engine/src/Destructible.cpp
+    ${MH_ENGINE_DIR}/Engine/src/Fracture.cpp
+    ${MH_ENGINE_DIR}/Engine/src/Rubble.cpp
     ${MH_ENGINE_DIR}/Engine/src/VirtualMesh.cpp
     ${MH_ENGINE_DIR}/Engine/src/VirtualGeometry.cpp
     ${MH_ENGINE_DIR}/Engine/src/Navigation.cpp

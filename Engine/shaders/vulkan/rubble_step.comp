@@ -53,6 +53,12 @@ float groundAt(ivec2 cell)
     return uHeights.heights[index] + float(uHeap.counts[index]) * uRubble.mapSize.z;
 }
 
+// How high the rubble lies in a cell, without the ground under it.
+float heapAt(ivec2 cell)
+{
+    return float(uHeap.counts[cell.y * int(uRubble.mapSize.x) + cell.x]) * uRubble.mapSize.z;
+}
+
 // The ground under a point, between the middles of the four cells round it.
 float groundUnder(vec3 point)
 {
@@ -121,19 +127,41 @@ void main()
             }
             velocity.xz *= max(1.0 - uRubble.step.w, 0.0);
             spin *= 0.7;
+            // Rubble does not lie on a slope of rubble steeper than it heaps at: a piece
+            // that lands on a peak of the heap is pushed down its side, and comes to rest
+            // where the heap is flatter. The slope of the ground itself holds it as any
+            // ground does.
+            ivec2 here = cellOf((position.xz - uRubble.mapLow.xz) / uRubble.mapLow.w);
+            vec2 slope = vec2(
+                heapAt(cellOf(vec2(here + ivec2(1, 0)))) - heapAt(cellOf(vec2(here - ivec2(1, 0)))),
+                heapAt(cellOf(vec2(here + ivec2(0, 1)))) - heapAt(cellOf(vec2(here - ivec2(0, 1))))) / (2.0 * uRubble.mapLow.w);
+            float steep = length(slope);
+            bool slides = steep > 0.7;
+            if (slides)
+            {
+                velocity.xz -= slope / steep * (-uRubble.step.y) * min(steep, 2.0) * 0.6 * dt;
+            }
             // Slow enough on the ground: it lies there, and the heap is that much higher.
-            if (length(velocity) < uRubble.counts.z && age > 0.25)
+            if (!slides && length(velocity) < uRubble.counts.z && age > 0.25)
             {
                 state = 2.0;
                 velocity = vec3(0.0);
                 spin = vec3(0.0);
-                ivec2 cell = cellOf((position.xz - uRubble.mapLow.xz) / uRubble.mapLow.w);
-                float raised = piece.extra.x / (uRubble.mapLow.w * uRubble.mapLow.w);
+                ivec2 cell = here;
+                // No more than its own height: a piece is not taller for the cell being small.
+                float raised = min(piece.extra.x / (uRubble.mapLow.w * uRubble.mapLow.w), 2.0 * radius);
                 atomicAdd(uHeap.counts[cell.y * int(uRubble.mapSize.x) + cell.x], uint(max(raised / uRubble.mapSize.z, 0.0) + 0.5));
             }
         }
-        // One that has moved too long, or has fallen out of the world, goes.
-        if (state < 1.5 && (age > uRubble.counts.w || position.y < uRubble.mapLow.y - 200.0))
+        // One that has moved too long lies where it is, if it is on the ground, and goes
+        // if it is still in the air; one that has fallen out of the world goes.
+        if (state < 1.5 && age > uRubble.counts.w)
+        {
+            state = position.y - radius <= ground + 0.05 ? 2.0 : 0.0;
+            velocity = vec3(0.0);
+            spin = vec3(0.0);
+        }
+        if (state < 1.5 && position.y < uRubble.mapLow.y - 200.0)
         {
             state = 0.0;
         }

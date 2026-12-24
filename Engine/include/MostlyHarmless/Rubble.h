@@ -67,7 +67,8 @@ public:
     int capacity() const { return m_capacity; }
     // How much of its speed a piece keeps when it bounces (0.25 unless set), how much of
     // its speed along the ground a touch takes (0.35), the speed under which a piece on the
-    // ground comes to rest (0.6 m/s), and how long one may move before it is let go (12 s).
+    // ground comes to rest (0.6 m/s), and how long one may move (12 s): after that a piece
+    // on the ground lies where it is, and one still in the air is let go.
     void setBounce(float keeps) { m_bounce = keeps < 0.f ? 0.f : (keeps > 0.95f ? 0.95f : keeps); }
     float bounce() const { return m_bounce; }
     void setFriction(float takes) { m_friction = takes < 0.f ? 0.f : (takes > 1.f ? 1.f : takes); }
