@@ -114,7 +114,8 @@ on an RTX 3070 at 1080p.*
   their frames, and effects; tilemaps of up to 262144 cells in layers, with collision and
   slopes, tiles that join by themselves and animated tiles; 2D collision, pixel presentation
   and lines.
-- Terrain with layers blended by height and slope.
+- Terrain with layers blended by height and slope, sculpted and painted with a brush in the
+  editor.
 - Particles: modules over the lifetime, noise, force fields, collision, trails, ribbons, rings,
   sub-emitters, an emitter tree, distortion, and an importer for Effekseer effects.
 - Liquids and sand simulated on the GPU, with emitters, drains and floating bodies, and liquid
@@ -232,7 +233,8 @@ What is not built yet. Nothing here is scheduled.
   - a 47-tile set that sees corners diagonally;
   - locked doors in the `caves` and `learned` models;
   - things that must not be placed near a door.
-- Terrain: paint, sculpt, level of detail by chunks, holes, streaming, erosion, normals per layer.
+- Terrain: level of detail by chunks, holes, streaming, erosion, normals per layer, paint finer
+  than the grid of heights, and a brush that sends only the part of the mesh it changed.
 - Tile maps: slopes that are one-way platforms.
 - Destructibles:
   - a chunk's pose drawn between physics steps;

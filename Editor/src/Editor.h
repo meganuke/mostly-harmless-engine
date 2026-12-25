@@ -293,6 +293,7 @@ private:
     // Paints the selected node's tile map with the pointer while m_tilemapPaint is on, and
     // draws the cell, or the rectangle, the pointer is at.
     void updateTilemapPaint(const ImVec2& origin, const ImVec2& size);
+    void updateTerrainBrush(const ImVec2& origin, const ImVec2& size);
     // The picture of a tile map's sheet as an image the inspector draws, 1024 pixels a side
     // at most: false when the file cannot be read.
     bool tileSheetPicture(const std::string& file, std::uint64_t& texture, int& width, int& height);
@@ -945,6 +946,22 @@ private:
     int m_tilemapFlips = 0;
     // The pointer paints the selected node's tile map in the viewport (updateTilemapPaint).
     bool m_tilemapPaint = false;
+    // The pointer sculpts or paints the selected node's terrain in the viewport
+    // (updateTerrainBrush). The brush: 0 raise, 1 lower, 2 smooth, 3 flatten, 4 paint the
+    // layer, 5 take paint away; its radius in metres of the terrain's own space, its strength
+    // and its falloff, both 0 to 1. Not saved.
+    bool m_terrainBrush = false;
+    int m_terrainBrushMode = 0;
+    int m_terrainBrushLayer = 2;
+    float m_terrainBrushRadius = 4.f;
+    float m_terrainBrushStrength = 0.5f;
+    float m_terrainBrushFalloff = 0.5f;
+    // While it does: the pointer is over the viewport with a terrain to work on, so a click
+    // is no pick; a stroke is on (one step of the history); and the height a flattening
+    // stroke began at.
+    bool m_terrainBrushHot = false;
+    bool m_terrainStroke = false;
+    float m_terrainFlattenHeight = 0.f;
     // While it does: the pointer is over the viewport with a map to paint, so a click is no
     // pick; the last cell a drag painted; and a rectangle being dragged out, from its first cell.
     bool m_tilemapPaintHot = false;

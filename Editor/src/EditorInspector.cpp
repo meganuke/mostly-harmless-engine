@@ -1401,6 +1401,47 @@ void Editor::drawTerrainMaterial(mh::Terrain& terrain)
         terrain.regenerate();
         setStatus("Terrain regenerated", 2.0);
     }
+
+    ImGui::SeparatorText("Sculpt and paint");
+    ImGui::Checkbox("Brush in the viewport", &m_terrainBrush);
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("With this node selected, the left button works on the ground under the pointer.\nCtrl turns a brush into its opposite: raise and lower, paint and take away.\nWhile it is on, a click in the viewport picks no node.");
+    }
+    ImGui::Combo("Brush", &m_terrainBrushMode, "Raise\0Lower\0Smooth\0Flatten\0Paint\0Take paint away\0");
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("Raise and Lower move the ground. Smooth eases it. Flatten brings it to the height\nthe stroke began at. Paint lays a layer over the blend by height and slope.");
+    }
+    if (m_terrainBrushMode == 4)
+    {
+        ImGui::Combo("Layer", &m_terrainBrushLayer, "Grass\0Dirt\0Rock\0Snow\0");
+    }
+    ImGui::DragFloat("Radius", &m_terrainBrushRadius, 0.1f, 0.25f, 500.f, "%.2f m");
+    ImGui::SliderFloat("Strength", &m_terrainBrushStrength, 0.01f, 1.f);
+    ImGui::SliderFloat("Falloff", &m_terrainBrushFalloff, 0.f, 1.f);
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("How much of the radius the brush fades over, from its rim inward. 0: a hard rim.");
+    }
+    if (terrain.sculpted())
+    {
+        if (ImGui::Button("Clear sculpting"))
+        {
+            terrain.clearSculpt();
+            setStatus("Terrain: the ground is the generated one again", 3.0);
+        }
+        if (terrain.painted())
+        {
+            ImGui::SameLine();
+        }
+    }
+    if (terrain.painted() && ImGui::Button("Clear paint"))
+    {
+        terrain.clearPaint();
+        setStatus("Terrain: its paint is gone", 3.0);
+    }
+    ImGui::TextDisabled("Kept a sample of the grid each, saved with the scene.");
 }
 
 void Editor::drawCharacterInspector(mh::CharacterController& character)

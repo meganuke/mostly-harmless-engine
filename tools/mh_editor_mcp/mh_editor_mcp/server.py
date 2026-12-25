@@ -830,9 +830,42 @@ def set_terrain(
     gain: float | None = None,
     uvTiles: float | None = None,
     regenerate: bool = False,
+    sculpt: list[dict[str, Any]] | None = None,
+    paint: list[dict[str, Any]] | None = None,
+    clearSculpt: bool | None = None,
+    clearPaint: bool | None = None,
+    read: list[list[float]] | None = None,
 ) -> str:
-    """Set Terrain params on a node that already has Terrain. Regenerates when params change (or regenerate=true)."""
+    """Set Terrain params on a node that already has Terrain. Regenerates when params change (or regenerate=true).
+
+    The ground can also be sculpted and painted over what the noise generates, a touch of a brush at a time.
+    Places are in the world: at is [x, z].
+    sculpt: a list of touches {mode, at, radius, amount, falloff, height}. mode is raise or lower (amount in
+    metres at the brush's middle, default 1), smooth (amount 0..1 of the way to the mean of the ground round
+    each sample, default 1) or flatten (amount 0..1 of the way to height, a height in the world, which is
+    required). radius is in metres (default 1); falloff 0..1 (default 0.5) is how much of the radius the
+    brush fades over, 0 a hard rim.
+    paint: a list of touches {layer, at, radius, opacity, falloff}. layer is grass, dirt, rock or snow, laid
+    over the blend by height and slope, or none, which takes paint away; opacity 0..1 (default 1).
+    clearSculpt and clearPaint (true) take all of either away, before the touches of the same call.
+    read: a list of [x, z]; the reply's heights has the ground's height in the world at each, null off the
+    terrain.
+    The edits are kept a sample of the grid each and saved with the scene; a change of resolution brings
+    them to the new grid. The reply has sculpted and painted, and touched: how many touches met the ground.
+    Errors: no_terrain_on_node, material_not_found, bad_sculpt, bad_paint, bad_clearSculpt, bad_clearPaint,
+    bad_read; a call with a bad touch changes nothing.
+    """
     params: dict[str, Any] = {"name": name, "regenerate": regenerate}
+    if sculpt is not None:
+        params["sculpt"] = sculpt
+    if paint is not None:
+        params["paint"] = paint
+    if clearSculpt is not None:
+        params["clearSculpt"] = clearSculpt
+    if clearPaint is not None:
+        params["clearPaint"] = clearPaint
+    if read is not None:
+        params["read"] = read
     if resolution is not None:
         params["resolution"] = resolution
     if mapSize is not None:

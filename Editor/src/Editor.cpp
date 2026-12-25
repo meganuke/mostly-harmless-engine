@@ -14028,6 +14028,11 @@ bool Editor::historyGestureActive() const
     {
         return true;
     }
+    // And so is a stroke of the terrain's brush.
+    if (m_terrainStroke)
+    {
+        return true;
+    }
     return ImGui::GetCurrentContext() != nullptr && ImGui::IsAnyItemActive();
 }
 

@@ -19,8 +19,34 @@ This topic covers the MCP tools `set_terrain`, `set_sprite`, `set_tilemap` and `
 | `uvTiles` | |
 | `materialId` | A material of the library. |
 | `regenerate` | bool. Forces a regeneration. |
+| `sculpt` | A list of touches that move the ground. See Sculpting and painting. |
+| `paint` | A list of touches that lay a layer over the blend by height and slope. |
+| `clearSculpt`, `clearPaint` | bool. Takes all of either away, before the touches of the same call. |
+| `read` | A list of `[x, z]`. The reply's `heights` has the ground's height in the world at each, `null` off the terrain. |
 
 Changing any of the generation parameters regenerates the terrain.
+
+### Sculpting and painting
+
+The ground the noise generates can be worked on, a touch of a brush at a time. Places are in the world: `at` is `[x, z]`.
+
+```
+set_terrain(name="Terrain", sculpt=[
+    {"mode": "raise", "at": [10, -4], "radius": 8, "amount": 3},
+    {"mode": "flatten", "at": [-20, 12], "radius": 10, "height": 2.5},
+    {"mode": "smooth", "at": [10, -4], "radius": 10}])
+set_terrain(name="Terrain", paint=[
+    {"layer": "rock", "at": [10, -4], "radius": 6},
+    {"layer": "dirt", "at": [-20, 12], "radius": 9, "opacity": 0.6}])
+```
+
+- A sculpting touch is `{mode, at, radius, amount, falloff, height}`. `mode` is `raise` or `lower` (`amount` in metres at the brush's middle, 1 unless given), `smooth` (`amount` 0 to 1 of the way to the mean of the ground round each sample) or `flatten` (`amount` 0 to 1 of the way to `height`, a height in the world, which it needs).
+- A painting touch is `{layer, at, radius, opacity, falloff}`. `layer` is `grass`, `dirt`, `rock` or `snow`, or `none`, which takes paint away. `opacity` is 0 to 1, 1 unless given. Paint goes over the blend by height and slope; a place painted in full shows the paint alone.
+- `radius` is in metres, 1 unless given. `falloff`, 0 to 1 and 0.5 unless given, is how much of the radius the brush fades over: 0 is a hard rim.
+- A touch changes the samples of the terrain's grid within its radius, so a brush narrower than the grid's step (`mapSize` over `resolution`) does little. A path, a road or a river bed is a row of touches a radius or less apart.
+- The reply has `sculpted`, `painted` and `touched`, how many touches met the ground. A call with a touch that cannot be read answers `bad_sculpt` or `bad_paint` and changes nothing.
+- The edits are saved with the scene, and a change of `resolution` brings them to the new grid. `seed`, `maxHeight` and the other generation parameters still change the hills under them.
+- In the editor a person does the same with the mouse: the Terrain section of the Inspector has "Brush in the viewport".
 
 The catalogue material is `terrain_layered`, with the shader `gbuffer_terrain` and four albedo textures: grass, dirt, rock and snow. The visual style chooses the shader variant when the terrain is drawn.
 

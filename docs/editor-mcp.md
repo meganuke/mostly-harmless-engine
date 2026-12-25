@@ -1612,7 +1612,7 @@ Errors: `file_not_found`, `not_an_effect`, `damaged_file`, `no_nodes`, `no_scene
 
 ### `set_terrain`
 
-Sets the parameters of a Terrain on a node that already has one (`create_node(kind="terrain")`). The terrain is generated again when a parameter changes.
+Sets the parameters of a Terrain on a node that already has one (`create_node(kind="terrain")`). The terrain is generated again when a parameter changes. It also sculpts the ground and paints its layers, a touch of a brush at a time.
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
@@ -1627,6 +1627,17 @@ Sets the parameters of a Terrain on a node that already has one (`create_node(ki
 | `uvTiles` | number | How many times the texture repeats. |
 | `materialId` | string | The terrain's material. |
 | `regenerate` | bool, default `false` | Generates the terrain again even when nothing changed. |
+| `sculpt` | list of touches | Each `{mode, at, radius, amount, falloff, height}`: `mode` `raise` or `lower` (`amount` metres, default 1), `smooth` (`amount` 0 to 1, default 1) or `flatten` (`amount` 0 to 1 of the way to `height`, a height in the world, required). `at` is `[x, z]` in the world, `radius` metres (default 1), `falloff` 0 to 1 (default 0.5). 4096 at most. |
+| `paint` | list of touches | Each `{layer, at, radius, opacity, falloff}`: `layer` `grass`, `dirt`, `rock`, `snow`, or `none` to take paint away; `opacity` 0 to 1 (default 1). 4096 at most. |
+| `clearSculpt`, `clearPaint` | bool | Takes all the sculpting or all the paint away, before the touches of the same call. |
+| `read` | list of `[x, z]` | The reply's `heights` has the ground's height in the world at each place, `null` off the terrain. 4096 at most. |
+
+- The touches are applied in the order given, the sculpting first, after any regeneration the call asks for. The collider is made again at the end.
+- The edits are kept a sample of the grid each and saved with the scene. A change of `resolution` brings them to the new grid.
+
+The reply has `resolution`, `mapSize`, `maxHeight`, `noiseScale`, `seed`, `materialId`, `sculpted`, `painted`, and with touches `touched`: how many of them met the ground.
+
+Errors: `no_terrain_on_node`, `material_not_found`, `bad_sculpt`, `bad_paint`, `bad_clearSculpt`, `bad_clearPaint`, `bad_read`. A call with a touch that cannot be read changes nothing.
 
 See `docs/terrain.md`.
 

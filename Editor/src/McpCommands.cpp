@@ -3641,6 +3641,128 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             return errResult(request, "no_terrain_on_node");
         }
+        // The brush's touches are read whole before anything changes: a call with a bad one
+        // changes nothing.
+        struct Touch
+        {
+            int mode = 0;
+            float x = 0.f;
+            float z = 0.f;
+            float radius = 1.f;
+            float amount = 0.f;
+            float falloff = 0.5f;
+            float height = 0.f;
+        };
+        std::vector<Touch> sculpts;
+        std::vector<Touch> paints;
+        const auto readTouch = [](const nlohmann::json& item, Touch& out) {
+            if (!item.is_object() || !item.contains("at") || !item["at"].is_array() || item["at"].size() != 2 ||
+                !item["at"][0].is_number() || !item["at"][1].is_number())
+            {
+                return false;
+            }
+            out.x = item["at"][0].get<float>();
+            out.z = item["at"][1].get<float>();
+            if (item.contains("radius"))
+            {
+                if (!item["radius"].is_number() || !(item["radius"].get<float>() > 0.f) || item["radius"].get<float>() > 10000.f)
+                {
+                    return false;
+                }
+                out.radius = item["radius"].get<float>();
+            }
+            if (item.contains("falloff"))
+            {
+                if (!item["falloff"].is_number() || item["falloff"].get<float>() < 0.f || item["falloff"].get<float>() > 1.f)
+                {
+                    return false;
+                }
+                out.falloff = item["falloff"].get<float>();
+            }
+            return true;
+        };
+        if (params.contains("sculpt"))
+        {
+            if (!params["sculpt"].is_array() || params["sculpt"].size() > 4096)
+            {
+                return errResult(request, "bad_sculpt");
+            }
+            for (const auto& item : params["sculpt"])
+            {
+                Touch touch;
+                const std::string mode = item.is_object() && item.contains("mode") && item["mode"].is_string() ? item["mode"].get<std::string>() : "raise";
+                touch.mode = mode == "raise" ? 0 : (mode == "lower" ? 1 : (mode == "smooth" ? 2 : (mode == "flatten" ? 3 : -1)));
+                if (touch.mode < 0 || !readTouch(item, touch))
+                {
+                    return errResult(request, "bad_sculpt");
+                }
+                touch.amount = 1.f;
+                if (item.contains("amount"))
+                {
+                    const bool share = touch.mode >= 2;
+                    if (!item["amount"].is_number() || item["amount"].get<float>() < 0.f || item["amount"].get<float>() > (share ? 1.f : 10000.f))
+                    {
+                        return errResult(request, "bad_sculpt");
+                    }
+                    touch.amount = item["amount"].get<float>();
+                }
+                if (item.contains("height"))
+                {
+                    if (!item["height"].is_number())
+                    {
+                        return errResult(request, "bad_sculpt");
+                    }
+                    touch.height = item["height"].get<float>();
+                }
+                else if (touch.mode == 3)
+                {
+                    return errResult(request, "bad_sculpt");
+                }
+                sculpts.push_back(touch);
+            }
+        }
+        if (params.contains("paint"))
+        {
+            if (!params["paint"].is_array() || params["paint"].size() > 4096)
+            {
+                return errResult(request, "bad_paint");
+            }
+            for (const auto& item : params["paint"])
+            {
+                Touch touch;
+                const std::string layer = item.is_object() && item.contains("layer") && item["layer"].is_string() ? item["layer"].get<std::string>() : "";
+                touch.mode = layer == "grass" ? 0 : (layer == "dirt" ? 1 : (layer == "rock" ? 2 : (layer == "snow" ? 3 : (layer == "none" ? -1 : -2))));
+                if (touch.mode < -1 || !readTouch(item, touch))
+                {
+                    return errResult(request, "bad_paint");
+                }
+                touch.amount = 1.f;
+                if (item.contains("opacity"))
+                {
+                    if (!item["opacity"].is_number() || item["opacity"].get<float>() < 0.f || item["opacity"].get<float>() > 1.f)
+                    {
+                        return errResult(request, "bad_paint");
+                    }
+                    touch.amount = item["opacity"].get<float>();
+                }
+                paints.push_back(touch);
+            }
+        }
+        for (const char* key : {"clearSculpt", "clearPaint"})
+        {
+            if (params.contains(key) && !params[key].is_boolean())
+            {
+                return errResult(request, std::string("bad_") + key);
+            }
+        }
+        if (params.contains("read") &&
+            (!params["read"].is_array() || params["read"].size() > 4096 ||
+             !std::all_of(params["read"].begin(), params["read"].end(), [](const nlohmann::json& item) {
+                 return item.is_array() && item.size() == 2 && item[0].is_number() && item[1].is_number();
+             })))
+        {
+            return errResult(request, "bad_read");
+        }
         bool needsRegen = false;
         if (params.contains("resolution") && params["resolution"].is_number_integer())
         {
@@ -3764,17 +3886,78 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             terrain->regenerate();
         }
-        return okResult(
-            request,
+        if (params.value("clearSculpt", false))
+        {
+            terrain->clearSculpt();
+        }
+        if (params.value("clearPaint", false))
+        {
+            terrain->clearPaint();
+        }
+        // The touches are given in the world: x and z of a place, and a height for flatten.
+        const mh::Matrix4 terrainWorld = node->worldMatrix();
+        const mh::Matrix4 toTerrain = terrainWorld.inverse();
+        const float across = std::max(mh::vector3{terrainWorld.m[0], terrainWorld.m[1], terrainWorld.m[2]}.length(), 1.0e-6f);
+        const auto inTerrain = [&](float x, float y, float z) {
+            return mh::vector3{
+                toTerrain.m[0] * x + toTerrain.m[4] * y + toTerrain.m[8] * z + toTerrain.m[12],
+                toTerrain.m[1] * x + toTerrain.m[5] * y + toTerrain.m[9] * z + toTerrain.m[13],
+                toTerrain.m[2] * x + toTerrain.m[6] * y + toTerrain.m[10] * z + toTerrain.m[14]};
+        };
+        int touched = 0;
+        for (const Touch& touch : sculpts)
+        {
+            const mh::vector3 at = inTerrain(touch.x, touch.height, touch.z);
+            const mh::TerrainSculpt mode = touch.mode == 0 ? mh::TerrainSculpt::Raise
+                                                           : (touch.mode == 1 ? mh::TerrainSculpt::Lower
+                                                                              : (touch.mode == 2 ? mh::TerrainSculpt::Smooth : mh::TerrainSculpt::Flatten));
+            touched += terrain->sculpt(mode, at.x, at.z, touch.radius / across, touch.amount, touch.falloff, at.y) ? 1 : 0;
+        }
+        for (const Touch& touch : paints)
+        {
+            const mh::vector3 at = inTerrain(touch.x, 0.f, touch.z);
+            touched += terrain->paint(touch.mode, at.x, at.z, touch.radius / across, touch.amount, touch.falloff) ? 1 : 0;
+        }
+        if (terrain->colliderStale())
+        {
+            terrain->rebuildCollider();
+        }
+        nlohmann::json result = {
+            {"name", node->name()},
+            {"resolution", terrain->resolution()},
+            {"mapSize", terrain->mapSize()},
+            {"maxHeight", terrain->maxHeight()},
+            {"noiseScale", terrain->noiseScale()},
+            {"seed", terrain->seed()},
+            {"materialId", terrain->materialId()},
+            {"sculpted", terrain->sculpted()},
+            {"painted", terrain->painted()},
+        };
+        if (!sculpts.empty() || !paints.empty())
+        {
+            result["touched"] = touched;
+        }
+        if (params.contains("read"))
+        {
+            // The ground's height in the world at each place, null off the terrain.
+            nlohmann::json heights = nlohmann::json::array();
+            for (const auto& item : params["read"])
             {
-                {"name", node->name()},
-                {"resolution", terrain->resolution()},
-                {"mapSize", terrain->mapSize()},
-                {"maxHeight", terrain->maxHeight()},
-                {"noiseScale", terrain->noiseScale()},
-                {"seed", terrain->seed()},
-                {"materialId", terrain->materialId()},
-            });
+                const mh::vector3 at = inTerrain(item[0].get<float>(), 0.f, item[1].get<float>());
+                float height = 0.f;
+                if (terrain->heightAt(at.x, at.z, height))
+                {
+                    heights.push_back(
+                        terrainWorld.m[1] * at.x + terrainWorld.m[5] * height + terrainWorld.m[9] * at.z + terrainWorld.m[13]);
+                }
+                else
+                {
+                    heights.push_back(nullptr);
+                }
+            }
+            result["heights"] = std::move(heights);
+        }
+        return okResult(request, result);
     }
 
     if (type == "set_spring_bones")

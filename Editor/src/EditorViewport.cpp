@@ -150,8 +150,10 @@ void Editor::drawViewport()
 
     const ImVec2 contentMin = ImGui::GetCursorScreenPos();
     const ImVec2 contentMax(contentMin.x + avail.x, contentMin.y + avail.y);
-    // Set again by updateTilemapPaint when the pointer has a tile map to paint.
+    // Set again by updateTilemapPaint when the pointer has a tile map to paint, and by
+    // updateTerrainBrush when it has a terrain to work on.
     m_tilemapPaintHot = false;
+    m_terrainBrushHot = false;
     const std::uint64_t texture = renderer().compositeTextureHandle();
     // AddImage is not an ImGui item. Image()/InvisibleButton would block ImGuizmo drags.
     if (texture != 0 && avail.x > 1.f && avail.y > 1.f)
@@ -195,6 +197,7 @@ void Editor::drawViewport()
             drawGizmo(contentMin, avail);
             drawColliderHandles(contentMin, avail);
             updateTilemapPaint(contentMin, avail);
+            updateTerrainBrush(contentMin, avail);
         }
         const mh::FrameStats& stats = renderer().lastFrameStats();
         char cullLine[96];
@@ -241,6 +244,7 @@ void Editor::drawViewport()
         ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
         !g_colliderHandleHot &&
         !m_tilemapPaintHot &&
+        !m_terrainBrushHot &&
         !ImGuizmo::IsUsingAny() &&
         !ImGuizmo::IsOver())
     {
@@ -2161,6 +2165,134 @@ void Editor::updateTilemapPaint(const ImVec2& origin, const ImVec2& size)
     draw->PopClipRect();
 }
 
+void Editor::updateTerrainBrush(const ImVec2& origin, const ImVec2& size)
+{
+    m_terrainBrushHot = false;
+    mh::Terrain* terrain = nullptr;
+    if (m_terrainBrush && m_selected)
+    {
+        for (const auto& object : m_selected->objects())
+        {
+            terrain = object && object->asTerrain() ? object->asTerrain() : terrain;
+        }
+    }
+    if (!terrain || size.x < 8.f || size.y < 8.f)
+    {
+        m_terrainStroke = false;
+        return;
+    }
+    const ImGuiIO& io = ImGui::GetIO();
+    const float aspect = size.x / size.y;
+    const mh::Matrix4 view = mh::Matrix4::lookAt(editorEye(), m_target, {0.f, 1.f, 0.f});
+    const mh::Matrix4 projection = editorProjection(aspect);
+    const mh::Matrix4 viewProj = projection * view;
+    const mh::Matrix4 invViewProj = viewProj.inverse();
+    const float ndcX = ((io.MousePos.x - origin.x) / size.x) * 2.f - 1.f;
+    const float ndcY = 1.f - ((io.MousePos.y - origin.y) / size.y) * 2.f;
+    const mh::vector3 nearPoint = unproject(invViewProj, ndcX, ndcY, -1.f);
+    const mh::vector3 farPoint = unproject(invViewProj, ndcX, ndcY, 1.f);
+
+    // Where the pointer's ray meets the ground, in the terrain's own space.
+    const mh::Matrix4 world = m_selected->worldMatrix();
+    const mh::Matrix4 toTerrain = world.inverse();
+    const mh::vector3 from = transformPoint(toTerrain, nearPoint);
+    const mh::vector3 along = transformPoint(toTerrain, farPoint) - from;
+    mh::vector3 at;
+    const bool onGround = terrain->rayHit(from, along, along.length(), at);
+    const bool hovered =
+        ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(origin, ImVec2(origin.x + size.x, origin.y + size.y));
+    // A click here works on the ground, or does nothing: it picks no other node.
+    m_terrainBrushHot = hovered;
+
+    const bool left = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    if (hovered && onGround && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+    {
+        m_terrainStroke = true;
+        m_terrainFlattenHeight = at.y;
+    }
+    const float radius = std::max(m_terrainBrushRadius, 0.05f);
+    if (m_terrainStroke && left && onGround)
+    {
+        // A touch a frame, as strong as the frame is long: the same stroke at any frame rate.
+        const float time = std::min(io.DeltaTime, 0.1f);
+        const float strength = std::clamp(m_terrainBrushStrength, 0.f, 1.f);
+        const float share = std::clamp(strength * 10.f * time, 0.f, 1.f);
+        // Ctrl turns a brush into its opposite: raise and lower, paint and take away.
+        int mode = m_terrainBrushMode;
+        if (io.KeyCtrl)
+        {
+            mode = mode == 0 ? 1 : (mode == 1 ? 0 : (mode == 4 ? 5 : (mode == 5 ? 4 : mode)));
+        }
+        switch (mode)
+        {
+        case 0:
+            terrain->sculpt(mh::TerrainSculpt::Raise, at.x, at.z, radius, strength * 12.f * time, m_terrainBrushFalloff);
+            break;
+        case 1:
+            terrain->sculpt(mh::TerrainSculpt::Lower, at.x, at.z, radius, strength * 12.f * time, m_terrainBrushFalloff);
+            break;
+        case 2:
+            terrain->sculpt(mh::TerrainSculpt::Smooth, at.x, at.z, radius, share, m_terrainBrushFalloff);
+            break;
+        case 3:
+            terrain->sculpt(mh::TerrainSculpt::Flatten, at.x, at.z, radius, share, m_terrainBrushFalloff, m_terrainFlattenHeight);
+            break;
+        case 4:
+            terrain->paint(std::clamp(m_terrainBrushLayer, 0, mh::Terrain::kLayerCount - 1), at.x, at.z, radius, share, m_terrainBrushFalloff);
+            break;
+        default:
+            terrain->paint(-1, at.x, at.z, radius, share, m_terrainBrushFalloff);
+            break;
+        }
+    }
+    if (!left && m_terrainStroke)
+    {
+        m_terrainStroke = false;
+    }
+    if (!m_terrainStroke && terrain->colliderStale())
+    {
+        // The stroke is over: what stands on the ground stands on the new one.
+        terrain->rebuildCollider();
+    }
+    if (!(hovered && onGround))
+    {
+        return;
+    }
+    // The brush on the ground: its rim, and the rim of the part that has its whole strength.
+    const ImU32 color = io.KeyCtrl ? IM_COL32(255, 110, 90, 255) : IM_COL32(255, 214, 64, 255);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
+    const float rings[2] = {radius, radius * (1.f - std::clamp(m_terrainBrushFalloff, 0.f, 1.f))};
+    for (int ring = 0; ring < 2; ++ring)
+    {
+        if (rings[ring] < 0.02f || (ring == 1 && rings[1] > rings[0] - 0.02f))
+        {
+            continue;
+        }
+        constexpr int kSides = 48;
+        mh::vector3 before;
+        for (int i = 0; i <= kSides; ++i)
+        {
+            const float angle = static_cast<float>(i) * 6.2831853f / static_cast<float>(kSides);
+            mh::vector3 local{at.x + std::cos(angle) * rings[ring], at.y, at.z + std::sin(angle) * rings[ring]};
+            float height = at.y;
+            if (terrain->heightAt(local.x, local.z, height))
+            {
+                local.y = height;
+            }
+            const mh::vector3 placed = transformPoint(world, local);
+            ImVec2 a;
+            ImVec2 b;
+            if (i > 0 && projectWorldSegmentToViewport(viewProj, before, placed, origin, size, a, b))
+            {
+                draw->AddLine(a, b, color, ring == 0 ? 2.f : 1.f);
+            }
+            before = placed;
+        }
+    }
+    draw->PopClipRect();
+}
+
 void Editor::updateColliderHandles(const ImVec2& origin, const ImVec2& size)
 {
     g_colliderHandleViews.clear();
@@ -2467,6 +2599,17 @@ void Editor::drawGizmo(const ImVec2& origin, const ImVec2& size)
         for (const auto& object : m_selected->objects())
         {
             if (object && object->asTilemap())
+            {
+                return;
+            }
+        }
+    }
+    // The same while it works on this node's terrain.
+    if (m_terrainBrush)
+    {
+        for (const auto& object : m_selected->objects())
+        {
+            if (object && object->asTerrain())
             {
                 return;
             }
