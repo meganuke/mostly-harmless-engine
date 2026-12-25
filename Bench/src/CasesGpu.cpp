@@ -13057,4 +13057,257 @@ CaseResult runT62(Session* session)
     return result;
 }
 
+// T63: rubble and the ground it is given. Three things a piece must not do, each with pieces
+// put where the fault would show. Thrown at the ground at 60 m/s in a frame of a tenth of a
+// second, a piece ends a metre under it: it is put back on it, not let fall out of the
+// world. Dropped against a wall, pieces come to rest and heap: the wall's cell has no heap,
+// and is nowhere to slide to, and pieces that went on sliding toward it would never raise
+// the heap, and lie inside one another in a clump a third the size. And on a hillside of
+// twenty degrees, with a map whose cells are 2.5 m because the place is 640 m long, pieces
+// lie on the slope, not on a stair of level cells half a metre over it and under it.
+CaseResult runT63(Session* session)
+{
+    CaseResult result;
+    result.id = "T63";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    if (!renderer.compute())
+    {
+        result.check(true, "rubble", "this renderer does not compute: there is no rubble");
+        return result;
+    }
+    constexpr float kDt = 1.f / 60.f;
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mh-bench-t63";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path scenePath = dir / "ground.json";
+    {
+        std::ofstream out(scenePath, std::ios::binary | std::ios::trunc);
+        out << R"({"name": "ground", "kind": "world3d", "assets": [
+            {"id": "Red", "type": "material", "shader": "gbuffer", "albedoColor": [0.8, 0.15, 0.1], "roughness": 0.9}], "nodes": []})";
+    }
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    if (!scene.load(scenePath, renderer, 16.f / 9.f))
+    {
+        result.check(false, "scene", "the scene did not load");
+        return result;
+    }
+    scene.setPhysicsEnabled(true);
+    scene.lighting().ambient = {0.5f, 0.5f, 0.5f};
+    addSun(scene, false);
+    constexpr float kFov = 60.f;
+    mh::Camera* camera = addCamera(scene, {-30.f, 3.f, 14.f}, kFov, 400.f);
+    mh::Node* eye = scene.root().find("Cam");
+    if (!camera || !eye)
+    {
+        result.check(false, "scene", "the camera could not be made");
+        return result;
+    }
+    camera->setBackground({0.45f, 0.6f, 0.85f});
+    // Level ground, a wall on it one cell of the map thick, and a hillside far from both.
+    mh::Node* ground = scene.createEmptyNode(&scene.root(), "Ground");
+    ground->setPosition({0.f, -0.5f, 0.f});
+    scene.addCollider(ground)->setHalfExtents({100.f, 0.5f, 100.f});
+    mh::Node* wall = scene.createEmptyNode(&scene.root(), "Wall");
+    wall->setPosition({1.25f, 1.5f, 0.f});
+    scene.addCollider(wall)->setHalfExtents({0.25f, 1.5f, 4.f});
+    constexpr float kHillAt = 130.f;
+    constexpr float kHillSlope = 20.f;
+    mh::Node* hill = scene.createEmptyNode(&scene.root(), "Hill");
+    hill->setPosition({kHillAt, 10.f, 0.f});
+    hill->setEulerDegrees({0.f, 0.f, kHillSlope});
+    scene.addCollider(hill)->setHalfExtents({30.f, 0.5f, 8.f});
+    mh::Material groundMaterial;
+    prepareLit(groundMaterial);
+    groundMaterial.setAlbedoColor({0.2f, 0.3f, 0.2f});
+    auto box = makeBox(0.f);
+    const mh::Matrix4 groundWorld = mh::Matrix4::translation({0.f, -0.5f, 0.f}) * mh::Matrix4::scale({200.f, 1.f, 200.f});
+    session->onDraw = [&]() { renderer.drawMesh(*box, groundMaterial, groundWorld, 0, box->indexCount()); };
+    // A piece: a cube of 0.3 m, of the scene's red.
+    constexpr float kPiece = 0.3f;
+    mh::Rubble& rubble = scene.rubble();
+    mh::RubbleShape cube;
+    cube.mesh = std::shared_ptr<mh::Mesh>(makeBox(0.f).release());
+    cube.ranges = {{0, cube.mesh->indexCount()}};
+    cube.materialIds = {"Red"};
+    cube.halfExtents = {0.5f, 0.5f, 0.5f};
+    const int shape = rubble.addShape(cube);
+    const auto drop = [&](const mh::vector3& at, const mh::vector3& velocity) {
+        rubble.spawn(shape, mh::Matrix4::translation(at) * mh::Matrix4::scale({kPiece, kPiece, kPiece}), velocity, {});
+    };
+    // Half a metre a cell: the place is 96 m across.
+    rubble.setRegion({-48.f, -16.f, -48.f}, {48.f, 16.f, 48.f});
+    for (int i = 0; i < 10; ++i)
+    {
+        session->frame(scene, kDt, true, nullptr);
+    }
+    const auto shoot = [&](mh::Image& shot, const char* name) {
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        const bool taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+        const char* dump = std::getenv("MH_BENCH_DUMP");
+        if (dump && taken)
+        {
+            const fs::path file = fs::path(dump) /
+                (std::string(session->rendererName()) + "-t63-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+            if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+            {
+                std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                std::fclose(out);
+            }
+        }
+        return taken;
+    };
+    const auto red = [](const mh::Image& shot, int x, int y) {
+        const std::uint8_t* pixel = &shot.pixels[(static_cast<std::size_t>(y) * shot.width + x) * 4];
+        return static_cast<int>(pixel[0]) - std::max(static_cast<int>(pixel[1]), static_cast<int>(pixel[2])) > 35;
+    };
+    // The share of a picture that is of the pieces' red.
+    const auto reds = [&](const mh::Image& shot) {
+        std::size_t count = 0;
+        for (int y = 0; y < shot.height; ++y)
+        {
+            for (int x = 0; x < shot.width; ++x)
+            {
+                count += red(shot, x, y) ? 1 : 0;
+            }
+        }
+        return shot.width > 0 && shot.height > 0 ? static_cast<float>(count) / static_cast<float>(shot.width * shot.height) : 0.f;
+    };
+
+    // ---- Thrown at the ground: a hundred pieces five metres up, going down at 60 m/s, and
+    // a frame of a tenth of a second. Each ends that frame a metre under the ground.
+    for (int i = 0; i < 100; ++i)
+    {
+        drop({-34.5f + static_cast<float>(i % 10), 5.f, -4.5f + static_cast<float>(i / 10)}, {0.f, -60.f, 0.f});
+    }
+    session->frame(scene, 0.1f, true, nullptr);
+    // They bounce eleven metres up and come down again: six seconds and they lie.
+    for (int i = 0; i < 400; ++i)
+    {
+        session->frame(scene, kDt, true, nullptr);
+    }
+    mh::Image fast;
+    const bool fastTaken = shoot(fast, "fast");
+    const float fastReds = fastTaken ? reds(fast) : 0.f;
+    result.extra["fastRed"] = fastReds;
+    result.check(
+        fastTaken && rubble.spawned() == 100 && fastReds > 0.01f,
+        "through the ground",
+        "100 pieces thrown at the ground at 60 m/s in a frame of 0.1 s lie on it: " + num(fastReds * 100.f) + " % of the picture is theirs");
+
+    // ---- Against a wall: three hundred pieces dropped on the two cells beside it, many
+    // more than lie there level, so that they heap.
+    eye->setPosition({0.5f, 1.5f, 9.f});
+    for (int i = 0; i < 300; ++i)
+    {
+        drop(
+            {0.62f + 0.13f * static_cast<float>(i % 3), 1.5f + 0.12f * static_cast<float>(i / 12), -0.3f + 0.2f * static_cast<float>((i / 3) % 4)},
+            {});
+    }
+    // Eight seconds: every piece has landed and gone where the heap sends it, and none has
+    // moved so long that it is laid down for that alone (twelve seconds).
+    for (int i = 0; i < 480; ++i)
+    {
+        session->frame(scene, kDt, true, nullptr);
+    }
+    mh::Image heapA;
+    mh::Image heapB;
+    bool heapTaken = shoot(heapA, "wall-a");
+    for (int i = 0; i < 8; ++i)
+    {
+        session->frame(scene, kDt, true, nullptr);
+    }
+    heapTaken = shoot(heapB, "wall-b") && heapTaken;
+    std::size_t changed = 0;
+    for (std::size_t i = 0; heapTaken && heapA.pixels.size() == heapB.pixels.size() && i + 3 < heapA.pixels.size(); i += 4)
+    {
+        int most = 0;
+        for (std::size_t c = 0; c < 3; ++c)
+        {
+            most = std::max(most, std::abs(static_cast<int>(heapA.pixels[i + c]) - static_cast<int>(heapB.pixels[i + c])));
+        }
+        changed += most > 24 ? 1 : 0;
+    }
+    const float heapReds = heapTaken ? reds(heapA) : 0.f;
+    result.extra["wallRed"] = heapReds;
+    result.extra["wallChanged"] = static_cast<float>(changed);
+    // A mound some metres wide is near 3 % of the picture; a clump of pieces inside one
+    // another under 1 %.
+    result.check(
+        heapTaken && heapReds > 0.018f && changed < 40,
+        "beside a wall",
+        "eight seconds after 300 pieces fell against a wall they are a heap that is " + num(heapReds * 100.f) + " % of the picture, and nine frames later " +
+            std::to_string(changed) + " pixels of it have changed");
+
+    // ---- On a hillside under a coarse map: the place grows to 640 m, so a cell is 2.5 m
+    // and the ground rises 0.9 m from one to the next. A row of pieces a metre over the
+    // slope, in the middle of a row of cells.
+    rubble.clear();
+    rubble.setRegion({-320.f, -16.f, -16.f}, {320.f, 48.f, 16.f});
+    constexpr float kRowZ = 0.75f;
+    constexpr float kRowFrom = kHillAt - 12.f;
+    constexpr float kRowTo = kHillAt + 12.f;
+    mh::PhysicsHit hit;
+    const auto surface = [&](float x) {
+        return scene.physics().raycast({x, 60.f, kRowZ}, {0.f, -1.f, 0.f}, 100.f, hit) ? 60.f - hit.t : -1000.f;
+    };
+    const float lowEnd = surface(kRowFrom);
+    const float highEnd = surface(kRowTo);
+    const auto slopeAt = [&](float x) { return lowEnd + (highEnd - lowEnd) * (x - kRowFrom) / (kRowTo - kRowFrom); };
+    constexpr float kEyeY = 10.5f;
+    constexpr float kAway = 30.f;
+    eye->setPosition({kHillAt, kEyeY, kRowZ + kAway});
+    int row = 0;
+    for (float x = kRowFrom; x <= kRowTo + 0.001f; x += 0.25f)
+    {
+        drop({x, slopeAt(x) + 1.f + 0.5f * kPiece, kRowZ}, {});
+        ++row;
+    }
+    for (int i = 0; i < 300; ++i)
+    {
+        session->frame(scene, kDt, true, nullptr);
+    }
+    mh::Image slope;
+    const bool slopeTaken = shoot(slope, "hill");
+    // Each red pixel is a point of the plane the row is in: how far over the slope it is.
+    const float metresTall = 2.f * std::tan(kFov * 0.5f * 3.14159265f / 180.f) * kAway;
+    float lowest = 1000.f;
+    float highest = -1000.f;
+    std::size_t slopeReds = 0;
+    for (int y = 0; slopeTaken && y < slope.height; ++y)
+    {
+        for (int x = 0; x < slope.width; ++x)
+        {
+            if (!red(slope, x, y))
+            {
+                continue;
+            }
+            const float worldX = kHillAt + ((static_cast<float>(x) + 0.5f - 0.5f * static_cast<float>(slope.width)) / static_cast<float>(slope.height)) * metresTall;
+            const float worldY = kEyeY - ((static_cast<float>(y) + 0.5f) / static_cast<float>(slope.height) - 0.5f) * metresTall;
+            const float over = worldY - slopeAt(worldX);
+            lowest = std::min(lowest, over);
+            highest = std::max(highest, over);
+            ++slopeReds;
+        }
+    }
+    result.extra["hillLowest"] = lowest;
+    result.extra["hillHighest"] = highest;
+    // A piece is 0.3 m tall and lies level on ground that rises 0.05 m under it.
+    result.check(
+        slopeTaken && highEnd - lowEnd > 8.f && slopeReds > 500 && lowest > -0.2f && highest < 0.5f,
+        "hillside",
+        std::to_string(row) + " pieces dropped on a slope that rises " + num(highEnd - lowEnd) + " m in 24, under a map of 2.5 m cells, lie from " +
+            num(lowest) + " m to " + num(highest) + " m over it (" + std::to_string(slopeReds) + " pixels)");
+    session->onDraw = nullptr;
+    fs::remove_all(dir, ec);
+    return result;
+}
+
 } // namespace bench

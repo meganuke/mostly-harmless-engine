@@ -533,7 +533,7 @@ Cooks a mesh or texture again from its archived source, as Asset Library → Rei
 | `id` | string | The library id. |
 | `scale` | number, 1e-6 to 1000 | Meshes only. It is stored and baked, and the automatic fit of meshes larger than 1000 units is not used. Left out, the stored import scale is baked again. Textures and audio reject it. |
 | `restoreMaterials` | bool or number | `true` writes the cooked shading back onto the materials that already exist. |
-| `vertexColors` | bool | Meshes only. `false` cooks the mesh without the vertex colours of its file, `true` with them, as the Vertex colours box of the mesh in the Asset Library does. The choice is stored for later reimports. Left out, the mesh keeps what it has stored. |
+| `vertexColors` | bool | Meshes only. `false` cooks the mesh without the vertex colours of its file, `true` with them, as the Vertex colours box of the mesh in the Asset Library does. The choice is stored for later reimports. Left out, the mesh keeps what it has stored. When the reimport fails, the mesh keeps the `vertexColors` and the scale it had. |
 
 The answer of a mesh has `vertexColors`. A `vertexColors` that is not a bool, and any `vertexColors` for a texture or an audio clip, is `vertex_colors_invalid`.
 
@@ -2193,7 +2193,7 @@ Errors: `no_wind_on_node`, `bad_<setting>` for a value that is not a number. A r
 Gives the mesh a node draws a chain of bones, so a tail animator can move it: for a tail, a tentacle, a rope or a blade of grass modelled as one mesh with no skeleton.
 
 - It cooks a copy of the mesh with the bones into the library and draws it on the node in place of the other.
-- It makes the bones' nodes under the node: `Tail0`, `Tail1`... each the parent of the next, and `TailEnd`, which marks where the last bone ends. A tail animator finds its bones by name under the whole character, so the names are new to the character: without `boneName`, the first of `Tail`, `TailB`, `TailC`... that the character has no bone of.
+- It makes the bones' nodes under the node: `Tail0`, `Tail1`... each the parent of the next, and `TailEnd`, which marks where the last bone ends. A tail animator finds its bones by name under the whole character, so the names are new to the character: without `boneName`, the first of `Tail`, `TailB`, `TailC`... that the character has no bone of. Another character of the scene may have bones of the same names.
 - It puts an Animator on the node when there is none on it or over it, and adds a `Tail Animator` child with the chain already set. Configure the motion with `set_tail_animator` on that child.
 - The scene has to be saved first.
 
@@ -2209,7 +2209,7 @@ Gives the mesh a node draws a chain of bones, so a tail animator can move it: fo
 
 Returns `meshId` (the new mesh), `bones`, `firstBone`, `lastBone` and `tailAnimator` (the child's name).
 
-Errors: `no_mesh_on_node`, `already_skinned`, `bones_exist` (the character already has a bone of that name: the node, or a node over it that has an Animator on it or on a child), `bone_paths_too_long` (a bone's path holds the names of the bones before it and a mesh file keeps 1024 bytes of one: fewer bones or a shorter name), `bad_bones`, `bad_axis`, `bad_line`, `bad_points`, `bad_smoothness`, `bad_bone_name`, `empty_mesh`, `no_scene_path`, `prefab_edit_active`, `write_failed`, `library_failed`. A refused call changes nothing.
+Errors: `no_mesh_on_node`, `already_skinned`, `bones_exist` (the character already has a bone of that name. The character is the nearest node, from this one up, that has an Animator on it or on a child; over this node, a child that has an Animator and children of its own is another character and does not count), `bone_paths_too_long` (a bone's path holds the names of the bones before it and a mesh file keeps 1024 bytes of one: fewer bones or a shorter name), `bad_bones`, `bad_axis`, `bad_line`, `bad_points`, `bad_smoothness`, `bad_bone_name`, `empty_mesh`, `no_scene_path`, `prefab_edit_active`, `write_failed`, `library_failed`. A refused call changes nothing.
 
 ## Liquids
 
@@ -3157,7 +3157,7 @@ Then call `save_prefab_edit`, then `close_prefab_edit`. Instances already in sav
 | `scene_dirty` | The scene has unsaved changes and `saveScene` was not given. |
 | `scene_save_failed` | The scene could not be saved. |
 | `no_scene_path` | The scene has never been saved. Open a saved scene first. |
-| `prefab_edit_failed` | The file does not read, or an asset it names is missing. |
+| `prefab_edit_failed` | The file does not read, or an asset it names is missing. The mesh of a Mesh instances or a Virtual geometry object is not one of those: without it the prefab opens and that object draws nothing. |
 
 ### `save_prefab_edit`
 

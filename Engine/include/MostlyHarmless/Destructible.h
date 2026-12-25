@@ -384,6 +384,9 @@ private:
         // The middle of its blocks as it came off, in the destructible's own space: what
         // the parts of its body are placed about.
         vector3 centre;
+        // The body it had before it was made again without a block (chunkDamage), until the
+        // next update: the frame's contacts may still name that one.
+        std::uint32_t bodyBefore = 0;
         // Cut: its indices in the mesh, for each part.
         std::vector<std::uint32_t> offsets;
         std::vector<std::uint32_t> counts;
@@ -406,6 +409,11 @@ private:
     int damageChunks(const vector3& point, float reach, float amount, Node* by);
     // The body of a falling chunk made again from the blocks it still has, where it is.
     void remakeChunkBody(Chunk& chunk);
+    // A chunk that lay and lost a block: what is left may have rested on it, so it is a
+    // body again and comes to rest again.
+    void wakeChunk(Chunk& chunk);
+    // A dynamic body of a chunk's blocks at a pose. 0 when it cannot be made.
+    std::uint32_t makeChunkBody(const Chunk& chunk, const vector3& at, const quaternion& turned);
     // Takes a block's copy out of the list that draws its kind.
     void dropCopy(int index);
     void layDown(Chunk& chunk, bool gone);
@@ -544,6 +552,8 @@ private:
     Scene* m_effectScene = nullptr;
     // Appended. chunkDamage.
     bool m_chunkDamage = false;
+    // Appended. Whether m_effectScene is still there.
+    std::weak_ptr<void> m_effectSceneAlive;
 };
 
 } // namespace mh

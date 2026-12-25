@@ -429,6 +429,9 @@ public:
     // Whether a screen is still one of the scene's and active: for a picture that comes
     // some frames after it was drawn.
     bool hasCameraScreen(const CameraScreen* screen) const;
+    // Expired once the scene is gone: what a node object keeps beside a pointer to the scene
+    // it used, since a node taken out of its scene (Node::removeChild) may outlive it.
+    std::weak_ptr<void> alive() const { return m_alive; }
     // Holds every VideoPlayer (picture and sound) while the world is paused, and lets them
     // go on after. The game calls it when its pause changes.
     void setVideosHeld(bool held);
@@ -870,6 +873,9 @@ private:
     Camera* m_screenCamera = nullptr;
     float m_screenAspect = 0.f;
     std::size_t m_screenTurn = 0;
+    // Appended. Gone when the scene is: for whoever keeps a pointer to the scene and may
+    // outlive it (alive).
+    std::shared_ptr<void> m_alive = std::make_shared<char>('s');
 };
 
 } // namespace mh

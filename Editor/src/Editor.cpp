@@ -11799,6 +11799,8 @@ bool Editor::reimportLibraryAsset(
     }
     if (asset->type == "mesh")
     {
+        const float scaleBefore = asset->importScale;
+        const bool colorsBefore = asset->vertexColors;
         if (scale || vertexColors)
         {
             if (scale)
@@ -11825,6 +11827,19 @@ bool Editor::reimportLibraryAsset(
             if (error.empty())
             {
                 error = "reimport_failed";
+            }
+            // The cooked file is the one it was: the library says of it what it said.
+            asset = m_library.findOfType(id, "mesh");
+            if (asset && (scale || vertexColors) &&
+                (asset->importScale != scaleBefore || asset->vertexColors != colorsBefore))
+            {
+                asset->importScale = scaleBefore;
+                asset->vertexColors = colorsBefore;
+                if (m_importScaleEditId == id)
+                {
+                    m_importScaleEdit = scaleBefore > 0.f ? scaleBefore : 1.f;
+                }
+                m_library.save();
             }
             return false;
         }
@@ -12188,28 +12203,33 @@ bool Editor::skinNodeMeshToChain(
         return fail("no_mesh_on_node", "The node draws no mesh");
     }
     // A tail animator finds its bones by name under the character, which may be a node over
-    // this one: the highest that has an Animator on it or on a child. Two meshes of one
-    // character cannot both have a Tail0.
+    // this one: the nearest, from this node up, that has an Animator on it or on a child.
+    // Over this node, a child with an Animator and a tree of its own is another creature,
+    // and is passed by, as the tail animator passes it. Two meshes of one character cannot
+    // both have a Tail0; two characters can.
+    const auto animatorOn = [](const mh::Node& where) {
+        for (const auto& object : where.objects())
+        {
+            if (object && object->asAnimator())
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     mh::Node* character = &node;
-    for (mh::Node* above = &node; above; above = above->parent())
+    for (mh::Node* level = &node; level; level = level->parent())
     {
-        bool animated = false;
-        for (const auto& object : above->objects())
+        bool animated = animatorOn(*level);
+        for (const auto& child : level->children())
         {
-            animated = animated || (object && object->asAnimator());
+            animated = animated || (child && animatorOn(*child) && (level == &node || child->children().empty()));
         }
-        for (const auto& child : above->children())
+        if (animated)
         {
-            if (!child)
-            {
-                continue;
-            }
-            for (const auto& object : child->objects())
-            {
-                animated = animated || (object && object->asAnimator());
-            }
+            character = level;
+            break;
         }
-        character = animated ? above : character;
     }
     if (options.name.empty())
     {
@@ -13203,10 +13223,13 @@ bool Editor::renameSelectedLibraryAsset()
 namespace editor_detail
 {
 
+// optional: the meshes the prefab goes in without, their object drawing nothing: those of a
+// list of copies and of a virtual geometry.
 void collectPrefabAssets(
     const nlohmann::json& node,
     std::vector<std::string>& meshes,
-    std::vector<std::string>& materials)
+    std::vector<std::string>& materials,
+    std::vector<std::string>& optional)
 {
     if (!node.is_object())
     {
@@ -13241,7 +13264,7 @@ void collectPrefabAssets(
                 const std::string mesh = object["mesh"].get<std::string>();
                 if (!mesh.empty())
                 {
-                    meshes.push_back(mesh);
+                    (type == "particles" ? meshes : optional).push_back(mesh);
                 }
             }
             // A destructible: the mesh it is cut from and the material of its inside. Its
@@ -13281,7 +13304,7 @@ void collectPrefabAssets(
     {
         for (const auto& child : node["children"])
         {
-            collectPrefabAssets(child, meshes, materials);
+            collectPrefabAssets(child, meshes, materials, optional);
         }
     }
 }
@@ -13292,33 +13315,42 @@ bool Editor::ensurePrefabDependencies(const nlohmann::json& nodeJson, std::strin
 {
     std::vector<std::string> meshes;
     std::vector<std::string> materials;
-    collectPrefabAssets(nodeJson, meshes, materials);
-    for (const std::string& id : meshes)
-    {
+    std::vector<std::string> optional;
+    collectPrefabAssets(nodeJson, meshes, materials, optional);
+    const auto bringMesh = [this](const std::string& id) {
         if (scene().mesh(id) || ensureMeshInScene(id))
         {
-            continue;
+            return true;
         }
-        if (isPrimitiveAssetId(id))
+        if (!isPrimitiveAssetId(id))
         {
-            const PrimitiveKind kind = primitiveKindForId(id);
-            const auto contentDir = scene().sourcePath().parent_path();
-            const std::string relativeFile = projectContentRelative(primitiveFileName(kind));
-            const auto meshPath = projectCookedPath(contentDir, primitiveFileName(kind));
-            std::error_code ec;
-            std::filesystem::create_directories(meshPath.parent_path(), ec);
-            if (!std::filesystem::exists(meshPath, ec) && !writePrimitiveMesh(meshPath, kind))
-            {
-                missing = "mesh '" + id + "'";
-                return false;
-            }
-            if (scene().addMeshAsset(id, relativeFile))
-            {
-                continue;
-            }
+            return false;
         }
-        missing = "mesh '" + id + "'";
-        return false;
+        const PrimitiveKind kind = primitiveKindForId(id);
+        const auto contentDir = scene().sourcePath().parent_path();
+        const std::string relativeFile = projectContentRelative(primitiveFileName(kind));
+        const auto meshPath = projectCookedPath(contentDir, primitiveFileName(kind));
+        std::error_code ec;
+        std::filesystem::create_directories(meshPath.parent_path(), ec);
+        if (!std::filesystem::exists(meshPath, ec) && !writePrimitiveMesh(meshPath, kind))
+        {
+            return false;
+        }
+        return scene().addMeshAsset(id, relativeFile);
+    };
+    for (const std::string& id : meshes)
+    {
+        if (!bringMesh(id))
+        {
+            missing = "mesh '" + id + "'";
+            return false;
+        }
+    }
+    // Brought when the library has them; without, the prefab goes in and that object draws
+    // nothing.
+    for (const std::string& id : optional)
+    {
+        bringMesh(id);
     }
     for (const std::string& id : materials)
     {

@@ -46,7 +46,9 @@ Rubble::~Rubble()
 void Rubble::setCapacity(int pieces)
 {
     const int wanted = std::clamp(pieces, 1024, 262144);
-    m_runSize = std::max(wanted / kRuns, 8);
+    // Rounded up, so that the runs are never more than kRuns: the list the GPU is sent each
+    // frame has room for that many.
+    m_runSize = std::max((wanted + kRuns - 1) / kRuns, 8);
     m_capacity = m_runSize * std::max(wanted / m_runSize, 1);
     releaseGpu();
     clear();
@@ -73,6 +75,26 @@ void Rubble::clear()
     m_clearGpu = m_pieces != 0;
     m_sinceSpawn = 1.0e9f;
     ++m_stillStamp;
+}
+
+void Rubble::startOver()
+{
+    releaseGpu();
+    clear();
+    m_shapes.clear();
+    m_shared.clear();
+    m_shapeRuns.clear();
+    m_shapeOver.clear();
+    m_regionSet = false;
+    m_mapStale = true;
+    m_mapWidth = 0;
+    m_mapDepth = 0;
+    m_heights.clear();
+    m_low = {};
+    m_high = {};
+    m_floor = 0.f;
+    m_spawned = 0;
+    m_pendingDt = 0.f;
 }
 
 void Rubble::releaseGpu()

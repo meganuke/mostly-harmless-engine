@@ -1575,7 +1575,8 @@ def skin_mesh_chain(
     animator finds its bones by name under the whole character).
 
     Returns meshId (the new mesh), bones, firstBone, lastBone and tailAnimator (the child's name). Errors:
-    no_mesh_on_node, already_skinned, bones_exist (the character has a bone of that name), bone_paths_too_long
+    no_mesh_on_node, already_skinned, bones_exist (the character has a bone of that name; another character
+    of the scene may), bone_paths_too_long
     (a bone's path holds the names of the bones before it and a mesh file keeps 1024 bytes of one: fewer
     bones or a shorter name), bad_bones, bad_axis, bad_line, bad_points, bad_smoothness, bad_bone_name,
     empty_mesh, no_scene_path, prefab_edit_active, write_failed, library_failed. A refused call changes

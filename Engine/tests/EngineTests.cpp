@@ -10755,6 +10755,11 @@ void testDestructibleCollapse()
         // half a metre from the point.
         CHECK(built->damage(first, 0.3f, 60.f, world.shooter) == 0);
         CHECK(built->damage(first, 0.3f, 60.f, world.shooter) == 1);
+        // At once, before any update: the next ray of the frame goes through where the
+        // slab was, and what is left of the chunk is a body again, which may have rested
+        // on it.
+        CHECK(under(first) == world.ground);
+        CHECK(mh::Destructible::movingChunks() == 1 && built->chunkMoving(0) && physics.compoundCount() == 2);
         world.scene.update(1.f / 60.f);
         int told = 0;
         for (const mh::DestructibleEvent& event : built->events())
@@ -10773,11 +10778,135 @@ void testDestructibleCollapse()
         const mh::vector3 second{place.m[12], place.m[13], place.m[14]};
         CHECK((second - first).length() > 0.9f && (second - first).length() < 1.1f && under(second) == world.node);
         CHECK(physics.compoundCount() == 2 && built->standingCount() == 5);
+        // It comes to rest again, where it was, and lies as one static body again.
+        for (int i = 0; i < 120; ++i)
+        {
+            world.scene.update(1.f / 60.f);
+        }
+        CHECK(mh::Destructible::movingChunks() == 0 && !built->chunkMoving(0) && physics.compoundCount() == 2);
+        CHECK(built->chunkPlace(0, place) && (mh::vector3{place.m[12], place.m[13], place.m[14]} - second).length() < 0.1f && under(second) == world.node);
         // The rest of it, at once: no chunk has a place, and the body that lay is gone.
         CHECK(built->damage(second, 1.6f, 1000.f, world.shooter) == 2);
+        CHECK(under(second) == world.ground && physics.compoundCount() == 1);
         world.scene.update(1.f / 60.f);
         CHECK(!built->chunkPlace(0, place) && under(second) == world.ground && physics.compoundCount() == 1);
-        CHECK(built->standingCount() == 5 && built->block(0).standing);
+        CHECK(built->standingCount() == 5 && built->block(0).standing && mh::Destructible::movingChunks() == 0);
+    }
+    // A block on another, lying as one chunk: the lower one broken, the upper one falls. It
+    // is not left in the air, solid and drawn.
+    {
+        World world;
+        make(world);
+        mh::Destructible* built = world.frame;
+        mh::PhysicsWorld& physics = world.scene.physics();
+        std::vector<mh::DestructibleBlock> pillar(3);
+        pillar[0].position = {0.f, 0.5f, 0.f};
+        pillar[0].halfExtents = {0.25f, 0.5f, 0.25f};
+        pillar[1].position = {0.f, 1.5f, 0.f};
+        pillar[1].halfExtents = {0.5f, 0.5f, 0.5f};
+        pillar[2].position = {0.f, 2.5f, 0.f};
+        pillar[2].halfExtents = {0.5f, 0.5f, 0.5f};
+        built->setBlocks(pillar);
+        built->setWarning(0.f);
+        built->setChunkDamage(true);
+        world.scene.update(1.f / 60.f);
+        // The post under them gone, the two come off as one chunk, fall a metre and lie,
+        // one on the other.
+        CHECK(built->breakBlock(0, world.shooter) && built->chunkCount() == 1);
+        for (int i = 0; i < 240; ++i)
+        {
+            world.scene.update(1.f / 60.f);
+        }
+        CHECK(mh::Destructible::movingChunks() == 0 && !built->chunkMoving(0));
+        mh::Matrix4 place;
+        CHECK(built->chunkPlace(0, place));
+        const mh::vector3 lower{place.m[12], place.m[13], place.m[14]};
+        mh::PhysicsHit hit;
+        const auto top = [&]() {
+            return physics.raycast({lower.x, 6.f, lower.z}, {0.f, -1.f, 0.f}, 8.f, hit) && hit.node == world.node ? 6.f - hit.t : -1.f;
+        };
+        CHECK(lower.y > 0.4f && lower.y < 0.6f && top() > 1.9f && top() < 2.1f);
+        // The lower one alone: the upper is half a metre from the point.
+        CHECK(built->damage(lower, 0.3f, 1000.f, world.shooter) == 1);
+        // From the side, through where it was: nothing of the building.
+        CHECK(!(physics.raycast({lower.x - 3.f, lower.y, lower.z}, {1.f, 0.f, 0.f}, 6.f, hit) && hit.node == world.node));
+        CHECK(mh::Destructible::movingChunks() == 1 && built->chunkMoving(0));
+        for (int i = 0; i < 240; ++i)
+        {
+            world.scene.update(1.f / 60.f);
+        }
+        // The upper one is on the ground, lying again.
+        CHECK(mh::Destructible::movingChunks() == 0 && !built->chunkMoving(0) && built->chunkPlace(0, place));
+        CHECK(place.m[13] > 0.4f && place.m[13] < 0.6f && top() > 0.9f && top() < 1.1f);
+    }
+    // A ray cast after the frame's physics finds a falling chunk where the physics has it,
+    // and the damage at that point reaches it: it is not measured against where the last
+    // update saw the chunk.
+    {
+        World world;
+        make(world);
+        mh::Destructible* built = world.frame;
+        mh::PhysicsWorld& physics = world.scene.physics();
+        built->setWarning(0.f);
+        built->setChunkDamage(true);
+        CHECK(built->breakBlock(1, world.shooter) && built->chunkCount() == 1);
+        for (int i = 0; i < 12; ++i)
+        {
+            world.scene.update(1.f / 60.f);
+        }
+        mh::Matrix4 place;
+        CHECK(built->chunkPlace(0, place) && built->chunkMoving(0));
+        const float seen = place.m[13];
+        // The physics goes on, and the destructible has not been updated since.
+        for (int i = 0; i < 12; ++i)
+        {
+            physics.step(1.f / 60.f, world.scene.root(), true);
+        }
+        mh::PhysicsHit hit;
+        CHECK(physics.raycast({5.f, 9.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && hit.node == world.node);
+        const mh::vector3 struck{5.f, 9.f - hit.t, 0.f};
+        // The top of the middle slab, well under where the update saw the chunk.
+        CHECK(struck.y < seen - 0.3f && struck.y > 0.5f);
+        CHECK(built->damage(struck, 0.05f, 1000.f, world.shooter) == 1);
+        CHECK(!built->block(7).standing && built->chunkMoving(0));
+    }
+    // A chunk that loses a block in the frame it lands still tells what it landed on: its
+    // body is made again, and what the body it had met in that frame is the chunk's.
+    {
+        World world;
+        make(world);
+        mh::Destructible* built = world.frame;
+        mh::PhysicsWorld& physics = world.scene.physics();
+        built->setWarning(0.f);
+        built->setChunkDamage(true);
+        CHECK(built->breakBlock(1, world.shooter) && built->chunkCount() == 1);
+        world.scene.update(1.f / 60.f);
+        // The physics alone, until the chunk meets the ground.
+        bool landed = false;
+        for (int i = 0; i < 240 && !landed; ++i)
+        {
+            physics.step(1.f / 60.f, world.scene.root(), true);
+            for (const mh::PhysicsContact& contact : physics.frameContacts())
+            {
+                landed = landed || (contact.compound != 0 && contact.other == world.ground);
+            }
+        }
+        CHECK(landed);
+        // Hit in that frame, before the destructible has read the frame's contacts.
+        mh::PhysicsHit hit;
+        CHECK(physics.raycast({5.f, 9.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && hit.node == world.node);
+        CHECK(built->damage({5.f, 9.f - hit.t, 0.f}, 0.05f, 1000.f, world.shooter) == 1);
+        // No time passes: the frame's contacts are the ones the body it had made.
+        bool told = false;
+        for (int i = 0; i < 2; ++i)
+        {
+            world.scene.update(0.f);
+            for (const mh::DestructibleEvent& event : built->events())
+            {
+                told = told || (event.type == mh::DestructibleEventType::Impact && event.other == world.ground && event.by == world.shooter);
+            }
+        }
+        CHECK(told);
     }
     // A chunk hit as it falls goes on falling with the blocks it has left.
     {
@@ -11019,6 +11148,15 @@ void testRubble()
         CHECK(rubble.capacity() == 1024 && rubble.runSize() == 8 && rubble.runCount() == 128);
         rubble.setCapacity(1 << 24);
         CHECK(rubble.capacity() == 262144 && rubble.runSize() == 256 && rubble.runCount() == 1024);
+        // Never more runs than the list of a frame's new pieces has room for: 9215 pieces in
+        // runs of 8 would be 1151 of them.
+        rubble.setCapacity(9215);
+        CHECK(rubble.runSize() == 9 && rubble.capacity() == 9207 && rubble.runCount() == 1023);
+        for (const int pieces : {1025, 4097, 8191, 8193, 65535, 65537, 100000, 262143})
+        {
+            rubble.setCapacity(pieces);
+            CHECK(rubble.runCount() <= mh::Rubble::kRuns && rubble.capacity() <= pieces && rubble.capacity() > pieces - rubble.runSize() - 1024);
+        }
         CHECK(rubble.castShadows());
         rubble.setCapacity(1024);
         const mh::RubbleShape first = shapeOf(1.f);
@@ -11592,12 +11730,79 @@ void testDestructibleEffects()
             scene.flushDestroyed();
             CHECK(scene.poolLive("Thud") == 0 && scene.poolLive("Dust") == 0);
         }
-        // Another scene read into this one has rubble of its own: not the map of this
-        // one's ground, nor the shapes of its meshes.
-        scene.rubble().setCapacity(2048);
+        // A destructible kept after its scene is gone has no pool to give its effects back
+        // to, and asks nothing of the scene.
+        {
+            std::unique_ptr<mh::Node> kept;
+            std::weak_ptr<void> there;
+            {
+                mh::Scene other;
+                CHECK(other.load(
+                    nlohmann::json::parse(R"({"name": "kept", "kind": "world3d", "nodes": [{"name": "Post", "objects": [{"type": "destructible",
+                        "warning": 0, "breakEffect": "Dust", "effectSeconds": 5}]}]})"),
+                    "kept.json", renderer, 1.f));
+                there = other.alive();
+                mh::Node* postNode = other.root().find("Post");
+                mh::Destructible* post = nullptr;
+                if (postNode)
+                {
+                    for (const auto& object : postNode->objects())
+                    {
+                        post = object && object->asDestructible() ? object->asDestructible() : post;
+                    }
+                }
+                CHECK(post && !there.expired());
+                if (post)
+                {
+                    std::vector<mh::DestructibleBlock> blocks(2);
+                    blocks[0].position = {0.f, 0.5f, 0.f};
+                    blocks[0].halfExtents = {0.5f, 0.5f, 0.5f};
+                    blocks[1].position = {1.f, 0.5f, 0.f};
+                    blocks[1].halfExtents = {0.5f, 0.5f, 0.5f};
+                    post->setBlocks(blocks);
+                    other.update(1.f / 60.f);
+                    CHECK(post->breakBlock(0));
+                    other.update(1.f / 60.f);
+                    CHECK(post->effectCount() == 1 && other.poolLive("Dust") == 1);
+                    kept = other.root().removeChild(postNode);
+                }
+            }
+            CHECK(there.expired());
+            kept.reset();
+        }
+        // Another scene read into this one starts its rubble over: not the map of this
+        // one's ground, nor the shapes of its meshes. What the game set stays, and the
+        // rubble is the one it was, for whoever kept the reference.
+        mh::Rubble& before = scene.rubble();
+        before.setCapacity(2048);
+        {
+            // A shape of this scene's, a piece of it, and its ground.
+            mh::RubbleShape shape;
+            shape.mesh = std::make_shared<mh::Mesh>();
+            mh::Vertex vertex{};
+            shape.mesh->setVertices({vertex, vertex, vertex});
+            shape.mesh->setIndices({0, 1, 2});
+            shape.ranges = {{0, 3}};
+            shape.materialIds = {"Stone"};
+            shape.halfExtents = {0.2f, 0.1f, 0.3f};
+            shape.volume = 0.02f;
+            const int made = before.addShape(shape);
+            before.shareShapes("wall", {made});
+            before.spawn(made, mh::Matrix4::identity(), {}, {});
+            before.setFloor(3.f);
+        }
+        CHECK(before.shapeCount() == 1 && before.spawned() == 1 && before.placesTaken() == 1 && before.sharedShapes("wall"));
+        before.setCastShadows(false);
+        before.setBounce(0.5f);
+        before.setFriction(0.1f);
+        before.setRestSpeed(0.9f);
+        before.setMaxFlight(4.f);
         CHECK(scene.rubble().capacity() == 2048);
         CHECK(scene.load(nlohmann::json::parse(R"({"name": "next", "kind": "world3d", "nodes": []})"), "next.json", renderer, 1.f));
-        CHECK(scene.rubble().capacity() == 65536 && scene.rubble().shapeCount() == 0);
+        CHECK(&scene.rubble() == &before && scene.rubble().shapeCount() == 0 && scene.rubble().spawned() == 0 && scene.rubble().placesTaken() == 0);
+        CHECK(!scene.rubble().sharedShapes("wall") && scene.rubble().waiting() == 0);
+        CHECK(scene.rubble().capacity() == 2048 && !scene.rubble().castShadows() && near(scene.rubble().bounce(), 0.5f) &&
+              near(scene.rubble().friction(), 0.1f) && near(scene.rubble().restSpeed(), 0.9f) && near(scene.rubble().maxFlight(), 4.f));
     }
     {
         // An effect with a sound is heard every time it comes out of its pool, not only the

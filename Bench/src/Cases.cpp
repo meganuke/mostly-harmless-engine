@@ -75,6 +75,7 @@ CaseResult runT59(Session* session);
 CaseResult runT60(Session* session);
 CaseResult runT61(Session* session);
 CaseResult runT62(Session* session);
+CaseResult runT63(Session* session);
 
 namespace
 {
@@ -143,6 +144,7 @@ const CaseDesc kCases[] = {
     {"T53", "The copies of a MeshInstances under Toon and under Watercolor comic: boxes under a lamp shot as loose meshes and as copies, one picture against the other, and tiles of fine noise that the painted surface's filter flattens on the copies as on the loose meshes.", true, true, runT53},
     {"T54", "Water that mirrors, keeps its level and runs: a lake before a red wall with its mirror off and on, the same lake after a rain of splashes, and a thin slab of liquid on a stone left as it lands and made to run off.", true, true, runT54},
     {"T55", "The air a lamp lights and the fog's shade: a spot and a point light with their own light shafts off and on, each with something in its light casting a shadow through the air or not, and a fog under a roof that keeps or loses the sky's colour and the sun's glow.", true, true, runT55},
+    {"T63", "Rubble and the ground it is given: pieces thrown at the ground in a long frame, pieces heaped against a wall, and pieces on a hillside under a map of large cells.", true, true, runT63},
     {"T62", "A terrain painted and sculpted: discs of three layers and half a coat painted on flat ground and a mound raised in it, seen from above, then cleared; and what a touch of the brush costs.", true, true, runT62},
     {"T61", "A camera on a screen: a monitor that shows what a second camera sees, the picture on it the right way up and round, the shape each camera draws in, and what a picture costs.", true, true, runT61},
     {"T60", "Rubble that heaps: a post of 24 blocks broken at once over one cell of the rubble's map, whose 384 pieces have to lie as a mound and not stand as a tower.", true, true, runT60},

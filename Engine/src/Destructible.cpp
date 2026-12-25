@@ -210,8 +210,12 @@ void startEffectSounds(Node& node)
         Sound* sound = object ? object->asSound() : nullptr;
         if (sound && sound->playOnLoad())
         {
+            // Placed, started, and placed again: a sound with several clips takes another
+            // clip and a new source when it plays, which would be heard from the world's
+            // origin until the next update.
             sound->update(node.worldMatrix());
             sound->play();
+            sound->update(node.worldMatrix());
         }
     }
     for (const auto& child : node.children())
@@ -258,6 +262,7 @@ void Destructible::runEffects(Scene& scene, float dt)
             startEffectSounds(*made);
             m_effects.push_back({made, made->generation(), m_effectSeconds});
             m_effectScene = &scene;
+            m_effectSceneAlive = scene.alive();
         }
     }
     m_effectRequests.clear();
@@ -1107,6 +1112,17 @@ int Destructible::damageChunks(const vector3& point, float reach, float amount, 
         {
             continue;
         }
+        // Where a falling chunk is now, not where the last update found it: a ray cast after
+        // the frame's physics hit it where the physics has it.
+        if (chunk.moving && world && chunk.body != 0 && m_world->compoundAlive(chunk.body))
+        {
+            vector3 at;
+            quaternion turned;
+            if (m_world->compoundPose(chunk.body, at, turned))
+            {
+                chunk.moved = placeOf(at, turned) * chunk.cameOff;
+            }
+        }
         // The point as the chunk's blocks would have it had the chunk not moved.
         const Matrix4 lies = chunk.moved * placed;
         const vector3 local = transformed(lies.inverse(), point);
@@ -1159,6 +1175,12 @@ int Destructible::damageChunks(const vector3& point, float reach, float amount, 
             chunk.mass = std::max(chunk.mass - block.mass, 0.f);
             m_state[static_cast<std::size_t>(index)] = kGone;
             dropCopy(index);
+            if (lying && !chunk.small && world && m_rubble != 0 && m_world->compoundAlive(m_rubble))
+            {
+                // Out of the body that lies at once: the next ray of the same frame goes
+                // through where it was.
+                m_world->removeCompoundPart(m_rubble, static_cast<std::uint32_t>(index) + 1u);
+            }
             if (world)
             {
                 // What rested on it is woken.
@@ -1178,26 +1200,26 @@ int Destructible::damageChunks(const vector3& point, float reach, float amount, 
         {
             remakeChunkBody(chunk);
         }
-        // What lies is one static body of all the heavy chunks: made again without them.
-        m_rubbleStale = m_rubbleStale || (lying && !chunk.small);
+        else
+        {
+            wakeChunk(chunk);
+        }
+    }
+    if (world && m_rubble != 0 && m_world->compoundAlive(m_rubble) && m_world->compoundPartCount(m_rubble) == 0)
+    {
+        // Nothing lies any more.
+        m_world->destroyCompound(m_rubble);
+        m_rubble = 0;
     }
     return count;
 }
 
-void Destructible::remakeChunkBody(Chunk& chunk)
+std::uint32_t Destructible::makeChunkBody(const Chunk& chunk, const vector3& at, const quaternion& turned)
 {
     Node* owner = node();
-    if (!owner || !m_world || m_worldAlive.expired() || chunk.body == 0 || !m_world->compoundAlive(chunk.body))
+    if (!owner || !m_world || m_worldAlive.expired() || chunk.blocks.empty())
     {
-        return;
-    }
-    vector3 at;
-    quaternion turned;
-    vector3 linear;
-    vector3 angular;
-    if (!m_world->compoundPose(chunk.body, at, turned) || !m_world->compoundVelocity(chunk.body, linear, angular))
-    {
-        return;
+        return 0;
     }
     // As comeOff makes it, about the same middle, so that the chunk's place still holds.
     const MeshInstance pose = meshInstanceFrom(owner->worldMatrix());
@@ -1228,7 +1250,55 @@ void Destructible::remakeChunkBody(Chunk& chunk)
     desc.layer = chunk.small ? m_smallChunkLayer : m_chunkLayer;
     desc.owner = owner;
     desc.contactReports = true;
-    const std::uint32_t body = m_world->createCompound(desc);
+    return m_world->createCompound(desc);
+}
+
+void Destructible::wakeChunk(Chunk& chunk)
+{
+    const bool world = node() && m_world && !m_worldAlive.expired();
+    // With no world to fall in, or one chunk too many falling, it stays as it lies.
+    if (!world || chunk.moving || chunk.blocks.empty() || g_movingChunks >= g_maxMovingChunks)
+    {
+        return;
+    }
+    // Where it lies is where its body was when it came to rest.
+    const MeshInstance where = meshInstanceFrom(chunk.moved * chunk.cameOff.inverse());
+    const std::uint32_t body = makeChunkBody(chunk, where.position, where.rotation);
+    if (body == 0)
+    {
+        return;
+    }
+    if (!chunk.small && m_rubble != 0 && m_world->compoundAlive(m_rubble))
+    {
+        // Out of the body that lies: it is one of its own again.
+        for (const int index : chunk.blocks)
+        {
+            m_world->removeCompoundPart(m_rubble, static_cast<std::uint32_t>(index) + 1u);
+        }
+    }
+    chunk.body = body;
+    chunk.moving = true;
+    chunk.still = 0;
+    chunk.shatter = false;
+    ++g_movingChunks;
+}
+
+void Destructible::remakeChunkBody(Chunk& chunk)
+{
+    Node* owner = node();
+    if (!owner || !m_world || m_worldAlive.expired() || chunk.body == 0 || !m_world->compoundAlive(chunk.body))
+    {
+        return;
+    }
+    vector3 at;
+    quaternion turned;
+    vector3 linear;
+    vector3 angular;
+    if (!m_world->compoundPose(chunk.body, at, turned) || !m_world->compoundVelocity(chunk.body, linear, angular))
+    {
+        return;
+    }
+    const std::uint32_t body = makeChunkBody(chunk, at, turned);
     if (body == 0)
     {
         // The one it has stays, with the part of the block that went.
@@ -1236,6 +1306,8 @@ void Destructible::remakeChunkBody(Chunk& chunk)
     }
     m_world->setCompoundVelocity(body, linear, angular);
     m_world->destroyCompound(chunk.body);
+    // What the body it had met in the frame's ticks is still to be told (updateChunks).
+    chunk.bodyBefore = chunk.bodyBefore != 0 ? chunk.bodyBefore : chunk.body;
     chunk.body = body;
     chunk.still = 0;
 }
@@ -2178,7 +2250,7 @@ void Destructible::updateChunks()
             }
             for (Chunk& chunk : m_chunks)
             {
-                if (chunk.body != contact.compound)
+                if (chunk.body != contact.compound && (chunk.bodyBefore == 0 || chunk.bodyBefore != contact.compound))
                 {
                     continue;
                 }
@@ -2208,6 +2280,8 @@ void Destructible::updateChunks()
     const float floorY = worldPoint({0.f, m_baseY, 0.f}).y;
     for (Chunk& chunk : m_chunks)
     {
+        // The frame's contacts have been told: the body it had is nobody's name any more.
+        chunk.bodyBefore = 0;
         if (!chunk.moving)
         {
             continue;
@@ -2654,8 +2728,9 @@ void Destructible::releaseGpu()
 void Destructible::onDetached()
 {
     // The effects it has out go back to their pools: nothing else would give them back, and
-    // a pool with a limit would run dry.
-    if (m_effectScene)
+    // a pool with a limit would run dry. A node kept after its scene is gone has no pool to
+    // give them back to.
+    if (m_effectScene && !m_effectSceneAlive.expired())
     {
         for (const LiveEffect& effect : m_effects)
         {
@@ -2668,6 +2743,7 @@ void Destructible::onDetached()
     m_effects.clear();
     m_effectRequests.clear();
     m_effectScene = nullptr;
+    m_effectSceneAlive.reset();
     releaseGpu();
     dropChunks();
     dropBody();

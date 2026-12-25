@@ -82,7 +82,7 @@ Copies already in saved scenes do not change. Linked instances follow the prefab
 | `scene_dirty` | The scene has unsaved changes and `saveScene` was not given. |
 | `scene_save_failed` | The scene could not be saved. |
 | `no_scene_path` | The open scene has never been saved. Open a saved scene first. |
-| `prefab_edit_failed` | The file does not read, or an asset it names is missing. |
+| `prefab_edit_failed` | The file does not read, or an asset it names is missing. The mesh of a Mesh instances or a Virtual geometry object is not one of those: without it the prefab opens and that object draws nothing. |
 | `not_editing_prefab` | `save_prefab_edit` or `close_prefab_edit` with no prefab open. |
 | `prefab_needs_one_root` | A world prefab is one node with what hangs from it: delete or reparent the others. |
 | `prefab_save_failed` | The prefab file could not be written. |

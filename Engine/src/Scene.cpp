@@ -14833,8 +14833,12 @@ bool Scene::load(const nlohmann::json& json, const std::filesystem::path& source
         m_root->setScene(this);
     }
     // The rubble of the scene that was there, its map of that scene's ground and the shapes
-    // of that scene's meshes, and the lists of its destructibles' pieces, go with it.
-    m_rubbleSystem.reset();
+    // of that scene's meshes, and the lists of its destructibles' pieces, go with it. The
+    // object stays, with what the game set on it: a reference to it kept by the game is good.
+    if (m_rubbleSystem)
+    {
+        m_rubbleSystem->startOver();
+    }
     m_pieceBatches.reset();
     m_meshAssets = std::move(pending.meshAssets);
     m_materials = std::move(pending.materials);

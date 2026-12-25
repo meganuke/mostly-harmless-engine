@@ -99,6 +99,10 @@ public:
     void spawn(int shape, const Matrix4& world, const vector3& velocity, const vector3& spin);
     // Lets go of every piece.
     void clear();
+    // For another scene in the same place (Scene::load): the pieces, the shapes and the map
+    // of the ground go, which were that scene's. What the game set stays: the capacity, the
+    // bounce, the friction, the rest speed, the longest flight, the shadows.
+    void startOver();
 
     // Pieces begun since it was made or cleared, the places taken now (a piece that has
     // been let go by the GPU still holds its place), and the pieces waiting for a frame.
