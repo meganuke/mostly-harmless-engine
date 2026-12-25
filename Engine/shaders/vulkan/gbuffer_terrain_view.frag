@@ -5,6 +5,7 @@
 layout(location = 0) in vec3 vN;
 layout(location = 1) in vec3 vWorldPos;
 layout(location = 2) in float vLocalY;
+layout(location = 3) in vec4 vPaint;
 
 layout(location = 0) out vec4 outAlbedo;
 layout(location = 1) out vec3 outNormal;
@@ -65,6 +66,15 @@ void main()
     wDirt /= sum;
     wRock /= sum;
     wSnow /= sum;
+
+    // What was painted there goes over the blend (terrain_blend.glsl says how it is kept).
+    float painted = clamp(1.0 - vPaint.a, 0.0, 1.0);
+    vec4 coat = vec4(vPaint.rgb, max(0.0, 1.0 - vPaint.r - vPaint.g - vPaint.b));
+    coat /= max(coat.x + coat.y + coat.z + coat.w, 1e-5);
+    wGrass = mix(wGrass, coat.x, painted);
+    wDirt = mix(wDirt, coat.y, painted);
+    wRock = mix(wRock, coat.z, painted);
+    wSnow = mix(wSnow, coat.w, painted);
 
     vec3 c0 = mixLayer(
         texture(uGrass, vWorldPos.xz * tiling).rgb,

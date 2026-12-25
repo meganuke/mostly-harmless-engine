@@ -3191,13 +3191,15 @@ VkPipeline VulkanPipelines::createGeometryPipeline(
     std::uint32_t bindingCount = 1;
     std::uint32_t attrCount = 5;
     // The vertex colour, for the surface shaders that read it: every style's own tints the
-    // albedo with it. The others (terrain, debug) are not handed an attribute they would
-    // leave unused, which the validation layers report for every such pipeline.
+    // albedo with it, and a terrain's has its paint there. The others (debug) are not handed
+    // an attribute they would leave unused, which the validation layers report for every
+    // such pipeline.
     const char* sourceName = opaqueShaderSource(shaderName.c_str());
     static const char* const kTinted[] = {
         "gbuffer", "gbuffer_cutout", "gbuffer_disney", "gbuffer_disney_cutout", "gbuffer_comic", "gbuffer_comic_cutout",
         "gbuffer_comic_nonormal", "gbuffer_comic_nonormal_cutout", "gbuffer_watercolor", "gbuffer_watercolor_cutout",
-        "gbuffer_toon", "gbuffer_toon_cutout"};
+        "gbuffer_toon", "gbuffer_toon_cutout", "gbuffer_terrain", "gbuffer_terrain_disney", "gbuffer_terrain_comic",
+        "gbuffer_terrain_comic_nonormal", "gbuffer_terrain_watercolor", "gbuffer_terrain_toon"};
     bool tinted = false;
     for (const char* name : kTinted)
     {

@@ -1,5 +1,8 @@
 // Height and slope blend of four albedo layers. The caller supplies the
 // scalars because OpenGL uses uniforms and Vulkan uses push constants.
+// paint is the vertex colour (Terrain::paint): the share of the first three layers in what
+// was painted there, the fourth having the rest, and in alpha 1 less how much of the place
+// is paint. (1, 1, 1, 1), a vertex nobody painted, leaves the blend as it is.
 
 vec3 mhSampleTerrainLayer(sampler2D tex, vec3 worldPos, vec3 n, float tiling, float triStrength, float slope)
 {
@@ -36,7 +39,8 @@ vec3 mhTerrainBlend(
     float slopeStart,
     float slopeFull,
     float triStrength,
-    vec3 colorTint)
+    vec3 colorTint,
+    vec4 paint)
 {
     float maxH = max(maxHeight, 1e-3);
     float height01 = clamp(localY / maxH, 0.0, 1.0);
@@ -65,6 +69,14 @@ vec3 mhTerrainBlend(
     wDirt /= sum;
     wRock /= sum;
     wSnow /= sum;
+
+    float painted = clamp(1.0 - paint.a, 0.0, 1.0);
+    vec4 coat = vec4(paint.rgb, max(0.0, 1.0 - paint.r - paint.g - paint.b));
+    coat /= max(coat.x + coat.y + coat.z + coat.w, 1e-5);
+    wGrass = mix(wGrass, coat.x, painted);
+    wDirt = mix(wDirt, coat.y, painted);
+    wRock = mix(wRock, coat.z, painted);
+    wSnow = mix(wSnow, coat.w, painted);
 
     vec3 c0 = mhSampleTerrainLayer(grass, worldPos, n, tiling, triStrength, slope);
     vec3 c1 = mhSampleTerrainLayer(dirt, worldPos, n, tiling, triStrength, slope);

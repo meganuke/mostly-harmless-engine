@@ -5,6 +5,7 @@ in vec2 vTexCoord;
 in vec3 vN;
 in vec3 vWorldPos;
 in float vLocalY;
+in vec4 vPaint;
 
 // Layer albedos (grass/dirt/rock/snow). Style channels come from the material scalars.
 uniform sampler2D uAlbedo;
@@ -38,7 +39,7 @@ void main()
         uMaxHeight, uWorldTiling,
         uHeightDirtStart, uHeightRockStart, uHeightSnowStart,
         uSlopeStart, uSlopeFull, uTriplanarStrength,
-        uColor);
+        uColor, vPaint);
 
     // albedo.a = specular, normal.z = ink. Geometric normal, same as the mesh shader.
     outAlbedo = vec4(blended, uStyleMetallic);

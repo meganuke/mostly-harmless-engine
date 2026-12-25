@@ -5,6 +5,7 @@ in vec2 vTexCoord;
 in vec3 vN;
 in vec3 vWorldPos;
 in float vLocalY;
+in vec4 vPaint;
 
 // Layer albedos (grass/dirt/rock/snow). Style channels come from the material scalars.
 uniform sampler2D uAlbedo;
@@ -40,7 +41,7 @@ void main()
         uMaxHeight, uWorldTiling,
         uHeightDirtStart, uHeightRockStart, uHeightSnowStart,
         uSlopeStart, uSlopeFull, uTriplanarStrength,
-        uColor);
+        uColor, vPaint);
 
     // The layers are blended already, so the wash has no one texture to filter: the terrain
     // keeps its colour.

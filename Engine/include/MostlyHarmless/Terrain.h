@@ -5,6 +5,7 @@
 #include "MostlyHarmless/NodeObject.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 namespace mh
@@ -14,6 +15,19 @@ class Material;
 class Node;
 class Scene;
 class Texture;
+
+/// What a sculpting brush does to the ground under it (Terrain::sculpt).
+enum class TerrainSculpt
+{
+    /// Up by `amount` metres at its middle.
+    Raise,
+    /// Down by `amount` metres at its middle.
+    Lower,
+    /// Toward the mean of the ground round each sample, by `amount` (0 to 1) of the way.
+    Smooth,
+    /// Toward the height `target`, by `amount` (0 to 1) of the way.
+    Flatten
+};
 
 /// Procedural heightmap terrain: seeded Perlin/FBM -> grid Mesh + Jolt HeightField.
 /// Defaults lean toward playable cost (257). API accepts up to 4097 (multi-GB peak RAM + long regen).
@@ -125,6 +139,43 @@ public:
     /// before regenerate has built it.
     bool heightAt(float x, float z, float& height) const;
 
+    /// Edits over the generated ground: heights added to the noise's, and layers painted
+    /// over the blend by height and slope. They are kept a sample of the grid each, saved
+    /// with the terrain in its scene, and brought to the new grid when the resolution
+    /// changes. All of these take a place in the terrain's own space, as heightAt does, and
+    /// answer false before regenerate has built it or when the brush touches no sample.
+    ///
+    /// sculpt: one touch of a brush `radius` metres wide. Its strength is whole within
+    /// (1 - falloff) of the radius and falls to nothing at the rim; falloff is 0 to 1.
+    bool sculpt(TerrainSculpt mode, float x, float z, float radius, float amount, float falloff = 0.5f, float target = 0.f);
+    /// paint: one touch of a brush that lays a layer (0 grass, 1 dirt, 2 rock, 3 snow) over
+    /// what is there, `opacity` (0 to 1) of it at the brush's middle. A layer below 0 takes
+    /// paint away instead, back to the blend by height and slope.
+    bool paint(int layer, float x, float z, float radius, float opacity, float falloff = 0.5f);
+    /// The mesh shows a touch at once. The collider is made again here, which takes longer:
+    /// after a stroke, or after each touch for ground that things stand on meanwhile.
+    void rebuildCollider();
+    bool colliderStale() const;
+    bool sculpted() const;
+    bool painted() const;
+    void clearSculpt();
+    void clearPaint();
+    /// How much the ground was moved at a place, in metres; and what it is painted with: the
+    /// share of each layer and how much of the sample is paint (0: none).
+    bool sculptAt(float x, float z, float& offset) const;
+    bool paintAt(float x, float z, float weights[kLayerCount], float& amount) const;
+    /// Where a ray first meets the ground, in the terrain's own space. For a brush that
+    /// follows the mouse.
+    bool rayHit(const vector3& origin, const vector3& direction, float maxDistance, vector3& out) const;
+    /// The edits as text, for the scene file: the grid they were made on, the sculpted
+    /// heights (with the metres one step of them is) and the paint. An empty text is none.
+    /// Setting them is followed by regenerate. False for a text that is not one of these.
+    int editResolution() const;
+    std::string sculptData(float& scale) const;
+    std::string paintData() const;
+    bool setSculptData(const std::string& data, float scale, int resolution);
+    bool setPaintData(const std::string& data, int resolution);
+
     Mesh* mesh() { return &m_mesh; }
     const Mesh* mesh() const { return &m_mesh; }
 
@@ -152,6 +203,12 @@ private:
     float m_slopeStart = kDefaultSlopeStart;
     float m_slopeFull = kDefaultSlopeFull;
     float m_triplanarStrength = kDefaultTriplanarStrength;
+
+    // Appended. The generated heights and what was sculpted and painted over them.
+    struct Edits;
+    std::unique_ptr<Edits> m_edits;
+    Edits& edits();
+    void refreshMesh();
 };
 
 /// Runtime helper. Creates a Terrain node under parent,

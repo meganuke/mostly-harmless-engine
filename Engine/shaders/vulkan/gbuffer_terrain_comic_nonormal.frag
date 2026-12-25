@@ -6,6 +6,7 @@ layout(location = 0) in vec2 vTexCoord;
 layout(location = 1) in vec3 vN;
 layout(location = 2) in vec3 vWorldPos;
 layout(location = 3) in float vLocalY;
+layout(location = 4) in vec4 vPaint;
 
 layout(location = 0) out vec4 outAlbedo;
 layout(location = 1) out vec4 outNormal;
@@ -37,7 +38,7 @@ void main()
         vWorldPos, N, vLocalY,
         u.terrain0.x, u.terrain0.y, u.terrain0.z, u.terrain0.w,
         u.terrain1.x, u.terrain1.y, u.terrain1.z, u.terrain1.w,
-        u.color.rgb);
+        u.color.rgb, vPaint);
 
     // albedo.a = specular, normal.z = ink. Geometric normal, same as the mesh shader.
     outAlbedo = vec4(blended, u.styleMetallic);

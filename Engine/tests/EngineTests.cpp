@@ -33508,6 +33508,187 @@ void testVideoStream()
 }
 
 // A VideoPlayer on a node with a mesh: the picture goes on the materials and comes off.
+// A terrain sculpted and painted: what a touch of each brush does to the ground and to its
+// mesh, the collider that follows, the ray a brush is aimed with, and the edits kept in the
+// scene file and brought to another grid.
+void testTerrainEdits()
+{
+    const auto terrainOn = [](mh::Node* node) {
+        mh::Terrain* found = nullptr;
+        for (const auto& object : node->objects())
+        {
+            found = object && object->asTerrain() ? object->asTerrain() : found;
+        }
+        return found;
+    };
+    mh::Scene scene;
+    scene.physics().setSingleThreaded(true);
+    // 64 m across with a sample every metre, on flat ground: maxHeight 0 leaves the noise out.
+    mh::Node* node = mh::GenerateTerrain(scene, nullptr, 64.f, 0.f, 3.f, 65, nullptr, 3u);
+    mh::Terrain* terrain = node ? terrainOn(node) : nullptr;
+    CHECK(terrain != nullptr);
+    if (!terrain)
+    {
+        return;
+    }
+    float height = -1.f;
+    CHECK(terrain->heightAt(32.f, 32.f, height) && near(height, 0.f));
+    CHECK(!terrain->sculpted() && !terrain->painted() && !terrain->colliderStale() && terrain->editResolution() == 0);
+    float scale = 1.f;
+    CHECK(terrain->sculptData(scale).empty() && terrain->paintData().empty());
+    const std::uint32_t versionBefore = terrain->mesh()->contentVersion();
+
+    // Raise: all of it within half the radius, none at the rim, and the mesh has it at once.
+    CHECK(terrain->sculpt(mh::TerrainSculpt::Raise, 32.f, 32.f, 8.f, 2.f, 0.5f));
+    CHECK(terrain->sculpted() && terrain->colliderStale() && terrain->mesh()->contentVersion() != versionBefore);
+    CHECK(terrain->heightAt(32.f, 32.f, height) && near(height, 2.f));
+    CHECK(terrain->heightAt(35.f, 32.f, height) && near(height, 2.f));
+    CHECK(terrain->heightAt(38.f, 32.f, height) && height > 0.2f && height < 1.8f);
+    CHECK(terrain->heightAt(40.f, 32.f, height) && near(height, 0.f));
+    CHECK(terrain->heightAt(45.f, 32.f, height) && near(height, 0.f));
+    const mh::Vertex& slope = terrain->mesh()->vertices()[32u * 65u + 38u];
+    CHECK(near(slope.position.y, height = slope.position.y) && slope.normal.x > 0.2f && slope.normal.y > 0.5f);
+    float moved = 0.f;
+    CHECK(terrain->sculptAt(32.f, 32.f, moved) && near(moved, 2.f) && terrain->sculptAt(50.f, 50.f, moved) && near(moved, 0.f));
+    CHECK(!terrain->sculptAt(-3.f, 0.f, moved));
+    // Off the terrain it touches nothing.
+    CHECK(!terrain->sculpt(mh::TerrainSculpt::Raise, -30.f, 32.f, 8.f, 2.f) && !terrain->sculpt(mh::TerrainSculpt::Raise, 32.f, 32.f, 0.f, 2.f));
+
+    // The collider is the old ground until it is asked for.
+    mh::Node* roots[1] = {&scene.root()};
+    scene.physics().sync(roots, 1, true);
+    mh::PhysicsHit hit;
+    const mh::vector3 corner = node->position();
+    CHECK(scene.physics().raycast({corner.x + 32.f, 20.f, corner.z + 32.f}, {0.f, -1.f, 0.f}, 50.f, hit) && near(hit.point.y, 0.f, 0.02f));
+    terrain->rebuildCollider();
+    CHECK(!terrain->colliderStale());
+    scene.physics().sync(roots, 1, true);
+    CHECK(scene.physics().raycast({corner.x + 32.f, 20.f, corner.z + 32.f}, {0.f, -1.f, 0.f}, 50.f, hit) && near(hit.point.y, 2.f, 0.02f));
+
+    // Lower takes it back; flatten goes part of the way to a height; smooth eases a spike.
+    CHECK(terrain->sculpt(mh::TerrainSculpt::Lower, 32.f, 32.f, 8.f, 0.5f, 0.5f));
+    CHECK(terrain->heightAt(32.f, 32.f, height) && near(height, 1.5f));
+    CHECK(terrain->sculpt(mh::TerrainSculpt::Flatten, 32.f, 32.f, 3.f, 0.5f, 0.f, 5.5f));
+    CHECK(terrain->heightAt(32.f, 32.f, height) && near(height, 3.5f));
+    CHECK(terrain->sculpt(mh::TerrainSculpt::Flatten, 32.f, 32.f, 3.f, 1.f, 0.f, 5.5f));
+    CHECK(terrain->heightAt(32.f, 32.f, height) && near(height, 5.5f));
+    CHECK(terrain->sculpt(mh::TerrainSculpt::Raise, 10.f, 10.f, 0.6f, 9.f, 0.f));
+    float spike = 0.f;
+    float beside = 0.f;
+    CHECK(terrain->heightAt(10.f, 10.f, spike) && near(spike, 9.f) && terrain->heightAt(11.f, 10.f, beside) && near(beside, 0.f));
+    CHECK(terrain->sculpt(mh::TerrainSculpt::Smooth, 10.f, 10.f, 3.f, 1.f, 0.f));
+    CHECK(terrain->heightAt(10.f, 10.f, spike) && near(spike, 1.f) && terrain->heightAt(11.f, 10.f, beside) && near(beside, 1.f));
+
+    // The ray of a brush: straight down, and at a slant onto the mound.
+    mh::vector3 at;
+    CHECK(terrain->rayHit({50.f, 30.f, 50.f}, {0.f, -1.f, 0.f}, 100.f, at) && near(at.x, 50.f, 0.01f) && near(at.y, 0.f, 0.01f));
+    CHECK(terrain->rayHit({32.f, 30.f, 32.f}, {0.f, -1.f, 0.f}, 100.f, at) && near(at.y, 5.5f, 0.02f));
+    CHECK(terrain->rayHit({10.f, 20.f, 50.f}, {1.f, -1.f, 0.f}, 100.f, at) && near(at.x, 30.f, 0.1f) && near(at.y, 0.f, 0.05f));
+    CHECK(!terrain->rayHit({32.f, 30.f, 32.f}, {0.f, 1.f, 0.f}, 100.f, at) && !terrain->rayHit({-50.f, 30.f, 32.f}, {0.f, -1.f, 0.f}, 100.f, at));
+    CHECK(!terrain->rayHit({32.f, -5.f, 32.f}, {0.f, -1.f, 0.f}, 100.f, at));
+
+    // Paint: a coat of rock, whole within the brush's middle; a second coat over part of it;
+    // and the vertex colour the shaders read.
+    float weights[mh::Terrain::kLayerCount] = {};
+    float amount = -1.f;
+    CHECK(terrain->paintAt(20.f, 40.f, weights, amount) && near(amount, 0.f));
+    // Paint moves no ground: a collider that is up to date stays so.
+    CHECK(terrain->colliderStale());
+    terrain->rebuildCollider();
+    const std::uint32_t beforePaint = terrain->mesh()->contentVersion();
+    CHECK(terrain->paint(2, 20.f, 40.f, 6.f, 1.f, 0.5f));
+    CHECK(terrain->painted() && terrain->mesh()->contentVersion() != beforePaint && !terrain->colliderStale());
+    CHECK(terrain->paintAt(20.f, 40.f, weights, amount) && near(amount, 1.f) && near(weights[2], 1.f) && near(weights[0], 0.f));
+    CHECK(terrain->paintAt(25.f, 40.f, weights, amount) && amount > 0.05f && amount < 0.95f && near(weights[2], 1.f, 0.02f));
+    CHECK(terrain->paintAt(27.f, 40.f, weights, amount) && near(amount, 0.f));
+    {
+        const mh::Vertex& whole = terrain->mesh()->vertices()[40u * 65u + 20u];
+        const mh::Vertex& plain = terrain->mesh()->vertices()[40u * 65u + 50u];
+        CHECK(near(whole.color.x, 0.f) && near(whole.color.y, 0.f) && near(whole.color.z, 1.f) && near(whole.alpha, 0.f));
+        CHECK(near(plain.color.x, 1.f) && near(plain.color.y, 1.f) && near(plain.color.z, 1.f) && near(plain.alpha, 1.f));
+    }
+    CHECK(terrain->paint(3, 20.f, 40.f, 2.f, 0.5f, 0.f));
+    CHECK(terrain->paintAt(20.f, 40.f, weights, amount) && near(amount, 1.f) && near(weights[2], 0.5f, 0.01f) && near(weights[3], 0.5f, 0.01f));
+    // Paint over ground that has none: only as much of the sample as the coat covers.
+    CHECK(terrain->paint(1, 50.f, 12.f, 2.f, 0.25f, 0.f));
+    CHECK(terrain->paintAt(50.f, 12.f, weights, amount) && near(amount, 0.25f, 0.01f) && near(weights[1], 1.f, 0.01f));
+    // Taking paint away, and a layer there is not.
+    CHECK(terrain->paint(-1, 50.f, 12.f, 2.f, 1.f, 0.f));
+    CHECK(terrain->paintAt(50.f, 12.f, weights, amount) && near(amount, 0.f));
+    CHECK(!terrain->paint(4, 20.f, 40.f, 2.f, 1.f) && !terrain->paint(2, 200.f, 40.f, 2.f, 1.f));
+
+    // The scene file keeps both, and a scene read from it has the same ground and paint.
+    const auto dir = std::filesystem::temp_directory_path() / "mh-engine-tests";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const auto path = dir / "terrain-edits.json";
+    NullRenderSystem renderer;
+    CHECK(scene.save(path));
+    {
+        std::ifstream in(path);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(text.find("\"sculpt\"") != std::string::npos && text.find("\"paint\"") != std::string::npos &&
+              text.find("\"editResolution\": 65") != std::string::npos);
+        // A few touches on 4225 samples: runs, not a number for each.
+        CHECK(text.size() < 12000);
+    }
+    mh::Scene loaded;
+    CHECK(loaded.load(path, renderer, 1.6f));
+    mh::Node* loadedNode = loaded.root().find("Terrain");
+    mh::Terrain* read = loadedNode ? terrainOn(loadedNode) : nullptr;
+    CHECK(read != nullptr && read->sculpted() && read->painted() && read->editResolution() == 65);
+    if (read)
+    {
+        CHECK(read->heightAt(32.f, 32.f, height) && near(height, 5.5f, 0.001f));
+        CHECK(read->heightAt(10.f, 10.f, height) && near(height, 1.f, 0.001f));
+        CHECK(read->heightAt(50.f, 50.f, height) && near(height, 0.f, 0.001f));
+        CHECK(read->paintAt(20.f, 40.f, weights, amount) && near(amount, 1.f) && near(weights[2], 0.5f, 0.01f) && near(weights[3], 0.5f, 0.01f));
+        CHECK(read->paintAt(27.f, 40.f, weights, amount) && near(amount, 0.f));
+        // Another grid, twice as fine: the edits come along.
+        read->setResolution(129);
+        read->regenerate();
+        CHECK(read->editResolution() == 129 && read->heightAt(32.f, 32.f, height) && near(height, 5.5f, 0.01f));
+        CHECK(read->heightAt(50.f, 50.f, height) && near(height, 0.f, 0.001f));
+        CHECK(read->paintAt(20.f, 40.f, weights, amount) && near(amount, 1.f, 0.01f) && near(weights[2], 0.5f, 0.02f));
+        // And cleared.
+        read->clearSculpt();
+        read->clearPaint();
+        CHECK(!read->sculpted() && !read->painted() && read->heightAt(32.f, 32.f, height) && near(height, 0.f));
+        CHECK(near(read->mesh()->vertices()[0].alpha, 1.f));
+        CHECK(loaded.save(path));
+        std::ifstream in(path);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(text.find("\"sculpt\"") == std::string::npos && text.find("\"paint\"") == std::string::npos &&
+              text.find("editResolution") == std::string::npos);
+    }
+    std::filesystem::remove(path, ec);
+
+    // Text that is not edits is refused and leaves what there was.
+    CHECK(!terrain->setSculptData("not base64!", 0.001f, 65) && !terrain->setSculptData("AAAA", 0.001f, 65));
+    CHECK(!terrain->setPaintData("AAAA", 65) && !terrain->setSculptData("AAAA", 0.f, 65) && !terrain->setPaintData("AAAA", 2));
+    CHECK(terrain->sculpted() && terrain->heightAt(32.f, 32.f, height) && near(height, 5.5f));
+    // What the text says, to a step of the heights.
+    const std::string kept = terrain->sculptData(scale);
+    CHECK(!kept.empty() && scale > 0.f && scale < 0.001f);
+    mh::Terrain other;
+    CHECK(other.setSculptData(kept, scale, 65) && other.sculpted() && other.editResolution() == 65);
+    CHECK(other.setSculptData("", 0.f, 0) && !other.sculpted());
+
+    // Hills: the noise's ground is under the edits, and is still what regenerate gives.
+    terrain->setMaxHeight(10.f);
+    terrain->regenerate();
+    float hill = 0.f;
+    CHECK(terrain->heightAt(50.f, 50.f, hill) && terrain->sculptAt(50.f, 50.f, moved) && near(moved, 0.f));
+    CHECK(terrain->sculpt(mh::TerrainSculpt::Raise, 50.f, 50.f, 2.f, 1.f, 0.f));
+    CHECK(terrain->heightAt(50.f, 50.f, height) && near(height, hill + 1.f, 0.001f));
+    terrain->setSeed(99u);
+    terrain->regenerate();
+    float otherHill = 0.f;
+    CHECK(terrain->sculptAt(50.f, 50.f, moved) && near(moved, 1.f) && terrain->heightAt(60.f, 5.f, otherHill));
+    terrain->clearSculpt();
+    CHECK(terrain->heightAt(50.f, 50.f, height) && terrain->sculptAt(50.f, 50.f, moved) && near(moved, 0.f));
+}
+
 // A CameraScreen: what a camera sees, on a mesh's materials. The game's part (BaseGame) is
 // played by hand here, with a renderer that keeps the size its textures were made at and the
 // pixels they were given.
@@ -43132,6 +43313,7 @@ int main()
         testVideoStream();
         testVideoPlayer();
         testCameraScreen();
+        testTerrainEdits();
         testPcmStream();
         std::printf(g_failed ? "%d check(s) failed\n" : "video checks passed\n", g_failed);
         return g_failed ? 1 : 0;
@@ -43186,6 +43368,7 @@ int main()
     testVideoStream();
     testVideoPlayer();
     testCameraScreen();
+    testTerrainEdits();
     testMeshInstances();
     testNavigation();
     testNavigationAvoidance();

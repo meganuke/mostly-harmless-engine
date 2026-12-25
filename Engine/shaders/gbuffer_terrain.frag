@@ -5,6 +5,7 @@ in vec2 vTexCoord;
 in vec3 vN;
 in vec3 vWorldPos;
 in float vLocalY;
+in vec4 vPaint;
 
 // For gbuffer_terrain these four slots are layer albedos (grass/dirt/rock/snow).
 uniform sampler2D uAlbedo;
@@ -36,7 +37,7 @@ void main()
         uMaxHeight, uWorldTiling,
         uHeightDirtStart, uHeightRockStart, uHeightSnowStart,
         uSlopeStart, uSlopeFull, uTriplanarStrength,
-        uColor);
+        uColor, vPaint);
 
     outAlbedo = vec4(blended, 0.0);
     outNormal = packNormal(N, 1.0);

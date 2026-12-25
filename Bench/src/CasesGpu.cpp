@@ -6,6 +6,7 @@
 #include "MostlyHarmless/Animator.h"
 #include "MostlyHarmless/BehaviourSystem.h"
 #include "MostlyHarmless/Camera.h"
+#include "MostlyHarmless/Terrain.h"
 #include "MostlyHarmless/Collider.h"
 #include "MostlyHarmless/ReactiveFog.h"
 #include "MostlyHarmless/Asset.h"
@@ -12815,6 +12816,244 @@ CaseResult runT61(Session* session)
         "a frame takes " + num(with) + " ms with the screen drawing every frame, " + num(everyFourth) + " ms (median) drawing every fourth, and " +
             num(without) + " ms with it off");
     session->onDraw = nullptr;
+    return result;
+}
+
+// T62: a terrain painted and sculpted, seen from straight above. The ground is flat, 64 m
+// across, and its four layers are plain colours: grass green, dirt red, rock blue, snow
+// white. A disc of rock, one of dirt and one of snow are painted on three quarters of it,
+// half a coat of dirt on a fourth place, and a steep mound is raised in the middle. So the
+// picture has to be blue, red and white where the discs are, green where nothing was done,
+// part red and part green under the half coat, and the mound white on top (snow by its
+// height) with blue flanks (rock by their slope). With the edits cleared it is all green.
+CaseResult runT62(Session* session)
+{
+    CaseResult result;
+    result.id = "T62";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+    // A scene file with a terrain in it, and beside it the pictures a terrain's layers are by
+    // default: each one plain colour.
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mh-bench-t62";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "terrain", ec);
+    const auto solid = [&](const char* file, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+        mh::Image image;
+        image.width = 4;
+        image.height = 4;
+        image.format = mh::PixelFormat::RGBA8Srgb;
+        for (int i = 0; i < 16; ++i)
+        {
+            image.pixels.insert(image.pixels.end(), {r, g, b, 255});
+        }
+        return mh::saveImage(dir / "terrain" / file, image);
+    };
+    const bool written = solid("grass_albedo.png", 30, 200, 30) && solid("dirt_albedo.png", 210, 30, 30) &&
+                         solid("rock_albedo.png", 30, 30, 220) && solid("snow_albedo.png", 235, 235, 235);
+    const fs::path scenePath = dir / "ground.json";
+    {
+        std::ofstream out(scenePath, std::ios::binary | std::ios::trunc);
+        out << R"({"name": "ground", "kind": "world3d", "assets": [
+            {"id": "terrain_layered", "type": "material", "shader": "gbuffer_terrain", "albedoColor": [1, 1, 1], "roughness": 1}],
+            "nodes": [{"name": "Terrain", "position": [-32, 0, -32], "objects": [
+                {"type": "terrain", "resolution": 129, "mapSize": 64, "maxHeight": 0, "seed": 3, "material": "terrain_layered"}]}]})";
+    }
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    if (!written || !scene.load(scenePath, renderer, 16.f / 9.f))
+    {
+        result.check(false, "scene", "the terrain's scene did not load");
+        return result;
+    }
+    scene.lighting().ambient = {1.f, 1.f, 1.f};
+    mh::Node* ground = scene.root().find("Terrain");
+    mh::Terrain* terrain = nullptr;
+    for (const auto& object : ground ? ground->objects() : scene.root().objects())
+    {
+        terrain = object && object->asTerrain() ? object->asTerrain() : terrain;
+    }
+    if (!terrain)
+    {
+        result.check(false, "scene", "the scene has no terrain");
+        return result;
+    }
+
+    // Straight down from 60 m: the world's +X is to the right of the picture and its -Z up.
+    constexpr float kFov = 60.f;
+    constexpr float kHigh = 60.f;
+    mh::Camera* eye = addCamera(scene, {0.f, kHigh, 0.f}, kFov, 200.f);
+    if (!eye || !eye->node())
+    {
+        result.check(false, "scene", "the camera could not be made");
+        return result;
+    }
+    eye->node()->setEulerDegrees({-90.f, 0.f, 0.f});
+    eye->setBackground({0.f, 0.f, 0.f});
+
+    mh::Image shot;
+    bool taken = false;
+    const auto shoot = [&](const char* name) {
+        for (int i = 0; i < 6; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+        }
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+        if (const char* dump = std::getenv("MH_BENCH_DUMP"); dump && taken)
+        {
+            const std::filesystem::path file = std::filesystem::path(dump) /
+                (std::string(session->rendererName()) + "-t62-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+            if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+            {
+                std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                std::fclose(out);
+            }
+        }
+    };
+    // The colour of the picture where a place of the terrain's own space is seen (the ground
+    // there being `up` metres high): the mean of a few pixels.
+    const float tall = 2.f * std::tan(kFov * 0.5f * 3.14159265f / 180.f);
+    const auto colourAt = [&](float x, float z, float up, int rgb[3]) {
+        rgb[0] = rgb[1] = rgb[2] = 0;
+        if (!taken)
+        {
+            return;
+        }
+        const float away = kHigh - up;
+        const float u = 0.5f + (x - 32.f) / (tall * away) * static_cast<float>(shot.height) / static_cast<float>(shot.width);
+        const float v = 0.5f + (z - 32.f) / (tall * away);
+        const int px = std::clamp(static_cast<int>(u * static_cast<float>(shot.width)), 2, shot.width - 3);
+        const int py = std::clamp(static_cast<int>(v * static_cast<float>(shot.height)), 2, shot.height - 3);
+        for (int dy = -2; dy <= 2; ++dy)
+        {
+            for (int dx = -2; dx <= 2; ++dx)
+            {
+                const std::uint8_t* pixel = &shot.pixels[(static_cast<std::size_t>(py + dy) * static_cast<std::size_t>(shot.width) + static_cast<std::size_t>(px + dx)) * 4u];
+                rgb[0] += pixel[0];
+                rgb[1] += pixel[1];
+                rgb[2] += pixel[2];
+            }
+        }
+        rgb[0] /= 25;
+        rgb[1] /= 25;
+        rgb[2] /= 25;
+    };
+    // 'g', 'r', 'b' for the layer that shows, 'w' for snow, 'm' for red and green together.
+    const auto shows = [&](float x, float z, float up) -> char {
+        int c[3];
+        colourAt(x, z, up, c);
+        const int most = std::max({c[0], c[1], c[2]});
+        const int least = std::min({c[0], c[1], c[2]});
+        if (most < 40)
+        {
+            return '?';
+        }
+        if (least > 150 && most - least < 40)
+        {
+            return 'w';
+        }
+        if (c[0] > 70 && c[1] > 70 && c[2] < c[0] - 30 && c[2] < c[1] - 30)
+        {
+            return 'm';
+        }
+        if (most - (c[0] + c[1] + c[2] - most - least) < 40)
+        {
+            return '?';
+        }
+        return most == c[0] ? 'r' : (most == c[1] ? 'g' : 'b');
+    };
+
+    shoot("plain");
+    std::string plain;
+    plain += shows(16.f, 16.f, 0.f);
+    plain += shows(48.f, 16.f, 0.f);
+    plain += shows(16.f, 48.f, 0.f);
+    plain += shows(48.f, 48.f, 0.f);
+    plain += shows(32.f, 32.f, 0.f);
+    result.check(taken && plain == "ggggg", "plain", "before any edit, at five places of the ground: " + plain + " (ggggg)");
+
+    const bool painted = terrain->paint(2, 16.f, 16.f, 8.f, 1.f, 0.3f) && terrain->paint(1, 48.f, 16.f, 8.f, 1.f, 0.3f) &&
+                         terrain->paint(3, 16.f, 48.f, 8.f, 1.f, 0.3f) && terrain->paint(1, 32.f, 10.f, 4.f, 0.5f, 0.f);
+    // Twelve metres up over four across: its flanks are far steeper than rock begins at.
+    const bool raised = terrain->sculpt(mh::TerrainSculpt::Raise, 32.f, 32.f, 6.f, 12.f, 0.7f);
+    terrain->rebuildCollider();
+    shoot("edited");
+    std::string edited;
+    edited += shows(16.f, 16.f, 0.f);
+    edited += shows(48.f, 16.f, 0.f);
+    edited += shows(16.f, 48.f, 0.f);
+    edited += shows(48.f, 48.f, 0.f);
+    edited += shows(32.f, 10.f, 0.f);
+    edited += shows(32.f, 32.f, 12.f);
+    // Past a disc's rim, and between two discs: the ground as it was.
+    edited += shows(16.f, 27.f, 0.f);
+    edited += shows(32.f, 20.f, 0.f);
+    // The mound's flank: how much of a ring half way down it is rock.
+    int flank = 0;
+    for (int i = 0; i < 16; ++i)
+    {
+        const float angle = static_cast<float>(i) * 6.2831853f / 16.f;
+        float height = 0.f;
+        const float x = 32.f + std::cos(angle) * 3.9f;
+        const float z = 32.f + std::sin(angle) * 3.9f;
+        terrain->heightAt(x, z, height);
+        flank += shows(x, z, height) == 'b' ? 1 : 0;
+    }
+    result.extra["flankRock"] = static_cast<float>(flank);
+    result.check(
+        taken && painted && raised && edited == "brwgmwgg" && flank >= 12,
+        "edited",
+        "painted rock, dirt, snow, nothing, half a coat of dirt, the mound's top, and two places past the discs: " + edited +
+            " (brwgmwgg); " + std::to_string(flank) + " of 16 places round the mound's flank are rock");
+
+    terrain->clearPaint();
+    terrain->clearSculpt();
+    shoot("cleared");
+    std::string cleared;
+    cleared += shows(16.f, 16.f, 0.f);
+    cleared += shows(48.f, 16.f, 0.f);
+    cleared += shows(16.f, 48.f, 0.f);
+    cleared += shows(32.f, 10.f, 0.f);
+    cleared += shows(32.f, 32.f, 0.f);
+    result.check(taken && cleared == "ggggg", "cleared", "with the edits cleared, at five places: " + cleared + " (ggggg)");
+
+    // What a touch costs on a grid of 257 samples a side: the vertices made again and sent.
+    {
+        terrain->setResolution(257);
+        terrain->regenerate();
+        const double start = seconds();
+        constexpr int kTouches = 40;
+        for (int i = 0; i < kTouches; ++i)
+        {
+            terrain->sculpt(mh::TerrainSculpt::Raise, 20.f + static_cast<float>(i) * 0.5f, 32.f, 4.f, 0.05f, 0.5f);
+        }
+        const float touchMs = static_cast<float>((seconds() - start) * 1000.0) / static_cast<float>(kTouches);
+        const double colliderStart = seconds();
+        terrain->rebuildCollider();
+        const float colliderMs = static_cast<float>((seconds() - colliderStart) * 1000.0);
+        std::vector<float> frames;
+        for (int i = 0; i < 20; ++i)
+        {
+            terrain->paint(2, 20.f + static_cast<float>(i), 20.f, 3.f, 0.5f, 0.5f);
+            frames.push_back(session->frame(scene, kDt, true, nullptr).wallMs);
+        }
+        result.extra["touchMs"] = touchMs;
+        result.extra["colliderMs"] = colliderMs;
+        result.extra["frameMsWhilePainting"] = medianOf(frames);
+        result.check(
+            touchMs > 0.f,
+            "cost",
+            "on 257 samples a side a touch of the brush takes " + num(touchMs) + " ms, the collider after a stroke " + num(colliderMs) +
+                " ms, and a frame while painting " + num(medianOf(frames)) + " ms");
+    }
+    fs::remove_all(dir, ec);
     return result;
 }
 

@@ -5,6 +5,9 @@ layout(location = 1) in vec2 aTexCoord;
 layout(location = 2) in vec3 aNormal;
 layout(location = 3) in vec3 aTangent;
 layout(location = 4) in float aBitangentSign;
+// The paint (Terrain::paint): the share of the first three layers, and 1 less how much of
+// the vertex is paint. White and whole where nothing was painted.
+layout(location = 5) in vec4 aColor;
 
 uniform mat4 uMVP;
 // The same position, to the last bit, in every program that draws this mesh: the base pass,
@@ -16,11 +19,13 @@ out vec2 vTexCoord;
 out vec3 vN;
 out vec3 vWorldPos;
 out float vLocalY;
+out vec4 vPaint;
 
 void main()
 {
     vTexCoord = aTexCoord;
     vLocalY = aPosition.y;
+    vPaint = aColor;
     vec4 world = uModel * vec4(aPosition, 1.0);
     vWorldPos = world.xyz;
 

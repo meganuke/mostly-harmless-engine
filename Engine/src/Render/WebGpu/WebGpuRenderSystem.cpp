@@ -5425,17 +5425,21 @@ void WebGpuRenderSystem::createTerrainPipeline()
         return;
     }
 
-    wgpu::VertexAttribute attributes[2];
+    wgpu::VertexAttribute attributes[3];
     attributes[0].format = wgpu::VertexFormat::Float32x3;
     attributes[0].offset = offsetof(Vertex, position);
     attributes[0].shaderLocation = 0;
     attributes[1].format = wgpu::VertexFormat::Float32x3;
     attributes[1].offset = offsetof(Vertex, normal);
     attributes[1].shaderLocation = 2;
+    // The paint: the vertex colour and, right after it, its alpha.
+    attributes[2].format = wgpu::VertexFormat::Float32x4;
+    attributes[2].offset = offsetof(Vertex, color);
+    attributes[2].shaderLocation = 5;
     wgpu::VertexBufferLayout bufferLayout;
     bufferLayout.stepMode = wgpu::VertexStepMode::Vertex;
     bufferLayout.arrayStride = sizeof(Vertex);
-    bufferLayout.attributeCount = 2;
+    bufferLayout.attributeCount = 3;
     bufferLayout.attributes = attributes;
 
     wgpu::ColorTargetState targets[3];

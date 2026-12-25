@@ -4313,6 +4313,22 @@ MH_SCENE_NOINLINE bool loadTerrainObject(
     {
         terrain->setLayer(kLayerEnvironment);
     }
+    // What was sculpted and painted over the generated ground, on the grid it was made on.
+    if (json.contains("editResolution") && json["editResolution"].is_number_integer())
+    {
+        const int grid = json["editResolution"].get<int>();
+        if (json.contains("sculpt") && json["sculpt"].is_string() &&
+            !terrain->setSculptData(
+                json["sculpt"].get<std::string>(),
+                json.contains("sculptScale") && json["sculptScale"].is_number() ? json["sculptScale"].get<float>() : 0.f, grid))
+        {
+            logError("Terrain '%s': its sculpted heights cannot be read; the ground is the generated one", node.name().c_str());
+        }
+        if (json.contains("paint") && json["paint"].is_string() && !terrain->setPaintData(json["paint"].get<std::string>(), grid))
+        {
+            logError("Terrain '%s': its paint cannot be read; it has none", node.name().c_str());
+        }
+    }
     Terrain* raw = terrain.get();
     node.attach(std::move(terrain));
     raw->regenerate();
@@ -5972,6 +5988,25 @@ nlohmann::json writeNodeObject(
         if (terrain->layer() != kLayerEnvironment && terrain->layer() != 0)
         {
             json["layer"] = terrain->layer();
+        }
+        {
+            // Written only for a terrain that was sculpted or painted.
+            float scale = 0.f;
+            const std::string sculpt = terrain->sculptData(scale);
+            const std::string paint = terrain->paintData();
+            if (!sculpt.empty() || !paint.empty())
+            {
+                json["editResolution"] = terrain->editResolution();
+            }
+            if (!sculpt.empty())
+            {
+                json["sculpt"] = sculpt;
+                json["sculptScale"] = scale;
+            }
+            if (!paint.empty())
+            {
+                json["paint"] = paint;
+            }
         }
         return json;
     }
