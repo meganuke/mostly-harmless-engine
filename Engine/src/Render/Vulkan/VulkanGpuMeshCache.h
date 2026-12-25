@@ -70,6 +70,10 @@ public:
 
     void beginFrame(uint32_t frame);
     const VulkanGpuMesh* get(const Mesh& mesh);
+    bool holds(std::uint64_t id) const { return m_meshes.find(id) != m_meshes.end(); }
+    // The buffers of the mesh of this id, now: its owner is letting it go. With no frame in
+    // flight that reads them.
+    void forget(std::uint64_t id) { m_meshes.erase(id); }
     void clear();
 
 private:

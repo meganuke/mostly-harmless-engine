@@ -1,5 +1,6 @@
 #include "MostlyHarmless/UiAtlas.h"
 
+#include "MostlyHarmless/Files.h"
 #include "MostlyHarmless/ImageImporter.h"
 #include "MostlyHarmless/Log.h"
 #include "MostlyHarmless/Paths.h"
@@ -8,6 +9,28 @@
 
 namespace mh::ui
 {
+
+namespace
+{
+
+// The copy stands for the image when it was made from that file, or the file is gone.
+bool sheetCopyReady(const std::filesystem::path& image)
+{
+    std::uint64_t recorded = 0;
+    std::uint32_t hash = 0;
+    if (!compressedImageSource(compressedTexturePath(image, ColorSpace::sRGB), recorded, hash))
+    {
+        return false;
+    }
+    if (!mh::files::exists(image))
+    {
+        return true;
+    }
+    std::uint64_t actual = 0;
+    return mh::files::size(image, actual) && actual == recorded;
+}
+
+} // namespace
 
 bool Atlas::load(RenderSystem& renderSystem, Image image, std::vector<SpriteData> sprites)
 {
@@ -22,6 +45,8 @@ bool Atlas::load(RenderSystem& renderSystem, Image image, std::vector<SpriteData
         logError("Ui Atlas: createTexture failed");
         return false;
     }
+    m_width = image.width;
+    m_height = image.height;
     nameSprites(std::move(sprites));
     return true;
 }
@@ -41,18 +66,32 @@ bool Atlas::load(
     const std::filesystem::path& imagePath,
     const std::vector<SpriteData>& sprites)
 {
-    // A sheet with a compressed copy that is up to date takes a quarter of the memory.
+    // Where the project asks (graphics.compressedUiSheets), a sheet with a compressed copy
+    // that was made from it is that copy: a quarter of the memory.
     CompressedImage copy;
-    if (renderSystem.supportsCompressedTextures() && compressedCopyReady(imagePath, ColorSpace::sRGB) &&
+    if (uiSheetCompression() && renderSystem.supportsCompressedTextures() && sheetCopyReady(imagePath) &&
         loadCompressedImage(compressedTexturePath(imagePath, ColorSpace::sRGB), copy))
     {
+        // The sprites are measured in the image's pixels, and the copy may be smaller than
+        // the image: the size the copy records, or the image's own, or with neither the copy's.
+        int width = copy.sourceWidth;
+        int height = copy.sourceHeight;
+        if ((width <= 0 || height <= 0) && !(mh::files::exists(imagePath) && imageSize(imagePath, width, height)))
+        {
+            width = copy.width;
+            height = copy.height;
+        }
         // The UI samples a sheet with no smaller levels: they would mix one sprite with the next.
         copy.levels.resize(1);
         copy.data.resize(copy.levels.front().offset + copy.levels.front().size);
         m_texture = renderSystem.createCompressedTextureWith(copy, GpuSamplerMode::ClampLinear);
         if (m_texture)
         {
-            logInfo("Loaded compressed UI sheet %s (%dx%d)", pathToUtf8(imagePath).c_str(), copy.width, copy.height);
+            m_width = width;
+            m_height = height;
+            logInfo(
+                "Loaded compressed UI sheet %s (%dx%d, for an image of %dx%d)", pathToUtf8(imagePath).c_str(), copy.width, copy.height,
+                width, height);
             nameSprites(sprites);
             return true;
         }
@@ -86,6 +125,8 @@ const SpriteData* Atlas::get(const std::string& name) const
 void Atlas::reset()
 {
     m_texture.reset();
+    m_width = 0;
+    m_height = 0;
     m_sprites.clear();
     m_byName.clear();
 }

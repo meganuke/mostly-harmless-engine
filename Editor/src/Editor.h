@@ -887,6 +887,7 @@ private:
     int m_graphicsIndirectBounces = 2;
     // 0 none, 1 bc7.
     int m_graphicsTextureCompression = 0;
+    bool m_graphicsCompressedUiSheets = false;
     // 0 smaa, 1 taa.
     int m_graphicsAntiAliasing = 0;
     float m_graphicsRenderScale = 1.f;

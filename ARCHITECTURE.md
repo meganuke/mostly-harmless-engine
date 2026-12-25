@@ -46,6 +46,7 @@ A packaged game prefers a `graphics` block in `project.json`. `BaseGame` loads `
 | `renderScale` | 0.5 to 1 | 1 | Only `taa` uses it. |
 | `shadowQuality` | `low`, `medium`, `high` | `high` | The global shadow quality (`RenderSystem::setShadowQuality`). See Shadow atlas. |
 | `textureCompression` | `none`, `bc7` | `none` | See Compressed textures. |
+| `compressedUiSheets` | `true`, `false` | `false` | The game loads the compressed copy of a UI atlas's image when one made from it lies beside it. See Compressed textures. |
 
 `debugGBuffer` stays in `engine.json`, not in the project block.
 
@@ -366,6 +367,8 @@ Which file a load uses:
 Limits:
 
 - Only material textures are compressed. Sprites, tilemaps, particles, and UI atlases are not materials and stay as images.
+- A UI atlas whose image has a compressed copy beside it (an image that a material uses too, or a copy another tool wrote) is loaded from the copy only with `graphics.compressedUiSheets` on (`uiSheetCompression`, `ui::Atlas::load`). The copy's first level alone is used, clamped. The atlas keeps the size of the image for its sprites' rectangles: the one the copy records (`CompressedImage::sourceWidth`), or the image's own (`imageSize`).
+- What a copy was made from is read from the first bytes of the file (`mh::files::readStart`), not from the whole copy.
 - OpenGL and Vulkan sample the blocks. WebGPU and the web package decode them when they load.
 
 ## Rendering

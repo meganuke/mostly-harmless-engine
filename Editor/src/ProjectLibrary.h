@@ -112,6 +112,9 @@ struct ProjectGraphics
     // "none" or "bc7". Missing key is none. With bc7, Build Game and Play write a BC7 copy
     // next to every material texture and the game loads it.
     std::string textureCompression = "none";
+    // Missing key is false. With true the game loads the compressed copy of a UI atlas's
+    // image when one made from it lies beside it.
+    bool compressedUiSheets = false;
     // "smaa", "taa" or "off". Missing key is smaa. taa is temporal anti-aliasing; off is
     // none at all.
     std::string antiAliasing = "smaa";

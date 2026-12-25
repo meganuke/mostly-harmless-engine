@@ -1248,6 +1248,16 @@ void VulkanRenderSystem::waitIdle()
     }
 }
 
+void VulkanRenderSystem::forgetMesh(const Mesh& mesh)
+{
+    if (m_meshes && m_meshes->holds(mesh.gpuId()))
+    {
+        // A frame in flight may still read its buffers.
+        waitIdle();
+        m_meshes->forget(mesh.gpuId());
+    }
+}
+
 void VulkanRenderSystem::forgetTexture(Texture* texture)
 {
     // The scene that owned the grade's table is letting it go.

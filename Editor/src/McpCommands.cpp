@@ -15483,6 +15483,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                        {"animationDistance", graphics.lod.animationDistance},
                        {"animationStopDistance", graphics.lod.animationStopDistance}};
         game["textureCompression"] = graphics.textureCompression;
+        game["compressedUiSheets"] = graphics.compressedUiSheets;
         game["indirectBounces"] = graphics.indirectBounces;
         if (m_library.executablePresent())
         {

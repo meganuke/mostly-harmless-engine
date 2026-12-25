@@ -253,6 +253,16 @@ const OpenGLGpuMesh* OpenGLGpuMeshCache::get(const Mesh& mesh)
     return &gpu;
 }
 
+void OpenGLGpuMeshCache::forget(std::uint64_t id)
+{
+    const auto found = m_meshes.find(id);
+    if (found != m_meshes.end())
+    {
+        destroyGpu(found->second);
+        m_meshes.erase(found);
+    }
+}
+
 void OpenGLGpuMeshCache::clear()
 {
     for (auto& [_, gpu] : m_meshes)

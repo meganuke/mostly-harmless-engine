@@ -98,9 +98,14 @@ The web player has no worker thread: the load runs on the main thread, with no w
 A character that can wear hundreds of pieces wears a few of them. `loadSceneAsync(path, options, callback)` leaves the others on disk:
 
 - `SceneLoadOptions::onDemand` is a list of node names. The mesh objects below those nodes load without their mesh, and the materials that only those objects use load without their textures. Everything else of the scene loads as usual.
+- A linked prefab instance at or below a named node waits like nodes written out in the scene's file. Only assets that the scene's file lists can wait: one that the prefab names and the file does not is read whole, and the log says so. Saving the scene in the editor lists them.
+- A material that a prefab linked anywhere else also uses loads with its textures.
 - Assets that no node names are not read either.
 - `Scene::bringMeshes(objects, renderSystem)` reads what those objects draw, several files at a time, and returns when they can be drawn. It blocks: the frame that calls it takes that long.
-- `Scene::releaseMeshes(objects, renderSystem)` lets go of the meshes and textures that no other object needs. Hide the objects first. A texture that a behaviour put on the material of another object stays until that object lets it go.
+- `Scene::releaseMeshes(objects, renderSystem)` lets go of the meshes and textures that nothing else needs, and of the renderer's buffers for them. Hide the objects first.
+- A mesh or a texture that a behaviour gave to something else (another object, a collider, another material, a terrain layer) stays, and goes at a later release that finds it on nothing.
+- A brought object that is destroyed is no longer counted. What it had brought goes at the next release: `releaseMeshes({}, renderSystem)` is enough.
+- A prefab instantiated later at or below a named node waits too. One instantiated anywhere else that draws with a mesh or a material that waits has it read when it is made, and keeps it until it is destroyed.
 - `Scene::meshOnDemand(object)` says whether those two do anything with an object. In a scene loaded whole they do nothing, so the same behaviour works in the editor.
 - An object that was not brought draws nothing. It has its materials, so a behaviour can change their colours.
 

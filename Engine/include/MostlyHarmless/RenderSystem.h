@@ -657,6 +657,9 @@ public:
     // Appended. createCompressedTexture with another way to sample it: a sheet of the UI is
     // clamped, and carries its first level alone. Null when the backend cannot.
     virtual std::unique_ptr<Texture> createCompressedTextureWith(const CompressedImage& image, GpuSamplerMode sampler);
+    // Appended. The mesh is going away: the buffers the renderer keeps for it go now, and not
+    // when it next clears out the ones nothing has drawn in a long while.
+    virtual void forgetMesh(const Mesh& mesh) { (void)mesh; }
     const vector3& clearColor() const { return m_clearColor; }
     void setCullingMask(std::uint32_t mask) { m_cullingMask = mask; }
     std::uint32_t cullingMask() const { return m_cullingMask; }

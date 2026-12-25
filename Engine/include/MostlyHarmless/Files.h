@@ -38,6 +38,10 @@ MH_API bool readText(const std::filesystem::path& path, std::string& out);
 MH_API bool readRaw(const char* utf8Path, void (*take)(void* user, const void* data, std::size_t size), void* user);
 // How many bytes it has. False when it is neither on disk nor in a pack.
 MH_API bool size(const std::filesystem::path& path, std::uint64_t& out);
+// The first `bytes` of the file, all of it when it is shorter: for a header. The rest is not
+// read where the file lies whole on disk (a loose file, a pack entry that is not deflated).
+// False when it is neither on disk nor in a pack.
+MH_API bool readStart(const std::filesystem::path& path, std::size_t bytes, std::vector<std::uint8_t>& out);
 // Where a file's bytes lie on disk, for what plays a long file a part at a time (a music
 // stream, a video) and must not hold all of it: the loose file itself, or the pack and the
 // place of the entry in it.

@@ -101,6 +101,23 @@ bool loadImage(const std::filesystem::path& path, Image& out, ColorSpace colorSp
     return stbImageImporter().load(path, out, colorSpace);
 }
 
+bool imageSize(const std::filesystem::path& path, int& width, int& height)
+{
+    width = 0;
+    height = 0;
+    const auto resolved = resolveImagePath(path);
+    int components = 0;
+    std::vector<std::uint8_t> bytes;
+    // Most formats say it in their first bytes; a file that does not is read whole.
+    if (mh::files::readStart(resolved, 64u * 1024u, bytes) && !bytes.empty() &&
+        stbi_info_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height, &components) != 0)
+    {
+        return true;
+    }
+    return mh::files::read(resolved, bytes) && !bytes.empty() &&
+           stbi_info_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height, &components) != 0;
+}
+
 void writePngBytes(void* context, void* data, int size)
 {
     if (context && data && size > 0)

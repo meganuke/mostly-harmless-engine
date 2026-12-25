@@ -329,6 +329,14 @@ bool ProjectLibrary::load(const std::filesystem::path& path)
                 }
                 parsed.textureCompression = mode;
             }
+            if (graphics.contains("compressedUiSheets"))
+            {
+                if (!graphics["compressedUiSheets"].is_boolean())
+                {
+                    throw std::runtime_error("graphics.compressedUiSheets must be true or false");
+                }
+                parsed.compressedUiSheets = graphics["compressedUiSheets"].get<bool>();
+            }
             if (graphics.contains("antiAliasing"))
             {
                 if (!graphics["antiAliasing"].is_string())
@@ -661,6 +669,11 @@ bool ProjectLibrary::save() const
         if (m_graphics.textureCompression == "bc7")
         {
             graphics["textureCompression"] = "bc7";
+        }
+        // Omitted while it is off, for the same reason.
+        if (m_graphics.compressedUiSheets)
+        {
+            graphics["compressedUiSheets"] = true;
         }
         // Omitted while it is smaa, for the same reason.
         if (m_graphics.antiAliasing == "taa" || m_graphics.antiAliasing == "off")

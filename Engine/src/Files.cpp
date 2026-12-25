@@ -286,6 +286,32 @@ bool size(const std::filesystem::path& path, std::uint64_t& out)
     return true;
 }
 
+bool readStart(const std::filesystem::path& path, std::size_t bytes, std::vector<std::uint8_t>& out)
+{
+    out.clear();
+    Section where;
+    if (section(path, where))
+    {
+        SectionReader reader;
+        if (reader.open(where))
+        {
+            out.resize(static_cast<std::size_t>(std::min<std::uint64_t>(bytes, where.size)));
+            out.resize(reader.read(out.data(), out.size()));
+            return true;
+        }
+    }
+    // Deflated in a pack: that one can only be read whole.
+    if (!read(path, out))
+    {
+        return false;
+    }
+    if (out.size() > bytes)
+    {
+        out.resize(bytes);
+    }
+    return true;
+}
+
 bool section(const std::filesystem::path& path, Section& out)
 {
     out = Section();

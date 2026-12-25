@@ -34,6 +34,10 @@ struct CompressedImage
     std::uint64_t sourceBytes = 0;
     // FNV-1a of that file. The editor recompresses when it differs.
     std::uint32_t sourceHash = 0;
+    // The size in pixels of the image it was made from: a copy may be given fewer levels than
+    // were made, and be smaller than its image. Zero in a copy that does not say.
+    int sourceWidth = 0;
+    int sourceHeight = 0;
     // Level 0 first, each level tightly packed.
     std::vector<std::uint8_t> data;
     std::vector<Level> levels;
@@ -89,6 +93,15 @@ MH_API bool textureCompression();
 // the image gone, the copy is the image. With the image there, the project has to ask for
 // compression and the copy has to come from that same file. Reads only the copy's header.
 MH_API bool compressedCopyReady(const std::filesystem::path& texture, ColorSpace space);
+// The same, with what the copy records of the image it was made from: one read of the
+// copy's header gives both.
+MH_API bool compressedCopySource(
+    const std::filesystem::path& texture, ColorSpace space, std::uint64_t& sourceBytes, std::uint32_t& sourceHash);
+
+// Whether a sheet of the UI is loaded from its compressed copy (graphics.compressedUiSheets).
+// Off unless the project asks. The editor leaves it off: it always shows the image.
+MH_API void setUiSheetCompression(bool enabled);
+MH_API bool uiSheetCompression();
 
 // Colour space of a material texture slot under a shader: albedo slots are sRGB, data slots
 // (normal, metallic, roughness) are linear, and every terrain layer is sRGB. The scene loader

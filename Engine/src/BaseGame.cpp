@@ -263,6 +263,7 @@ bool BaseGame::gameStart()
     setLodSettings(config.lod);
     // The editor's configure leaves this off: it edits the images and always shows them.
     setTextureCompression(config.textureCompression);
+    setUiSheetCompression(config.compressedUiSheets);
     if (config.textureCompression)
     {
         logInfo(

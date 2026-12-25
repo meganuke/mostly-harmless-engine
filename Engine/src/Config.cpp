@@ -401,6 +401,19 @@ bool applyProjectGraphics(EngineConfig& config, const std::filesystem::path& pro
             }
         }
 
+        if (graphics.contains("compressedUiSheets"))
+        {
+            if (graphics["compressedUiSheets"].is_boolean())
+            {
+                config.compressedUiSheets = graphics["compressedUiSheets"].get<bool>();
+            }
+            else
+            {
+                logError("project graphics compressedUiSheets must be true or false; keeping false");
+                config.compressedUiSheets = false;
+            }
+        }
+
         if (graphics.contains("antiAliasing"))
         {
             const std::string mode =

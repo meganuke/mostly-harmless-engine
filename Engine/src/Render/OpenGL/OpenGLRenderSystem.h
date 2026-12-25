@@ -63,6 +63,7 @@ public:
     std::unique_ptr<Texture> createCompressedTextureWith(const CompressedImage& image, GpuSamplerMode sampler) override;
     void waitIdle() override;
     void forgetTexture(Texture* texture) override;
+    void forgetMesh(const Mesh& mesh) override;
     void drawMesh(
         const Mesh& mesh,
         const Material& material,

@@ -249,6 +249,12 @@ void CameraScreen::prepareDraw(Node& node)
                     break;
                 }
             }
+            // Never this screen's own picture, which another screen may have kept from a
+            // material the game lent it to: it goes when this screen does.
+            if (before == texture)
+            {
+                before = nullptr;
+            }
             m_swaps.push_back({material, before});
         }
         if (material->albedo() != texture)

@@ -13670,4 +13670,175 @@ CaseResult runT63(Session* session)
     return result;
 }
 
+// T64: a scene loaded on demand, on a renderer. Two boxes, each with a picture of its own.
+// The one under the node the load was given has no mesh and no texture until it is asked
+// for: the frame shows the other alone, then both, then the other alone again once the piece
+// is let go of (its mesh and its texture out of memory, and the renderer's buffers for the
+// mesh with them), then both again, read from the disk once more, several times over.
+CaseResult runT64(Session* session)
+{
+    CaseResult result;
+    result.id = "T64";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mh-bench-t64";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const auto solid = [&](const char* file, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+        mh::Image image;
+        image.width = 4;
+        image.height = 4;
+        image.format = mh::PixelFormat::RGBA8Srgb;
+        for (int i = 0; i < 16; ++i)
+        {
+            image.pixels.insert(image.pixels.end(), {r, g, b, 255});
+        }
+        return mh::saveImage(dir / file, image);
+    };
+    const std::unique_ptr<mh::Mesh> box = makeBox(0.f);
+    const bool written = solid("green.png", 30, 200, 30) && solid("red.png", 210, 30, 30) &&
+                         mh::writeMeshBinary(*box, dir / "kept.mhmesh") && mh::writeMeshBinary(*box, dir / "piece.mhmesh");
+    const fs::path scenePath = dir / "pieces.json";
+    {
+        std::ofstream out(scenePath, std::ios::binary | std::ios::trunc);
+        out << R"({"name": "pieces", "kind": "world3d", "assets": [
+            {"id": "Kept", "type": "mesh", "file": "kept.mhmesh"}, {"id": "Piece", "type": "mesh", "file": "piece.mhmesh"},
+            {"id": "Green", "type": "material", "shader": "gbuffer", "albedoColor": [1, 1, 1], "roughness": 1, "textures": {"albedo": "green.png"}},
+            {"id": "Red", "type": "material", "shader": "gbuffer", "albedoColor": [1, 1, 1], "roughness": 1, "textures": {"albedo": "red.png"}}],
+            "nodes": [{"name": "Kept", "position": [-4, 0, 0], "scale": [3, 3, 3], "objects": [{"type": "mesh", "id": "Kept", "material": "Green"}]},
+                      {"name": "Hero", "children": [
+                          {"name": "Piece", "position": [4, 0, 0], "scale": [3, 3, 3], "objects": [{"type": "mesh", "id": "Piece", "material": "Red"}]}]}]})";
+    }
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    scene.setOnDemandNodes({"Hero"});
+    if (!written || !scene.load(scenePath, renderer, 16.f / 9.f))
+    {
+        result.check(false, "scene", "the scene did not load");
+        return result;
+    }
+    scene.lighting().ambient = {1.f, 1.f, 1.f};
+    mh::Camera* eye = addCamera(scene, {0.f, 0.f, 10.f}, 60.f, 100.f);
+    mh::Node* holder = scene.root().find("Piece");
+    mh::GameObject* piece = nullptr;
+    for (const auto& object : holder ? holder->objects() : scene.root().objects())
+    {
+        piece = object && object->asGameObject() ? object->asGameObject() : piece;
+    }
+    if (!eye || !holder || !piece)
+    {
+        result.check(false, "scene", "the camera or the piece is missing");
+        return result;
+    }
+    eye->setBackground({0.f, 0.f, 0.f});
+
+    // What the frame shows where each box is: 'g', 'r', or 'k' for nothing drawn.
+    const auto shows = [&](const char* name) {
+        for (int i = 0; i < 4; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+        }
+        mh::Image shot;
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        std::string seen = "??";
+        if (!wanted || !renderer.takePresentedCapture(shot) || shot.empty())
+        {
+            return seen;
+        }
+        if (const char* dump = std::getenv("MH_BENCH_DUMP"))
+        {
+            const std::filesystem::path file = std::filesystem::path(dump) /
+                (std::string(session->rendererName()) + "-t64-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+            if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+            {
+                std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                std::fclose(out);
+            }
+        }
+        // Ten metres away with a view of sixty degrees, the boxes are 0.195 of the width
+        // either side of the middle.
+        const float places[2] = {0.305f, 0.695f};
+        for (int side = 0; side < 2; ++side)
+        {
+            const int px = std::clamp(static_cast<int>(places[side] * static_cast<float>(shot.width)), 2, shot.width - 3);
+            const int py = shot.height / 2;
+            int c[3] = {0, 0, 0};
+            for (int dy = -2; dy <= 2; ++dy)
+            {
+                for (int dx = -2; dx <= 2; ++dx)
+                {
+                    const std::uint8_t* pixel = &shot.pixels[(static_cast<std::size_t>(py + dy) * static_cast<std::size_t>(shot.width) + static_cast<std::size_t>(px + dx)) * 4u];
+                    c[0] += pixel[0];
+                    c[1] += pixel[1];
+                    c[2] += pixel[2];
+                }
+            }
+            c[0] /= 25;
+            c[1] /= 25;
+            c[2] /= 25;
+            seen[static_cast<std::size_t>(side)] = c[0] < 40 && c[1] < 40 && c[2] < 40 ? 'k'
+                : (c[1] > 90 && c[1] > c[0] + 50 ? 'g' : (c[0] > 90 && c[0] > c[1] + 50 ? 'r' : '?'));
+        }
+        return seen;
+    };
+
+    const std::string waiting = shows("waiting");
+    result.check(
+        waiting == "gk" && !piece->mesh() && scene.meshOnDemand(piece),
+        "waiting",
+        "loaded on demand, the frame shows the box that is kept and nothing where the piece is: " + waiting + " (gk)");
+
+    const double start = seconds();
+    const std::size_t read = scene.bringMeshes({piece}, renderer);
+    const float bringMs = static_cast<float>((seconds() - start) * 1000.0);
+    const std::string brought = shows("brought");
+    result.extra["bringMs"] = bringMs;
+    result.check(
+        read == 2 && brought == "gr" && piece->mesh() != nullptr,
+        "brought",
+        "bringMeshes read " + std::to_string(read) + " files (2) in " + num(bringMs) + " ms and the frame shows both: " + brought + " (gr)");
+
+    const std::size_t gone = scene.releaseMeshes({piece}, renderer);
+    const std::string released = shows("released");
+    result.check(
+        gone == 2 && released == "gk" && !piece->mesh(),
+        "released",
+        "releaseMeshes let go of " + std::to_string(gone) + " (2) and the frame shows the kept box alone: " + released + " (gk)");
+
+    // Again and again, with frames in between and with none: the renderer's buffers for a
+    // mesh that went are gone before the mesh that takes its place is drawn.
+    bool steady = true;
+    std::string last;
+    for (int round = 0; round < 6 && steady; ++round)
+    {
+        steady = scene.bringMeshes({piece}, renderer) == 2;
+        if (round % 2 == 0)
+        {
+            last = shows("again");
+            steady = steady && last == "gr";
+        }
+        steady = scene.releaseMeshes({piece}, renderer) == 2 && steady;
+        if (round % 3 == 0)
+        {
+            last = shows("gone-again");
+            steady = steady && last == "gk";
+        }
+    }
+    const std::size_t lastRead = scene.bringMeshes({piece}, renderer);
+    const std::string again = shows("final");
+    result.check(
+        steady && lastRead == 2 && again == "gr",
+        "again",
+        "brought and let go of six times more, then brought: " + again + " (gr)" + (steady ? "" : ", and a round on the way went wrong: " + last));
+    fs::remove_all(dir, ec);
+    return result;
+}
+
 } // namespace bench

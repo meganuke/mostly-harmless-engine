@@ -708,6 +708,7 @@ public:
         GpuSamplerMode sampler = GpuSamplerMode::RepeatMipLinear) override;
     void waitIdle() override;
     void forgetTexture(Texture* texture) override;
+    void forgetMesh(const Mesh& mesh) override;
     // The sky's picture: the lighting passes read it for the background, the reflections
     // and (through its harmonics) the ambient light, as on Vulkan.
     bool supportsSkyImage() const override { return true; }
@@ -11351,6 +11352,12 @@ bool WebGpuRenderSystem::updateTexture(Texture* texture, const void* pixels)
         return false;
     }
     return gpu->overwrite(pixels);
+}
+
+void WebGpuRenderSystem::forgetMesh(const Mesh& mesh)
+{
+    // The buffers stay for whatever was already sent with them, and go when that is done.
+    m_meshCache.erase(mesh.gpuId());
 }
 
 void WebGpuRenderSystem::forgetTexture(Texture* texture)

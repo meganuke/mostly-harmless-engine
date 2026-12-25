@@ -1794,6 +1794,7 @@ void Editor::configure(mh::EngineConfig& config)
     config.window.title = "Mostly Harmless - " + pathToUtf8(mh::contentDir().filename());
     // The editor edits the images and always shows them, never their compressed copies.
     config.textureCompression = false;
+    config.compressedUiSheets = false;
 }
 
 bool Editor::onStart()
@@ -4496,6 +4497,7 @@ void Editor::loadGraphicsSettingsEditModel()
             graphics.title.empty() ? "Mostly Harmless" : graphics.title.c_str());
         m_graphicsIndirectBounces = mh::clampIndirectBounces(graphics.indirectBounces);
         m_graphicsTextureCompression = graphics.textureCompression == "bc7" ? 1 : 0;
+        m_graphicsCompressedUiSheets = graphics.compressedUiSheets;
         m_graphicsAntiAliasing = antiAliasingIndex(graphics.antiAliasing);
         m_graphicsRenderScale = mh::clampRenderScale(graphics.renderScale);
         {
@@ -4531,6 +4533,7 @@ void Editor::loadGraphicsSettingsEditModel()
             seedTitle.empty() ? "Mostly Harmless" : seedTitle.c_str());
         m_graphicsIndirectBounces = 2;
         m_graphicsTextureCompression = 0;
+        m_graphicsCompressedUiSheets = false;
         m_graphicsAntiAliasing = 0;
         m_graphicsRenderScale = 1.f;
         m_graphicsShadowQuality = 2;
@@ -4574,6 +4577,7 @@ bool Editor::saveGraphicsSettingsEditModel()
     graphics.title = m_graphicsTitle;
     graphics.indirectBounces = mh::clampIndirectBounces(m_graphicsIndirectBounces);
     graphics.textureCompression = m_graphicsTextureCompression == 1 ? "bc7" : "none";
+    graphics.compressedUiSheets = m_graphicsCompressedUiSheets;
     graphics.antiAliasing =
         kAntiAliasingNames[m_graphicsAntiAliasing >= 0 && m_graphicsAntiAliasing < 3 ? m_graphicsAntiAliasing : 0];
     graphics.renderScale = mh::clampRenderScale(m_graphicsRenderScale);
@@ -4738,6 +4742,15 @@ void Editor::drawProjectSettingsGraphicsTab()
         "images brings back the ones that have an original in Source. Sprites, tilemaps, particles,\n"
         "and UI are never compressed. The editor and the web build read the compressed copy\n"
         "of an image that is gone.");
+    if (ImGui::Checkbox("UI sheets from compressed copies", &m_graphicsCompressedUiSheets))
+    {
+        m_graphicsSettingsDirty = true;
+    }
+    ImGui::TextDisabled(
+        "On: the game loads <atlas image>.bc7s.dds in place of a UI atlas's image when that\n"
+        "copy was made from the image, or the image is gone. The editor writes such a copy only\n"
+        "for an image that a material uses too; another tool can write the others. The editor\n"
+        "always shows the image.");
     {
         // The run is on a worker thread. This tab shows its bar and collects its result.
         TextureCompressReport textures;

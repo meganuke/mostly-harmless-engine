@@ -215,7 +215,8 @@ With `graphics.textureCompression` set to `bc7` in `project.json`, the editor wr
 - `Restore images from Source` in Project Settings, or `Editor.exe --restore-textures <project>`, generates again the images that do have an original.
 - If the image is still there and changes, the game goes back to the image until Build Game or Play makes the copy again.
 - Sprites, tilemaps and particles are not compressed.
-- The editor does not compress UI atlases. The game does load `<atlas image>.bc7s.dds` in place of the image when another tool made it and it is up to date. Only its first level is used.
+- UI atlases stay images unless `graphics.compressedUiSheets` is `true` in `project.json` (Project Settings, "UI sheets from compressed copies"). With it the game loads `<atlas image>.bc7s.dds` in place of the image when that copy was made from the image, or the image is gone. The editor writes such a copy only for an image that a material uses too; another tool can write the others. Only its first level is used, and the editor always shows the image.
+- A sheet's sprites are measured in the image's pixels whatever the size of the copy: the copy records the size of its image. For a copy that does not, the image is asked, and with the image gone the copy's own size is taken.
 - Materials that name one picture share one texture. Two files with the same picture share it too when their compressed copies are what loads: each copy records the size and the hash of the image it was made from.
 - A copy may be smaller than its image. A tool can drop the first levels of a copy and keep the record of the image: the editor takes it as up to date.
 - The editor and the web build read the copy of an image that is no longer there.

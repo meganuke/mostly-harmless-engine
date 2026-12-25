@@ -111,14 +111,20 @@ struct SceneOnDemand
     {
         std::string mesh; // empty: only its textures wait
         bool here = false;
+        // The pictures it was counted on when it was brought, each once: the release takes
+        // the same ones back, whatever the object's materials are by then.
+        std::vector<Picture*> held;
     };
     // The ids that wait. Filled before the assets are read.
     std::unordered_set<std::string> waiting;
     std::unordered_map<std::string, MeshFile> meshes;    // by id
     std::unordered_map<std::string, Picture> pictures;   // by textureShareKey
     std::unordered_map<const Material*, std::vector<Slot>> materials;
-    // An object destroyed while the scene lives keeps its entry, which nobody asks for again.
+    // An object that leaves the scene takes its entry with it (Scene::forgetNode).
     std::unordered_map<const GameObject*, Drawn> objects;
+    // Something that was counted went without a release (an object destroyed): the next
+    // release looks for what that left with no user.
+    bool loose = false;
 };
 
 namespace
@@ -734,8 +740,7 @@ const std::string& textureShareKey(
     const auto [found, fresh] = known.try_emplace(file, file);
     std::uint64_t bytes = 0;
     std::uint32_t hash = 0;
-    if (fresh && compressedTextureReady(renderSystem, path, space) &&
-        compressedImageSource(compressedTexturePath(path, space), bytes, hash))
+    if (fresh && renderSystem.supportsCompressedTextures() && compressedCopySource(path, space, bytes, hash))
     {
         found->second = "=" + std::to_string(bytes) + ":" + std::to_string(hash) + (space == ColorSpace::sRGB ? "|srgb" : "|linear");
     }
@@ -7842,6 +7847,8 @@ void splitOnDemand(
     const nlohmann::json& nodes,
     const std::unordered_set<std::string>& names,
     bool below,
+    const std::function<const nlohmann::json*(const std::string&)>& prefabOf,
+    int depth,
     std::unordered_set<std::string>& now,
     std::unordered_set<std::string>& later)
 {
@@ -7856,11 +7863,22 @@ void splitOnDemand(
             continue;
         }
         const bool here = below || (node.contains("name") && node["name"].is_string() && names.count(node["name"].get<std::string>()) != 0);
+        // A linked instance is only its link in the scene's file: what it draws is in its
+        // prefab, which takes the instance's place and name when the scene is built.
+        if (prefabOf && depth < 8 && node.contains("prefab") && node["prefab"].is_string())
+        {
+            if (const nlohmann::json* content = prefabOf(node["prefab"].get<std::string>()))
+            {
+                nlohmann::json inside = nlohmann::json::array({*content});
+                inside[0].erase("name");
+                splitOnDemand(inside, names, here, prefabOf, depth + 1, now, later);
+            }
+        }
         for (auto it = node.begin(); it != node.end(); ++it)
         {
             if (it.key() == "children")
             {
-                splitOnDemand(it.value(), names, here, now, later);
+                splitOnDemand(it.value(), names, here, prefabOf, depth, now, later);
             }
             else if (it.key() == "objects" && it.value().is_array())
             {
@@ -8021,7 +8039,11 @@ bool buildScene(PendingScene& pending, const nlohmann::json& json, const std::fi
             const std::unordered_set<std::string> names(scene->onDemandNodes().begin(), scene->onDemandNodes().end());
             std::unordered_set<std::string> now;
             pending.onDemand = std::make_unique<SceneOnDemand>();
-            splitOnDemand(json.contains("nodes") ? json["nodes"] : nlohmann::json::array(), names, false, now, pending.onDemand->waiting);
+            const std::function<const nlohmann::json*(const std::string&)> prefabOf = [scene](const std::string& id) {
+                return scene->prefabJson(id);
+            };
+            splitOnDemand(
+                json.contains("nodes") ? json["nodes"] : nlohmann::json::array(), names, false, prefabOf, 0, now, pending.onDemand->waiting);
             if (json.contains("levelScriptFields"))
             {
                 collectJsonStrings(json["levelScriptFields"], now);
@@ -8029,6 +8051,13 @@ bool buildScene(PendingScene& pending, const nlohmann::json& json, const std::fi
             for (const std::string& id : now)
             {
                 pending.onDemand->waiting.erase(id);
+            }
+            // What a linked prefab names is not in the scene's file as a string: with only the
+            // referenced assets read, it is referenced all the same.
+            if (referencedOnly)
+            {
+                referencedIds.insert(now.begin(), now.end());
+                referencedIds.insert(pending.onDemand->waiting.begin(), pending.onDemand->waiting.end());
             }
             catalog.onDemand = pending.onDemand.get();
         }
@@ -9578,7 +9607,23 @@ Node* Scene::fillPrefabInstance(Node* stub)
     content["prefab"] = id;
     content["_filled"] = true;
     // What the prefab names now and the scene was never told of.
+    const std::size_t listed = m_catalog->assets.size();
     addLibraryAssets(content);
+    bool waits = false;
+    for (const Node* above = stub; m_onDemand && above && !waits; above = above->parent())
+    {
+        waits = std::find(m_onDemandNodes.begin(), m_onDemandNodes.end(), above->name()) != m_onDemandNodes.end();
+    }
+    if (waits && m_catalog->assets.size() != listed)
+    {
+        // Only what the scene's file lists can be left on disk: the file was read before
+        // this prefab was.
+        logWarn(
+            "Scene: the prefab '%s' names %zu assets that the scene's file does not list; in a scene loaded on demand they are "
+            "read whole. Saving the scene lists them.",
+            id.c_str(),
+            m_catalog->assets.size() - listed);
+    }
 
     Node* parent = stub->parent();
     const std::size_t index = childIndex(*parent, stub);
@@ -9875,22 +9920,6 @@ Node* Scene::instantiatePrefabNamed(
         return nullptr;
     }
 
-    if (m_loadReferencedAssetsOnly)
-    {
-        std::unordered_set<std::string> names;
-        collectJsonStrings(nodeJson, names);
-        for (const std::string& id : names)
-        {
-            realizeAsset(id, m_renderSystem);
-        }
-    }
-
-    ensureInstantiateLookup();
-    AssetCatalog catalog;
-    catalog.meshes = m_prefabMeshes;
-    catalog.materials = m_prefabMaterials;
-    catalog.coarseMesh = [this](const std::string& meshId) { return colliderMesh(meshId, true); };
-
     nlohmann::json copy = nodeJson;
     if (uniqueName && copy.contains("name") && copy["name"].is_string())
     {
@@ -9900,6 +9929,43 @@ Node* Scene::instantiatePrefabNamed(
             copy["name"] = uniqueChildName(*parent, name);
         }
     }
+    // In a scene loaded on demand: what is made at or below one of its named nodes waits
+    // like the rest of what hangs from them. Anything made elsewhere that names a file that
+    // waits has it read now.
+    const auto named = [this](const std::string& name) {
+        return std::find(m_onDemandNodes.begin(), m_onDemandNodes.end(), name) != m_onDemandNodes.end();
+    };
+    bool below = false;
+    if (m_onDemand)
+    {
+        below = copy.contains("name") && copy["name"].is_string() && named(copy["name"].get<std::string>());
+        for (const Node* above = parent; above && !below; above = above->parent())
+        {
+            below = named(above->name());
+        }
+    }
+
+    if (m_loadReferencedAssetsOnly)
+    {
+        std::unordered_set<std::string> names;
+        collectJsonStrings(nodeJson, names);
+        for (const std::string& id : names)
+        {
+            if (below && m_onDemand->meshes.count(id) != 0)
+            {
+                // It stays on disk until bringMeshes asks for it.
+                continue;
+            }
+            realizeAsset(id, m_renderSystem);
+        }
+    }
+
+    ensureInstantiateLookup();
+    AssetCatalog catalog;
+    catalog.onDemand = m_onDemand.get();
+    catalog.meshes = m_prefabMeshes;
+    catalog.materials = m_prefabMaterials;
+    catalog.coarseMesh = [this](const std::string& meshId) { return colliderMesh(meshId, true); };
 
     const std::size_t before = parent->children().size();
     Node* created = nullptr;
@@ -9922,6 +9988,33 @@ Node* Scene::instantiatePrefabNamed(
     if (!created)
     {
         rollbackAppendedChildren(*this, *parent, before);
+        if (m_onDemand && m_root)
+        {
+            // What was being built never joined the scene, and told nobody that it went:
+            // the entries of its mesh objects go here.
+            std::unordered_set<const GameObject*> live;
+            const std::function<void(const Node&)> list = [&](const Node& node) {
+                for (const auto& object : node.objects())
+                {
+                    if (const GameObject* drawn = object ? object->asGameObject() : nullptr)
+                    {
+                        live.insert(drawn);
+                    }
+                }
+                for (const auto& child : node.children())
+                {
+                    if (child)
+                    {
+                        list(*child);
+                    }
+                }
+            };
+            list(*m_root);
+            for (auto entry = m_onDemand->objects.begin(); entry != m_onDemand->objects.end();)
+            {
+                entry = live.count(entry->first) != 0 ? std::next(entry) : m_onDemand->objects.erase(entry);
+            }
+        }
         return nullptr;
     }
 
@@ -9934,6 +10027,42 @@ Node* Scene::instantiatePrefabNamed(
     else
     {
         expandPrefabLinks(*created);
+    }
+    if (m_onDemand && created && !below)
+    {
+        // Not under a named node, and it draws something that waits (a material it shares
+        // with a piece that does): it is not left without it.
+        std::vector<GameObject*> wanted;
+        const std::function<void(Node&)> gather = [&](Node& node) {
+            if (&node != created && named(node.name()))
+            {
+                return;
+            }
+            for (const auto& object : node.objects())
+            {
+                GameObject* drawn = object ? object->asGameObject() : nullptr;
+                if (drawn && m_onDemand->objects.count(drawn) != 0)
+                {
+                    wanted.push_back(drawn);
+                }
+            }
+            for (const auto& child : node.children())
+            {
+                if (child)
+                {
+                    gather(*child);
+                }
+            }
+        };
+        gather(*created);
+        if (!wanted.empty() && m_renderSystem)
+        {
+            bringMeshes(wanted, *m_renderSystem);
+        }
+        else if (!wanted.empty())
+        {
+            logError("Scene: '%s' draws what the scene left on disk, and there is no renderer to read it with", created->name().c_str());
+        }
     }
     return created;
 }
@@ -10201,6 +10330,96 @@ bool Scene::realizeAsset(const std::string& id, RenderSystem* renderSystem)
     return true;
 }
 
+namespace
+{
+
+bool treeUsesTexture(const Node& node, const Texture* texture);
+
+// The names of a material's texture slots, each once.
+constexpr const char* kMaterialTextureSlots[] = {"albedo", "normal", "metallic", "roughness", "faceMask"};
+
+// Whether anything under the node draws the mesh, or stands on it.
+bool meshInUse(Node& node, const Mesh* mesh)
+{
+    for (const auto& object : node.objects())
+    {
+        if (!object)
+        {
+            continue;
+        }
+        const GameObject* drawn = object->asGameObject();
+        const Collider* collider = object->asCollider();
+        if ((drawn && drawn->mesh() == mesh) || (collider && collider->collisionMesh() == mesh))
+        {
+            return true;
+        }
+    }
+    for (const auto& child : node.children())
+    {
+        if (child && meshInUse(*child, mesh))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether an object under the node that draws something has the texture on one of its
+// materials. One that waits for its own does not count: it draws nothing of it.
+bool drawnWithTexture(Node& node, const Texture* texture, const SceneOnDemand& all)
+{
+    for (const auto& object : node.objects())
+    {
+        const GameObject* drawn = object ? object->asGameObject() : nullptr;
+        if (!drawn || !drawn->mesh())
+        {
+            continue;
+        }
+        const auto entry = all.objects.find(drawn);
+        if (entry != all.objects.end() && !entry->second.here)
+        {
+            continue;
+        }
+        for (const Material* material : drawn->materials())
+        {
+            if (material && material->usesTexture(texture))
+            {
+                return true;
+            }
+        }
+    }
+    for (const auto& child : node.children())
+    {
+        if (child && drawnWithTexture(*child, texture, all))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Every Animator keeps what it worked out for a skin by the skin's address, the one that
+// poses a piece now and any that posed it before.
+void forgetSkinsUnder(Node& node)
+{
+    for (const auto& object : node.objects())
+    {
+        if (Animator* animator = object ? object->asAnimator() : nullptr)
+        {
+            animator->forgetSkins();
+        }
+    }
+    for (const auto& child : node.children())
+    {
+        if (child)
+        {
+            forgetSkinsUnder(*child);
+        }
+    }
+}
+
+} // namespace
+
 bool Scene::meshOnDemand(const GameObject* object) const
 {
     return m_onDemand && object && m_onDemand->objects.count(object) != 0;
@@ -10217,26 +10436,6 @@ std::size_t Scene::bringMeshes(const std::vector<GameObject*>& objects, RenderSy
     // The files that are not in memory, each once.
     std::vector<SceneOnDemand::MeshFile*> meshes;
     std::vector<SceneOnDemand::Picture*> pictures;
-    const auto want = [](auto& list, auto& file, bool inMemory) {
-        if (!inMemory && std::find(list.begin(), list.end(), &file) == list.end())
-        {
-            list.push_back(&file);
-        }
-    };
-    const auto slotsOf = [&all](const GameObject& object, auto&& each) {
-        for (std::size_t index = 0; index < object.materials().size(); ++index)
-        {
-            const auto found = all.materials.find(object.materials()[index]);
-            if (found == all.materials.end())
-            {
-                continue;
-            }
-            for (const SceneOnDemand::Slot& slot : found->second)
-            {
-                each(index, slot, all.pictures[slot.picture]);
-            }
-        }
-    };
     for (GameObject* object : objects)
     {
         const auto found = object ? all.objects.find(object) : all.objects.end();
@@ -10244,18 +10443,41 @@ std::size_t Scene::bringMeshes(const std::vector<GameObject*>& objects, RenderSy
         {
             continue;
         }
-        found->second.here = true;
-        coming.emplace_back(object, &found->second);
-        if (!found->second.mesh.empty())
+        SceneOnDemand::Drawn& drawn = found->second;
+        drawn.here = true;
+        coming.emplace_back(object, &drawn);
+        if (!drawn.mesh.empty())
         {
-            SceneOnDemand::MeshFile& file = all.meshes[found->second.mesh];
-            want(meshes, file, file.asset != nullptr);
+            SceneOnDemand::MeshFile& file = all.meshes[drawn.mesh];
+            if (!file.asset && std::find(meshes.begin(), meshes.end(), &file) == meshes.end())
+            {
+                meshes.push_back(&file);
+            }
             ++file.users;
         }
-        slotsOf(*object, [&](std::size_t, const SceneOnDemand::Slot&, SceneOnDemand::Picture& picture) {
-            want(pictures, picture, picture.texture != nullptr);
-            ++picture.users;
-        });
+        // A picture counts the object once, however many of its materials name it.
+        for (const Material* material : object->materials())
+        {
+            const auto slots = all.materials.find(material);
+            if (slots == all.materials.end())
+            {
+                continue;
+            }
+            for (const SceneOnDemand::Slot& slot : slots->second)
+            {
+                SceneOnDemand::Picture& picture = all.pictures[slot.picture];
+                if (std::find(drawn.held.begin(), drawn.held.end(), &picture) != drawn.held.end())
+                {
+                    continue;
+                }
+                drawn.held.push_back(&picture);
+                ++picture.users;
+                if (!picture.texture && std::find(pictures.begin(), pictures.end(), &picture) == pictures.end())
+                {
+                    pictures.push_back(&picture);
+                }
+            }
+        }
     }
     if (coming.empty())
     {
@@ -10310,14 +10532,24 @@ std::size_t Scene::bringMeshes(const std::vector<GameObject*>& objects, RenderSy
                 object->addMaterial(object->materials().back());
             }
         }
-        slotsOf(*object, [&, target = object](std::size_t index, const SceneOnDemand::Slot& slot, SceneOnDemand::Picture& picture) {
-            target->materials()[index]->setSlotTexture(slot.slot.c_str(), picture.texture.get());
-            Texture* own = nullptr;
-            if (target->usingMaterialInstance(index) && target->material(index)->slotTexture(slot.slot.c_str(), own) && !own)
+        for (std::size_t index = 0; index < object->materials().size(); ++index)
+        {
+            const auto slots = all.materials.find(object->materials()[index]);
+            if (slots == all.materials.end())
             {
-                target->material(index)->setSlotTexture(slot.slot.c_str(), picture.texture.get());
+                continue;
             }
-        });
+            for (const SceneOnDemand::Slot& slot : slots->second)
+            {
+                Texture* texture = all.pictures[slot.picture].texture.get();
+                object->materials()[index]->setSlotTexture(slot.slot.c_str(), texture);
+                Texture* own = nullptr;
+                if (object->usingMaterialInstance(index) && object->material(index)->slotTexture(slot.slot.c_str(), own) && !own)
+                {
+                    object->material(index)->setSlotTexture(slot.slot.c_str(), texture);
+                }
+            }
+        }
     }
     return meshes.size() + pictures.size();
 }
@@ -10329,7 +10561,7 @@ std::size_t Scene::releaseMeshes(const std::vector<GameObject*>& objects, Render
         return 0;
     }
     SceneOnDemand& all = *m_onDemand;
-    bool any = false;
+    bool any = all.loose;
     for (GameObject* object : objects)
     {
         const auto found = object ? all.objects.find(object) : all.objects.end();
@@ -10338,108 +10570,167 @@ std::size_t Scene::releaseMeshes(const std::vector<GameObject*>& objects, Render
             continue;
         }
         any = true;
-        found->second.here = false;
-        if (!found->second.mesh.empty())
+        SceneOnDemand::Drawn& drawn = found->second;
+        drawn.here = false;
+        if (!drawn.mesh.empty())
         {
-            if (Animator* animator = object->poseAnimator(~0u))
-            {
-                animator->forgetSkins();
-            }
             object->setMesh(nullptr);
-            --all.meshes[found->second.mesh].users;
+            --all.meshes[drawn.mesh].users;
         }
-        for (std::size_t index = 0; index < object->materials().size(); ++index)
+        for (SceneOnDemand::Picture* picture : drawn.held)
         {
-            const auto slots = all.materials.find(object->materials()[index]);
-            if (slots == all.materials.end())
+            --picture->users;
+            // Its own copies of the materials let go of the picture.
+            for (std::size_t index = 0; picture->texture && index < object->materialInstanceCount(); ++index)
             {
-                continue;
-            }
-            for (const SceneOnDemand::Slot& slot : slots->second)
-            {
-                SceneOnDemand::Picture& picture = all.pictures[slot.picture];
-                --picture.users;
-                Texture* own = nullptr;
-                if (picture.texture && object->usingMaterialInstance(index) &&
-                    object->material(index)->slotTexture(slot.slot.c_str(), own) && own == picture.texture.get())
+                Material* own = const_cast<Material*>(object->materialInstance(index));
+                for (const char* slot : kMaterialTextureSlots)
                 {
-                    object->material(index)->setSlotTexture(slot.slot.c_str(), nullptr);
+                    Texture* has = nullptr;
+                    if (own && own->slotTexture(slot, has) && has == picture->texture.get())
+                    {
+                        own->setSlotTexture(slot, nullptr);
+                    }
                 }
             }
         }
+        drawn.held.clear();
     }
-    if (!any)
+    if (!any || !m_root)
     {
         return 0;
     }
+    all.loose = false;
 
     std::size_t gone = 0;
-    for (auto& entry : all.meshes)
-    {
-        if (entry.second.users <= 0 && entry.second.asset)
+    bool waited = false;
+    const auto idle = [&]() {
+        if (!waited)
         {
-            entry.second.asset.reset();
-            ++gone;
-        }
-    }
-    // A behaviour may have put a picture on the material of another object: it stays until
-    // a release that finds it on none.
-    std::vector<const Material*> held;
-    const std::function<void(const Node&)> instances = [&](const Node& node) {
-        for (const auto& object : node.objects())
-        {
-            const GameObject* one = object ? object->asGameObject() : nullptr;
-            for (std::size_t index = 0; one && index < one->materialInstanceCount(); ++index)
-            {
-                if (one->materialInstance(index))
-                {
-                    held.push_back(one->materialInstance(index));
-                }
-            }
-        }
-        for (const auto& child : node.children())
-        {
-            if (child)
-            {
-                instances(*child);
-            }
+            // An in-flight frame may still read it (Vulkan).
+            renderSystem.waitIdle();
+            waited = true;
         }
     };
-    if (m_root)
+
+    // A mesh that a behaviour gave to something else that draws it or stands on it stays
+    // until a release that finds it on nothing: any later one looks again.
+    std::vector<SceneOnDemand::MeshFile*> leaving;
+    bool skinned = false;
+    for (auto& entry : all.meshes)
     {
-        instances(*m_root);
+        SceneOnDemand::MeshFile& file = entry.second;
+        if (file.users > 0 || !file.asset)
+        {
+            continue;
+        }
+        const Mesh* mesh = file.asset->mesh();
+        if (mesh && meshInUse(*m_root, mesh))
+        {
+            all.loose = true;
+            continue;
+        }
+        leaving.push_back(&file);
+        skinned = skinned || (mesh && mesh->hasSkin());
     }
-    bool waited = false;
+    if (skinned)
+    {
+        forgetSkinsUnder(*m_root);
+    }
+    for (SceneOnDemand::MeshFile* file : leaving)
+    {
+        if (const Mesh* mesh = file->asset->mesh())
+        {
+            // Its buffers go with it: brought again, it is another mesh to the renderer.
+            idle();
+            renderSystem.forgetMesh(*mesh);
+        }
+        file->asset.reset();
+        ++gone;
+    }
+
     for (auto& entry : all.pictures)
     {
         SceneOnDemand::Picture& picture = entry.second;
         Texture* texture = picture.texture.get();
-        if (picture.users > 0 || !texture ||
-            std::any_of(held.begin(), held.end(), [texture](const Material* one) { return one->usesTexture(texture); }))
+        if (picture.users > 0 || !texture)
         {
             continue;
         }
-        if (!waited)
+        if (drawnWithTexture(*m_root, texture, all))
         {
-            // An in-flight frame may still sample it (Vulkan).
-            renderSystem.waitIdle();
-            waited = true;
+            all.loose = true;
+            continue;
         }
+        // The scene's materials let go of it where the scene put it. What has it after that
+        // was given it by a behaviour (another material, an object's own copy of one, a
+        // terrain's layer): it stays until a release that finds it on none.
+        std::vector<std::pair<Material*, const SceneOnDemand::Slot*>> cleared;
         for (auto& [material, slots] : all.materials)
         {
+            Material* target = const_cast<Material*>(material);
             for (const SceneOnDemand::Slot& slot : slots)
             {
-                if (slot.picture == entry.first)
+                Texture* has = nullptr;
+                if (slot.picture == entry.first && target->slotTexture(slot.slot.c_str(), has) && has == texture)
                 {
-                    const_cast<Material*>(material)->setSlotTexture(slot.slot.c_str(), nullptr);
+                    target->setSlotTexture(slot.slot.c_str(), nullptr);
+                    cleared.emplace_back(target, &slot);
                 }
             }
         }
+        const bool held = treeUsesTexture(*m_root, texture) ||
+                          std::any_of(m_materials.begin(), m_materials.end(), [texture](const std::unique_ptr<Material>& one) {
+                              return one && one->usesTexture(texture);
+                          });
+        if (held)
+        {
+            for (const auto& [material, slot] : cleared)
+            {
+                material->setSlotTexture(slot->slot.c_str(), texture);
+            }
+            all.loose = true;
+            continue;
+        }
+        idle();
         renderSystem.forgetTexture(texture);
         picture.texture.reset();
         ++gone;
     }
     return gone;
+}
+
+void Scene::forgetObject(NodeObject* object)
+{
+    forgetOnDemand(object ? object->asGameObject() : nullptr);
+}
+
+void Scene::forgetOnDemand(const GameObject* object)
+{
+    if (!m_onDemand || !object)
+    {
+        return;
+    }
+    SceneOnDemand& all = *m_onDemand;
+    const auto found = all.objects.find(object);
+    if (found == all.objects.end())
+    {
+        return;
+    }
+    if (found->second.here)
+    {
+        // What it was counted on has one user fewer; the next release frees what has none.
+        if (!found->second.mesh.empty())
+        {
+            --all.meshes[found->second.mesh].users;
+        }
+        for (SceneOnDemand::Picture* picture : found->second.held)
+        {
+            --picture->users;
+        }
+        all.loose = true;
+    }
+    all.objects.erase(found);
 }
 
 bool Scene::addMeshAsset(const std::string& id, const std::filesystem::path& file)
@@ -14422,6 +14713,13 @@ void Scene::forgetNode(Node* node)
         return;
     }
     noteObjectsRemoved();
+    if (m_onDemand)
+    {
+        for (const auto& object : node->objects())
+        {
+            forgetOnDemand(object ? object->asGameObject() : nullptr);
+        }
+    }
     if (node == m_poolRoot)
     {
         m_poolRoot = nullptr;

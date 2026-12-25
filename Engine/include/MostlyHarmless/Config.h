@@ -35,6 +35,9 @@ struct EngineConfig
     // graphics.textureCompression: "none" or "bc7". Missing key is none. With bc7 the game
     // loads the compressed copy the editor wrote next to a material texture, when it is there.
     bool textureCompression = false;
+    // graphics.compressedUiSheets: true or false. Missing key is false. With true the game
+    // loads the compressed copy of a UI atlas's image when one made from it lies beside it.
+    bool compressedUiSheets = false;
     // graphics.antiAliasing: "smaa", "taa" or "off". Missing key is smaa.
     AntiAliasing antiAliasing = AntiAliasing::Smaa;
     // graphics.renderScale: 0.5 to 1. Missing key is 1. Used under taa only.

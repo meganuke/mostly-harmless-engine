@@ -479,6 +479,8 @@ public:
 
     void rememberNode(Node* node);
     void forgetNode(Node* node);
+    // Node says that one of its objects is being taken off it.
+    void forgetObject(NodeObject* object);
     void syncSubtreeActivity(Node* node);
 
     // Node reports tree changes here so the per-frame object lists know to rebuild.
@@ -601,15 +603,18 @@ public:
     void setOnDemandNodes(std::vector<std::string> names) { m_onDemandNodes = std::move(names); }
     const std::vector<std::string>& onDemandNodes() const { return m_onDemandNodes; }
     // In a scene loaded on demand, the mesh objects below the named nodes have no mesh, and
-    // the materials that only they use have no textures. This reads what these objects draw
-    // and is not in memory, several files at a time, and comes back when they can be drawn.
-    // It makes textures: call it where the scene's own can be made. Any other object is left
-    // as it is. Returns how many files it read.
+    // the materials that only they use have no textures: those of the scene's file, and
+    // those of the prefabs it links there or that are instantiated there later. This reads
+    // what these objects draw and is not in memory, several files at a time, and comes back
+    // when they can be drawn. It makes textures: call it where the scene's own can be made.
+    // Any other object is left as it is. Returns how many files it read.
     std::size_t bringMeshes(const std::vector<GameObject*>& objects, RenderSystem& renderSystem);
     // The way back: the objects are left without their mesh, and the meshes and textures that
-    // no other object needs leave the memory. Hide them first. A texture that a behaviour put
-    // on the material of another object stays until that one lets it go. On the main thread.
-    // Returns how many meshes and textures went.
+    // nothing else needs leave the memory, the renderer's buffers with them. Hide them first.
+    // A mesh or a texture that a behaviour gave to something else (another object, a
+    // collider, another material, a terrain) stays until a release that finds it on nothing.
+    // What a destroyed object had brought goes at the next release, of any objects or of none.
+    // On the main thread. Returns how many meshes and textures went.
     std::size_t releaseMeshes(const std::vector<GameObject*>& objects, RenderSystem& renderSystem);
     // Whether bringMeshes and releaseMeshes do anything with it.
     bool meshOnDemand(const GameObject* object) const;
@@ -903,6 +908,8 @@ private:
     // Appended. What a scene loaded on demand left on disk (bringMeshes); null in any other.
     std::vector<std::string> m_onDemandNodes;
     std::unique_ptr<SceneOnDemand> m_onDemand;
+    // The object is leaving the scene: what it had brought has one user fewer.
+    void forgetOnDemand(const GameObject* object);
 };
 
 } // namespace mh

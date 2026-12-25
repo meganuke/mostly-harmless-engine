@@ -60,13 +60,17 @@ public:
     const SpriteData* get(const std::string& name) const;
     Texture* texture() const { return m_texture.get(); }
     void reset();
-    int textureWidth() const { return m_texture ? m_texture->width() : 0; }
-    int textureHeight() const { return m_texture ? m_texture->height() : 0; }
+    // The size the sprites are measured in: the image's, in pixels. A compressed copy of the
+    // sheet may be smaller than that, and the texture with it.
+    int textureWidth() const { return m_texture ? m_width : 0; }
+    int textureHeight() const { return m_texture ? m_height : 0; }
 
 private:
     void nameSprites(std::vector<SpriteData> sprites);
 
     std::unique_ptr<Texture> m_texture;
+    int m_width = 0;
+    int m_height = 0;
     std::vector<SpriteData> m_sprites;
     std::unordered_map<std::string, std::size_t> m_byName;
 };

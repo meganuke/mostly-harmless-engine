@@ -146,7 +146,7 @@ Returns the open project in one call and changes nothing. It takes no arguments.
 | `engineDir` | The engine checkout, where `docs/` is. |
 | `mcpPort` | The port the editor listens on. |
 | `editorRenderer` | What the editor draws with. |
-| `game` | What the Game and a build use, from the `graphics` block of `project.json`: `renderer`, `width`, `height`, `title`, `antiAliasing`, `renderScale`, `shadowQuality`, `lod`, `textureCompression`, `indirectBounces`, and `executable` when it is set. |
+| `game` | What the Game and a build use, from the `graphics` block of `project.json`: `renderer`, `width`, `height`, `title`, `antiAliasing`, `renderScale`, `shadowQuality`, `lod`, `textureCompression`, `compressedUiSheets`, `indirectBounces`, and `executable` when it is set. |
 | `game.lod` | The level of detail, edited in Project Settings → Graphics: `bias`, `animation` (`on` or `off`), `animationDistance`, `animationStopDistance`. |
 | `build` | `icon`, `version`, `webTitle`, `webIcon`, `webVersion`: what `set_build_settings` writes. |
 | `scenes`, `startupScene` | The scene files the project includes and the one the game starts in. |

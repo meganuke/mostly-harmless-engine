@@ -591,6 +591,14 @@ void OpenGLRenderSystem::waitIdle()
     }
 }
 
+void OpenGLRenderSystem::forgetMesh(const Mesh& mesh)
+{
+    if (m_meshes)
+    {
+        m_meshes->forget(mesh.gpuId());
+    }
+}
+
 void OpenGLRenderSystem::forgetTexture(Texture* texture)
 {
     if (texture && texture == m_frameTarget)

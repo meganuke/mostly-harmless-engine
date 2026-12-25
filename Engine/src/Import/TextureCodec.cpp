@@ -395,11 +395,15 @@ bool parseDdsHeader(const std::uint32_t* words, CompressedImage& out, std::uint3
     {
         out.sourceBytes = static_cast<std::uint64_t>(words[8]) | (static_cast<std::uint64_t>(words[9]) << 32);
         out.sourceHash = words[10];
+        // Zero in a copy written before these two were.
+        out.sourceWidth = words[11] <= 65536u ? static_cast<int>(words[11]) : 0;
+        out.sourceHeight = words[12] <= 65536u ? static_cast<int>(words[12]) : 0;
     }
     return out.width > 0 && out.height > 0 && out.width <= 16384 && out.height <= 16384 && mipCount <= 15u;
 }
 
 std::atomic<bool> g_textureCompression{false};
+std::atomic<bool> g_uiSheetCompression{false};
 
 } // namespace
 
@@ -564,6 +568,8 @@ bool compressImageBc7(const Image& image, CompressedImage& out, unsigned threads
     out.width = image.width;
     out.height = image.height;
     out.srgb = image.format == PixelFormat::RGBA8Srgb;
+    out.sourceWidth = image.width;
+    out.sourceHeight = image.height;
 
     std::vector<std::uint8_t> current = image.pixels;
     int width = image.width;
@@ -672,6 +678,8 @@ bool saveCompressedImage(const std::filesystem::path& path, const CompressedImag
     words[8] = static_cast<std::uint32_t>(image.sourceBytes & 0xFFFFFFFFu);
     words[9] = static_cast<std::uint32_t>(image.sourceBytes >> 32);
     words[10] = image.sourceHash;
+    words[11] = static_cast<std::uint32_t>(std::max(image.sourceWidth, 0));
+    words[12] = static_cast<std::uint32_t>(std::max(image.sourceHeight, 0));
     // Words 18 to 25 are the pixel format: its size, its flags, and the four-character code.
     words[18] = 32u;
     words[19] = 0x4u;
@@ -755,18 +763,19 @@ bool compressedImageSource(const std::filesystem::path& path, std::uint64_t& byt
 {
     bytes = 0;
     hash = 0;
-    mh::files::Stream file(path);
-    if (!file)
+    // The header alone: a load asks this of every texture, and of most not to read them.
+    std::uint32_t magic = 0;
+    std::uint32_t words[kDdsHeaderWords + kDx10Words]{};
+    std::vector<std::uint8_t> start;
+    if (!mh::files::readStart(path, sizeof(magic) + sizeof(words), start) || start.size() < sizeof(magic) + sizeof(words))
     {
         return false;
     }
-    std::uint32_t magic = 0;
-    std::uint32_t words[kDdsHeaderWords + kDx10Words]{};
-    file.read(reinterpret_cast<char*>(&magic), 4);
-    file.read(reinterpret_cast<char*>(words), sizeof(words));
+    std::memcpy(&magic, start.data(), sizeof(magic));
+    std::memcpy(words, start.data() + sizeof(magic), sizeof(words));
     CompressedImage header;
     std::uint32_t mipCount = 0;
-    if (!file || magic != kDdsMagic || !parseDdsHeader(words, header, mipCount) || header.sourceBytes == 0)
+    if (magic != kDdsMagic || !parseDdsHeader(words, header, mipCount) || header.sourceBytes == 0)
     {
         return false;
     }
@@ -782,10 +791,10 @@ std::uint64_t compressedImageSourceBytes(const std::filesystem::path& path)
     return compressedImageSource(path, bytes, hash) ? bytes : 0;
 }
 
-bool compressedCopyReady(const std::filesystem::path& texture, ColorSpace space)
+bool compressedCopySource(
+    const std::filesystem::path& texture, ColorSpace space, std::uint64_t& sourceBytes, std::uint32_t& sourceHash)
 {
-    const std::uint64_t recorded = compressedImageSourceBytes(compressedTexturePath(texture, space));
-    if (recorded == 0)
+    if (!compressedImageSource(compressedTexturePath(texture, space), sourceBytes, sourceHash))
     {
         return false;
     }
@@ -794,7 +803,14 @@ bool compressedCopyReady(const std::filesystem::path& texture, ColorSpace space)
         return true;
     }
     std::uint64_t actual = 0;
-    return textureCompression() && files::size(texture, actual) && actual == recorded;
+    return textureCompression() && files::size(texture, actual) && actual == sourceBytes;
+}
+
+bool compressedCopyReady(const std::filesystem::path& texture, ColorSpace space)
+{
+    std::uint64_t bytes = 0;
+    std::uint32_t hash = 0;
+    return compressedCopySource(texture, space, bytes, hash);
 }
 
 std::filesystem::path compressedTexturePath(const std::filesystem::path& texture, ColorSpace space)
@@ -836,6 +852,16 @@ void setTextureCompression(bool enabled)
 bool textureCompression()
 {
     return g_textureCompression.load();
+}
+
+void setUiSheetCompression(bool enabled)
+{
+    g_uiSheetCompression.store(enabled);
+}
+
+bool uiSheetCompression()
+{
+    return g_uiSheetCompression.load();
 }
 
 ColorSpace materialTextureColorSpace(const char* slot, const char* shader)

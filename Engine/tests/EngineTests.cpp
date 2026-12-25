@@ -9080,6 +9080,353 @@ void testSceneOnDemand()
     fs::remove_all(dir, ec);
 }
 
+// A scene loaded on demand, where it went wrong: a piece with more sub-meshes than materials,
+// what a behaviour gave to something else, a piece that is destroyed, the renderer's buffers,
+// a character that is a linked prefab, a prefab that shares a material with a piece that
+// waits, and the header of a compressed copy read without the copy.
+void testSceneOnDemandFaults()
+{
+    class Counting : public NullRenderSystem
+    {
+    public:
+        int creates = 0;
+        int forgotten = 0;
+        int meshesForgotten = 0;
+        std::unique_ptr<mh::Texture> createTexture(const mh::Image&, mh::GpuSamplerMode) override
+        {
+            ++creates;
+            return std::make_unique<mh::Texture>();
+        }
+        void forgetTexture(mh::Texture* texture) override { forgotten += texture ? 1 : 0; }
+        void forgetMesh(const mh::Mesh&) override { ++meshesForgotten; }
+    };
+    struct ContentDirGuard
+    {
+        bool had = false;
+        std::filesystem::path previous;
+        explicit ContentDirGuard(const std::filesystem::path& next)
+            : had(mh::contentDirOverridden())
+            , previous(mh::contentDir())
+        {
+            mh::setContentDir(next);
+        }
+        ~ContentDirGuard()
+        {
+            if (had)
+            {
+                mh::setContentDir(previous);
+            }
+            else
+            {
+                mh::clearContentDirOverride();
+            }
+        }
+    };
+
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mh-engine-tests" / "on-demand-faults";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "prefabs", ec);
+    const auto write = [&dir](const char* relative, const std::string& text) {
+        std::ofstream out(dir / relative, std::ios::binary | std::ios::trunc);
+        out << text;
+    };
+    const auto meshFile = [&dir](const char* name, int parts) {
+        std::vector<mh::Vertex> corners(3);
+        corners[1].position = {1.f, 0.f, 0.f};
+        corners[2].position = {0.f, 1.f, 0.f};
+        mh::Mesh mesh;
+        mesh.setVertices(corners);
+        std::vector<std::uint32_t> indices;
+        for (int part = 0; part < parts; ++part)
+        {
+            indices.insert(indices.end(), {0u, 1u, 2u});
+        }
+        mesh.setIndices(indices);
+        for (int part = 0; parts > 1 && part < parts; ++part)
+        {
+            mh::SubMesh sub;
+            sub.indexOffset = static_cast<std::uint32_t>(part) * 3u;
+            sub.indexCount = 3u;
+            mesh.addSubMesh(sub);
+        }
+        return mh::writeMeshBinary(mesh, dir / name);
+    };
+    CHECK(meshFile("rock.mhmesh", 1) && meshFile("hat.mhmesh", 3) && meshFile("coat.mhmesh", 1));
+    mh::Image image;
+    image.width = 2;
+    image.height = 2;
+    image.format = mh::PixelFormat::RGBA8Unorm;
+    image.pixels.assign(16, 255);
+    CHECK(mh::saveImage(dir / "stone.png", image) && mh::saveImage(dir / "wool.png", image) && mh::saveImage(dir / "silk.png", image));
+    const auto drawn = [](mh::Scene& scene, const char* name) -> mh::GameObject* {
+        mh::Node* node = scene.root().find(name);
+        return node && !node->objects().empty() ? node->objects().front()->asGameObject() : nullptr;
+    };
+    const std::string assets = R"("assets": [{"id": "Rock", "type": "mesh", "file": "rock.mhmesh"}, {"id": "Hat", "type": "mesh", "file": "hat.mhmesh"},
+        {"id": "Coat", "type": "mesh", "file": "coat.mhmesh"},
+        {"id": "Stone", "type": "material", "shader": "gbuffer", "textures": {"albedo": "stone.png"}},
+        {"id": "Wool", "type": "material", "shader": "gbuffer", "textures": {"albedo": "wool.png"}},
+        {"id": "Silk", "type": "material", "shader": "gbuffer", "textures": {"albedo": "silk.png"}}],)";
+
+    // A hat of three sub-meshes on one material, and a coat on the same one.
+    write("pieces.json", R"({"name": "pieces", "kind": "world3d", )" + assets + R"(
+        "nodes": [{"name": "Rock A", "objects": [{"type": "mesh", "id": "Rock", "material": "Stone"}]},
+                  {"name": "Hero", "children": [
+                      {"name": "Hat", "objects": [{"type": "mesh", "id": "Hat", "material": "Wool"}]},
+                      {"name": "Coat", "objects": [{"type": "mesh", "id": "Coat", "material": "Wool"}]}]}]})");
+    {
+        Counting renderer;
+        mh::Scene scene;
+        scene.setOnDemandNodes({"Hero"});
+        CHECK(scene.load(dir / "pieces.json", renderer, 1.f));
+        mh::GameObject* hat = drawn(scene, "Hat");
+        mh::GameObject* coat = drawn(scene, "Coat");
+        mh::GameObject* rock = drawn(scene, "Rock A");
+        // The stone, and the silk that no node names: only the wool waits.
+        CHECK(hat && coat && rock && renderer.creates == 2);
+        if (!hat || !coat || !rock)
+        {
+            return;
+        }
+        mh::Material* wool = scene.material("Wool");
+        mh::Material* stone = scene.material("Stone");
+        mh::Mesh* rockMesh = rock->mesh();
+        CHECK(scene.bringMeshes({hat, coat}, renderer) == 3 && hat->materials().size() == 3 && wool->albedo() != nullptr);
+        // The hat goes: it was counted on the picture once, and the coat still draws with it.
+        int kept = renderer.forgotten;
+        CHECK(scene.releaseMeshes({hat}, renderer) == 1);
+        CHECK(renderer.forgotten == kept && wool->albedo() != nullptr && coat->mesh() != nullptr);
+        // The renderer was told the hat's mesh is gone.
+        CHECK(renderer.meshesForgotten == 1);
+        CHECK(scene.bringMeshes({hat}, renderer) == 1 && hat->mesh() != nullptr);
+
+        // A mesh that a behaviour gave to another object stays while that one draws it.
+        mh::Mesh* lent = hat->mesh();
+        rock->setMesh(lent);
+        CHECK(scene.releaseMeshes({hat}, renderer) == 0 && rock->mesh() == lent && renderer.meshesForgotten == 1);
+        CHECK(lent->vertexCount() == 3);
+        rock->setMesh(rockMesh);
+        CHECK(scene.releaseMeshes({}, renderer) == 1 && renderer.meshesForgotten == 2);
+
+        // And a picture that a behaviour put on another material of the scene.
+        mh::Texture* picture = wool->albedo();
+        stone->setNormal(picture);
+        kept = renderer.forgotten;
+        CHECK(scene.releaseMeshes({coat}, renderer) == 1);
+        CHECK(renderer.forgotten == kept && wool->albedo() == picture && stone->normal() == picture);
+        stone->setNormal(nullptr);
+        CHECK(scene.releaseMeshes({}, renderer) == 1 && renderer.forgotten == kept + 1 && wool->albedo() == nullptr);
+
+        // A piece that is destroyed while it is drawn: its entry goes with it, and what it had
+        // brought goes at the next release.
+        CHECK(scene.bringMeshes({hat}, renderer) == 2 && wool->albedo() != nullptr);
+        const mh::GameObject* was = hat;
+        kept = renderer.forgotten;
+        scene.destroyNode(scene.root().find("Hat"));
+        scene.update(1.f / 60.f);
+        CHECK(!scene.meshOnDemand(was) && scene.meshOnDemand(coat));
+        CHECK(scene.releaseMeshes({}, renderer) == 2 && renderer.forgotten == kept + 1 && wool->albedo() == nullptr);
+        scene.destroyGpu(renderer);
+    }
+
+    // A character that is a linked prefab under a named node waits like one written out in
+    // the scene's file, and a prefab that shares a material with a piece that waits has it.
+    write("prefabs/Body.json", R"({"name": "Body", "children": [{"name": "Hat", "objects": [{"type": "mesh", "id": "Hat", "material": "Wool"}]}]})");
+    write("prefabs/Scarf.json", R"({"name": "Scarf", "objects": [{"type": "mesh", "id": "Rock", "material": "Silk"}]})");
+    write("prefabs/Drop.json", R"({"name": "Drop", "objects": [{"type": "mesh", "id": "Rock", "material": "Wool"}]})");
+    write("project.json", R"({"assets": [{"id": "Body", "type": "prefab", "file": "prefabs/Body.json"},
+        {"id": "Scarf", "type": "prefab", "file": "prefabs/Scarf.json"}, {"id": "Drop", "type": "prefab", "file": "prefabs/Drop.json"}]})");
+    write("linked.json", R"({"name": "linked", "kind": "world3d", )" + assets + R"(
+        "nodes": [{"name": "Rock A", "objects": [{"type": "mesh", "id": "Rock", "material": "Stone"}]},
+                  {"name": "Hero", "prefab": "Body"},
+                  {"name": "Wardrobe", "children": [{"name": "Coat", "objects": [{"type": "mesh", "id": "Coat", "material": "Silk"}]}]},
+                  {"name": "Prop", "prefab": "Scarf"}]})");
+    {
+        ContentDirGuard content(dir);
+        for (const bool referencedOnly : {false, true})
+        {
+            Counting renderer;
+            mh::Scene scene;
+            scene.setOnDemandNodes({"Hero", "Wardrobe"});
+            scene.setLoadReferencedAssetsOnly(referencedOnly);
+            CHECK(scene.load(dir / "linked.json", renderer, 1.f));
+            mh::GameObject* hat = drawn(scene, "Hat");
+            mh::GameObject* coat = drawn(scene, "Coat");
+            mh::GameObject* prop = drawn(scene, "Prop");
+            CHECK(hat && coat && prop);
+            if (!hat || !coat || !prop)
+            {
+                continue;
+            }
+            mh::Material* wool = scene.material("Wool");
+            mh::Material* silk = scene.material("Silk");
+            // The stone and the silk: the scarf is not under a named node, and draws with it.
+            CHECK(renderer.creates == 2 && silk && silk->albedo() != nullptr && prop->mesh() != nullptr && !scene.meshOnDemand(prop));
+            CHECK(!hat->mesh() && scene.meshOnDemand(hat) && wool && wool->albedo() == nullptr);
+            CHECK(!coat->mesh() && scene.meshOnDemand(coat));
+            CHECK(scene.bringMeshes({hat}, renderer) == 2 && hat->mesh() != nullptr && wool->albedo() != nullptr && renderer.creates == 3);
+            CHECK(scene.releaseMeshes({hat}, renderer) == 2 && wool->albedo() == nullptr);
+
+            // A prefab made later, anywhere else, that draws with the wool: it is read for it.
+            mh::Node* drop = scene.instantiate("Drop", &scene.root(), {0.f, 0.f, 0.f});
+            mh::GameObject* dropped = drop && !drop->objects().empty() ? drop->objects().front()->asGameObject() : nullptr;
+            CHECK(dropped && dropped->mesh() != nullptr && wool->albedo() != nullptr && renderer.creates == 4);
+            const int kept = renderer.forgotten;
+            if (drop)
+            {
+                scene.destroyNode(drop);
+                scene.update(1.f / 60.f);
+            }
+            CHECK(scene.releaseMeshes({}, renderer) == 1 && renderer.forgotten == kept + 1 && wool->albedo() == nullptr);
+            scene.destroyGpu(renderer);
+        }
+    }
+
+    // The start of a file, and the record of a compressed copy read from it: asking a large
+    // copy what it was made from costs no more than asking a small one.
+    {
+        const fs::path numbers = dir / "numbers.bin";
+        {
+            std::ofstream out(numbers, std::ios::binary | std::ios::trunc);
+            for (int i = 0; i < 1000; ++i)
+            {
+                out.put(static_cast<char>(i & 0xff));
+            }
+        }
+        std::vector<std::uint8_t> start;
+        CHECK(mh::files::readStart(numbers, 16, start) && start.size() == 16 && start[0] == 0 && start[15] == 15);
+        CHECK(mh::files::readStart(numbers, 5000, start) && start.size() == 1000 && start[999] == (999 & 0xff));
+        CHECK(!mh::files::readStart(dir / "missing.bin", 16, start) && start.empty());
+
+        mh::CompressedImage copy;
+        CHECK(mh::compressImageBc7(image, copy, 1) && copy.sourceWidth == 2 && copy.sourceHeight == 2);
+        copy.srgb = true;
+        copy.sourceBytes = 77;
+        copy.sourceHash = 5;
+        const fs::path small = dir / "small.dds";
+        const fs::path large = dir / "large.dds";
+        CHECK(mh::saveCompressedImage(small, copy));
+        {
+            mh::CompressedImage read;
+            CHECK(mh::loadCompressedImage(small, read) && read.sourceWidth == 2 && read.sourceHeight == 2 && read.sourceBytes == 77);
+        }
+        // The same header with 48 MB after it.
+        {
+            std::vector<std::uint8_t> bytes;
+            CHECK(mh::files::read(small, bytes));
+            std::ofstream out(large, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+            const std::vector<char> zeros(1u << 20, 0);
+            for (int i = 0; i < 48; ++i)
+            {
+                out.write(zeros.data(), static_cast<std::streamsize>(zeros.size()));
+            }
+        }
+        const auto asked = [](const fs::path& file) {
+            std::uint64_t bytes = 0;
+            std::uint32_t hash = 0;
+            bool ok = true;
+            const auto begin = std::chrono::steady_clock::now();
+            for (int i = 0; i < 20; ++i)
+            {
+                ok = mh::compressedImageSource(file, bytes, hash) && bytes == 77 && hash == 5 && ok;
+            }
+            const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+            return std::make_pair(ok, seconds);
+        };
+        asked(large);
+        const auto little = asked(small);
+        const auto big = asked(large);
+        CHECK(little.first && big.first);
+        CHECK(big.second < 0.05 || big.second < little.second * 20.0);
+        fs::remove(large, ec);
+    }
+
+    // A sheet of the UI: its compressed copy only where the project asks for it, and measured
+    // as the image is whatever the size of the copy.
+    {
+        class Sheets : public NullRenderSystem
+        {
+        public:
+            int images = 0;
+            int copies = 0;
+            bool supportsCompressedTextures() const override { return true; }
+            std::unique_ptr<mh::Texture> createTexture(const mh::Image&, mh::GpuSamplerMode) override
+            {
+                ++images;
+                return std::make_unique<mh::Texture>();
+            }
+            std::unique_ptr<mh::Texture> createCompressedTextureWith(const mh::CompressedImage&, mh::GpuSamplerMode) override
+            {
+                ++copies;
+                return std::make_unique<mh::Texture>();
+            }
+        };
+        mh::Image sheet;
+        sheet.width = 8;
+        sheet.height = 8;
+        sheet.format = mh::PixelFormat::RGBA8Srgb;
+        sheet.pixels.assign(8u * 8u * 4u, 200);
+        mh::Image half = sheet;
+        half.width = 4;
+        half.height = 4;
+        half.pixels.resize(4u * 4u * 4u);
+        const fs::path file = dir / "sheet.png";
+        CHECK(mh::saveImage(file, sheet));
+        std::uint64_t bytes = 0;
+        std::uint32_t hash = 0;
+        CHECK(mh::hashFile(file, bytes, hash) && bytes > 0);
+        int width = 0;
+        int height = 0;
+        CHECK(mh::imageSize(file, width, height) && width == 8 && height == 8 && !mh::imageSize(dir / "missing.png", width, height));
+        // A copy half the size of its image, as a tool that dropped its first level leaves it.
+        const auto writeCopy = [&](bool sized) {
+            mh::CompressedImage copy;
+            CHECK(mh::compressImageBc7(half, copy, 1));
+            copy.sourceBytes = bytes;
+            copy.sourceHash = hash;
+            copy.sourceWidth = sized ? 8 : 0;
+            copy.sourceHeight = sized ? 8 : 0;
+            CHECK(mh::saveCompressedImage(mh::compressedTexturePath(file, mh::ColorSpace::sRGB), copy));
+        };
+        writeCopy(false);
+        Sheets renderer;
+        const std::vector<mh::ui::SpriteData> sprites;
+        // The project compresses its textures and says nothing of the UI: the image.
+        mh::setTextureCompression(true);
+        {
+            mh::ui::Atlas atlas;
+            CHECK(atlas.load(renderer, file, sprites) && renderer.images == 1 && renderer.copies == 0);
+            CHECK(atlas.textureWidth() == 8 && atlas.textureHeight() == 8);
+        }
+        mh::setTextureCompression(false);
+        // It asks: the copy, measured as the image.
+        mh::setUiSheetCompression(true);
+        {
+            mh::ui::Atlas atlas;
+            CHECK(atlas.load(renderer, file, sprites) && renderer.images == 1 && renderer.copies == 1);
+            CHECK(atlas.textureWidth() == 8 && atlas.textureHeight() == 8);
+        }
+        // The image gone: the size the copy records, and with none the copy's own.
+        fs::remove(file, ec);
+        {
+            mh::ui::Atlas atlas;
+            CHECK(atlas.load(renderer, file, sprites) && renderer.copies == 2 && atlas.textureWidth() == 4);
+        }
+        writeCopy(true);
+        {
+            mh::ui::Atlas atlas;
+            CHECK(atlas.load(renderer, file, sprites) && renderer.copies == 3 && atlas.textureWidth() == 8 && atlas.textureHeight() == 8);
+            atlas.reset();
+            CHECK(atlas.textureWidth() == 0);
+        }
+        mh::setUiSheetCompression(false);
+    }
+    fs::remove_all(dir, ec);
+}
+
 // The per-frame object lists follow the tree: activation, attach, destroy and reparent
 // change what the next frame lights, draws and picks as camera, with no stale entries.
 void testSceneFrameListsFollowTree()
@@ -34410,6 +34757,8 @@ void testCameraScreenFaults()
     }
     mh::Material shared;
     mh::Material lent;
+    mh::Material common;
+    mh::Material apart;
     mh::Texture painted;
     shared.setAlbedo(&painted);
     ScreenRenderer renderer;
@@ -34588,6 +34937,42 @@ void testCameraScreenFaults()
     scene.destroyNode(fourth);
     scene.update(1.f / 60.f);
     CHECK(lent.albedo() == nullptr);
+
+    // The game lends one screen's picture to a material, another screen is shown on that
+    // material, and then the first one is too: what the first keeps for it is not its own
+    // picture, which goes when it does.
+    {
+        const auto monitorOn = [&](const char* name, mh::Material& material) {
+            mh::Node* monitor = scene.createEmptyNode(&scene.root(), name);
+            monitor->setPosition({0.f, 0.f, -5.f});
+            auto gameObject = std::make_unique<mh::GameObject>();
+            gameObject->setMesh(&quad);
+            gameObject->addMaterial(&material);
+            mh::GameObject* raw = gameObject.get();
+            monitor->attach(std::move(gameObject));
+            mh::CameraScreen* screen = scene.addCameraScreen(monitor);
+            screen->setCamera("Spy");
+            screen->setSize(16, 16);
+            screen->show(renderer, picture());
+            return std::make_pair(monitor, raw);
+        };
+        const auto lender = monitorOn("Lender", apart);
+        scene.draw(renderer);
+        mh::CameraScreen* lending = scene.addCameraScreen(lender.first);
+        CHECK(lending && lending->texture() != nullptr && apart.albedo() == lending->texture());
+        common.setAlbedo(lending->texture());
+        const auto borrower = monitorOn("Borrower", common);
+        scene.draw(renderer);
+        CHECK(common.albedo() != nullptr && common.albedo() != lending->texture());
+        lender.second->setMaterial(&common);
+        scene.draw(renderer);
+        scene.destroyNode(borrower.first);
+        scene.update(1.f / 60.f);
+        scene.draw(renderer);
+        scene.destroyNode(lender.first);
+        scene.update(1.f / 60.f);
+        CHECK(common.albedo() == nullptr);
+    }
 }
 
 // A CameraScreen: what a camera sees, on a mesh's materials. The game's part (BaseGame) is
@@ -44412,6 +44797,7 @@ int main()
     testPhysicsSyncSkipsOnlyUnchanged();
     testFileTextureFailureCached();
     testSceneOnDemand();
+    testSceneOnDemandFaults();
     testSceneFrameListsFollowTree();
     testFogFluid();
     testReactiveFog();

@@ -45,6 +45,8 @@ public:
     // still alive and drawn again is uploaded again. Pointers from get are for the frame only.
     void beginFrame();
     const OpenGLGpuMesh* get(const Mesh& mesh);
+    // The buffers of the mesh of this id, now: its owner is letting it go.
+    void forget(std::uint64_t id);
     void clear();
 
 private:

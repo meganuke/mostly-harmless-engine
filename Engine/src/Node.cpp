@@ -178,6 +178,10 @@ std::unique_ptr<NodeObject> Node::detach(NodeObject* object)
         return nullptr;
     }
 
+    if (m_scene)
+    {
+        m_scene->forgetObject(object);
+    }
     (*it)->setNode(nullptr);
     std::unique_ptr<NodeObject> owned = std::move(*it);
     m_objects.erase(it);
