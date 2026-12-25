@@ -8875,6 +8875,211 @@ void testFileTextureFailureCached()
     std::filesystem::remove(file, ec);
 }
 
+// Materials that name the same file share one texture, and what a scene is told to leave for
+// later is read when it is asked for and goes when nobody draws it.
+void testSceneOnDemand()
+{
+    class Counting : public NullRenderSystem
+    {
+    public:
+        int creates = 0;
+        int forgotten = 0;
+        std::unique_ptr<mh::Texture> createTexture(const mh::Image&, mh::GpuSamplerMode) override
+        {
+            ++creates;
+            return std::make_unique<mh::Texture>();
+        }
+        void forgetTexture(mh::Texture* texture) override { forgotten += texture ? 1 : 0; }
+    };
+
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mh-engine-tests" / "on-demand";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const auto meshFile = [&dir](const char* name) {
+        std::vector<mh::Vertex> corners(3);
+        corners[1].position = {1.f, 0.f, 0.f};
+        corners[2].position = {0.f, 1.f, 0.f};
+        mh::Mesh mesh;
+        mesh.setVertices(corners);
+        mesh.setIndices({0, 1, 2});
+        return mh::writeMeshBinary(mesh, dir / name);
+    };
+    CHECK(meshFile("rock.mhmesh") && meshFile("hat.mhmesh") && meshFile("coat.mhmesh") && meshFile("spare.mhmesh"));
+    mh::Image image;
+    image.width = 2;
+    image.height = 2;
+    image.format = mh::PixelFormat::RGBA8Unorm;
+    image.pixels.assign(16, 255);
+    CHECK(mh::saveImage(dir / "stone.png", image) && mh::saveImage(dir / "wool.png", image));
+    const fs::path path = dir / "scene.json";
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << R"({"name": "on demand", "kind": "world3d",
+            "assets": [{"id": "Rock", "type": "mesh", "file": "rock.mhmesh"}, {"id": "Hat", "type": "mesh", "file": "hat.mhmesh"},
+                       {"id": "Coat", "type": "mesh", "file": "coat.mhmesh"}, {"id": "Spare", "type": "mesh", "file": "spare.mhmesh"},
+                       {"id": "Stone", "type": "material", "shader": "gbuffer", "textures": {"albedo": "stone.png"}},
+                       {"id": "Stone2", "type": "material", "shader": "gbuffer", "textures": {"albedo": "stone.png"}},
+                       {"id": "Wool", "type": "material", "shader": "gbuffer", "textures": {"albedo": "wool.png"}},
+                       {"id": "Wool2", "type": "material", "shader": "gbuffer", "textures": {"albedo": "wool.png"}}],
+            "nodes": [{"name": "Rock A", "objects": [{"type": "mesh", "id": "Rock", "material": "Stone"}]},
+                      {"name": "Rock B", "objects": [{"type": "mesh", "id": "Rock", "material": "Stone2"}]},
+                      {"name": "Hero", "children": [
+                          {"name": "Hat", "objects": [{"type": "mesh", "id": "Hat", "materials": ["Wool", "Wool2"]}]},
+                          {"name": "Coat", "active": false, "objects": [{"type": "mesh", "id": "Coat", "material": "Wool"}]},
+                          {"name": "Pebble", "objects": [{"type": "mesh", "id": "Rock", "material": "Stone"}]}]}]})";
+    }
+    const auto drawn = [](mh::Scene& scene, const char* name) -> mh::GameObject* {
+        mh::Node* node = scene.root().find(name);
+        return node && !node->objects().empty() ? node->objects().front()->asGameObject() : nullptr;
+    };
+
+    {
+        Counting renderer;
+        mh::Scene whole;
+        CHECK(whole.load(path, renderer, 1.f));
+        CHECK(renderer.creates == 2);
+        CHECK(whole.material("Stone")->albedo() != nullptr && whole.material("Stone")->albedo() == whole.material("Stone2")->albedo());
+        CHECK(whole.material("Wool")->albedo() != whole.material("Stone")->albedo());
+        mh::GameObject* hat = drawn(whole, "Hat");
+        CHECK(hat && hat->mesh() && !whole.meshOnDemand(hat));
+        CHECK(whole.bringMeshes({hat}, renderer) == 0 && whole.releaseMeshes({hat}, renderer) == 0 && hat->mesh());
+        whole.destroyGpu(renderer);
+        CHECK(renderer.forgotten == 2);
+    }
+
+    // Two files with one picture are one texture where the compressed copies are what loads.
+    {
+        const fs::path twins = dir / "twins";
+        fs::create_directories(twins, ec);
+        const auto copyOf = [&](const char* name, std::uint32_t hash) {
+            mh::CompressedImage copy;
+            CHECK(mh::compressImageBc7(image, copy, 1));
+            copy.srgb = true;
+            copy.sourceBytes = 64;
+            copy.sourceHash = hash;
+            return mh::saveCompressedImage(mh::compressedTexturePath(twins / name, mh::ColorSpace::sRGB), copy);
+        };
+        CHECK(copyOf("left.png", 7) && copyOf("right.png", 7) && copyOf("other.png", 8));
+        CHECK(fs::copy_file(dir / "hat.mhmesh", twins / "hat.mhmesh", ec));
+        {
+            std::ofstream out(twins / "scene.json", std::ios::binary | std::ios::trunc);
+            out << R"({"name": "twins", "kind": "world3d",
+                "assets": [{"id": "Hat", "type": "mesh", "file": "hat.mhmesh"},
+                           {"id": "Left", "type": "material", "shader": "gbuffer", "textures": {"albedo": "left.png"}},
+                           {"id": "Right", "type": "material", "shader": "gbuffer", "textures": {"albedo": "right.png"}},
+                           {"id": "Other", "type": "material", "shader": "gbuffer", "textures": {"albedo": "other.png"}}],
+                "nodes": [{"name": "Hero", "children": [
+                              {"name": "Left", "objects": [{"type": "mesh", "id": "Hat", "material": "Left"}]},
+                              {"name": "Right", "objects": [{"type": "mesh", "id": "Hat", "material": "Right"}]},
+                              {"name": "Other", "objects": [{"type": "mesh", "id": "Hat", "material": "Other"}]}]}]})";
+        }
+        class Sampling : public Counting
+        {
+        public:
+            bool supportsCompressedTextures() const override { return true; }
+            std::unique_ptr<mh::Texture> createCompressedTexture(const mh::CompressedImage&) override
+            {
+                ++creates;
+                return std::make_unique<mh::Texture>();
+            }
+        };
+        Sampling renderer;
+        mh::Scene whole;
+        CHECK(whole.load(twins / "scene.json", renderer, 1.f));
+        CHECK(renderer.creates == 2);
+        CHECK(whole.material("Left")->albedo() && whole.material("Left")->albedo() == whole.material("Right")->albedo());
+        CHECK(whole.material("Other")->albedo() && whole.material("Other")->albedo() != whole.material("Left")->albedo());
+        whole.destroyGpu(renderer);
+
+        mh::Scene later;
+        later.setOnDemandNodes({"Hero"});
+        renderer.creates = 0;
+        renderer.forgotten = 0;
+        CHECK(later.load(twins / "scene.json", renderer, 1.f) && renderer.creates == 0);
+        mh::GameObject* left = drawn(later, "Left");
+        mh::GameObject* right = drawn(later, "Right");
+        CHECK(later.bringMeshes({left}, renderer) == 2 && later.bringMeshes({right}, renderer) == 0 && renderer.creates == 1);
+        CHECK(later.releaseMeshes({left}, renderer) == 0 && renderer.forgotten == 0 && later.material("Right")->albedo());
+        CHECK(later.releaseMeshes({right}, renderer) == 2 && renderer.forgotten == 1);
+        later.destroyGpu(renderer);
+    }
+
+    Counting renderer;
+    mh::Scene scene;
+    scene.setOnDemandNodes({"Hero"});
+    scene.setLoadReferencedAssetsOnly(true);
+    CHECK(scene.load(path, renderer, 1.f));
+    mh::GameObject* hat = drawn(scene, "Hat");
+    mh::GameObject* coat = drawn(scene, "Coat");
+    mh::GameObject* pebble = drawn(scene, "Pebble");
+    CHECK(hat && coat && pebble);
+    if (!hat || !coat || !pebble)
+    {
+        return;
+    }
+    // Only the stones are in memory: what the hero shares with them too.
+    CHECK(renderer.creates == 1);
+    CHECK(pebble->mesh() && pebble->mesh() == drawn(scene, "Rock A")->mesh() && !scene.meshOnDemand(pebble));
+    CHECK(!hat->mesh() && !coat->mesh() && scene.meshOnDemand(hat) && scene.meshOnDemand(coat));
+    CHECK(hat->materials().size() == 2 && hat->sharedMaterial(0) == scene.material("Wool") && hat->sharedMaterial(1) == scene.material("Wool2"));
+    CHECK(scene.material("Wool")->albedo() == nullptr);
+    CHECK(scene.mesh("Spare") == nullptr);
+    scene.draw(renderer, mh::Matrix4::identity(), mh::Matrix4::identity(), {0.f, 0.f, 0.f});
+
+    // The hat: its mesh and one texture for its two materials, on the copy it has of one too.
+    mh::Material* own = hat->material(0);
+    CHECK(own && own->albedo() == nullptr);
+    CHECK(scene.bringMeshes({hat, hat, nullptr, pebble}, renderer) == 2);
+    CHECK(hat->mesh() && hat->mesh()->vertexCount() == 3);
+    CHECK(renderer.creates == 2);
+    mh::Texture* wool = scene.material("Wool")->albedo();
+    CHECK(wool && scene.material("Wool2")->albedo() == wool && own->albedo() == wool);
+    CHECK(scene.bringMeshes({hat}, renderer) == 0);
+    // The coat: its texture is there.
+    CHECK(scene.bringMeshes({coat}, renderer) == 1 && coat->mesh() && renderer.creates == 2);
+
+    // The coat still needs the texture when the hat goes.
+    const int before = renderer.forgotten;
+    CHECK(scene.releaseMeshes({hat}, renderer) == 1);
+    CHECK(!hat->mesh() && own->albedo() == nullptr && scene.material("Wool")->albedo() == wool && renderer.forgotten == before);
+    // A texture that somebody put on another object waits for that one.
+    pebble->material(0)->setAlbedo(wool);
+    CHECK(scene.releaseMeshes({coat}, renderer) == 1 && renderer.forgotten == before);
+    pebble->material(0)->setAlbedo(scene.material("Stone")->albedo());
+    CHECK(scene.bringMeshes({coat}, renderer) == 1 && renderer.creates == 2);
+    CHECK(scene.releaseMeshes({coat}, renderer) == 2 && renderer.forgotten == before + 1);
+    CHECK(scene.material("Wool")->albedo() == nullptr && scene.material("Wool2")->albedo() == nullptr);
+    CHECK(pebble->mesh() && scene.material("Stone")->albedo());
+    // And back, from the disk.
+    CHECK(scene.bringMeshes({hat}, renderer) == 2 && hat->mesh() && scene.material("Wool")->albedo() && renderer.creates == 3);
+    const int last = renderer.forgotten;
+    scene.destroyGpu(renderer);
+    CHECK(renderer.forgotten == last + 2);
+
+    // The same through the manager.
+    renderer.allowWorkerUploads = true;
+    mh::Scene primary;
+    mh::SceneManager scenes(primary, renderer, []() { return 1.6f; });
+    mh::SceneLoadOptions options;
+    options.onDemand = {"Hero"};
+    bool came = false;
+    CHECK(scenes.loadSceneAsync(mh::pathToUtf8(path), options, [&](mh::AsyncSceneLoad& load) {
+        came = true;
+        CHECK(load.ok && load.scene);
+        mh::GameObject* one = load.scene ? drawn(*load.scene, "Hat") : nullptr;
+        CHECK(one && !one->mesh() && load.scene->bringMeshes({one}, renderer) == 2 && one->mesh());
+    }));
+    for (int i = 0; i < 400 && !came; ++i)
+    {
+        scenes.dispatchAsyncCallbacks();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(came);
+    fs::remove_all(dir, ec);
+}
+
 // The per-frame object lists follow the tree: activation, attach, destroy and reparent
 // change what the next frame lights, draws and picks as camera, with no stale entries.
 void testSceneFrameListsFollowTree()
@@ -44162,6 +44367,7 @@ int main()
     testSwarmRagdollMesh();
     testPhysicsSyncSkipsOnlyUnchanged();
     testFileTextureFailureCached();
+    testSceneOnDemand();
     testSceneFrameListsFollowTree();
     testFogFluid();
     testReactiveFog();

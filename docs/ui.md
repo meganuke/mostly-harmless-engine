@@ -26,6 +26,7 @@ UI screens live under `Content/ui/*.json`. To build a UI through MCP, see `guide
 Atlases are inline in each document, in `atlases[]`. There are no standalone `.atlas` files.
 
 - An atlas (`DocumentAtlas`) has `id`, `image` and `sprites[]`. `image` is a path beside the JSON, or one the resource resolver finds.
+- If `<image>.bc7s.dds` is there and was made from that image, the game loads it instead: a quarter of the video memory. The project has to ask for compression (`graphics.textureCompression`). The editor does not write that file.
 - A sprite (`SpriteData`) has `name`, `x`, `y`, `w`, `h` and `borderL`, `borderR`, `borderT`, `borderB`. The rectangle is in image pixels from the top-left corner. The borders are for 9-slice.
 
 UVs are not stored. They are derived at run time from the integer rectangle (`spriteUv`), with `v = 0` at the top row of the image.

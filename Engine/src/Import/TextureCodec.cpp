@@ -782,6 +782,21 @@ std::uint64_t compressedImageSourceBytes(const std::filesystem::path& path)
     return compressedImageSource(path, bytes, hash) ? bytes : 0;
 }
 
+bool compressedCopyReady(const std::filesystem::path& texture, ColorSpace space)
+{
+    const std::uint64_t recorded = compressedImageSourceBytes(compressedTexturePath(texture, space));
+    if (recorded == 0)
+    {
+        return false;
+    }
+    if (!files::exists(texture))
+    {
+        return true;
+    }
+    std::uint64_t actual = 0;
+    return textureCompression() && files::size(texture, actual) && actual == recorded;
+}
+
 std::filesystem::path compressedTexturePath(const std::filesystem::path& texture, ColorSpace space)
 {
     std::filesystem::path path = texture;

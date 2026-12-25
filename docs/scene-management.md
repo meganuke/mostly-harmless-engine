@@ -69,6 +69,8 @@ Three things are independent for each world:
 - `dispatchAsyncCallbacks()` runs on the main thread once per frame, before update and draw, and calls each `onLoaded` once. The game calls it at the start of its update.
 - `asyncLoadBusy()` is true while a load is queued, building its behaviours, or waiting to be delivered.
 
+`loadSceneAsync(path, options, onLoaded)` takes a `SceneLoadOptions`. `options.onDemand` names nodes whose meshes and textures stay on disk until `Scene::bringMeshes` asks for them; `Scene::releaseMeshes` is the way back. See `guide/project.md`, "Loading part of a scene".
+
 The callback receives an `AsyncSceneLoad` (`ok`, `path`, `error`, `scene`, `behaviours`, `levelScript`). To keep the scene, call `adoptScene(load, running)` inside the callback:
 
 - It inserts the delivered scene. It does not remove or retarget any other world.

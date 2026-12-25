@@ -65,6 +65,7 @@ class Rubble;
 struct VirtualGeometryStats;
 struct VirtualMeshData;
 class TailAnimator;
+struct SceneOnDemand;
 struct TailFrame;
 class Wind;
 class Collider;
@@ -596,6 +597,22 @@ public:
     // levelScriptFields names that id. The game leaves this off.
     void setLoadReferencedAssetsOnly(bool enabled) { m_loadReferencedAssetsOnly = enabled; }
     bool loadReferencedAssetsOnly() const { return m_loadReferencedAssetsOnly; }
+    // Before load. SceneLoadOptions::onDemand gives it to the scene of an async load.
+    void setOnDemandNodes(std::vector<std::string> names) { m_onDemandNodes = std::move(names); }
+    const std::vector<std::string>& onDemandNodes() const { return m_onDemandNodes; }
+    // In a scene loaded on demand, the mesh objects below the named nodes have no mesh, and
+    // the materials that only they use have no textures. This reads what these objects draw
+    // and is not in memory, several files at a time, and comes back when they can be drawn.
+    // It makes textures: call it where the scene's own can be made. Any other object is left
+    // as it is. Returns how many files it read.
+    std::size_t bringMeshes(const std::vector<GameObject*>& objects, RenderSystem& renderSystem);
+    // The way back: the objects are left without their mesh, and the meshes and textures that
+    // no other object needs leave the memory. Hide them first. A texture that a behaviour put
+    // on the material of another object stays until that one lets it go. On the main thread.
+    // Returns how many meshes and textures went.
+    std::size_t releaseMeshes(const std::vector<GameObject*>& objects, RenderSystem& renderSystem);
+    // Whether bringMeshes and releaseMeshes do anything with it.
+    bool meshOnDemand(const GameObject* object) const;
 
     bool load(const std::filesystem::path& path, RenderSystem& renderSystem, float aspect);
     // Already-parsed JSON (no second disk read). sourcePath is the resolved manifest path.
@@ -883,6 +900,9 @@ private:
     // game is seen through (lightSelection).
     std::vector<std::pair<const Camera*, LightSelectionState>> m_sideLightSelection;
     LightSelectionState& lightSelection();
+    // Appended. What a scene loaded on demand left on disk (bringMeshes); null in any other.
+    std::vector<std::string> m_onDemandNodes;
+    std::unique_ptr<SceneOnDemand> m_onDemand;
 };
 
 } // namespace mh

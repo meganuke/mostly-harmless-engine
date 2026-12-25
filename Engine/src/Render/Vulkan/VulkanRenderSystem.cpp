@@ -1221,12 +1221,17 @@ bool VulkanRenderSystem::supportsCompressedTextures() const
 
 std::unique_ptr<Texture> VulkanRenderSystem::createCompressedTexture(const CompressedImage& image)
 {
+    return createCompressedTextureWith(image, GpuSamplerMode::RepeatMipLinear);
+}
+
+std::unique_ptr<Texture> VulkanRenderSystem::createCompressedTextureWith(const CompressedImage& image, GpuSamplerMode sampler)
+{
     if (!m_textureFactory || image.empty())
     {
         return nullptr;
     }
     std::unique_ptr<GpuTexture> gpu(m_textureFactory->create(GpuTextureUsage::Sampled, GpuTextureAccess::Immutable));
-    if (!gpu || !gpu->allocateCompressed(image, GpuSamplerMode::RepeatMipLinear))
+    if (!gpu || !gpu->allocateCompressed(image, sampler))
     {
         return nullptr;
     }

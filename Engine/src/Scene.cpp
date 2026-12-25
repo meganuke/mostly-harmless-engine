@@ -85,11 +85,49 @@
 namespace mh
 {
 
+// What a scene loaded with SceneLoadOptions::onDemand left on disk, and what of it was read
+// since (Scene::bringMeshes, Scene::releaseMeshes).
+struct SceneOnDemand
+{
+    struct MeshFile
+    {
+        std::filesystem::path path;
+        std::unique_ptr<Asset> asset;
+        int users = 0;
+    };
+    struct Picture
+    {
+        std::filesystem::path path;
+        ColorSpace space = ColorSpace::sRGB;
+        std::unique_ptr<Texture> texture;
+        int users = 0;
+    };
+    struct Slot
+    {
+        std::string slot;
+        std::string picture;
+    };
+    struct Drawn
+    {
+        std::string mesh; // empty: only its textures wait
+        bool here = false;
+    };
+    // The ids that wait. Filled before the assets are read.
+    std::unordered_set<std::string> waiting;
+    std::unordered_map<std::string, MeshFile> meshes;    // by id
+    std::unordered_map<std::string, Picture> pictures;   // by textureShareKey
+    std::unordered_map<const Material*, std::vector<Slot>> materials;
+    // An object destroyed while the scene lives keeps its entry, which nobody asks for again.
+    std::unordered_map<const GameObject*, Drawn> objects;
+};
+
 namespace
 {
 
 struct AssetCatalog
 {
+    // Null, unless the scene leaves files for later (SceneLoadOptions::onDemand).
+    SceneOnDemand* onDemand = nullptr;
     std::unordered_map<std::string, Mesh*> meshes;
     std::unordered_map<std::string, Material*> materials;
     // The coarse form of a mesh's virtualized file, for a collider that asks for it
@@ -145,6 +183,11 @@ struct PendingScene
     std::vector<LoadedAsset> assets;
     std::unordered_map<const Mesh*, std::string> meshIds;
     std::unordered_map<const Material*, std::string> materialIds;
+    // One texture for each picture and colour space, whatever the number of materials that name
+    // it: a character's pieces can have dozens of materials on one picture. By textureShareKey.
+    std::unordered_map<std::string, Texture*> sharedTextures;
+    std::unordered_map<std::string, std::string> shareKeys; // by imageCacheKey
+    std::unique_ptr<SceneOnDemand> onDemand;
 };
 
 bool idTaken(const AssetCatalog& catalog, const PendingScene& pending, const std::string& id)
@@ -547,26 +590,7 @@ ColorSpace colorSpaceForSlot(const std::string& slot, const std::string& shader 
 // image, so a replaced image is not shadowed. Reads only the copy's header.
 bool compressedTextureReady(RenderSystem& renderSystem, const std::filesystem::path& texturePath, ColorSpace space)
 {
-    if (!renderSystem.supportsCompressedTextures())
-    {
-        return false;
-    }
-    const std::uint64_t recorded = compressedImageSourceBytes(compressedTexturePath(texturePath, space));
-    if (recorded == 0)
-    {
-        return false;
-    }
-    std::error_code ec;
-    if (!mh::files::exists(texturePath))
-    {
-        return true;
-    }
-    if (!textureCompression())
-    {
-        return false;
-    }
-    std::uint64_t actual = 0;
-    return mh::files::size(texturePath, actual) && actual == recorded;
+    return renderSystem.supportsCompressedTextures() && compressedCopyReady(texturePath, space);
 }
 
 // The compressed copy as a texture, or null to make the caller decode the image.
@@ -697,6 +721,27 @@ std::string imageCacheKey(const std::filesystem::path& path, ColorSpace space)
     return pathToUtf8(path) + (space == ColorSpace::sRGB ? "|srgb" : "|linear");
 }
 
+// Two files that hold the same picture have one texture. A compressed copy records the size
+// and the hash of the file it was made from, so its header is enough to know. An image that
+// has no copy to load goes by its path: reading it whole to compare costs what sharing saves.
+const std::string& textureShareKey(
+    RenderSystem& renderSystem,
+    const std::filesystem::path& path,
+    ColorSpace space,
+    std::unordered_map<std::string, std::string>& known)
+{
+    const std::string file = imageCacheKey(path, space);
+    const auto [found, fresh] = known.try_emplace(file, file);
+    std::uint64_t bytes = 0;
+    std::uint32_t hash = 0;
+    if (fresh && compressedTextureReady(renderSystem, path, space) &&
+        compressedImageSource(compressedTexturePath(path, space), bytes, hash))
+    {
+        found->second = "=" + std::to_string(bytes) + ":" + std::to_string(hash) + (space == ColorSpace::sRGB ? "|srgb" : "|linear");
+    }
+    return found->second;
+}
+
 bool loadMeshAsset(
     const nlohmann::json& json,
     const std::filesystem::path& sceneDir,
@@ -818,6 +863,21 @@ bool loadMaterialAsset(
             record.textures.emplace_back(slot, file);
             const auto texturePath = sceneFilePath(sceneDir, file);
             const ColorSpace space = colorSpaceForSlot(slot, material->shader());
+            const std::string& key = textureShareKey(renderSystem, texturePath, space, pending.shareKeys);
+            if (pending.onDemand && pending.onDemand->waiting.count(id) != 0)
+            {
+                pending.onDemand->materials[material.get()].push_back({slot, key});
+                SceneOnDemand::Picture& picture = pending.onDemand->pictures[key];
+                picture.path = texturePath;
+                picture.space = space;
+                continue;
+            }
+            const auto shared = pending.sharedTextures.find(key);
+            if (shared != pending.sharedTextures.end())
+            {
+                material->setSlotTexture(slot.c_str(), shared->second);
+                continue;
+            }
 
             auto texture = createCompressedMaterialTexture(renderSystem, texturePath, space);
             if (!texture)
@@ -856,6 +916,7 @@ bool loadMaterialAsset(
                 continue;
             }
             material->setSlotTexture(slot.c_str(), texture.get());
+            pending.sharedTextures.emplace(key, texture.get());
             pending.textures.push_back(std::move(texture));
         }
     }
@@ -1130,7 +1191,8 @@ bool loadAssets(
     PendingScene& pending,
     const std::unordered_set<std::string>* referencedOnly)
 {
-    if (!referencedOnly && assetsJson.size() >= 4)
+    // The parallel load reads every file; a scene on demand leaves most of them.
+    if (!referencedOnly && !pending.onDemand && assetsJson.size() >= 4)
     {
         return loadAssetsParallel(assetsJson, sceneDir, renderSystem, catalog, pending);
     }
@@ -1150,6 +1212,15 @@ bool loadAssets(
                 return false;
             }
             ++kept;
+            continue;
+        }
+        if (type == "mesh" && pending.onDemand && pending.onDemand->waiting.count(id) != 0)
+        {
+            if (!recordUnloadedAsset(assetJson, catalog, pending))
+            {
+                return false;
+            }
+            pending.onDemand->meshes[id].path = sceneFilePath(sceneDir, pending.assets.back().file);
             continue;
         }
         if (type == "mesh")
@@ -1227,7 +1298,8 @@ MH_SCENE_NOINLINE bool loadMeshObject(
     (void)aspect;
     const std::string id = json.value("id", "");
     auto it = catalog.meshes.find(id);
-    if (it == catalog.meshes.end())
+    const bool waits = it == catalog.meshes.end() && catalog.onDemand && catalog.onDemand->meshes.count(id) != 0;
+    if (it == catalog.meshes.end() && !waits)
     {
         logError("Unknown mesh '%s'", id.c_str());
         return false;
@@ -1240,12 +1312,24 @@ MH_SCENE_NOINLINE bool loadMeshObject(
     }
     attachRenderable(
         node,
-        it->second,
+        waits ? nullptr : it->second,
         materials,
         untexturedMaterial,
         json.value("layer", kLayerDefault));
     if (GameObject* mesh = node.objects().empty() ? nullptr : node.objects().back()->asGameObject())
     {
+        const bool texturesWait = catalog.onDemand && std::any_of(materials.begin(), materials.end(), [&](const Material* one) {
+            return catalog.onDemand->materials.count(one) != 0;
+        });
+        if (waits || texturesWait)
+        {
+            // Without the mesh there is one material: the others are the ones the file names.
+            for (std::size_t slot = mesh->materials().size(); waits && slot < materials.size(); ++slot)
+            {
+                mesh->addMaterial(materials[slot]);
+            }
+            catalog.onDemand->objects[mesh].mesh = waits ? id : std::string{};
+        }
         if (json.contains("dissolve"))
         {
             mesh->setDissolve(json.value("dissolve", 0.f));
@@ -7752,6 +7836,48 @@ void collectReferencedAssetIds(const nlohmann::json& json, std::unordered_set<st
     }
 }
 
+// The ids that a scene loaded on demand needs at once, and the ones that only the mesh
+// objects below its named nodes draw.
+void splitOnDemand(
+    const nlohmann::json& nodes,
+    const std::unordered_set<std::string>& names,
+    bool below,
+    std::unordered_set<std::string>& now,
+    std::unordered_set<std::string>& later)
+{
+    if (!nodes.is_array())
+    {
+        return;
+    }
+    for (const auto& node : nodes)
+    {
+        if (!node.is_object())
+        {
+            continue;
+        }
+        const bool here = below || (node.contains("name") && node["name"].is_string() && names.count(node["name"].get<std::string>()) != 0);
+        for (auto it = node.begin(); it != node.end(); ++it)
+        {
+            if (it.key() == "children")
+            {
+                splitOnDemand(it.value(), names, here, now, later);
+            }
+            else if (it.key() == "objects" && it.value().is_array())
+            {
+                for (const auto& object : it.value())
+                {
+                    const bool drawn = here && object.is_object() && toLower(object.value("type", "")) == "mesh";
+                    collectJsonStrings(object, drawn ? later : now);
+                }
+            }
+            else if (it.key() != "name")
+            {
+                collectJsonStrings(it.value(), now);
+            }
+        }
+    }
+}
+
 int readPoolCount(const nlohmann::json& object, const char* key)
 {
     if (!object.contains(key) || !object[key].is_number())
@@ -7889,6 +8015,22 @@ bool buildScene(PendingScene& pending, const nlohmann::json& json, const std::fi
         {
             collectReferencedAssetIds(json, referencedIds);
             referencedOnly = &referencedIds;
+        }
+        if (scene && !scene->onDemandNodes().empty())
+        {
+            const std::unordered_set<std::string> names(scene->onDemandNodes().begin(), scene->onDemandNodes().end());
+            std::unordered_set<std::string> now;
+            pending.onDemand = std::make_unique<SceneOnDemand>();
+            splitOnDemand(json.contains("nodes") ? json["nodes"] : nlohmann::json::array(), names, false, now, pending.onDemand->waiting);
+            if (json.contains("levelScriptFields"))
+            {
+                collectJsonStrings(json["levelScriptFields"], now);
+            }
+            for (const std::string& id : now)
+            {
+                pending.onDemand->waiting.erase(id);
+            }
+            catalog.onDemand = pending.onDemand.get();
         }
         if (!loadAssets(json["assets"], resolved.parent_path(), renderSystem, catalog, pending, referencedOnly))
         {
@@ -10057,6 +10199,247 @@ bool Scene::realizeAsset(const std::string& id, RenderSystem* renderSystem)
         m_textures.push_back(std::move(texture));
     }
     return true;
+}
+
+bool Scene::meshOnDemand(const GameObject* object) const
+{
+    return m_onDemand && object && m_onDemand->objects.count(object) != 0;
+}
+
+std::size_t Scene::bringMeshes(const std::vector<GameObject*>& objects, RenderSystem& renderSystem)
+{
+    if (!m_onDemand)
+    {
+        return 0;
+    }
+    SceneOnDemand& all = *m_onDemand;
+    std::vector<std::pair<GameObject*, SceneOnDemand::Drawn*>> coming;
+    // The files that are not in memory, each once.
+    std::vector<SceneOnDemand::MeshFile*> meshes;
+    std::vector<SceneOnDemand::Picture*> pictures;
+    const auto want = [](auto& list, auto& file, bool inMemory) {
+        if (!inMemory && std::find(list.begin(), list.end(), &file) == list.end())
+        {
+            list.push_back(&file);
+        }
+    };
+    const auto slotsOf = [&all](const GameObject& object, auto&& each) {
+        for (std::size_t index = 0; index < object.materials().size(); ++index)
+        {
+            const auto found = all.materials.find(object.materials()[index]);
+            if (found == all.materials.end())
+            {
+                continue;
+            }
+            for (const SceneOnDemand::Slot& slot : found->second)
+            {
+                each(index, slot, all.pictures[slot.picture]);
+            }
+        }
+    };
+    for (GameObject* object : objects)
+    {
+        const auto found = object ? all.objects.find(object) : all.objects.end();
+        if (found == all.objects.end() || found->second.here)
+        {
+            continue;
+        }
+        found->second.here = true;
+        coming.emplace_back(object, &found->second);
+        if (!found->second.mesh.empty())
+        {
+            SceneOnDemand::MeshFile& file = all.meshes[found->second.mesh];
+            want(meshes, file, file.asset != nullptr);
+            ++file.users;
+        }
+        slotsOf(*object, [&](std::size_t, const SceneOnDemand::Slot&, SceneOnDemand::Picture& picture) {
+            want(pictures, picture, picture.texture != nullptr);
+            ++picture.users;
+        });
+    }
+    if (coming.empty())
+    {
+        return 0;
+    }
+
+    std::vector<CompressedImage> copies(pictures.size());
+    std::vector<Image> images(pictures.size());
+    parallelJobs(meshes.size() + pictures.size(), [&](std::size_t job) {
+        if (job < meshes.size())
+        {
+            meshes[job]->asset = Asset::load(meshes[job]->path);
+            return;
+        }
+        const std::size_t at = job - meshes.size();
+        const SceneOnDemand::Picture& picture = *pictures[at];
+        if (!compressedTextureReady(renderSystem, picture.path, picture.space) ||
+            !loadCompressedImage(compressedTexturePath(picture.path, picture.space), copies[at]))
+        {
+            loadImage(picture.path, images[at], picture.space);
+        }
+    });
+    for (std::size_t at = 0; at < pictures.size(); ++at)
+    {
+        if (!copies[at].empty())
+        {
+            pictures[at]->texture = renderSystem.createCompressedTexture(copies[at]);
+        }
+        else if (!images[at].empty())
+        {
+            pictures[at]->texture = renderSystem.createTexture(images[at]);
+        }
+        if (!pictures[at]->texture)
+        {
+            logError("Scene: texture not read on demand: %s", pathToUtf8(pictures[at]->path).c_str());
+        }
+    }
+
+    for (const auto& [object, drawn] : coming)
+    {
+        if (!drawn->mesh.empty())
+        {
+            const auto& asset = all.meshes[drawn->mesh].asset;
+            Mesh* mesh = asset ? asset->mesh() : nullptr;
+            if (!mesh)
+            {
+                logError("Scene: mesh '%s' not read on demand", drawn->mesh.c_str());
+            }
+            object->setMesh(mesh);
+            while (mesh && !object->materials().empty() && object->materials().size() < mesh->subMeshes().size())
+            {
+                object->addMaterial(object->materials().back());
+            }
+        }
+        slotsOf(*object, [&, target = object](std::size_t index, const SceneOnDemand::Slot& slot, SceneOnDemand::Picture& picture) {
+            target->materials()[index]->setSlotTexture(slot.slot.c_str(), picture.texture.get());
+            Texture* own = nullptr;
+            if (target->usingMaterialInstance(index) && target->material(index)->slotTexture(slot.slot.c_str(), own) && !own)
+            {
+                target->material(index)->setSlotTexture(slot.slot.c_str(), picture.texture.get());
+            }
+        });
+    }
+    return meshes.size() + pictures.size();
+}
+
+std::size_t Scene::releaseMeshes(const std::vector<GameObject*>& objects, RenderSystem& renderSystem)
+{
+    if (!m_onDemand)
+    {
+        return 0;
+    }
+    SceneOnDemand& all = *m_onDemand;
+    bool any = false;
+    for (GameObject* object : objects)
+    {
+        const auto found = object ? all.objects.find(object) : all.objects.end();
+        if (found == all.objects.end() || !found->second.here)
+        {
+            continue;
+        }
+        any = true;
+        found->second.here = false;
+        if (!found->second.mesh.empty())
+        {
+            if (Animator* animator = object->poseAnimator(~0u))
+            {
+                animator->forgetSkins();
+            }
+            object->setMesh(nullptr);
+            --all.meshes[found->second.mesh].users;
+        }
+        for (std::size_t index = 0; index < object->materials().size(); ++index)
+        {
+            const auto slots = all.materials.find(object->materials()[index]);
+            if (slots == all.materials.end())
+            {
+                continue;
+            }
+            for (const SceneOnDemand::Slot& slot : slots->second)
+            {
+                SceneOnDemand::Picture& picture = all.pictures[slot.picture];
+                --picture.users;
+                Texture* own = nullptr;
+                if (picture.texture && object->usingMaterialInstance(index) &&
+                    object->material(index)->slotTexture(slot.slot.c_str(), own) && own == picture.texture.get())
+                {
+                    object->material(index)->setSlotTexture(slot.slot.c_str(), nullptr);
+                }
+            }
+        }
+    }
+    if (!any)
+    {
+        return 0;
+    }
+
+    std::size_t gone = 0;
+    for (auto& entry : all.meshes)
+    {
+        if (entry.second.users <= 0 && entry.second.asset)
+        {
+            entry.second.asset.reset();
+            ++gone;
+        }
+    }
+    // A behaviour may have put a picture on the material of another object: it stays until
+    // a release that finds it on none.
+    std::vector<const Material*> held;
+    const std::function<void(const Node&)> instances = [&](const Node& node) {
+        for (const auto& object : node.objects())
+        {
+            const GameObject* one = object ? object->asGameObject() : nullptr;
+            for (std::size_t index = 0; one && index < one->materialInstanceCount(); ++index)
+            {
+                if (one->materialInstance(index))
+                {
+                    held.push_back(one->materialInstance(index));
+                }
+            }
+        }
+        for (const auto& child : node.children())
+        {
+            if (child)
+            {
+                instances(*child);
+            }
+        }
+    };
+    if (m_root)
+    {
+        instances(*m_root);
+    }
+    bool waited = false;
+    for (auto& entry : all.pictures)
+    {
+        SceneOnDemand::Picture& picture = entry.second;
+        Texture* texture = picture.texture.get();
+        if (picture.users > 0 || !texture ||
+            std::any_of(held.begin(), held.end(), [texture](const Material* one) { return one->usesTexture(texture); }))
+        {
+            continue;
+        }
+        if (!waited)
+        {
+            // An in-flight frame may still sample it (Vulkan).
+            renderSystem.waitIdle();
+            waited = true;
+        }
+        for (auto& [material, slots] : all.materials)
+        {
+            for (const SceneOnDemand::Slot& slot : slots)
+            {
+                if (slot.picture == entry.first)
+                {
+                    const_cast<Material*>(material)->setSlotTexture(slot.slot.c_str(), nullptr);
+                }
+            }
+        }
+        renderSystem.forgetTexture(texture);
+        picture.texture.reset();
+        ++gone;
+    }
+    return gone;
 }
 
 bool Scene::addMeshAsset(const std::string& id, const std::filesystem::path& file)
@@ -14884,6 +15267,7 @@ bool Scene::load(const nlohmann::json& json, const std::filesystem::path& source
     m_meshAssets = std::move(pending.meshAssets);
     m_materials = std::move(pending.materials);
     m_textures = std::move(pending.textures);
+    m_onDemand = std::move(pending.onDemand);
     m_untexturedMaterial = std::move(pending.untexturedMaterial);
     m_sourcePath = sourcePath;
     // What was read of the last scene's virtualized meshes is of its catalog and its
@@ -15094,6 +15478,17 @@ void Scene::destroyGpu(RenderSystem& renderSystem)
         m_rubbleSystem->releaseGpu();
     }
     releaseOwnedTextures(renderSystem, m_materials, m_textures);
+    if (m_onDemand)
+    {
+        for (auto& entry : m_onDemand->pictures)
+        {
+            if (entry.second.texture)
+            {
+                renderSystem.forgetTexture(entry.second.texture.get());
+                entry.second.texture.reset();
+            }
+        }
+    }
     if (m_particleSprite)
     {
         renderSystem.forgetTexture(m_particleSprite.get());

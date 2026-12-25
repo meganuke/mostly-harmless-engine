@@ -60,6 +60,7 @@ public:
         const std::uint8_t* pixels,
         std::size_t byteCount) override;
     std::unique_ptr<Texture> createCompressedTexture(const CompressedImage& image) override;
+    std::unique_ptr<Texture> createCompressedTextureWith(const CompressedImage& image, GpuSamplerMode sampler) override;
     void waitIdle() override;
     void forgetTexture(Texture* texture) override;
     void drawMesh(

@@ -657,13 +657,22 @@ bool SceneManager::loadSceneAsync(
     const std::string& pathOrId,
     std::function<void(AsyncSceneLoad&)> onLoaded)
 {
-    return loadSceneAsync(pathFromUtf8(pathOrId), std::move(onLoaded));
+    return loadSceneAsync(pathOrId, SceneLoadOptions{}, std::move(onLoaded));
 }
 
 bool SceneManager::loadSceneAsync(
     const std::filesystem::path& path,
     std::function<void(AsyncSceneLoad&)> onLoaded)
 {
+    return loadSceneAsync(pathToUtf8(path), SceneLoadOptions{}, std::move(onLoaded));
+}
+
+bool SceneManager::loadSceneAsync(
+    const std::string& pathOrId,
+    const SceneLoadOptions& options,
+    std::function<void(AsyncSceneLoad&)> onLoaded)
+{
+    const std::filesystem::path path = pathFromUtf8(pathOrId);
     if (path.empty() || !onLoaded || !m_aspect || !m_primary)
     {
         return false;
@@ -678,6 +687,7 @@ bool SceneManager::loadSceneAsync(
     job.aspect = m_aspect();
     job.actions.copyFrom(m_primary->uiActions());
     job.ctx = m_primary->behaviourCreateContext();
+    job.options = options;
     job.onLoaded = std::move(onLoaded);
 
     AsyncLoadDelivery delivery;
@@ -695,6 +705,7 @@ bool SceneManager::loadSceneAsync(
     job.aspect = m_aspect();
     job.actions.copyFrom(m_primary->uiActions());
     job.ctx = m_primary->behaviourCreateContext();
+    job.options = options;
     job.onLoaded = std::move(onLoaded);
 
     {
@@ -1150,6 +1161,11 @@ AsyncSceneLoad SceneManager::buildAsyncScene(const AsyncLoadRequest& job, bool w
         BehaviourCreateContext ctx = job.ctx;
         ctx.scene = scene.get();
         scene->setBehaviourCreateContext(ctx);
+        if (!job.options.onDemand.empty())
+        {
+            scene->setOnDemandNodes(job.options.onDemand);
+            scene->setLoadReferencedAssetsOnly(true);
+        }
 
         mh::JsonFile file(job.path);
         if (!file)

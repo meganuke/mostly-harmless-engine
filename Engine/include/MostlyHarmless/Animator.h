@@ -121,6 +121,10 @@ public:
     // over whatever skinPalette returned before. A caller that kept that pointer (a mesh
     // batch, RenderSystem::beginMeshBatch) has to be done with it first.
     bool skinPaletteHeld(const Mesh& mesh) const;
+    // What it worked out for each skin is kept by the skin's address. Whoever frees a mesh
+    // that it posed and goes on (Scene::releaseMeshes) calls this: another mesh can be given
+    // that address.
+    void forgetSkins();
 
     // Plays the clip. Its parameter tracks (AnimationClip::parameters) go to the
     // ExpressionRig on this node, or on a node over it, or on one right under it, as what the

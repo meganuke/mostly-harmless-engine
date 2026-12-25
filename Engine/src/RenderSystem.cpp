@@ -89,6 +89,13 @@ std::unique_ptr<Texture> RenderSystem::createCompressedTexture(const CompressedI
     return nullptr;
 }
 
+std::unique_ptr<Texture> RenderSystem::createCompressedTextureWith(const CompressedImage& image, GpuSamplerMode sampler)
+{
+    (void)image;
+    (void)sampler;
+    return nullptr;
+}
+
 std::unique_ptr<Texture> RenderSystem::createSkyCube(
     const SkyImageInfo& info,
     const std::uint8_t* pixels,

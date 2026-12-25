@@ -1330,6 +1330,19 @@ bool Animator::skinPaletteHeld(const Mesh& mesh) const
     return m_paletteBlendU == blendU;
 }
 
+void Animator::forgetSkins()
+{
+    m_skinBinds.clear();
+    m_paletteReady = false;
+    m_paletteSkin = nullptr;
+    auto& entries = boneOverrides();
+    const auto found = entries.find(this);
+    if (found != entries.end())
+    {
+        found->second.skins.clear();
+    }
+}
+
 const std::vector<Matrix4>* Animator::skinPalette(const Mesh& mesh)
 {
     ensureLoaded();

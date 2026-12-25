@@ -68,6 +68,15 @@ struct AsyncSceneLoad
     Behaviour* levelScript = nullptr;
 };
 
+// How loadSceneAsync reads a scene. With nothing said it reads all of it.
+struct SceneLoadOptions
+{
+    // Names of nodes. The meshes of what hangs from them, and the textures that only those
+    // meshes use, stay on disk until Scene::bringMeshes asks for them: for a character with
+    // hundreds of pieces that wears a few. The assets that no node names stay there too.
+    std::vector<std::string> onDemand;
+};
+
 // Multi-world SceneManager: Single + Additive world3d; UiHost for kind:ui.
 // Primary BaseGame Scene is always entry 0 (owned == nullptr).
 class MH_API SceneManager
@@ -126,6 +135,11 @@ public:
         return loadSceneAsync(std::string(pathOrId ? pathOrId : ""), std::move(onLoaded));
     }
 
+    bool loadSceneAsync(
+        const std::string& pathOrId,
+        const SceneLoadOptions& options,
+        std::function<void(AsyncSceneLoad&)> onLoaded);
+
     // Main thread, once per frame, before update and draw. Invokes each onLoaded once.
     void dispatchAsyncCallbacks();
 
@@ -180,6 +194,7 @@ private:
         float aspect = 1.f;
         ui::ActionMap actions;
         BehaviourCreateContext ctx;
+        SceneLoadOptions options;
         std::function<void(AsyncSceneLoad&)> onLoaded;
     };
 

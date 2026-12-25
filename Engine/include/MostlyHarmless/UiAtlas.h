@@ -64,6 +64,8 @@ public:
     int textureHeight() const { return m_texture ? m_texture->height() : 0; }
 
 private:
+    void nameSprites(std::vector<SpriteData> sprites);
+
     std::unique_ptr<Texture> m_texture;
     std::vector<SpriteData> m_sprites;
     std::unordered_map<std::string, std::size_t> m_byName;

@@ -85,6 +85,11 @@ MH_API bool hashFile(const std::filesystem::path& path, std::uint64_t& bytes, st
 MH_API void setTextureCompression(bool enabled);
 MH_API bool textureCompression();
 
+// Whether the compressed copy of an image is what a renderer that samples BC7 should get. With
+// the image gone, the copy is the image. With the image there, the project has to ask for
+// compression and the copy has to come from that same file. Reads only the copy's header.
+MH_API bool compressedCopyReady(const std::filesystem::path& texture, ColorSpace space);
+
 // Colour space of a material texture slot under a shader: albedo slots are sRGB, data slots
 // (normal, metallic, roughness) are linear, and every terrain layer is sRGB. The scene loader
 // and the editor's compressor must agree on it.

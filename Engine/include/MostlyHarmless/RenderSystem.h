@@ -654,6 +654,9 @@ public:
     // reads it back some frames later (a browser) says so until takePresentedCapture gives
     // it. False from one that has the picture when the frame ends, or never.
     virtual bool presentedCapturePending() const { return false; }
+    // Appended. createCompressedTexture with another way to sample it: a sheet of the UI is
+    // clamped, and carries its first level alone. Null when the backend cannot.
+    virtual std::unique_ptr<Texture> createCompressedTextureWith(const CompressedImage& image, GpuSamplerMode sampler);
     const vector3& clearColor() const { return m_clearColor; }
     void setCullingMask(std::uint32_t mask) { m_cullingMask = mask; }
     std::uint32_t cullingMask() const { return m_cullingMask; }

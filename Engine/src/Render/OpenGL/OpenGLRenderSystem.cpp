@@ -548,12 +548,17 @@ bool OpenGLRenderSystem::supportsCompressedTextures() const
 
 std::unique_ptr<Texture> OpenGLRenderSystem::createCompressedTexture(const CompressedImage& image)
 {
+    return createCompressedTextureWith(image, GpuSamplerMode::RepeatMipLinear);
+}
+
+std::unique_ptr<Texture> OpenGLRenderSystem::createCompressedTextureWith(const CompressedImage& image, GpuSamplerMode sampler)
+{
     if (!m_textureFactory || image.empty())
     {
         return nullptr;
     }
     std::unique_ptr<GpuTexture> gpu(m_textureFactory->create(GpuTextureUsage::Sampled, GpuTextureAccess::Immutable));
-    if (!gpu || !gpu->allocateCompressed(image, GpuSamplerMode::RepeatMipLinear))
+    if (!gpu || !gpu->allocateCompressed(image, sampler))
     {
         return nullptr;
     }

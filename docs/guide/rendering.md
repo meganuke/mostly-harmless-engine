@@ -214,7 +214,10 @@ With `graphics.textureCompression` set to `bc7` in `project.json`, the editor wr
 - The image does not need an original in `Source` to be deleted. If `project.json` does not record the original, or that file does not exist, the image is deleted all the same and only the compressed copy remains.
 - `Restore images from Source` in Project Settings, or `Editor.exe --restore-textures <project>`, generates again the images that do have an original.
 - If the image is still there and changes, the game goes back to the image until Build Game or Play makes the copy again.
-- Sprites, tilemaps, particles and UI atlases are not compressed.
+- Sprites, tilemaps and particles are not compressed.
+- The editor does not compress UI atlases. The game does load `<atlas image>.bc7s.dds` in place of the image when another tool made it and it is up to date. Only its first level is used.
+- Materials that name one picture share one texture. Two files with the same picture share it too when their compressed copies are what loads: each copy records the size and the hash of the image it was made from.
+- A copy may be smaller than its image. A tool can drop the first levels of a copy and keep the record of the image: the editor takes it as up to date.
 - The editor and the web build read the copy of an image that is no longer there.
 
 ## Samplers
