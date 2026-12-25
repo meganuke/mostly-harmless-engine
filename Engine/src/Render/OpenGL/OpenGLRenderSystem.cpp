@@ -1485,9 +1485,11 @@ bool OpenGLRenderSystem::ensureIndirectTargets()
     }
     const int width = halfExtent(hdr->width());
     const int height = halfExtent(hdr->height());
+    // Both ways for both: the history of another camera's frames (swapSideHistory) is made
+    // by itself, and may still be at the size the window had.
     const bool sizeMatches = m_indirect && m_indirect->width() == width && m_indirect->height() == height &&
-                             m_indirectHistory && m_indirectHistory->width() == width && m_indirectFbo != 0 &&
-                             m_indirectHistoryFbo != 0;
+                             m_indirectHistory && m_indirectHistory->width() == width &&
+                             m_indirectHistory->height() == height && m_indirectFbo != 0 && m_indirectHistoryFbo != 0;
     if (sizeMatches)
     {
         return true;
@@ -6204,7 +6206,8 @@ bool OpenGLRenderSystem::virtualGeometryTarget(VirtualGeometryTarget& out) const
     out.sceneDepth = true;
     std::memcpy(out.clip, m_rasterViewProj.m, sizeof(out.clip));
     // One history, the frame before, which the motion blur streaks from too
-    // (drawMotionVectors).
+    // (drawMotionVectors). None for a frame that is not shown: it is another camera's.
+    out.side = m_hiddenFrame;
     if (m_temporalValid && m_targets.motionReady() && !m_hiddenFrame)
     {
         const Matrix4 previous = jitteredClip(m_temporalPrev, m_taaJitterNdc[0], m_taaJitterNdc[1]);

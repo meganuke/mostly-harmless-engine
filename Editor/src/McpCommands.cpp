@@ -3663,6 +3663,11 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             }
             out.x = item["at"][0].get<float>();
             out.z = item["at"][1].get<float>();
+            // A number too large for a place is none.
+            if (!std::isfinite(out.x) || !std::isfinite(out.z))
+            {
+                return false;
+            }
             if (item.contains("radius"))
             {
                 if (!item["radius"].is_number() || !(item["radius"].get<float>() > 0.f) || item["radius"].get<float>() > 10000.f)
@@ -3708,7 +3713,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 }
                 if (item.contains("height"))
                 {
-                    if (!item["height"].is_number())
+                    if (!item["height"].is_number() || !std::isfinite(item["height"].get<float>()))
                     {
                         return errResult(request, "bad_sculpt");
                     }
@@ -3758,7 +3763,8 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         if (params.contains("read") &&
             (!params["read"].is_array() || params["read"].size() > 4096 ||
              !std::all_of(params["read"].begin(), params["read"].end(), [](const nlohmann::json& item) {
-                 return item.is_array() && item.size() == 2 && item[0].is_number() && item[1].is_number();
+                 return item.is_array() && item.size() == 2 && item[0].is_number() && item[1].is_number() &&
+                        std::isfinite(item[0].get<float>()) && std::isfinite(item[1].get<float>());
              })))
         {
             return errResult(request, "bad_read");
@@ -3894,10 +3900,36 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             terrain->clearPaint();
         }
-        // The touches are given in the world: x and z of a place, and a height for flatten.
+        // The touches are given in the world: x and z of a place, a radius, the metres a
+        // raise or a lower moves the ground, and a height for flatten.
         const mh::Matrix4 terrainWorld = node->worldMatrix();
         const mh::Matrix4 toTerrain = terrainWorld.inverse();
         const float across = std::max(mh::vector3{terrainWorld.m[0], terrainWorld.m[1], terrainWorld.m[2]}.length(), 1.0e-6f);
+        const float upward = std::max(mh::vector3{terrainWorld.m[4], terrainWorld.m[5], terrainWorld.m[6]}.length(), 1.0e-6f);
+        // No more samples under all the brushes of a call than the editor works through in
+        // a few seconds: a call that asks for more changes nothing.
+        {
+            const int side = terrain->resolution();
+            const float spacing = terrain->mapSize() / static_cast<float>(std::max(side - 1, 1));
+            double samples = 0.0;
+            const auto under = [&](const Touch& touch, double cost) {
+                const double wide = std::min(2.0 * static_cast<double>(touch.radius / across) / static_cast<double>(spacing) + 2.0, static_cast<double>(side));
+                samples += wide * wide * cost;
+            };
+            for (const Touch& touch : sculpts)
+            {
+                // Smoothing reads the samples round each one.
+                under(touch, touch.mode == 2 ? 4.0 : 1.0);
+            }
+            for (const Touch& touch : paints)
+            {
+                under(touch, 1.0);
+            }
+            if (samples > 64.0e6)
+            {
+                return errResult(request, "too_many_samples");
+            }
+        }
         const auto inTerrain = [&](float x, float y, float z) {
             return mh::vector3{
                 toTerrain.m[0] * x + toTerrain.m[4] * y + toTerrain.m[8] * z + toTerrain.m[12],
@@ -3905,19 +3937,24 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 toTerrain.m[2] * x + toTerrain.m[6] * y + toTerrain.m[10] * z + toTerrain.m[14]};
         };
         int touched = 0;
+        // The mesh is made once for all the touches of the call.
+        terrain->beginTouches();
         for (const Touch& touch : sculpts)
         {
             const mh::vector3 at = inTerrain(touch.x, touch.height, touch.z);
             const mh::TerrainSculpt mode = touch.mode == 0 ? mh::TerrainSculpt::Raise
                                                            : (touch.mode == 1 ? mh::TerrainSculpt::Lower
                                                                               : (touch.mode == 2 ? mh::TerrainSculpt::Smooth : mh::TerrainSculpt::Flatten));
-            touched += terrain->sculpt(mode, at.x, at.z, touch.radius / across, touch.amount, touch.falloff, at.y) ? 1 : 0;
+            // Metres of the world for a raise or a lower; a share of the way for the others.
+            const float amount = touch.mode <= 1 ? touch.amount / upward : touch.amount;
+            touched += terrain->sculpt(mode, at.x, at.z, touch.radius / across, amount, touch.falloff, at.y) ? 1 : 0;
         }
         for (const Touch& touch : paints)
         {
             const mh::vector3 at = inTerrain(touch.x, 0.f, touch.z);
             touched += terrain->paint(touch.mode, at.x, at.z, touch.radius / across, touch.amount, touch.falloff) ? 1 : 0;
         }
+        terrain->endTouches();
         if (terrain->colliderStale())
         {
             terrain->rebuildCollider();
@@ -10160,12 +10197,8 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             screen->setMaterialSlot(params["materialSlot"].get<int>());
         }
-        // Whether the game will find the camera: an active node of that name with a camera.
-        bool cameraFound = false;
-        for (const mh::Camera* camera : scene().cameras())
-        {
-            cameraFound = cameraFound || (camera && camera->node() && camera->node()->name() == screen->camera());
-        }
+        // Whether the game will find the camera, asked the way the game asks.
+        const bool cameraFound = scene().cameraNamed(screen->camera()) != nullptr;
         return okResult(
             request,
             {{"name", node->name()},

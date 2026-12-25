@@ -804,6 +804,7 @@ public:
     bool requestPresentedCapture() override;
     bool requestHiddenCapture() override;
     bool presentedCaptureArmed() const override { return m_captureArmed; }
+    bool presentedCapturePending() const override;
     bool requestHiddenFrameInto(Texture* target) override;
     bool readPresentedCapture(int& width, int& height, const std::uint8_t*& rgba) override;
 
@@ -4465,6 +4466,16 @@ bool WebGpuRenderSystem::requestPresentedCapture()
 #endif
 }
 
+bool WebGpuRenderSystem::presentedCapturePending() const
+{
+#if defined(__EMSCRIPTEN__)
+    // Copied and asked for, and neither here nor failed yet.
+    return m_captureReadback && !m_captureReadback->failed;
+#else
+    return false;
+#endif
+}
+
 bool WebGpuRenderSystem::requestHiddenCapture()
 {
 #if defined(__EMSCRIPTEN__)
@@ -6560,8 +6571,9 @@ bool WebGpuRenderSystem::virtualGeometryTarget(VirtualGeometryTarget& out) const
     // The frame can stop after its meshes and hand their depths over (geometryPass).
     out.sceneDepth = static_cast<bool>(m_depth);
     // One history, the frame shown last (collectMotion), through the clip that pass gives a
-    // previous position.
-    if (m_virtualMotionPipeline && m_virtualMotionHardwarePipeline && m_motionView && m_presentedValid)
+    // previous position. None for a frame that is not shown: it is another camera's.
+    out.side = m_hiddenFrame;
+    if (m_virtualMotionPipeline && m_virtualMotionHardwarePipeline && m_motionView && m_presentedValid && !m_hiddenFrame)
     {
         const Matrix4 previous = jitteredClip(m_presentedViewProj, m_taaJitterNdc[0], m_taaJitterNdc[1]);
         out.history = true;

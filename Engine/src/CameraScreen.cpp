@@ -68,6 +68,13 @@ void resample(const Image& in, int width, int height, std::vector<std::uint8_t>&
     });
 }
 
+// The screens that have a texture, which is on materials or may be. On the thread that draws.
+std::vector<CameraScreen*>& texturedScreens()
+{
+    static std::vector<CameraScreen*> screens;
+    return screens;
+}
+
 } // namespace
 
 CameraScreen::CameraScreen()
@@ -126,8 +133,28 @@ Texture* CameraScreen::target(RenderSystem& renderSystem)
         m_renderSystem = &renderSystem;
         m_textureWidth = m_width;
         m_textureHeight = m_height;
+        texturedScreens().push_back(this);
     }
     return m_texture.get();
+}
+
+void CameraScreen::missed()
+{
+    // Not every frame: a renderer that fails once is likely to fail again, and each try is
+    // a frame's work.
+    m_wait = std::max(m_every, 30) - 1;
+}
+
+Texture* CameraScreen::previousOf(const Material* material) const
+{
+    for (const Swap& swap : m_swaps)
+    {
+        if (swap.material == material)
+        {
+            return swap.previous;
+        }
+    }
+    return nullptr;
 }
 
 void CameraScreen::shown()
@@ -207,7 +234,19 @@ void CameraScreen::prepareDraw(Node& node)
         });
         if (!known)
         {
-            m_swaps.push_back({material, material->albedo()});
+            // What the material had before any screen. With the picture of another screen
+            // on it (two screens on one material), that is what the other one keeps: its
+            // picture is gone when that screen is.
+            Texture* before = material->albedo();
+            for (const CameraScreen* other : texturedScreens())
+            {
+                if (other != this && before && other->m_texture.get() == before)
+                {
+                    before = other->previousOf(material);
+                    break;
+                }
+            }
+            m_swaps.push_back({material, before});
         }
         if (material->albedo() != texture)
         {
@@ -234,6 +273,11 @@ void CameraScreen::releaseGpu()
     if (m_texture && m_renderSystem)
     {
         m_renderSystem->forgetTexture(m_texture.get());
+    }
+    if (m_texture)
+    {
+        std::vector<CameraScreen*>& screens = texturedScreens();
+        screens.erase(std::remove(screens.begin(), screens.end(), this), screens.end());
     }
     m_texture.reset();
     m_renderSystem = nullptr;
@@ -276,8 +320,10 @@ void drawCameraScreens(
                 wait.screen->show(renderSystem, late);
                 wait.screen = nullptr;
             }
-            else if (++wait.frames > 120)
+            else if (!renderSystem.presentedCapturePending() || ++wait.frames > 120)
             {
+                // It is not coming.
+                wait.screen->missed();
                 wait.screen = nullptr;
             }
             else
@@ -322,7 +368,14 @@ void drawCameraScreens(
             screen->show(renderSystem, picture);
             continue;
         }
-        // Read back later: nothing else is drawn for a screen until it comes.
+        if (!renderSystem.presentedCapturePending())
+        {
+            // No picture, and none on its way: this renderer gives it at once or not at
+            // all. The screen tries again later, and the others are drawn.
+            screen->missed();
+            continue;
+        }
+        // Read back later (a browser): nothing else is drawn for a screen until it comes.
         wait.screen = screen;
         wait.frames = 0;
         return;

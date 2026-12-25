@@ -43,7 +43,8 @@ void main()
 {
     vec3 N = normalize(vN);
     float maxH = max(u.terrain0.x, 1e-3);
-    float height01 = clamp(vLocalY / maxH, 0.0, 1.0);
+    // No blend by height on a terrain whose noise has none (terrain_blend.glsl).
+    float height01 = u.terrain0.x > 0.0 ? clamp(vLocalY / maxH, 0.0, 1.0) : 0.0;
     float slope = 1.0 - clamp(dot(N, vec3(0.0, 1.0, 0.0)), 0.0, 1.0);
     float tiling = max(u.terrain0.y, 1e-4);
     float soft = 0.08;
@@ -68,13 +69,14 @@ void main()
     wSnow /= sum;
 
     // What was painted there goes over the blend (terrain_blend.glsl says how it is kept).
-    float painted = clamp(1.0 - vPaint.a, 0.0, 1.0);
-    vec4 coat = vec4(vPaint.rgb, max(0.0, 1.0 - vPaint.r - vPaint.g - vPaint.b));
-    coat /= max(coat.x + coat.y + coat.z + coat.w, 1e-5);
-    wGrass = mix(wGrass, coat.x, painted);
-    wDirt = mix(wDirt, coat.y, painted);
-    wRock = mix(wRock, coat.z, painted);
-    wSnow = mix(wSnow, coat.w, painted);
+    vec4 coat = clamp(vec4(1.0) - vPaint, 0.0, 1.0);
+    float painted = coat.x + coat.y + coat.z + coat.w;
+    coat /= max(painted, 1.0);
+    painted = min(painted, 1.0);
+    wGrass = wGrass * (1.0 - painted) + coat.x;
+    wDirt = wDirt * (1.0 - painted) + coat.y;
+    wRock = wRock * (1.0 - painted) + coat.z;
+    wSnow = wSnow * (1.0 - painted) + coat.w;
 
     vec3 c0 = mixLayer(
         texture(uGrass, vWorldPos.xz * tiling).rgb,

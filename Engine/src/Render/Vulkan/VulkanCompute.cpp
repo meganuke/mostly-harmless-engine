@@ -386,16 +386,8 @@ void VulkanCompute::beginFrame(std::uint32_t slotIndex)
     {
         return;
     }
+    collectReadbacks(slotIndex);
     Slot& slot = m_slots[slotIndex];
-    for (Staging& staging : slot.readbacks)
-    {
-        std::vector<std::uint8_t> bytes(staging.bytes);
-        vmaInvalidateAllocation(m_device->allocator(), staging.allocation, 0, VK_WHOLE_SIZE);
-        std::memcpy(bytes.data(), staging.mapped, staging.bytes);
-        m_ready[staging.ticket] = std::move(bytes);
-        freeStaging(staging);
-    }
-    slot.readbacks.clear();
     for (Staging& staging : slot.uploads)
     {
         freeStaging(staging);
@@ -415,6 +407,24 @@ void VulkanCompute::beginFrame(std::uint32_t slotIndex)
             ++i;
         }
     }
+}
+
+void VulkanCompute::collectReadbacks(std::uint32_t slotIndex)
+{
+    if (!m_device || slotIndex >= m_slots.size())
+    {
+        return;
+    }
+    Slot& slot = m_slots[slotIndex];
+    for (Staging& staging : slot.readbacks)
+    {
+        std::vector<std::uint8_t> bytes(staging.bytes);
+        vmaInvalidateAllocation(m_device->allocator(), staging.allocation, 0, VK_WHOLE_SIZE);
+        std::memcpy(bytes.data(), staging.mapped, staging.bytes);
+        m_ready[staging.ticket] = std::move(bytes);
+        freeStaging(staging);
+    }
+    slot.readbacks.clear();
 }
 
 void VulkanCompute::record(VkCommandBuffer commands, std::uint32_t slotIndex)

@@ -1202,7 +1202,7 @@ int Destructible::damageChunks(const vector3& point, float reach, float amount, 
         }
         else
         {
-            wakeChunk(chunk);
+            wakeChunk(chunk, by);
         }
     }
     if (world && m_rubble != 0 && m_world->compoundAlive(m_rubble) && m_world->compoundPartCount(m_rubble) == 0)
@@ -1253,7 +1253,7 @@ std::uint32_t Destructible::makeChunkBody(const Chunk& chunk, const vector3& at,
     return m_world->createCompound(desc);
 }
 
-void Destructible::wakeChunk(Chunk& chunk)
+void Destructible::wakeChunk(Chunk& chunk, Node* by)
 {
     const bool world = node() && m_world && !m_worldAlive.expired();
     // With no world to fall in, or one chunk too many falling, it stays as it lies.
@@ -1280,7 +1280,32 @@ void Destructible::wakeChunk(Chunk& chunk)
     chunk.moving = true;
     chunk.still = 0;
     chunk.shatter = false;
+    // This fall is the doing of whoever broke the block, not of whoever felled the chunk
+    // the first time, who may be long gone: its impacts name the one of now.
+    chunk.by = by;
     ++g_movingChunks;
+    // What slept on it falls with it: left asleep it would stay in the air where the chunk
+    // lay. Everything the chunk's blocks reach, not the place of the broken one alone.
+    const Matrix4 lies = chunk.moved * node()->worldMatrix();
+    const float size = lengthScale(node()->worldMatrix());
+    vector3 low;
+    vector3 high;
+    bool any = false;
+    for (const int index : chunk.blocks)
+    {
+        const DestructibleBlock& block = m_blocks[static_cast<std::size_t>(index)];
+        const vector3 middle = transformed(lies, block.position);
+        const float reach = block.halfExtents.length() * size + 0.5f;
+        const vector3 from = middle - vector3{reach, reach, reach};
+        const vector3 to = middle + vector3{reach, reach, reach};
+        low = any ? vector3{std::min(low.x, from.x), std::min(low.y, from.y), std::min(low.z, from.z)} : from;
+        high = any ? vector3{std::max(high.x, to.x), std::max(high.y, to.y), std::max(high.z, to.z)} : to;
+        any = true;
+    }
+    if (any)
+    {
+        m_world->wakeBodiesInBox(low, high);
+    }
 }
 
 void Destructible::remakeChunkBody(Chunk& chunk)

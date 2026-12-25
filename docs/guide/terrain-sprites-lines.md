@@ -40,11 +40,13 @@ set_terrain(name="Terrain", paint=[
     {"layer": "dirt", "at": [-20, 12], "radius": 9, "opacity": 0.6}])
 ```
 
-- A sculpting touch is `{mode, at, radius, amount, falloff, height}`. `mode` is `raise` or `lower` (`amount` in metres at the brush's middle, 1 unless given), `smooth` (`amount` 0 to 1 of the way to the mean of the ground round each sample) or `flatten` (`amount` 0 to 1 of the way to `height`, a height in the world, which it needs).
-- A painting touch is `{layer, at, radius, opacity, falloff}`. `layer` is `grass`, `dirt`, `rock` or `snow`, or `none`, which takes paint away. `opacity` is 0 to 1, 1 unless given. Paint goes over the blend by height and slope; a place painted in full shows the paint alone.
+- A sculpting touch is `{mode, at, radius, amount, falloff, height}`. `mode` is `raise` or `lower` (`amount` in metres of the world at the brush's middle, 1 unless given), `smooth` (`amount` 0 to 1 of the way to the mean of the ground round each sample) or `flatten` (`amount` 0 to 1 of the way to `height`, a height in the world, which it needs).
+- A painting touch is `{layer, at, radius, opacity, falloff}`. `layer` is `grass`, `dirt`, `rock` or `snow`, or `none`, which takes paint away. `opacity` is 0 to 1, 1 unless given. Paint goes over the blend by height and slope; a place painted in full shows the paint alone. Paint is drawn by a terrain material (`terrain_layered`): with another material it is kept and not seen.
 - `radius` is in metres, 1 unless given. `falloff`, 0 to 1 and 0.5 unless given, is how much of the radius the brush fades over: 0 is a hard rim.
 - A touch changes the samples of the terrain's grid within its radius, so a brush narrower than the grid's step (`mapSize` over `resolution`) does little. A path, a road or a river bed is a row of touches a radius or less apart.
 - The reply has `sculpted`, `painted` and `touched`, how many touches met the ground. A call with a touch that cannot be read answers `bad_sculpt` or `bad_paint` and changes nothing.
+- A list has 4096 touches at most, and the brushes of one call cover 64 million samples of the grid between them at most, a smooth touch counting four times. Past that the call answers `too_many_samples` and changes nothing: send the touches in several calls. The tool waits up to 70 s for a call.
+- A terrain whose `maxHeight` is 0 has no blend by height: sculpted ground on it is grass, and rock where it is steep, until it is painted.
 - The edits are saved with the scene, and a change of `resolution` brings them to the new grid. `seed`, `maxHeight` and the other generation parameters still change the hills under them.
 - In the editor a person does the same with the mouse: the Terrain section of the Inspector has "Brush in the viewport".
 

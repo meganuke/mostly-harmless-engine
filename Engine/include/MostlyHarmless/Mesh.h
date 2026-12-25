@@ -86,6 +86,10 @@ public:
     std::uint32_t contentVersion() const { return m_contentVersion; }
 
     void setVertices(std::vector<Vertex> vertices);
+    // The same vertices with other colours, texture coordinates or normals: as many as there
+    // are, none of them moved. The coarse form, which is made of their places, is kept.
+    // With another count it is setVertices.
+    void updateVertices(std::vector<Vertex> vertices);
     void setIndices(std::vector<std::uint32_t> indices);
     void addSubMesh(SubMesh subMesh);
     void setSkin(MeshSkin skin);

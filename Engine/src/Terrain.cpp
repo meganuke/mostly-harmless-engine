@@ -6,6 +6,7 @@
 #include "MostlyHarmless/Log.h"
 #include "MostlyHarmless/Material.h"
 #include "MostlyHarmless/Node.h"
+#include "MostlyHarmless/PhysicsWorld.h"
 #include "MostlyHarmless/Scene.h"
 #include "MostlyHarmless/Types.h"
 #include "MostlyHarmless/Vector2.h"
@@ -16,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <type_traits>
 #include <vector>
 
@@ -287,11 +289,12 @@ bool unpackBytes(const std::string& text, std::size_t expected, std::vector<std:
 
 // The mesh's vertices for a grid of heights: places, texture coordinates, normals by the
 // heights either side (as the height field has them) and, where the ground is painted, the
-// paint in the vertex colour: red, green and blue the share of the first three layers (the
-// fourth has what is left) and alpha 1 less how much of the sample is paint. A vertex that
-// is not painted is white and whole, as it was before there was paint.
+// paint in the vertex colour: red, green, blue and alpha are each 1 less how much of the
+// sample the first, second, third and fourth layer has. A vertex that is not painted is
+// white and whole, as it was before there was paint, and what lies between a painted vertex
+// and one that is not has less of the same paint, not another.
 std::vector<Vertex> terrainVertices(
-    int n, float spacing, float uvTiles, const std::vector<float>& heights, const std::vector<std::uint8_t>& paint)
+    int n, float spacing, float uvTiles, const std::vector<float>& heights, const std::vector<float>& paint)
 {
     std::vector<Vertex> vertices(static_cast<std::size_t>(n) * static_cast<std::size_t>(n));
     const bool painted = paint.size() == vertices.size() * 4u;
@@ -307,9 +310,9 @@ std::vector<Vertex> terrainVertices(
                 (static_cast<float>(z) / static_cast<float>(n - 1)) * uvTiles};
             if (painted)
             {
-                const std::uint8_t* p = &paint[i * 4u];
-                v.color = {static_cast<float>(p[0]) / 255.f, static_cast<float>(p[1]) / 255.f, static_cast<float>(p[2]) / 255.f};
-                v.alpha = static_cast<float>(p[3]) / 255.f;
+                const float* p = &paint[i * 4u];
+                v.color = {1.f - clampf(p[0], 0.f, 1.f), 1.f - clampf(p[1], 0.f, 1.f), 1.f - clampf(p[2], 0.f, 1.f)};
+                v.alpha = 1.f - clampf(p[3], 0.f, 1.f);
             }
             else
             {
@@ -338,6 +341,99 @@ std::vector<Vertex> terrainVertices(
     return vertices;
 }
 
+// The samples a brush can reach, as a box of the grid. False when it reaches none, and for a
+// place or a radius that is no number.
+bool brushBox(float x, float z, float radius, float spacing, int n, int& x0, int& x1, int& z0, int& z1)
+{
+    if (!std::isfinite(x) || !std::isfinite(z) || !std::isfinite(radius) || !(radius > 0.f) || n < 2)
+    {
+        return false;
+    }
+    const float last = static_cast<float>(n - 1);
+    const float lowX = std::floor((x - radius) / spacing);
+    const float highX = std::ceil((x + radius) / spacing);
+    const float lowZ = std::floor((z - radius) / spacing);
+    const float highZ = std::ceil((z + radius) / spacing);
+    // Written so that a number too large to be one fails them.
+    if (!(highX >= 0.f) || !(lowX <= last) || !(highZ >= 0.f) || !(lowZ <= last))
+    {
+        return false;
+    }
+    x0 = static_cast<int>(std::max(lowX, 0.f));
+    x1 = static_cast<int>(std::min(highX, last));
+    z0 = static_cast<int>(std::max(lowZ, 0.f));
+    z1 = static_cast<int>(std::min(highZ, last));
+    return x0 <= x1 && z0 <= z1;
+}
+
+// The sample nearest a place. False off the grid, and for a place that is no number.
+bool nearestSample(float x, float z, float spacing, int n, int& gx, int& gz)
+{
+    const float fx = std::floor(x / spacing + 0.5f);
+    const float fz = std::floor(z / spacing + 0.5f);
+    const float last = static_cast<float>(n - 1);
+    if (!(fx >= 0.f) || !(fz >= 0.f) || !(fx <= last) || !(fz <= last))
+    {
+        return false;
+    }
+    gx = static_cast<int>(fx);
+    gz = static_cast<int>(fz);
+    return true;
+}
+
+// The paint of the scene file, four bytes a sample (the share of the first three layers in
+// the paint, the fourth having the rest, and 1 less how much of the sample is paint), from
+// the amounts and back.
+std::vector<std::uint8_t> paintBytes(const std::vector<float>& paint)
+{
+    std::vector<std::uint8_t> bytes(paint.size(), 255);
+    const auto byte = [](float v) { return static_cast<std::uint8_t>(clampf(v, 0.f, 1.f) * 255.f + 0.5f); };
+    for (std::size_t i = 0; i + 3 < paint.size(); i += 4)
+    {
+        const float covered = clampf(paint[i] + paint[i + 1] + paint[i + 2] + paint[i + 3], 0.f, 1.f);
+        const std::uint8_t left = byte(1.f - covered);
+        if (left == 255 || covered <= 0.f)
+        {
+            continue;
+        }
+        const float sum = paint[i] + paint[i + 1] + paint[i + 2] + paint[i + 3];
+        bytes[i] = byte(paint[i] / sum);
+        bytes[i + 1] = byte(paint[i + 1] / sum);
+        bytes[i + 2] = byte(paint[i + 2] / sum);
+        bytes[i + 3] = left;
+    }
+    return bytes;
+}
+
+std::vector<float> paintAmounts(const std::vector<std::uint8_t>& bytes)
+{
+    std::vector<float> paint(bytes.size(), 0.f);
+    for (std::size_t i = 0; i + 3 < bytes.size(); i += 4)
+    {
+        const float covered = 1.f - static_cast<float>(bytes[i + 3]) / 255.f;
+        if (covered <= 0.f)
+        {
+            continue;
+        }
+        float shares[4] = {
+            static_cast<float>(bytes[i]) / 255.f, static_cast<float>(bytes[i + 1]) / 255.f, static_cast<float>(bytes[i + 2]) / 255.f, 0.f};
+        shares[3] = std::max(0.f, 1.f - shares[0] - shares[1] - shares[2]);
+        const float sum = std::max(shares[0] + shares[1] + shares[2] + shares[3], 1e-6f);
+        for (int layer = 0; layer < 4; ++layer)
+        {
+            paint[i + static_cast<std::size_t>(layer)] = shares[layer] / sum * covered;
+        }
+    }
+    return paint;
+}
+
+// Whether a material draws a terrain's paint: one of the terrain shaders. Any other takes
+// the vertex colour for a tint.
+bool drawsPaint(const Material* material)
+{
+    return material && (isTerrainShaderName(material->shader()) || material->terrainLayersActive());
+}
+
 } // namespace
 
 // The generated heights of the last regenerate, and what was sculpted and painted over them.
@@ -348,9 +444,62 @@ struct Terrain::Edits
     std::vector<float> base;
     std::vector<float> offset;
     int offsetResolution = 0;
-    std::vector<std::uint8_t> paint;
+    // How much of each sample each of the four layers has, which add up to how much of it
+    // is paint. Finer than the scene file's bytes, so that a weak brush adds up over its
+    // touches and one that takes paint away comes to the end of it.
+    std::vector<float> paint;
     int paintResolution = 0;
+    // Whether any sample has paint, looked for when asked after a change.
+    bool paintAny = false;
+    bool paintAnyFresh = false;
     bool colliderStale = false;
+    // The mesh's vertices carry the paint: the material is one that draws it.
+    bool paintDrawn = false;
+    // The mesh is without what it draws from far away, which a touch on the ground takes.
+    bool meshBare = false;
+    // Touches between beginTouches and endTouches leave the mesh for the end.
+    int held = 0;
+    bool heldMesh = false;
+    bool heldGround = false;
+    // Where the ground moved since the collider was made, in the terrain's own space, and
+    // between which heights: what sleeps there is woken when the collider is made again.
+    bool moved = false;
+    float movedLow[3] = {0.f, 0.f, 0.f};
+    float movedHigh[3] = {0.f, 0.f, 0.f};
+    void noteMoved(float x0, float z0, float x1, float z1, float low, float high)
+    {
+        if (!moved)
+        {
+            movedLow[0] = x0;
+            movedLow[1] = low;
+            movedLow[2] = z0;
+            movedHigh[0] = x1;
+            movedHigh[1] = high;
+            movedHigh[2] = z1;
+            moved = true;
+            return;
+        }
+        movedLow[0] = std::min(movedLow[0], x0);
+        movedLow[1] = std::min(movedLow[1], low);
+        movedLow[2] = std::min(movedLow[2], z0);
+        movedHigh[0] = std::max(movedHigh[0], x1);
+        movedHigh[1] = std::max(movedHigh[1], high);
+        movedHigh[2] = std::max(movedHigh[2], z1);
+    }
+    bool anyPaint()
+    {
+        if (!paintAnyFresh)
+        {
+            // Less than half a step of the file's bytes is none: the file would not keep it.
+            paintAny = false;
+            for (std::size_t i = 0; i + 3 < paint.size() && !paintAny; i += 4)
+            {
+                paintAny = paint[i] + paint[i + 1] + paint[i + 2] + paint[i + 3] >= 0.5f / 255.f;
+            }
+            paintAnyFresh = true;
+        }
+        return paintAny;
+    }
     // The edits as the scene file has them, kept until they change: the editor asks for them
     // whenever it looks at the scene for something to undo.
     std::string sculptText;
@@ -624,7 +773,8 @@ bool Terrain::heightAt(float x, float z, float& height) const
     const float spacing = std::max(m_mapSize, 0.01f) / static_cast<float>(n - 1);
     const float gx = x / spacing;
     const float gz = z / spacing;
-    if (gx < 0.f || gz < 0.f || gx > static_cast<float>(n - 1) || gz > static_cast<float>(n - 1))
+    // Written so that a place that is no number is outside.
+    if (!(gx >= 0.f) || !(gz >= 0.f) || !(gx <= static_cast<float>(n - 1)) || !(gz <= static_cast<float>(n - 1)))
     {
         return false;
     }
@@ -685,10 +835,12 @@ void Terrain::regenerate()
     {
         edited.paint = resampleGrid(edited.paint, edited.paintResolution, n, 4);
         edited.paintTextFresh = false;
+        edited.paintAnyFresh = false;
     }
     edited.paintResolution = edited.paint.empty() ? 0 : n;
     const std::vector<float> heights = edited.heights();
-    std::vector<Vertex> vertices = terrainVertices(n, spacing, m_uvTiles, heights, edited.paint);
+    // Without the paint, which goes in once the material is known to be one that draws it.
+    std::vector<Vertex> vertices = terrainVertices(n, spacing, m_uvTiles, heights, {});
 
     std::vector<std::uint32_t> indices;
     indices.reserve(static_cast<std::size_t>(n - 1) * static_cast<std::size_t>(n - 1) * 6u);
@@ -835,9 +987,19 @@ void Terrain::regenerate()
         collider->setHeightField(heights, n, spacing);
     }
     edited.colliderStale = false;
+    edited.meshBare = false;
+    edited.moved = false;
+    edited.heldMesh = false;
+    edited.heldGround = false;
+    edited.paintDrawn = drawsPaint(m_material);
+    if (edited.paintDrawn && edited.paint.size() == heights.size() * 4u)
+    {
+        // The same vertices with their paint: the mesh keeps the rest of what it is.
+        m_mesh.updateVertices(terrainVertices(n, spacing, m_uvTiles, heights, edited.paint));
+    }
 }
 
-void Terrain::refreshMesh()
+void Terrain::refreshMesh(bool ground)
 {
     Edits& edited = edits();
     const int n = edited.resolution;
@@ -845,28 +1007,70 @@ void Terrain::refreshMesh()
     {
         return;
     }
+    edited.colliderStale = edited.colliderStale || ground;
+    if (edited.held > 0)
+    {
+        // The last of the touches held makes the mesh for all of them.
+        edited.heldMesh = true;
+        edited.heldGround = edited.heldGround || ground;
+        return;
+    }
     const float spacing = std::max(m_mapSize, 0.01f) / static_cast<float>(n - 1);
-    // The vertices alone: a brush touches the ground many times a second, and the triangles
-    // are the same.
-    m_mesh.setVertices(terrainVertices(n, spacing, m_uvTiles, edited.heights(), edited.paint));
-    edited.colliderStale = true;
+    edited.paintDrawn = drawsPaint(m_material);
+    static const std::vector<float> kNoPaint;
+    std::vector<Vertex> vertices =
+        terrainVertices(n, spacing, m_uvTiles, edited.heights(), edited.paintDrawn ? edited.paint : kNoPaint);
+    if (ground)
+    {
+        // The vertices alone: a brush touches the ground many times a second, and the
+        // triangles are the same. What the mesh draws from far away goes with their places.
+        m_mesh.setVertices(std::move(vertices));
+        edited.meshBare = true;
+    }
+    else
+    {
+        // Paint moves nothing: the mesh keeps what it draws from far away.
+        m_mesh.updateVertices(std::move(vertices));
+    }
+}
+
+void Terrain::beginTouches()
+{
+    ++edits().held;
+}
+
+void Terrain::endTouches()
+{
+    if (!m_edits || m_edits->held <= 0)
+    {
+        return;
+    }
+    Edits& edited = *m_edits;
+    if (--edited.held > 0 || !edited.heldMesh)
+    {
+        return;
+    }
+    const bool ground = edited.heldGround;
+    edited.heldMesh = false;
+    edited.heldGround = false;
+    refreshMesh(ground);
 }
 
 bool Terrain::sculpt(TerrainSculpt mode, float x, float z, float radius, float amount, float falloff, float target)
 {
     const int n = m_resolution;
-    if (!m_edits || !m_edits->onGrid(n) || n < 2 || !(radius > 0.f) ||
+    if (!m_edits || !m_edits->onGrid(n) || n < 2 || !std::isfinite(amount) || !std::isfinite(falloff) || !std::isfinite(target) ||
         m_mesh.vertexCount() != static_cast<std::uint32_t>(n) * static_cast<std::uint32_t>(n))
     {
         return false;
     }
     Edits& edited = *m_edits;
     const float spacing = std::max(m_mapSize, 0.01f) / static_cast<float>(n - 1);
-    const int x0 = std::max(static_cast<int>(std::floor((x - radius) / spacing)), 0);
-    const int x1 = std::min(static_cast<int>(std::ceil((x + radius) / spacing)), n - 1);
-    const int z0 = std::max(static_cast<int>(std::floor((z - radius) / spacing)), 0);
-    const int z1 = std::min(static_cast<int>(std::ceil((z + radius) / spacing)), n - 1);
-    if (x0 > x1 || z0 > z1)
+    int x0 = 0;
+    int x1 = 0;
+    int z0 = 0;
+    int z1 = 0;
+    if (!brushBox(x, z, radius, spacing, n, x0, x1, z0, z1))
     {
         return false;
     }
@@ -878,18 +1082,29 @@ bool Terrain::sculpt(TerrainSculpt mode, float x, float z, float radius, float a
     }
     const bool had = edited.offset.size() == count;
     const auto offsetAt = [&](std::size_t i) { return had ? edited.offset[i] : 0.f; };
-    // Smoothing reads the ground as it was before this touch, not as the touch leaves it.
+    // Smoothing reads the ground as it was before this touch, not as the touch leaves it:
+    // the samples the brush can reach and the ones round them.
     std::vector<float> before;
+    const int beforeX = std::max(x0 - 1, 0);
+    const int beforeZ = std::max(z0 - 1, 0);
+    const int beforeWide = std::min(x1 + 1, n - 1) - beforeX + 1;
+    const int beforeDeep = std::min(z1 + 1, n - 1) - beforeZ + 1;
     if (mode == TerrainSculpt::Smooth)
     {
-        before.resize(count);
-        for (std::size_t i = 0; i < count; ++i)
+        before.resize(static_cast<std::size_t>(beforeWide) * static_cast<std::size_t>(beforeDeep));
+        for (int bz = 0; bz < beforeDeep; ++bz)
         {
-            before[i] = edited.base[i] + offsetAt(i);
+            for (int bx = 0; bx < beforeWide; ++bx)
+            {
+                const std::size_t i = static_cast<std::size_t>(beforeZ + bz) * static_cast<std::size_t>(n) + static_cast<std::size_t>(beforeX + bx);
+                before[static_cast<std::size_t>(bz) * static_cast<std::size_t>(beforeWide) + static_cast<std::size_t>(bx)] = edited.base[i] + offsetAt(i);
+            }
         }
     }
     const float share = clampf(amount, 0.f, 1.f);
     bool touched = false;
+    float lowest = 0.f;
+    float highest = 0.f;
     std::vector<std::pair<std::size_t, float>> changes;
     for (int gz = z0; gz <= z1; ++gz)
     {
@@ -925,7 +1140,7 @@ bool Terrain::sculpt(TerrainSculpt mode, float x, float z, float radius, float a
                         const int sz = gz + oz;
                         if (sx >= 0 && sz >= 0 && sx < n && sz < n)
                         {
-                            sum += before[static_cast<std::size_t>(sz) * static_cast<std::size_t>(n) + static_cast<std::size_t>(sx)];
+                            sum += before[static_cast<std::size_t>(sz - beforeZ) * static_cast<std::size_t>(beforeWide) + static_cast<std::size_t>(sx - beforeX)];
                             ++samples;
                         }
                     }
@@ -939,6 +1154,8 @@ bool Terrain::sculpt(TerrainSculpt mode, float x, float z, float radius, float a
             }
             if (wanted != height)
             {
+                lowest = changes.empty() ? std::min(height, wanted) : std::min(lowest, std::min(height, wanted));
+                highest = changes.empty() ? std::max(height, wanted) : std::max(highest, std::max(height, wanted));
                 changes.emplace_back(i, wanted - edited.base[i]);
             }
             touched = true;
@@ -960,7 +1177,10 @@ bool Terrain::sculpt(TerrainSculpt mode, float x, float z, float radius, float a
             edited.offset[change.first] = change.second;
         }
         edited.sculptTextFresh = false;
-        refreshMesh();
+        edited.noteMoved(
+            static_cast<float>(x0) * spacing, static_cast<float>(z0) * spacing, static_cast<float>(x1) * spacing,
+            static_cast<float>(z1) * spacing, lowest, highest);
+        refreshMesh(true);
     }
     return true;
 }
@@ -968,18 +1188,18 @@ bool Terrain::sculpt(TerrainSculpt mode, float x, float z, float radius, float a
 bool Terrain::paint(int layer, float x, float z, float radius, float opacity, float falloff)
 {
     const int n = m_resolution;
-    if (!m_edits || !m_edits->onGrid(n) || n < 2 || !(radius > 0.f) || layer >= kLayerCount ||
+    if (!m_edits || !m_edits->onGrid(n) || n < 2 || layer >= kLayerCount || !std::isfinite(opacity) || !std::isfinite(falloff) ||
         m_mesh.vertexCount() != static_cast<std::uint32_t>(n) * static_cast<std::uint32_t>(n))
     {
         return false;
     }
     Edits& edited = *m_edits;
     const float spacing = std::max(m_mapSize, 0.01f) / static_cast<float>(n - 1);
-    const int x0 = std::max(static_cast<int>(std::floor((x - radius) / spacing)), 0);
-    const int x1 = std::min(static_cast<int>(std::ceil((x + radius) / spacing)), n - 1);
-    const int z0 = std::max(static_cast<int>(std::floor((z - radius) / spacing)), 0);
-    const int z1 = std::min(static_cast<int>(std::ceil((z + radius) / spacing)), n - 1);
-    if (x0 > x1 || z0 > z1)
+    int x0 = 0;
+    int x1 = 0;
+    int z0 = 0;
+    int z1 = 0;
+    if (!brushBox(x, z, radius, spacing, n, x0, x1, z0, z1))
     {
         return false;
     }
@@ -990,16 +1210,7 @@ bool Terrain::paint(int layer, float x, float z, float radius, float opacity, fl
         // Given on another grid and not yet brought to this one: regenerate first.
         return false;
     }
-    if (edited.paint.size() != count * 4u)
-    {
-        if (erasing)
-        {
-            // Nothing is painted: there is nothing to take away, though the brush was on the ground.
-            return true;
-        }
-        edited.paint.assign(count * 4u, 255);
-        edited.paintResolution = n;
-    }
+    const bool had = edited.paint.size() == count * 4u;
     const float strength = clampf(opacity, 0.f, 1.f);
     bool touched = false;
     bool changed = false;
@@ -1012,39 +1223,35 @@ bool Terrain::paint(int layer, float x, float z, float radius, float opacity, fl
             const float reach = brushWeight(std::sqrt(dx * dx + dz * dz), radius, falloff);
             touched = touched || reach > 0.f;
             const float touch = strength * reach;
-            if (touch <= 0.f)
+            if (touch <= 0.f || (erasing && !had))
             {
+                // Nothing to lay, or nothing painted to take away, though the brush is on the ground.
                 continue;
             }
-            std::uint8_t* p = &edited.paint[(static_cast<std::size_t>(gz) * static_cast<std::size_t>(n) + static_cast<std::size_t>(gx)) * 4u];
-            // The paint there is: how much of the sample it covers, and the share of each
-            // layer in it. The new paint goes over it as one coat over another.
-            float covered = 1.f - static_cast<float>(p[3]) / 255.f;
-            float shares[kLayerCount] = {
-                static_cast<float>(p[0]) / 255.f, static_cast<float>(p[1]) / 255.f, static_cast<float>(p[2]) / 255.f, 0.f};
-            shares[3] = std::max(0.f, 1.f - shares[0] - shares[1] - shares[2]);
+            if (edited.paint.size() != count * 4u)
+            {
+                edited.paint.assign(count * 4u, 0.f);
+                edited.paintResolution = n;
+            }
+            float* p = &edited.paint[(static_cast<std::size_t>(gz) * static_cast<std::size_t>(n) + static_cast<std::size_t>(gx)) * 4u];
+            // The paint there is, as how much of the sample each layer has. The new paint
+            // goes over it as one coat over another: it takes its share of all of them.
+            float now[kLayerCount] = {p[0] * (1.f - touch), p[1] * (1.f - touch), p[2] * (1.f - touch), p[3] * (1.f - touch)};
             if (erasing)
             {
-                covered *= 1.f - touch;
+                // Less than half a step of the scene file's bytes is none: taking paint away
+                // comes to an end.
+                if (now[0] + now[1] + now[2] + now[3] < 0.5f / 255.f)
+                {
+                    now[0] = 0.f;
+                    now[1] = 0.f;
+                    now[2] = 0.f;
+                    now[3] = 0.f;
+                }
             }
             else
             {
-                const float after = covered * (1.f - touch) + touch;
-                for (int i = 0; i < kLayerCount; ++i)
-                {
-                    const float coat = i == layer ? touch : 0.f;
-                    shares[i] = (shares[i] * covered * (1.f - touch) + coat) / std::max(after, 1e-6f);
-                }
-                covered = after;
-            }
-            const auto byte = [](float v) { return static_cast<std::uint8_t>(clampf(v, 0.f, 1.f) * 255.f + 0.5f); };
-            std::uint8_t now[4] = {byte(shares[0]), byte(shares[1]), byte(shares[2]), byte(1.f - covered)};
-            if (now[3] == 255)
-            {
-                // No paint left: the sample is as one that never had any.
-                now[0] = 255;
-                now[1] = 255;
-                now[2] = 255;
+                now[layer] += touch;
             }
             if (now[0] != p[0] || now[1] != p[1] || now[2] != p[2] || now[3] != p[3])
             {
@@ -1063,10 +1270,16 @@ bool Terrain::paint(int layer, float x, float z, float radius, float opacity, fl
     if (changed)
     {
         edited.paintTextFresh = false;
-        const bool stale = edited.colliderStale;
-        refreshMesh();
+        edited.paintAnyFresh = false;
+        if (erasing && !edited.anyPaint())
+        {
+            // The last of it went: as a terrain nobody painted.
+            edited.paint.clear();
+            edited.paint.shrink_to_fit();
+            edited.paintResolution = 0;
+        }
         // Paint moves no ground.
-        edited.colliderStale = stale;
+        refreshMesh(false);
     }
     return true;
 }
@@ -1079,23 +1292,65 @@ void Terrain::rebuildCollider()
         return;
     }
     Edits& edited = *m_edits;
+    if (edited.heldMesh)
+    {
+        // Asked for among touches that are held: the mesh of the ones so far is made first.
+        const int held = edited.held;
+        const bool ground = edited.heldGround;
+        edited.held = 0;
+        edited.heldMesh = false;
+        edited.heldGround = false;
+        refreshMesh(ground);
+        edited.held = held;
+    }
     const int n = edited.resolution;
     const float spacing = std::max(m_mapSize, 0.01f) / static_cast<float>(n - 1);
     if (Collider* collider = findCollider(*host))
     {
         collider->setHeightField(edited.heights(), n, spacing);
+        // What slept on the ground that moved is woken: asleep it would stay where the old
+        // ground left it, in the air or under the new one.
+        PhysicsWorld* world = collider->world();
+        if (world && edited.moved)
+        {
+            const Matrix4& placed = host->worldMatrix();
+            // A body lying on the ground reaches a little under its own shape.
+            constexpr float kReach = 0.25f;
+            vector3 low;
+            vector3 high;
+            for (int corner = 0; corner < 8; ++corner)
+            {
+                const vector3 at{
+                    (corner & 1) ? edited.movedHigh[0] : edited.movedLow[0],
+                    (corner & 2) ? edited.movedHigh[1] + kReach : edited.movedLow[1] - kReach,
+                    (corner & 4) ? edited.movedHigh[2] : edited.movedLow[2]};
+                const vector3 there{
+                    placed.m[0] * at.x + placed.m[4] * at.y + placed.m[8] * at.z + placed.m[12],
+                    placed.m[1] * at.x + placed.m[5] * at.y + placed.m[9] * at.z + placed.m[13],
+                    placed.m[2] * at.x + placed.m[6] * at.y + placed.m[10] * at.z + placed.m[14]};
+                low = corner == 0 ? there : vector3{std::min(low.x, there.x), std::min(low.y, there.y), std::min(low.z, there.z)};
+                high = corner == 0 ? there : vector3{std::max(high.x, there.x), std::max(high.y, there.y), std::max(high.z, there.z)};
+            }
+            world->wakeBodiesInBox(low, high);
+        }
     }
-    // The mesh whole again, with what it draws from far away, which a touch leaves out.
-    std::vector<std::uint32_t> indices(m_mesh.indices(), m_mesh.indices() + m_mesh.indexCount());
-    std::vector<Vertex> vertices(m_mesh.vertices(), m_mesh.vertices() + m_mesh.vertexCount());
-    m_mesh.clear();
-    m_mesh.setVertices(std::move(vertices));
-    m_mesh.setIndices(std::move(indices));
-    SubMesh sub;
-    sub.material = m_materialId;
-    sub.indexOffset = 0;
-    sub.indexCount = m_mesh.indexCount();
-    m_mesh.addSubMesh(std::move(sub));
+    edited.moved = false;
+    if (edited.meshBare)
+    {
+        // The mesh whole again, with what it draws from far away, which a touch on the
+        // ground leaves out.
+        std::vector<std::uint32_t> indices(m_mesh.indices(), m_mesh.indices() + m_mesh.indexCount());
+        std::vector<Vertex> vertices(m_mesh.vertices(), m_mesh.vertices() + m_mesh.vertexCount());
+        m_mesh.clear();
+        m_mesh.setVertices(std::move(vertices));
+        m_mesh.setIndices(std::move(indices));
+        SubMesh sub;
+        sub.material = m_materialId;
+        sub.indexOffset = 0;
+        sub.indexCount = m_mesh.indexCount();
+        m_mesh.addSubMesh(std::move(sub));
+        edited.meshBare = false;
+    }
     edited.colliderStale = false;
 }
 
@@ -1111,7 +1366,7 @@ bool Terrain::sculpted() const
 
 bool Terrain::painted() const
 {
-    return m_edits && !m_edits->paint.empty();
+    return m_edits && !m_edits->paint.empty() && m_edits->anyPaint();
 }
 
 void Terrain::clearSculpt()
@@ -1120,12 +1375,24 @@ void Terrain::clearSculpt()
     {
         return;
     }
+    float lowest = 0.f;
+    float highest = 0.f;
+    if (m_edits->offset.size() == m_edits->base.size())
+    {
+        for (std::size_t i = 0; i < m_edits->base.size(); ++i)
+        {
+            const float was = m_edits->base[i] + m_edits->offset[i];
+            lowest = i == 0 ? std::min(was, m_edits->base[i]) : std::min(lowest, std::min(was, m_edits->base[i]));
+            highest = i == 0 ? std::max(was, m_edits->base[i]) : std::max(highest, std::max(was, m_edits->base[i]));
+        }
+    }
     m_edits->offset.clear();
     m_edits->offsetResolution = 0;
     m_edits->sculptTextFresh = false;
     if (m_edits->onGrid(m_resolution))
     {
-        refreshMesh();
+        m_edits->noteMoved(0.f, 0.f, m_mapSize, m_mapSize, lowest, highest);
+        refreshMesh(true);
         rebuildCollider();
     }
 }
@@ -1139,11 +1406,10 @@ void Terrain::clearPaint()
     m_edits->paint.clear();
     m_edits->paintResolution = 0;
     m_edits->paintTextFresh = false;
+    m_edits->paintAnyFresh = false;
     if (m_edits->onGrid(m_resolution))
     {
-        const bool stale = m_edits->colliderStale;
-        refreshMesh();
-        m_edits->colliderStale = stale;
+        refreshMesh(false);
     }
 }
 
@@ -1156,9 +1422,9 @@ bool Terrain::sculptAt(float x, float z, float& offset) const
         return false;
     }
     const float spacing = std::max(m_mapSize, 0.01f) / static_cast<float>(n - 1);
-    const int gx = static_cast<int>(std::floor(x / spacing + 0.5f));
-    const int gz = static_cast<int>(std::floor(z / spacing + 0.5f));
-    if (gx < 0 || gz < 0 || gx >= n || gz >= n)
+    int gx = 0;
+    int gz = 0;
+    if (!nearestSample(x, z, spacing, n, gx, gz))
     {
         return false;
     }
@@ -1180,9 +1446,9 @@ bool Terrain::paintAt(float x, float z, float weights[kLayerCount], float& amoun
         return false;
     }
     const float spacing = std::max(m_mapSize, 0.01f) / static_cast<float>(n - 1);
-    const int gx = static_cast<int>(std::floor(x / spacing + 0.5f));
-    const int gz = static_cast<int>(std::floor(z / spacing + 0.5f));
-    if (gx < 0 || gz < 0 || gx >= n || gz >= n)
+    int gx = 0;
+    int gz = 0;
+    if (!nearestSample(x, z, spacing, n, gx, gz))
     {
         return false;
     }
@@ -1191,14 +1457,15 @@ bool Terrain::paintAt(float x, float z, float weights[kLayerCount], float& amoun
     {
         return true;
     }
-    const std::uint8_t* p = &m_edits->paint[i * 4u];
-    amount = 1.f - static_cast<float>(p[3]) / 255.f;
-    if (amount > 0.f)
+    const float* p = &m_edits->paint[i * 4u];
+    const float sum = p[0] + p[1] + p[2] + p[3];
+    amount = clampf(sum, 0.f, 1.f);
+    if (sum > 0.f)
     {
-        weights[0] = static_cast<float>(p[0]) / 255.f;
-        weights[1] = static_cast<float>(p[1]) / 255.f;
-        weights[2] = static_cast<float>(p[2]) / 255.f;
-        weights[3] = std::max(0.f, 1.f - weights[0] - weights[1] - weights[2]);
+        for (int layer = 0; layer < kLayerCount; ++layer)
+        {
+            weights[layer] = p[layer] / sum;
+        }
     }
     return true;
 }
@@ -1206,20 +1473,54 @@ bool Terrain::paintAt(float x, float z, float weights[kLayerCount], float& amoun
 bool Terrain::rayHit(const vector3& origin, const vector3& direction, float maxDistance, vector3& out) const
 {
     const float length = direction.length();
-    if (length < 1e-8f || !(maxDistance > 0.f))
+    const int n = m_resolution;
+    if (!std::isfinite(length) || length < 1e-8f || !(maxDistance > 0.f) || !std::isfinite(origin.x) || !std::isfinite(origin.y) ||
+        !std::isfinite(origin.z) || n < 2 || m_mesh.vertexCount() != static_cast<std::uint32_t>(n) * static_cast<std::uint32_t>(n) ||
+        m_mesh.bounds().empty)
     {
         return false;
     }
     const vector3 along = direction * (1.f / length);
-    const int n = m_resolution;
-    const float spacing = std::max(m_mapSize, 0.01f) / static_cast<float>(std::max(n - 1, 1));
+    const float spacing = std::max(m_mapSize, 0.01f) / static_cast<float>(n - 1);
+    // The part of the ray that is over the terrain and between its lowest and highest
+    // ground, a little more each way: it meets the ground nowhere else, however long it is.
+    const Aabb& box = m_mesh.bounds();
+    const float boxLow[3] = {0.f, box.min.y - spacing, 0.f};
+    const float boxHigh[3] = {m_mapSize, box.max.y + spacing, m_mapSize};
+    const float from[3] = {origin.x, origin.y, origin.z};
+    const float way[3] = {along.x, along.y, along.z};
+    float first = 0.f;
+    float last = std::isfinite(maxDistance) ? maxDistance : std::numeric_limits<float>::max();
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        if (std::fabs(way[axis]) < 1e-12f)
+        {
+            if (from[axis] < boxLow[axis] || from[axis] > boxHigh[axis])
+            {
+                return false;
+            }
+            continue;
+        }
+        const float a = (boxLow[axis] - from[axis]) / way[axis];
+        const float b = (boxHigh[axis] - from[axis]) / way[axis];
+        first = std::max(first, std::min(a, b));
+        last = std::min(last, std::max(a, b));
+    }
+    if (!(first <= last))
+    {
+        return false;
+    }
     // Steps of half a sample: the first place where the ray is under the ground, then the
-    // crossing between it and the step before, by halves.
+    // crossing between it and the step before, by halves. As many steps as the terrain is
+    // across at most, counted: a sum of small steps stops growing on a long ray.
     const float step = std::max(spacing * 0.5f, 1e-3f);
+    const int steps = static_cast<int>(std::min((last - first) / step, 4.f * static_cast<float>(n) + 16.f)) + 1;
+    const float stride = steps > 1 ? (last - first) / static_cast<float>(steps - 1) : 0.f;
     bool hadAbove = false;
     float above = 0.f;
-    for (float t = 0.f; t <= maxDistance; t += step)
+    for (int index = 0; index < steps; ++index)
     {
+        const float t = first + stride * static_cast<float>(index);
         const vector3 at = origin + along * t;
         float height = 0.f;
         if (!heightAt(at.x, at.z, height))
@@ -1323,8 +1624,9 @@ std::string Terrain::paintData() const
     }
     if (!m_edits->paintTextFresh)
     {
-        const bool any = std::any_of(m_edits->paint.begin(), m_edits->paint.end(), [](std::uint8_t value) { return value != 255; });
-        m_edits->paintText = any ? packBytes(m_edits->paint) : std::string();
+        const std::vector<std::uint8_t> bytes = paintBytes(m_edits->paint);
+        const bool any = std::any_of(bytes.begin(), bytes.end(), [](std::uint8_t value) { return value != 255; });
+        m_edits->paintText = any ? packBytes(bytes) : std::string();
         m_edits->paintTextFresh = true;
     }
     return m_edits->paintText;
@@ -1364,6 +1666,7 @@ bool Terrain::setPaintData(const std::string& data, int resolution)
 {
     Edits& edited = edits();
     edited.paintTextFresh = false;
+    edited.paintAnyFresh = false;
     if (data.empty())
     {
         edited.paint.clear();
@@ -1379,7 +1682,7 @@ bool Terrain::setPaintData(const std::string& data, int resolution)
     {
         return false;
     }
-    edited.paint = std::move(bytes);
+    edited.paint = paintAmounts(bytes);
     edited.paintResolution = resolution;
     return true;
 }

@@ -70,7 +70,7 @@ A mesh shows what another camera of the scene sees, every frame: a monitor, a mi
 - `width` and `height` are the picture's size in pixels, 16 to 4096 each (512 by 288 unless set). The camera takes that shape while it draws for the screen, so give the mesh the same shape.
 - Each picture is a whole frame of the scene drawn once more. `every` (1 to 600) draws a new one only every that many frames, and `whenVisible`, on by default, draws none while the mesh is out of the game's view. A frame draws four pictures at most; more screens take turns.
 - `materialSlot` picks one material of the mesh; `-1`, the default, is every one.
-- The reply says whether the camera is there (`cameraFound`) and whether the node has a mesh (`hasMesh`).
+- The reply says whether the camera is there (`cameraFound`: a camera on an active node of that name) and whether the node has a mesh (`hasMesh`).
 - It draws in the game (`play_game`). In the editor the mesh shows its own material.
 - The editor's primitive cube shows textures upside down (its v coordinate goes up), and the picture too. Use an imported quad, or turn the node.
 - From a behaviour: `asCameraScreen()` on the node's objects, then `setCamera`, `setSize`, `setEvery`; `texture()` is the picture.

@@ -86,7 +86,7 @@ The four layers travel in the material's texture slots. Three of those slots are
 ### How the layers blend
 
 - **UV.** The layers tile in world XZ (`worldTiling`, default 0.2). On steep slopes a triplanar blend (XZ against YZ and XY, by `abs(N)`) reduces stretching.
-- **Weights.** Soft bands come from the local mesh height (`Position.y / maxHeight`) and from the slope (`1 - N·up`). Rock is boosted on steep slopes. The soft edge width is fixed at about 0.08.
+- **Weights.** Soft bands come from the local mesh height (`Position.y / maxHeight`) and from the slope (`1 - N·up`). Rock is boosted on steep slopes. The soft edge width is fixed at about 0.08. `maxHeight` is the height the noise reaches, so a terrain with `maxHeight` 0 has no blend by height: its ground is the first layer, and rock where it is steep, however it was sculpted.
 - **Normals.** The normal is geometric. There are no per-layer normal maps.
 
 ### Where the settings live
@@ -127,12 +127,16 @@ terrain->rebuildCollider();
 
 - `radius` is in metres. `falloff`, 0 to 1, is the share of the radius the brush fades over, from its rim inward: 0 is a hard rim, 1 fades from the middle.
 - `TerrainSculpt::Raise` and `Lower` move the ground by `amount` metres at the brush's middle. `Smooth` takes each sample `amount` (0 to 1) of the way to the mean of the ground round it. `Flatten` takes it `amount` of the way to the height `target`.
-- `paint` lays layer 0 (grass), 1 (dirt), 2 (rock) or 3 (snow) over what is there as one coat over another, `opacity` (0 to 1) of it at the brush's middle. A layer below 0 takes paint away instead.
-- Both answer false before `regenerate()` has built the terrain, and when the brush touches no sample.
-- The mesh shows a touch at once: its vertices are made again and sent to the GPU, which on a grid of 257 samples a side takes a little over a millisecond. The collider is made again by `rebuildCollider()`, about 6 ms on that grid, so call it when a stroke ends, or after each touch for ground that things stand on meanwhile.
+- `paint` lays layer 0 (grass), 1 (dirt), 2 (rock) or 3 (snow) over what is there as one coat over another, `opacity` (0 to 1) of it at the brush's middle. A layer below 0 takes paint away instead. The paint is kept finer than a touch is strong, so a weak brush adds up over its touches, and taking paint away ends with none: `painted()` is then false.
+- Both answer false before `regenerate()` has built the terrain, when the brush touches no sample, and for a place, a radius or an amount that is no number.
+- The mesh shows a touch at once: its vertices are made again and sent to the GPU, which on a grid of 257 samples a side takes a little over a millisecond. For many touches in a row, call `beginTouches()` before them and `endTouches()` after: the mesh is then made once, at the end.
+- The collider is made again by `rebuildCollider()`, about 6 ms on that grid, so call it when a stroke ends, or after each touch for ground that things stand on meanwhile. It wakes the bodies asleep where the ground moved, so what lay there comes to lie on the new ground.
+- A touch that moves the ground leaves the mesh without the coarse form it is drawn with from far away until `rebuildCollider()`. A touch of paint keeps it.
 - A change of `resolution` brings both edits to the new grid, each new sample taking its value from the four old ones round it.
 
-In the mesh the paint is the vertex colour: red, green and blue hold the share of the first three layers, the fourth having what is left, and alpha is 1 less how much of the vertex is paint. A vertex nobody painted is white with alpha 1, and the terrain shaders leave their blend as it is there.
+In the mesh the paint is the vertex colour: red, green, blue and alpha are each 1 less how much of the vertex the first, second, third and fourth layer has. A vertex nobody painted is white with alpha 1, and the terrain shaders leave their blend as it is there; half way between it and a painted vertex there is half of the same paint.
+
+The paint is drawn by a terrain material. Under any other material, which would take the vertex colour for a tint, the vertices stay white: the paint is kept, saved with the scene, and shows again when the terrain has a terrain material.
 
 ## Parameters and JSON
 
@@ -174,7 +178,8 @@ Saving writes `resolution`, `mapSize`, `maxHeight` and `noiseScale`, not the ali
 - **Collider.** `ColliderShape::HeightField`, from the same samples as the mesh. Jolt pads the sample count to a multiple of its block size, 2. The pad cells are set to no collision (`cNoCollisionValue`), so the strip past the mesh does not collide. Texturing does not change the collider.
 - **Physics wires.** The debug overlay of the height field draws a world AABB and a sparse grid of samples, not the full triangle mesh.
 - **Saving.** A save writes only the terrain object. The `GameObject` and the `HeightField` collider that the terrain manages are skipped, and are made again on load.
-- **Edits.** The heights the noise gave at the last `regenerate`, the sculpted heights and the paint are kept behind a pointer (`Terrain::Edits`). A touch changes them and makes the mesh's vertices again, with the normals and the paint in the vertex colour (`refreshMesh`); the triangles stay. `rebuildCollider` hands the height field the noise's heights plus the sculpted ones. The text the scene file has for the edits is kept until they change, because the editor reads the scene every frame for its history.
+- **Edits.** The heights the noise gave at the last `regenerate`, the sculpted heights and the paint are kept behind a pointer (`Terrain::Edits`). The paint is four numbers a sample, how much of it each layer has; the scene file's four bytes are made from them when it is saved. A touch changes the edits and makes the mesh's vertices again, with the normals and the paint in the vertex colour (`refreshMesh`); the triangles stay. A touch that moves the ground gives the mesh new vertices (`Mesh::setVertices`), one that paints gives it the same vertices with other colours (`Mesh::updateVertices`, which keeps the coarse form). `rebuildCollider` hands the height field the noise's heights plus the sculpted ones, and wakes the bodies in the box of the ground that moved since the collider was last made (`PhysicsWorld::wakeBodiesInBox`). The text the scene file has for the edits is kept until they change, because the editor reads the scene every frame for its history.
+- **The brush's ray.** `rayHit` walks only the part of the ray that is over the terrain and between its lowest and highest ground, in a counted number of steps, so a ray of any length ends.
 - **Paint in the shaders.** Every terrain vertex shader passes the vertex colour on, and `terrain_blend.glsl` (and the browser's `gbuffer_terrain_view.frag`) mixes the painted shares into the weights the height and the slope gave. The Vulkan pipelines of the terrain shaders take the colour attribute for it, and the WebGPU terrain pipeline reads it from the vertex.
 - **Vulkan.** The geometry push constants (`GeometryPushConstants`) carry the color, eight terrain floats, and metallic and roughness. Other `gbuffer*` shaders may use a smaller push block.
 

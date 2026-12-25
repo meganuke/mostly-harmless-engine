@@ -640,6 +640,10 @@ private:
     static constexpr int kSideFrames = 240;
     int m_sideFrames = 0;
     uint32_t m_lastSlot = 0;
+    // The frames shown so far, and the count at the last one drawn in each slot (0: none
+    // since a frame that was not shown): how far back a slot's own history is.
+    std::uint64_t m_shownFrames = 0;
+    std::array<std::uint64_t, kMaxFrames> m_slotShown{};
     static constexpr std::uint32_t kGpuStampCount = 7;
     float m_timestampPeriod = 0.f;
     std::uint32_t m_timestampValidBits = 0;

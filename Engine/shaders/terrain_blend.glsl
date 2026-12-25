@@ -1,8 +1,10 @@
 // Height and slope blend of four albedo layers. The caller supplies the
 // scalars because OpenGL uses uniforms and Vulkan uses push constants.
-// paint is the vertex colour (Terrain::paint): the share of the first three layers in what
-// was painted there, the fourth having the rest, and in alpha 1 less how much of the place
-// is paint. (1, 1, 1, 1), a vertex nobody painted, leaves the blend as it is.
+// paint is the vertex colour (Terrain::paint): red, green, blue and alpha are each 1 less how
+// much of the place the first, second, third and fourth layer has. (1, 1, 1, 1), a vertex
+// nobody painted, leaves the blend as it is, and half way to it there is half the paint.
+// maxHeight is the height the noise reaches: with none (a flat terrain, whatever was sculpted
+// on it) there is no blend by height, and the ground is the first layer's.
 
 vec3 mhSampleTerrainLayer(sampler2D tex, vec3 worldPos, vec3 n, float tiling, float triStrength, float slope)
 {
@@ -43,7 +45,7 @@ vec3 mhTerrainBlend(
     vec4 paint)
 {
     float maxH = max(maxHeight, 1e-3);
-    float height01 = clamp(localY / maxH, 0.0, 1.0);
+    float height01 = maxHeight > 0.0 ? clamp(localY / maxH, 0.0, 1.0) : 0.0;
     float slope = 1.0 - clamp(dot(n, vec3(0.0, 1.0, 0.0)), 0.0, 1.0);
 
     float tiling = max(worldTiling, 1e-4);
@@ -70,13 +72,14 @@ vec3 mhTerrainBlend(
     wRock /= sum;
     wSnow /= sum;
 
-    float painted = clamp(1.0 - paint.a, 0.0, 1.0);
-    vec4 coat = vec4(paint.rgb, max(0.0, 1.0 - paint.r - paint.g - paint.b));
-    coat /= max(coat.x + coat.y + coat.z + coat.w, 1e-5);
-    wGrass = mix(wGrass, coat.x, painted);
-    wDirt = mix(wDirt, coat.y, painted);
-    wRock = mix(wRock, coat.z, painted);
-    wSnow = mix(wSnow, coat.w, painted);
+    vec4 coat = clamp(vec4(1.0) - paint, 0.0, 1.0);
+    float painted = coat.x + coat.y + coat.z + coat.w;
+    coat /= max(painted, 1.0);
+    painted = min(painted, 1.0);
+    wGrass = wGrass * (1.0 - painted) + coat.x;
+    wDirt = wDirt * (1.0 - painted) + coat.y;
+    wRock = wRock * (1.0 - painted) + coat.z;
+    wSnow = wSnow * (1.0 - painted) + coat.w;
 
     vec3 c0 = mhSampleTerrainLayer(grass, worldPos, n, tiling, triStrength, slope);
     vec3 c1 = mhSampleTerrainLayer(dirt, worldPos, n, tiling, triStrength, slope);

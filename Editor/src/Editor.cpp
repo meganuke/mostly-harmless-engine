@@ -11822,15 +11822,46 @@ bool Editor::reimportLibraryAsset(
                 return false;
             }
         }
+        // When each cooked file was last written, to tell after a reimport that fails whether
+        // it had written them by then.
+        const auto writtenAt = [this](const std::string& file) {
+            std::filesystem::path path = pathFromUtf8(file);
+            if (path.is_relative())
+            {
+                path = scene().sourcePath().parent_path() / path;
+            }
+            std::error_code missing;
+            const std::filesystem::file_time_type at = std::filesystem::last_write_time(path, missing);
+            return missing ? std::filesystem::file_time_type::min() : at;
+        };
+        std::vector<std::pair<std::string, std::filesystem::file_time_type>> cookedBefore;
+        if (!asset->file.empty())
+        {
+            cookedBefore.emplace_back(asset->file, writtenAt(asset->file));
+        }
+        for (const LibraryPart& part : asset->parts)
+        {
+            if (!part.meshFile.empty())
+            {
+                cookedBefore.emplace_back(part.meshFile, writtenAt(part.meshFile));
+            }
+        }
         if (!refreshImportedMesh(id, &error, restoreMaterials))
         {
             if (error.empty())
             {
                 error = "reimport_failed";
             }
-            // The cooked file is the one it was: the library says of it what it said.
+            bool rewritten = false;
+            for (const auto& cooked : cookedBefore)
+            {
+                rewritten = rewritten || writtenAt(cooked.first) != cooked.second;
+            }
+            // The library says what the cooked files are. Still the ones they were: what it
+            // said of them. Written before the reimport failed: what they were written with,
+            // which it already says.
             asset = m_library.findOfType(id, "mesh");
-            if (asset && (scale || vertexColors) &&
+            if (asset && !rewritten && (scale || vertexColors) &&
                 (asset->importScale != scaleBefore || asset->vertexColors != colorsBefore))
             {
                 asset->importScale = scaleBefore;

@@ -445,8 +445,9 @@ bool McpHost::enqueueAndWait(
         {
             kWaitTimeout = std::chrono::seconds(120);
         }
-        else if (command == "create_nodes")
+        else if (command == "create_nodes" || command == "set_terrain")
         {
+            // A large interior; a terrain's grid made again, or many touches of a brush.
             kWaitTimeout = std::chrono::seconds(60);
         }
         else if (command == "game_command")

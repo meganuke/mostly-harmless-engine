@@ -197,6 +197,10 @@ struct VirtualGeometryTarget
     // G-buffer, copies their depths into the buffer, runs what the compute layer kept for
     // then (GpuCompute::beginAfterScene) and goes on with the same G-buffer.
     bool sceneDepth = false;
+    // Appended. The frame is another camera's and is not shown (requestHiddenCapture,
+    // requestHiddenFrameInto): it measures no motion, and is no frame to measure from for
+    // the ones that are shown.
+    bool side = false;
 };
 
 // A material of the frame's virtualized geometry and the number the instances know it by.
@@ -646,6 +650,10 @@ public:
         (void)target;
         return false;
     }
+    // Appended. Whether the picture of a captured frame is still on its way: a renderer that
+    // reads it back some frames later (a browser) says so until takePresentedCapture gives
+    // it. False from one that has the picture when the frame ends, or never.
+    virtual bool presentedCapturePending() const { return false; }
     const vector3& clearColor() const { return m_clearColor; }
     void setCullingMask(std::uint32_t mask) { m_cullingMask = mask; }
     std::uint32_t cullingMask() const { return m_cullingMask; }

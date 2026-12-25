@@ -10839,6 +10839,62 @@ void testDestructibleCollapse()
         CHECK(mh::Destructible::movingChunks() == 0 && !built->chunkMoving(0) && built->chunkPlace(0, place));
         CHECK(place.m[13] > 0.4f && place.m[13] < 0.6f && top() > 0.9f && top() < 1.1f);
     }
+    // The same two blocks with a crate asleep on the upper one. Whoever breaks the lower one
+    // is whose the fall is: its impacts name that node, not the one that felled the chunk the
+    // first time. And the crate falls with what it lay on.
+    {
+        World world;
+        make(world);
+        mh::Destructible* built = world.frame;
+        std::vector<mh::DestructibleBlock> pillar(3);
+        pillar[0].position = {0.f, 0.5f, 0.f};
+        pillar[0].halfExtents = {0.25f, 0.5f, 0.25f};
+        pillar[1].position = {0.f, 1.5f, 0.f};
+        pillar[1].halfExtents = {0.5f, 0.5f, 0.5f};
+        pillar[2].position = {0.f, 2.5f, 0.f};
+        pillar[2].halfExtents = {0.5f, 0.5f, 0.5f};
+        built->setBlocks(pillar);
+        built->setWarning(0.f);
+        built->setChunkDamage(true);
+        world.scene.update(1.f / 60.f);
+        CHECK(built->breakBlock(0, world.shooter) && built->chunkCount() == 1);
+        for (int i = 0; i < 240; ++i)
+        {
+            world.scene.update(1.f / 60.f);
+        }
+        mh::Matrix4 place;
+        CHECK(mh::Destructible::movingChunks() == 0 && !built->chunkMoving(0) && built->chunkPlace(0, place));
+        const mh::vector3 lower{place.m[12], place.m[13], place.m[14]};
+        mh::Node* crate = world.scene.createEmptyNode(&world.scene.root(), "Crate");
+        crate->setPosition({lower.x, 2.3f, lower.z});
+        mh::Collider* box = world.scene.addCollider(crate);
+        box->setHalfExtents({0.2f, 0.2f, 0.2f});
+        box->setMotionType(mh::MotionType::Dynamic);
+        for (int i = 0; i < 300; ++i)
+        {
+            world.scene.update(1.f / 60.f);
+        }
+        const float rested = crate->position().y;
+        CHECK(rested > 2.1f && rested < 2.3f);
+        mh::Node* other = world.scene.createEmptyNode(&world.scene.root(), "Other");
+        CHECK(built->damage(lower, 0.3f, 1000.f, other) == 1 && built->chunkMoving(0));
+        int impacts = 0;
+        int ofOther = 0;
+        for (int i = 0; i < 240; ++i)
+        {
+            world.scene.update(1.f / 60.f);
+            for (const mh::DestructibleEvent& event : built->events())
+            {
+                if (event.type == mh::DestructibleEventType::Impact)
+                {
+                    ++impacts;
+                    ofOther += event.by == other ? 1 : 0;
+                }
+            }
+        }
+        CHECK(impacts > 0 && ofOther == impacts);
+        CHECK(near(crate->position().y, rested - 1.f, 0.15f));
+    }
     // A ray cast after the frame's physics finds a falling chunk where the physics has it,
     // and the damage at that point reaches it: it is not measured against where the last
     // update saw the chunk.
@@ -33726,7 +33782,13 @@ void testTerrainEdits()
         }
         return found;
     };
+    // A scene with the terrain's own material in it, which is the one that draws its paint.
+    NullRenderSystem ground;
     mh::Scene scene;
+    CHECK(scene.load(
+        nlohmann::json::parse(R"({ "name": "ground", "kind": "world3d", "assets": [
+            { "id": "terrain_layered", "type": "material", "shader": "gbuffer_terrain" } ], "nodes": [] })"),
+        "ground.json", ground, 1.6f));
     scene.physics().setSingleThreaded(true);
     // 64 m across with a sample every metre, on flat ground: maxHeight 0 leaves the noise out.
     mh::Node* node = mh::GenerateTerrain(scene, nullptr, 64.f, 0.f, 3.f, 65, nullptr, 3u);
@@ -33809,7 +33871,7 @@ void testTerrainEdits()
     {
         const mh::Vertex& whole = terrain->mesh()->vertices()[40u * 65u + 20u];
         const mh::Vertex& plain = terrain->mesh()->vertices()[40u * 65u + 50u];
-        CHECK(near(whole.color.x, 0.f) && near(whole.color.y, 0.f) && near(whole.color.z, 1.f) && near(whole.alpha, 0.f));
+        CHECK(near(whole.color.x, 1.f) && near(whole.color.y, 1.f) && near(whole.color.z, 0.f) && near(whole.alpha, 1.f));
         CHECK(near(plain.color.x, 1.f) && near(plain.color.y, 1.f) && near(plain.color.z, 1.f) && near(plain.alpha, 1.f));
     }
     CHECK(terrain->paint(3, 20.f, 40.f, 2.f, 0.5f, 0.f));
@@ -33892,6 +33954,391 @@ void testTerrainEdits()
     CHECK(terrain->sculptAt(50.f, 50.f, moved) && near(moved, 1.f) && terrain->heightAt(60.f, 5.f, otherHill));
     terrain->clearSculpt();
     CHECK(terrain->heightAt(50.f, 50.f, height) && terrain->sculptAt(50.f, 50.f, moved) && near(moved, 0.f));
+}
+
+// What a review found in the terrain's edits: places that are no number, a ray with no end,
+// weak brushes, what the mesh draws from far away, touches held, paint under a material
+// that is not a terrain's, and a body asleep on ground that moves.
+void testTerrainEditFaults()
+{
+    const auto terrainOn = [](mh::Node* node) {
+        mh::Terrain* found = nullptr;
+        for (const auto& object : node->objects())
+        {
+            found = object && object->asTerrain() ? object->asTerrain() : found;
+        }
+        return found;
+    };
+    // A scene with the terrain's own material in it, which is the one that draws its paint.
+    NullRenderSystem ground;
+    mh::Scene scene;
+    CHECK(scene.load(
+        nlohmann::json::parse(R"({ "name": "ground", "kind": "world3d", "assets": [
+            { "id": "terrain_layered", "type": "material", "shader": "gbuffer_terrain" } ], "nodes": [] })"),
+        "ground.json", ground, 1.6f));
+    scene.physics().setSingleThreaded(true);
+    mh::Node* node = mh::GenerateTerrain(scene, nullptr, 64.f, 0.f, 3.f, 65, nullptr, 3u);
+    mh::Terrain* terrain = node ? terrainOn(node) : nullptr;
+    CHECK(terrain != nullptr);
+    if (!terrain)
+    {
+        return;
+    }
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    float height = 7.f;
+    float moved = 0.f;
+    float weights[mh::Terrain::kLayerCount] = {};
+    float amount = 0.f;
+
+    // A place that is no number is off the terrain, and a brush there touches nothing.
+    CHECK(!terrain->heightAt(nan, 10.f, height) && !terrain->heightAt(10.f, nan, height) && !terrain->heightAt(inf, 10.f, height) &&
+          !terrain->heightAt(-inf, -inf, height));
+    CHECK(!terrain->sculptAt(nan, nan, moved) && !terrain->sculptAt(inf, 1.0e30f, moved) && !terrain->paintAt(nan, 0.f, weights, amount) &&
+          !terrain->paintAt(1.0e30f, 1.0e30f, weights, amount));
+    CHECK(!terrain->sculpt(mh::TerrainSculpt::Raise, nan, 32.f, 4.f, 1.f) && !terrain->sculpt(mh::TerrainSculpt::Raise, 32.f, inf, 4.f, 1.f) &&
+          !terrain->sculpt(mh::TerrainSculpt::Raise, 32.f, 32.f, nan, 1.f) && !terrain->sculpt(mh::TerrainSculpt::Raise, 32.f, 32.f, 4.f, nan) &&
+          !terrain->sculpt(mh::TerrainSculpt::Raise, 3.0e38f, 32.f, 3.0e38f, 1.f));
+    CHECK(!terrain->paint(2, nan, 32.f, 4.f, 1.f) && !terrain->paint(2, 32.f, 32.f, inf, 1.f) && !terrain->paint(2, 32.f, 32.f, 4.f, nan));
+    CHECK(!terrain->sculpted() && !terrain->painted());
+
+    // A ray that misses with no end to it comes back; so does one from very far that hits.
+    mh::vector3 at;
+    CHECK(!terrain->rayHit({-10.f, 50.f, 32.f}, {1.f, 0.f, 0.f}, inf, at));
+    CHECK(!terrain->rayHit({-10.f, 50.f, 32.f}, {1.f, 0.f, 0.f}, 3.0e38f, at));
+    CHECK(!terrain->rayHit({nan, 50.f, 32.f}, {0.f, -1.f, 0.f}, 100.f, at) && !terrain->rayHit({32.f, 50.f, 32.f}, {nan, -1.f, 0.f}, 100.f, at) &&
+          !terrain->rayHit({32.f, 50.f, 32.f}, {inf, 0.f, 0.f}, 100.f, at));
+    CHECK(terrain->rayHit({32.f, 1.0e6f, 32.f}, {0.f, -1.f, 0.f}, inf, at) && near(at.x, 32.f, 0.01f) && near(at.y, 0.f, 0.01f));
+    CHECK(terrain->rayHit({10.f, 20.f, 50.f}, {1.f, -1.f, 0.f}, inf, at) && near(at.x, 30.f, 0.1f) && near(at.y, 0.f, 0.05f));
+    // One that ends before the ground meets nothing.
+    CHECK(!terrain->rayHit({32.f, 30.f, 32.f}, {0.f, -1.f, 0.f}, 10.f, at));
+
+    // Paint with no strength lays nothing: the terrain is as one nobody painted.
+    const std::uint32_t farShape = terrain->mesh()->coarseIndexCount();
+    CHECK(farShape > 0);
+    CHECK(terrain->paint(2, 20.f, 40.f, 6.f, 0.f, 0.5f) && !terrain->painted() && terrain->paintData().empty());
+    // Paint keeps what the mesh draws from far away: it moves nothing.
+    CHECK(terrain->paint(2, 20.f, 40.f, 6.f, 1.f, 0.f) && terrain->painted() && !terrain->colliderStale());
+    CHECK(terrain->mesh()->coarseIndexCount() == farShape);
+    {
+        // The vertex colour is 1 less what each layer has, so half way from a painted vertex
+        // to one that is not there is half the same paint and none of another layer.
+        const mh::Vertex& whole = terrain->mesh()->vertices()[40u * 65u + 20u];
+        const mh::Vertex& plain = terrain->mesh()->vertices()[40u * 65u + 50u];
+        CHECK(near(whole.color.x, 1.f) && near(whole.color.y, 1.f) && near(whole.color.z, 0.f) && near(whole.alpha, 1.f));
+        CHECK(near(plain.color.x, 1.f) && near(plain.color.y, 1.f) && near(plain.color.z, 1.f) && near(plain.alpha, 1.f));
+        const float between[4] = {
+            1.f - (whole.color.x + plain.color.x) * 0.5f, 1.f - (whole.color.y + plain.color.y) * 0.5f,
+            1.f - (whole.color.z + plain.color.z) * 0.5f, 1.f - (whole.alpha + plain.alpha) * 0.5f};
+        CHECK(near(between[0], 0.f) && near(between[1], 0.f) && near(between[2], 0.5f) && near(between[3], 0.f));
+    }
+
+    // A weak brush adds up over its touches, which between beginTouches and endTouches
+    // leave the mesh for the end.
+    const std::uint32_t versionHeld = terrain->mesh()->contentVersion();
+    terrain->beginTouches();
+    for (int i = 0; i < 500; ++i)
+    {
+        terrain->paint(1, 50.f, 12.f, 2.f, 0.001f, 0.f);
+    }
+    CHECK(terrain->mesh()->contentVersion() == versionHeld);
+    terrain->endTouches();
+    CHECK(terrain->mesh()->contentVersion() != versionHeld);
+    const float laid = 1.f - std::pow(0.999f, 500.f);
+    CHECK(terrain->paintAt(50.f, 12.f, weights, amount) && near(amount, laid, 0.01f) && near(weights[1], 1.f, 0.01f));
+    CHECK(near(1.f - terrain->mesh()->vertices()[12u * 65u + 50u].color.y, laid, 0.01f));
+    // One more endTouches than there were beginTouches does nothing.
+    terrain->endTouches();
+    // The scene file's bytes keep it to a step of theirs.
+    {
+        const std::string kept = terrain->paintData();
+        mh::Terrain other;
+        CHECK(!kept.empty() && other.setPaintData(kept, 65) && other.painted());
+    }
+    // Taking paint away comes to an end.
+    int touches = 0;
+    while (touches < 200 && terrain->paintAt(50.f, 12.f, weights, amount) && amount > 0.f)
+    {
+        terrain->paint(-1, 50.f, 12.f, 2.f, 0.1f, 0.f);
+        ++touches;
+    }
+    CHECK(amount == 0.f && touches > 10 && touches < 100);
+    CHECK(terrain->painted());
+    for (int i = 0; i < 100; ++i)
+    {
+        terrain->paint(-1, 20.f, 40.f, 8.f, 0.2f, 0.f);
+    }
+    CHECK(!terrain->painted() && terrain->paintData().empty() && terrain->editResolution() == 0);
+    CHECK(near(terrain->mesh()->vertices()[40u * 65u + 20u].color.z, 1.f));
+
+    // Under a material that is not a terrain's the paint is kept and not drawn: its vertex
+    // colour would tint that material.
+    CHECK(terrain->paint(3, 20.f, 40.f, 6.f, 1.f, 0.f) && near(terrain->mesh()->vertices()[40u * 65u + 20u].alpha, 0.f));
+    const std::string layered = terrain->materialId();
+    mh::Material bare;
+    terrain->setMaterialId({});
+    terrain->setMaterial(&bare);
+    terrain->regenerate();
+    CHECK(terrain->painted() && terrain->paintAt(20.f, 40.f, weights, amount) && near(amount, 1.f) && near(weights[3], 1.f));
+    CHECK(near(terrain->mesh()->vertices()[40u * 65u + 20u].alpha, 1.f) && near(terrain->mesh()->vertices()[40u * 65u + 20u].color.x, 1.f));
+    CHECK(terrain->paint(0, 44.f, 40.f, 3.f, 1.f, 0.f) && near(terrain->mesh()->vertices()[40u * 65u + 44u].color.x, 1.f));
+    terrain->setMaterialId(layered);
+    terrain->setMaterial(scene.material(layered));
+    terrain->regenerate();
+    CHECK(near(terrain->mesh()->vertices()[40u * 65u + 20u].alpha, 0.f) && near(terrain->mesh()->vertices()[40u * 65u + 44u].color.x, 0.f));
+    terrain->clearPaint();
+
+    // Touches held: the ground is where they put it, the mesh shows it at the end.
+    const std::uint32_t versionGround = terrain->mesh()->contentVersion();
+    terrain->beginTouches();
+    CHECK(terrain->sculpt(mh::TerrainSculpt::Raise, 32.f, 32.f, 8.f, 2.f, 0.5f) && terrain->sculpt(mh::TerrainSculpt::Raise, 32.f, 32.f, 8.f, 1.f, 0.5f));
+    CHECK(terrain->mesh()->contentVersion() == versionGround && terrain->colliderStale());
+    CHECK(terrain->sculptAt(32.f, 32.f, moved) && near(moved, 3.f));
+    terrain->endTouches();
+    CHECK(terrain->mesh()->contentVersion() != versionGround && terrain->heightAt(32.f, 32.f, height) && near(height, 3.f));
+    terrain->rebuildCollider();
+    CHECK(!terrain->colliderStale() && terrain->mesh()->coarseIndexCount() > 0);
+
+    // A box asleep on the mound: the mound is taken away, and it comes down with the ground.
+    const mh::vector3 corner = node->position();
+    mh::Node* crate = scene.createEmptyNode(&scene.root(), "Crate");
+    crate->setPosition({corner.x + 32.f, 3.6f, corner.z + 32.f});
+    mh::Collider* body = scene.addCollider(crate);
+    body->setHalfExtents({0.5f, 0.5f, 0.5f});
+    body->setMotionType(mh::MotionType::Dynamic);
+    for (int i = 0; i < 360; ++i)
+    {
+        scene.update(1.f / 60.f);
+    }
+    const float rested = crate->position().y;
+    CHECK(near(rested, 3.5f, 0.1f));
+    CHECK(terrain->sculpt(mh::TerrainSculpt::Lower, 32.f, 32.f, 8.f, 3.f, 0.5f));
+    terrain->rebuildCollider();
+    for (int i = 0; i < 240; ++i)
+    {
+        scene.update(1.f / 60.f);
+    }
+    CHECK(near(crate->position().y, 0.5f, 0.1f));
+}
+
+// What a review found in the camera screens: a material two screens share, a camera whose
+// name another node has, the frames a screen is out of view for, a picture that never
+// comes, and the lights of the frame the window shows.
+void testCameraScreenFaults()
+{
+    class ScreenRenderer : public NullRenderSystem
+    {
+    public:
+        int hiddenAsked = 0;
+        bool deliver = true;
+        bool pending = false;
+        bool armed = false;
+        int cap = mh::kMaxLights;
+        std::vector<mh::vector3> lit;
+        std::unique_ptr<mh::Texture> createDynamicTexture(int, int) override { return std::make_unique<mh::Texture>(); }
+        bool updateTexture(mh::Texture*, const void*) override { return true; }
+        bool requestHiddenCapture() override
+        {
+            ++hiddenAsked;
+            armed = true;
+            return true;
+        }
+        bool takePresentedCapture(mh::Image& out) override
+        {
+            out = mh::Image{};
+            // As the renderers have it: asked once, whether or not there is a picture.
+            const bool had = armed;
+            armed = false;
+            if (!had || !deliver)
+            {
+                return false;
+            }
+            out.width = 4;
+            out.height = 4;
+            out.format = mh::PixelFormat::RGBA8Srgb;
+            out.pixels.assign(64, 200);
+            return true;
+        }
+        bool presentedCapturePending() const override { return pending; }
+        int maxFrameLights() const override { return cap; }
+        void setLights(const mh::LightData* lights, std::uint32_t count) override
+        {
+            lit.clear();
+            for (std::uint32_t i = 0; i < count; ++i)
+            {
+                lit.push_back(lights[i].position);
+            }
+        }
+    };
+    const auto cameraOn = [](mh::Node* node) {
+        mh::Camera* found = nullptr;
+        for (const auto& object : node->objects())
+        {
+            found = object && object->asCamera() ? object->asCamera() : found;
+        }
+        return found;
+    };
+    const auto picture = []() {
+        mh::Image image;
+        image.width = 4;
+        image.height = 4;
+        image.format = mh::PixelFormat::RGBA8Srgb;
+        image.pixels.assign(64, 90);
+        return image;
+    };
+    mh::Mesh quad;
+    {
+        std::vector<mh::Vertex> vertices(4);
+        vertices[0].position = {-0.5f, -0.5f, 0.f};
+        vertices[1].position = {0.5f, -0.5f, 0.f};
+        vertices[2].position = {0.5f, 0.5f, 0.f};
+        vertices[3].position = {-0.5f, 0.5f, 0.f};
+        quad.setVertices(vertices);
+        quad.setIndices({0, 1, 2, 0, 2, 3});
+    }
+    mh::Material shared;
+    mh::Texture painted;
+    shared.setAlbedo(&painted);
+    ScreenRenderer renderer;
+    mh::Scene scene;
+    CHECK(scene.load(nlohmann::json::parse(R"({ "name": "cctv", "kind": "world3d", "nodes": [] })"), "cctv.json", renderer, 1.6f));
+    mh::Node* eye = scene.createCameraNode(&scene.root(), "Eye");
+    // A node that has the camera's name and no camera, found before the one that has it.
+    mh::Node* decoy = scene.createEmptyNode(&scene.root(), "Spy");
+    mh::Node* rig = scene.createEmptyNode(&scene.root(), "Rig");
+    mh::Node* spy = scene.createCameraNode(rig, "Spy");
+    CHECK(decoy && spy && decoy->name() == "Spy" && spy->name() == "Spy" && scene.root().find("Spy") == decoy);
+    spy->setPosition({1.3f, 0.f, -2.f});
+    mh::Camera* eyeCamera = cameraOn(eye);
+    mh::Camera* spyCamera = cameraOn(spy);
+    CHECK(eyeCamera && spyCamera && decoy);
+    spyCamera->setEnabled(false);
+    const auto monitorAt = [&](const char* name, float x) {
+        mh::Node* monitor = scene.createEmptyNode(&scene.root(), name);
+        monitor->setPosition({x, 0.f, -5.f});
+        auto gameObject = std::make_unique<mh::GameObject>();
+        gameObject->setMesh(&quad);
+        gameObject->addMaterial(&shared);
+        monitor->attach(std::move(gameObject));
+        mh::CameraScreen* screen = scene.addCameraScreen(monitor);
+        screen->setCamera("Spy");
+        screen->setSize(16, 16);
+        return monitor;
+    };
+    mh::Node* first = monitorAt("First", -1.f);
+    mh::Node* second = monitorAt("Second", 1.f);
+    mh::CameraScreen* a = scene.addCameraScreen(first);
+    mh::CameraScreen* b = scene.addCameraScreen(second);
+
+    // The camera is the one on a node of that name, whatever other node has the name.
+    CHECK(scene.cameraNamed("Spy") == spyCamera && scene.cameraNamed("Eye") == eyeCamera && scene.cameraNamed("Nobody") == nullptr &&
+          scene.cameraNamed("") == nullptr);
+    CHECK(scene.beginScreenDraw(*a) && scene.camera() == spyCamera);
+    scene.endScreenDraw();
+    spy->setActive(false);
+    CHECK(scene.cameraNamed("Spy") == nullptr && !scene.beginScreenDraw(*a));
+    spy->setActive(true);
+    CHECK(scene.cameraNamed("Spy") == spyCamera);
+
+    // A frame that gives no picture, with none on its way: the other screen is still drawn
+    // in the same frame, and both are tried again, not left for a hundred frames.
+    scene.draw(renderer);
+    mh::CameraScreenWait wait;
+    const auto frame = [&]() {
+        mh::drawCameraScreens(scene, renderer, [&]() { scene.draw(renderer); }, wait);
+        scene.draw(renderer);
+    };
+    renderer.deliver = false;
+    frame();
+    CHECK(renderer.hiddenAsked == 2 && wait.screen == nullptr && a->pictureCount() == 0 && b->pictureCount() == 0);
+    renderer.deliver = true;
+    for (int i = 0; i < 40; ++i)
+    {
+        frame();
+    }
+    CHECK(a->pictureCount() >= 1 && b->pictureCount() >= 1);
+    // A renderer that says the picture is on its way is waited for, and nothing else is drawn.
+    renderer.deliver = false;
+    renderer.pending = true;
+    const int askedBefore = renderer.hiddenAsked;
+    frame();
+    CHECK(renderer.hiddenAsked == askedBefore + 1 && wait.screen != nullptr);
+    frame();
+    CHECK(renderer.hiddenAsked == askedBefore + 1 && wait.screen != nullptr);
+    renderer.deliver = true;
+    renderer.armed = true;
+    const std::uint32_t picturesBefore = a->pictureCount() + b->pictureCount();
+    frame();
+    CHECK(wait.screen == nullptr && a->pictureCount() + b->pictureCount() > picturesBefore);
+    renderer.pending = false;
+
+    // Out of view its frames are counted all the same: back in view after its wait, it is
+    // due at once.
+    std::vector<mh::CameraScreen*> due;
+    b->setWhenVisible(false);
+    b->setEvery(600);
+    b->show(renderer, picture());
+    a->setEvery(10);
+    a->show(renderer, picture());
+    first->setPosition({-1.f, 0.f, 5.f});
+    for (int i = 0; i < 12; ++i)
+    {
+        scene.cameraScreensDue(due);
+        CHECK(due.empty());
+    }
+    first->setPosition({-1.f, 0.f, -5.f});
+    scene.cameraScreensDue(due);
+    CHECK(due.size() == 1 && due[0] == a);
+    a->setEvery(1);
+    b->setEvery(1);
+    b->setWhenVisible(true);
+
+    // More lights than the renderer takes: the frame the window shows keeps its choice
+    // whatever the frame of a screen chose in between.
+    {
+        const auto lightAt = [&](const char* name, const mh::vector3& place) {
+            mh::Node* holder = scene.createLightNode(&scene.root(), name);
+            holder->setPosition(place);
+            for (const auto& object : holder->objects())
+            {
+                if (mh::Light* light = object ? object->asLight() : nullptr)
+                {
+                    light->setType(mh::LightType::Point);
+                    light->setRange(10.f);
+                }
+            }
+        };
+        // The nearer to the eye, and the nearer to the spy.
+        lightAt("Near", {-1.f, 0.f, -5.f});
+        lightAt("Far", {1.3f, 0.f, -5.f});
+        renderer.cap = 1;
+        scene.draw(renderer);
+        CHECK(renderer.lit.size() == 1 && near(renderer.lit[0].x, -1.f));
+        for (int i = 0; i < 4; ++i)
+        {
+            CHECK(scene.beginScreenDraw(*a));
+            scene.draw(renderer);
+            scene.endScreenDraw();
+            CHECK(renderer.lit.size() == 1 && near(renderer.lit[0].x, 1.3f));
+            scene.draw(renderer);
+            CHECK(renderer.lit.size() == 1 && near(renderer.lit[0].x, -1.f));
+        }
+        renderer.cap = mh::kMaxLights;
+    }
+
+    // Two screens on one material: each puts its picture on it, and when both are gone the
+    // material has the texture it had before either, whichever went first.
+    a->show(renderer, picture());
+    b->show(renderer, picture());
+    scene.draw(renderer);
+    CHECK(shared.albedo() == b->texture());
+    scene.destroyNode(first);
+    scene.update(1.f / 60.f);
+    scene.draw(renderer);
+    CHECK(shared.albedo() == b->texture());
+    scene.destroyNode(second);
+    scene.update(1.f / 60.f);
+    CHECK(shared.albedo() == &painted);
 }
 
 // A CameraScreen: what a camera sees, on a mesh's materials. The game's part (BaseGame) is
@@ -43519,6 +43966,8 @@ int main()
         testVideoPlayer();
         testCameraScreen();
         testTerrainEdits();
+        testTerrainEditFaults();
+        testCameraScreenFaults();
         testPcmStream();
         std::printf(g_failed ? "%d check(s) failed\n" : "video checks passed\n", g_failed);
         return g_failed ? 1 : 0;
@@ -43574,6 +44023,8 @@ int main()
     testVideoPlayer();
     testCameraScreen();
     testTerrainEdits();
+    testTerrainEditFaults();
+    testCameraScreenFaults();
     testMeshInstances();
     testNavigation();
     testNavigationAvoidance();

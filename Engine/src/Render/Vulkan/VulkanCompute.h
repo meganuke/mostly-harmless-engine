@@ -27,6 +27,8 @@ public:
     // After the slot's fence was waited for: the readbacks recorded in it are ready, and
     // what it used is given back.
     void beginFrame(std::uint32_t slot);
+    // The readbacks recorded in a slot whose fence is signalled, taken before its turn.
+    void collectReadbacks(std::uint32_t slot);
     // Records everything queued. Outside a render pass.
     void record(VkCommandBuffer commands, std::uint32_t slot);
     // Records what was queued for after the frame's meshes (beginAfterScene). Outside a

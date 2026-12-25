@@ -761,6 +761,17 @@ void VulkanRenderSystem::beginFrame()
     }
     m_device.tickPipelineCache();
     m_compute.beginFrame(m_frameIndex);
+    // What the other slots read back is taken as soon as their work is done, not when their
+    // turn comes: after a frame that is not shown the shown ones keep to one slot, and the
+    // other's turn is long in coming.
+    for (uint32_t other = 0; other < kMaxFrames; ++other)
+    {
+        if (other != m_frameIndex && m_frames[other].inFlight != VK_NULL_HANDLE &&
+            vkGetFenceStatus(m_device.device(), m_frames[other].inFlight) == VK_SUCCESS)
+        {
+            m_compute.collectReadbacks(other);
+        }
+    }
     frame.skinCursor = 1;
     frame.instanceCursor = 1;
     m_skinJobs.clear();
@@ -1618,12 +1629,16 @@ bool VulkanRenderSystem::virtualGeometryTarget(VirtualGeometryTarget& out) const
     std::memcpy(out.clip, clip.m, sizeof(out.clip));
     // The histories the motion pass writes against (collectMotion): under temporal
     // anti-aliasing the frame shown last, otherwise this slot's own last frame, which is as
-    // many frames back as there are slots.
-    if (m_virtual.motionReady() && m_targets.motionReady())
+    // many shown frames back as it was drawn: as many as there are slots while they take
+    // turns, one while the shown frames keep to a slot (m_sideFrames). A frame that is not
+    // shown is another camera's: it has no history, and nothing is streaked in it.
+    out.side = m_hiddenFrame;
+    if (m_virtual.motionReady() && m_targets.motionReady() && !m_hiddenFrame)
     {
         const bool taa = taaActive();
-        out.history = taa ? m_presentedValid : m_temporal[m_frameIndex].valid;
-        out.historyAge = taa ? 1 : static_cast<int>(kMaxFrames);
+        const std::uint64_t since = m_shownFrames + 1 - m_slotShown[m_frameIndex];
+        out.history = taa ? m_presentedValid : (m_temporal[m_frameIndex].valid && m_slotShown[m_frameIndex] != 0);
+        out.historyAge = taa ? 1 : static_cast<int>(std::min<std::uint64_t>(since, 1000));
         const Matrix4 history =
             jitteredClip(taa ? m_presentedViewProj : m_temporal[m_frameIndex].prevViewProj, m_taaJitterNdc[0], m_taaJitterNdc[1]);
         std::memcpy(out.historyClip, history.m, sizeof(out.historyClip));
@@ -6260,8 +6275,9 @@ void VulkanRenderSystem::collectMotion()
                 // Motion blur streaks a mesh whose world matrix changed, with its pose's
                 // motion in it. A limb that moves while the node stands still does not
                 // streak: the blur gathers along each pixel's own motion and so stops at the
-                // silhouette in a hard edge, which shows where a limb crosses the body.
-                if (m_presentedValid)
+                // silhouette in a hard edge, which shows where a limb crosses the body. Not in
+                // a frame that is not shown: what was presented last is another camera's.
+                if (m_presentedValid && !m_hiddenFrame)
                 {
                     const auto presented = m_presentedWorld.find(key);
                     probe.shifted =
@@ -7619,6 +7635,7 @@ void VulkanRenderSystem::endFrame()
         m_temporal[m_frameIndex].valid = false;
         m_indirectValid[m_frameIndex] = false;
         m_motionWorld[m_frameIndex].clear();
+        m_slotShown[m_frameIndex] = 0;
         m_lastSlot = m_frameIndex;
         m_sideFrames = kSideFrames;
         m_frameIndex = 0;
@@ -7637,6 +7654,7 @@ void VulkanRenderSystem::endFrame()
     }
 
     m_lastSlot = m_frameIndex;
+    m_slotShown[m_frameIndex] = ++m_shownFrames;
     if (m_sideFrames > 0)
     {
         // A frame of another camera was drawn not long ago: the last slot is kept for the

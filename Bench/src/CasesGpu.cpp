@@ -7615,6 +7615,152 @@ CaseResult runT45(Session* session)
         "sliding, the virtual ball against the mesh: mean " + num(static_cast<float>(moving.mean)) + " of 255 and " +
             std::to_string(moving.apart) + " pixels far apart; standing, " + num(static_cast<float>(still.mean)) + " and " +
             std::to_string(still.apart));
+
+    // The same slide with a camera's screen in the picture: a monitor over the balls that
+    // shows what a second camera sees, which looks at the place the ball arrives at. Each
+    // of its pictures is a frame more, drawn from that camera and not shown. Those frames
+    // are no part of what the shown ones measure their motion from, and nothing in them is
+    // streaked against the frame the window last showed.
+    {
+        mh::Node* spyNode = scene.createCameraNode(&scene.root(), "Spy");
+        mh::Camera* spy = nullptr;
+        for (const auto& object : spyNode ? spyNode->objects() : scene.root().objects())
+        {
+            spy = object && object->asCamera() ? object->asCamera() : spy;
+        }
+        mh::Mesh quad;
+        constexpr float kHalfWide = 0.8f;
+        constexpr float kHalfTall = 0.45f;
+        const mh::vector3 monitorAt{0.f, 3.7f, -1.f};
+        {
+            std::vector<mh::Vertex> corners(4);
+            const mh::vector3 places[4] = {{-kHalfWide, kHalfTall, 0.f}, {-kHalfWide, -kHalfTall, 0.f}, {kHalfWide, -kHalfTall, 0.f}, {kHalfWide, kHalfTall, 0.f}};
+            const mh::vector2 coords[4] = {{0.f, 0.f}, {0.f, 1.f}, {1.f, 1.f}, {1.f, 0.f}};
+            for (int i = 0; i < 4; ++i)
+            {
+                corners[static_cast<std::size_t>(i)].position = places[i];
+                corners[static_cast<std::size_t>(i)].texCoord = coords[i];
+                corners[static_cast<std::size_t>(i)].normal = {0.f, 0.f, 1.f};
+                corners[static_cast<std::size_t>(i)].tangent = {1.f, 0.f, 0.f};
+            }
+            quad.setVertices(std::move(corners));
+            quad.setIndices({0, 1, 2, 0, 2, 3});
+            quad.addSubMesh({"", 0, 6});
+        }
+        mh::Material glass;
+        prepareLit(glass);
+        glass.setRoughness(1.f);
+        mh::Node* monitor = scene.createEmptyNode(&scene.root(), "Monitor");
+        mh::CameraScreen* screen = nullptr;
+        if (monitor && spy)
+        {
+            spyNode->setPosition({moverEnd.x, moverEnd.y, 4.5f});
+            spy->setPerspective(60.f, 16.f / 9.f, 0.1f, 200.f);
+            spy->setEnabled(false);
+            monitor->setPosition(monitorAt);
+            auto drawn = std::make_unique<mh::GameObject>();
+            drawn->setMesh(&quad);
+            drawn->addMaterial(&glass);
+            monitor->attach(std::move(drawn));
+            screen = scene.addCameraScreen(monitor);
+            screen->setCamera("Spy");
+            screen->setSize(480, 270);
+        }
+        // The pixels of the monitor's middle in a shot: the main camera is at (0, 2.6, 7),
+        // turned 14 degrees down, 60 degrees tall.
+        const auto monitorPixel = [&](const mh::Image& shot, float sx, float sy, int& px, int& py) {
+            const mh::vector3 from{0.f, 2.6f, 7.f};
+            const float turn = 14.f * 3.14159265f / 180.f;
+            const mh::vector3 point{monitorAt.x + sx * kHalfWide, monitorAt.y + sy * kHalfTall, monitorAt.z};
+            const mh::vector3 d = point - from;
+            const float depth = d.y * -std::sin(turn) + d.z * -std::cos(turn);
+            const float up = d.y * std::cos(turn) + d.z * -std::sin(turn);
+            const float tall = std::tan(30.f * 3.14159265f / 180.f);
+            const float aspect = static_cast<float>(shot.width) / static_cast<float>(shot.height);
+            px = static_cast<int>((d.x / (depth * tall * aspect) * 0.5f + 0.5f) * static_cast<float>(shot.width));
+            py = static_cast<int>((0.5f - up / (depth * tall) * 0.5f) * static_cast<float>(shot.height));
+        };
+        // How far two shots are from each other on the monitor, its rim left out.
+        const auto onMonitor = [&](const mh::Image& a, const mh::Image& b) {
+            if (a.empty() || b.empty() || a.width != b.width || a.height != b.height)
+            {
+                return 255.0;
+            }
+            int x0 = 0;
+            int y0 = 0;
+            int x1 = 0;
+            int y1 = 0;
+            monitorPixel(a, -0.8f, 0.8f, x0, y0);
+            monitorPixel(a, 0.8f, -0.8f, x1, y1);
+            x0 = std::clamp(x0, 0, a.width - 1);
+            x1 = std::clamp(x1, 0, a.width - 1);
+            y0 = std::clamp(y0, 0, a.height - 1);
+            y1 = std::clamp(y1, 0, a.height - 1);
+            double sum = 0.0;
+            int count = 0;
+            for (int y = y0; y <= y1; ++y)
+            {
+                for (int x = x0; x <= x1; ++x)
+                {
+                    const std::size_t i = (static_cast<std::size_t>(y) * static_cast<std::size_t>(a.width) + static_cast<std::size_t>(x)) * 4u;
+                    sum += std::abs(static_cast<int>(a.pixels[i]) - static_cast<int>(b.pixels[i])) +
+                           std::abs(static_cast<int>(a.pixels[i + 1]) - static_cast<int>(b.pixels[i + 1])) +
+                           std::abs(static_cast<int>(a.pixels[i + 2]) - static_cast<int>(b.pixels[i + 2]));
+                    ++count;
+                }
+            }
+            return count > 0 ? sum / (3.0 * count) : 255.0;
+        };
+        // streaks: the mesh has to change as it moves for the comparison to say anything,
+        // which it does under temporal anti-aliasing.
+        const auto slidCheck = [&](const char* name, const std::string& told, bool streaks) {
+            mh::Image stand;
+            mh::Image arrive;
+            mh::Image wholeStand;
+            mh::Image wholeArrive;
+            const std::uint32_t picturesBefore = screen ? screen->pictureCount() : 0u;
+            const bool slidVirtual = slide(stand, arrive, (std::string(name) + "-virtual").c_str());
+            const std::uint32_t pictures = screen ? screen->pictureCount() - picturesBefore : 0u;
+            setWhole(true);
+            const bool slidWhole = slide(wholeStand, wholeArrive, (std::string(name) + "-mesh").c_str());
+            setWhole(false);
+            const Compared stillBeside = compare(stand, wholeStand);
+            const Compared movingBeside = compare(arrive, wholeArrive);
+            const Compared streaked = compare(wholeArrive, wholeStand);
+            result.extra[std::string(name) + "MovingMean"] = static_cast<float>(movingBeside.mean);
+            result.extra[std::string(name) + "MovingApart"] = movingBeside.apart;
+            result.extra[std::string(name) + "Pictures"] = static_cast<float>(pictures);
+            result.check(
+                screen && slidVirtual && slidWhole && stillBeside.ok && movingBeside.ok && (!streaks || streaked.apart > stillBeside.pixels / 2000) &&
+                    movingBeside.apart <= stillBeside.apart * 3 / 2 + stillBeside.pixels / 5000 && movingBeside.mean <= stillBeside.mean * 1.4 + 0.03,
+                name,
+                told + ", the virtual ball against the mesh: mean " + num(static_cast<float>(movingBeside.mean)) + " of 255 and " +
+                    std::to_string(movingBeside.apart) + " pixels far apart; standing, " + num(static_cast<float>(stillBeside.mean)) + " and " +
+                    std::to_string(stillBeside.apart) + " (" + std::to_string(pictures) + " pictures drawn for the screen meanwhile)");
+            return std::make_pair(stand, arrive);
+        };
+        // A picture every frame, under temporal anti-aliasing.
+        if (!std::getenv("MH_BENCH_T45_SMAA"))
+        {
+            renderer.setAntiAliasing(mh::AntiAliasing::Taa);
+        }
+        settle(8);
+        slidCheck("motion beside a screen", "sliding with a screen drawn every frame", true);
+        renderer.setAntiAliasing(before);
+        // With the session's own anti-aliasing, whose history is the frame before: the
+        // monitor shows the ball as it arrives as it shows it standing there. The ball was
+        // one step back a frame ago, and nothing else is between the two.
+        settle(8);
+        const std::pair<mh::Image, mh::Image> plain = slidCheck("motion beside a screen, plain", "the same with the session's anti-aliasing", false);
+        const double shown = onMonitor(plain.first, plain.second);
+        result.extra["screenArrivingDifference"] = static_cast<float>(shown);
+        // 2.5 of 255 is the step back alone. A ball streaked in the screen's frame against
+        // the frame the window last showed is 3.6 from it.
+        result.check(
+            screen && shown < 3.0,
+            "screen sharp",
+            "on the monitor the ball as it arrives is " + num(static_cast<float>(shown)) + " of 255 from the ball standing there");
+    }
     return result;
 }
 
@@ -12815,6 +12961,43 @@ CaseResult runT61(Session* session)
         "cost",
         "a frame takes " + num(with) + " ms with the screen drawing every frame, " + num(everyFourth) + " ms (median) drawing every fourth, and " +
             num(without) + " ms with it off");
+
+    // What the GPU reads back for the game (the round of a swarm, the level of a liquid, the
+    // pages of virtual geometry) arrives though a frame is drawn for a screen now and then.
+    // Asked for just before a frame that draws one picture and then none for a long while,
+    // it is recorded in the screen's frame, and is there some frames later: as many as a
+    // readback takes on this renderer with no screen at all (one or two, or some thirty
+    // where the copy is mapped when the device gets round to it), not hundreds.
+    if (mh::GpuCompute* compute = renderer.compute())
+    {
+        const std::uint32_t buffer = compute->createBuffer(64);
+        const std::uint32_t words[4] = {0x1234u, 0xbeefu, 7u, 42u};
+        compute->writeBuffer(buffer, 0, words, sizeof(words));
+        screen->setEvery(1);
+        session->frame(scene, kDt, true, nullptr);
+        session->frame(scene, kDt, true, nullptr);
+        screen->setEvery(600);
+        const std::uint32_t pictures = screen->pictureCount();
+        const std::uint32_t ticket = compute->requestReadback(buffer, 0, sizeof(words));
+        std::uint32_t back[4] = {0u, 0u, 0u, 0u};
+        int arrived = -1;
+        for (int i = 0; i < 120 && arrived < 0; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+            if (compute->takeReadback(ticket, back, sizeof(back)))
+            {
+                arrived = i + 1;
+            }
+        }
+        result.extra["readbackFrames"] = static_cast<float>(arrived);
+        result.check(
+            buffer != 0 && ticket != 0 && screen->pictureCount() == pictures + 1 && arrived > 0 && back[1] == 0xbeefu && back[3] == 42u,
+            "readback",
+            arrived > 0 ? "what was asked of the GPU before a frame drawn for the screen came back " + std::to_string(arrived) + " frames later"
+                        : std::string("what was asked of the GPU before a frame drawn for the screen had not come back 120 frames later"));
+        compute->destroyBuffer(buffer);
+        screen->setEvery(1);
+    }
     session->onDraw = nullptr;
     return result;
 }
@@ -12824,8 +13007,11 @@ CaseResult runT61(Session* session)
 // white. A disc of rock, one of dirt and one of snow are painted on three quarters of it,
 // half a coat of dirt on a fourth place, and a steep mound is raised in the middle. So the
 // picture has to be blue, red and white where the discs are, green where nothing was done,
-// part red and part green under the half coat, and the mound white on top (snow by its
-// height) with blue flanks (rock by their slope). With the edits cleared it is all green.
+// part red and part green under the half coat, and the mound green on top (a flat terrain
+// has no height to blend by, so no snow) with blue flanks (rock by their slope). Across the
+// hard rim of a disc of snow the ground goes from green to white and through no other
+// layer. Under a material that is not a terrain's the paint tints nothing. With the edits
+// cleared it is all green.
 CaseResult runT62(Session* session)
 {
     CaseResult result;
@@ -12860,7 +13046,8 @@ CaseResult runT62(Session* session)
     {
         std::ofstream out(scenePath, std::ios::binary | std::ios::trunc);
         out << R"({"name": "ground", "kind": "world3d", "assets": [
-            {"id": "terrain_layered", "type": "material", "shader": "gbuffer_terrain", "albedoColor": [1, 1, 1], "roughness": 1}],
+            {"id": "terrain_layered", "type": "material", "shader": "gbuffer_terrain", "albedoColor": [1, 1, 1], "roughness": 1},
+            {"id": "Plain", "type": "material", "shader": "gbuffer", "albedoColor": [0.8, 0.7, 0.2], "roughness": 1}],
             "nodes": [{"name": "Terrain", "position": [-32, 0, -32], "objects": [
                 {"type": "terrain", "resolution": 129, "mapSize": 64, "maxHeight": 0, "seed": 3, "material": "terrain_layered"}]}]})";
     }
@@ -12979,8 +13166,10 @@ CaseResult runT62(Session* session)
     plain += shows(32.f, 32.f, 0.f);
     result.check(taken && plain == "ggggg", "plain", "before any edit, at five places of the ground: " + plain + " (ggggg)");
 
+    // The last one a disc of snow with a hard rim, 5 m round (54, 54).
     const bool painted = terrain->paint(2, 16.f, 16.f, 8.f, 1.f, 0.3f) && terrain->paint(1, 48.f, 16.f, 8.f, 1.f, 0.3f) &&
-                         terrain->paint(3, 16.f, 48.f, 8.f, 1.f, 0.3f) && terrain->paint(1, 32.f, 10.f, 4.f, 0.5f, 0.f);
+                         terrain->paint(3, 16.f, 48.f, 8.f, 1.f, 0.3f) && terrain->paint(1, 32.f, 10.f, 4.f, 0.5f, 0.f) &&
+                         terrain->paint(3, 54.f, 54.f, 5.f, 1.f, 0.f);
     // Twelve metres up over four across: its flanks are far steeper than rock begins at.
     const bool raised = terrain->sculpt(mh::TerrainSculpt::Raise, 32.f, 32.f, 6.f, 12.f, 0.7f);
     terrain->rebuildCollider();
@@ -13008,10 +13197,69 @@ CaseResult runT62(Session* session)
     }
     result.extra["flankRock"] = static_cast<float>(flank);
     result.check(
-        taken && painted && raised && edited == "brwgmwgg" && flank >= 12,
+        taken && painted && raised && edited == "brwgmggg" && flank >= 12,
         "edited",
         "painted rock, dirt, snow, nothing, half a coat of dirt, the mound's top, and two places past the discs: " + edited +
-            " (brwgmwgg); " + std::to_string(flank) + " of 16 places round the mound's flank are rock");
+            " (brwgmggg); " + std::to_string(flank) + " of 16 places round the mound's flank are rock");
+
+    // Across the hard rim of the disc of snow, from grass to snow: every colour on the way
+    // is between the two, as much red as blue. Another layer on the way would show as less
+    // green than either has, or as one of red and blue over the other.
+    {
+        int outside[3];
+        int inside[3];
+        colourAt(45.f, 54.f, 0.f, outside);
+        colourAt(53.f, 54.f, 0.f, inside);
+        int leastGreen = 255;
+        int skew = 0;
+        for (float x = 47.5f; x <= 50.5f; x += 0.05f)
+        {
+            int c[3];
+            colourAt(x, 54.f, 0.f, c);
+            leastGreen = std::min(leastGreen, c[1]);
+            skew = std::max(skew, std::abs(c[0] - c[2]));
+        }
+        result.extra["rimLeastGreen"] = static_cast<float>(leastGreen);
+        result.extra["rimSkew"] = static_cast<float>(skew);
+        result.check(
+            taken && shows(45.f, 54.f, 0.f) == 'g' && shows(53.f, 54.f, 0.f) == 'w' && leastGreen >= std::min(outside[1], inside[1]) - 12 && skew < 25,
+            "rim",
+            "across the hard rim of a disc of snow the green is never under " + std::to_string(leastGreen) + " (grass " + std::to_string(outside[1]) +
+                ", snow " + std::to_string(inside[1]) + ") and red and blue differ by " + std::to_string(skew) + " at most");
+    }
+
+    // Under a material that is not a terrain's, the paint is kept and tints nothing: the
+    // painted places are of the colour of the place nobody painted.
+    {
+        terrain->setMaterialId("Plain");
+        terrain->setMaterial(scene.material("Plain"));
+        terrain->regenerate();
+        shoot("plain-material");
+        int base[3];
+        colourAt(48.f, 48.f, 0.f, base);
+        int worst = 0;
+        const float places[5][2] = {{16.f, 16.f}, {48.f, 16.f}, {16.f, 48.f}, {54.f, 54.f}, {32.f, 10.f}};
+        for (const auto& place : places)
+        {
+            int c[3];
+            colourAt(place[0], place[1], 0.f, c);
+            worst = std::max({worst, std::abs(c[0] - base[0]), std::abs(c[1] - base[1]), std::abs(c[2] - base[2])});
+        }
+        result.extra["plainWorst"] = static_cast<float>(worst);
+        result.check(
+            taken && terrain->painted() && base[0] + base[1] + base[2] > 120 && worst < 20,
+            "plain material",
+            "under a material that is not a terrain's the five painted places differ from an unpainted one by " + std::to_string(worst) +
+                " of 255 at most (it is " + std::to_string(base[0]) + ", " + std::to_string(base[1]) + ", " + std::to_string(base[2]) + ")");
+        terrain->setMaterialId("terrain_layered");
+        terrain->setMaterial(scene.material("terrain_layered"));
+        terrain->regenerate();
+        shoot("layered-again");
+        result.check(
+            taken && shows(16.f, 16.f, 0.f) == 'b' && shows(16.f, 48.f, 0.f) == 'w' && shows(48.f, 48.f, 0.f) == 'g',
+            "layered again",
+            std::string("with the terrain's material back the paint shows again: ") + shows(16.f, 16.f, 0.f) + shows(16.f, 48.f, 0.f) + shows(48.f, 48.f, 0.f) + " (bwg)");
+    }
 
     terrain->clearPaint();
     terrain->clearSculpt();
@@ -13305,6 +13553,69 @@ CaseResult runT63(Session* session)
         "hillside",
         std::to_string(row) + " pieces dropped on a slope that rises " + num(highEnd - lowEnd) + " m in 24, under a map of 2.5 m cells, lie from " +
             num(lowest) + " m to " + num(highest) + " m over it (" + std::to_string(slopeReds) + " pixels)");
+
+    // ---- Under a roof, against a block that has nothing under it: a floor, a roof 3.3 m
+    // over it, and beside them a block as high as the roof that stands on nothing, so that
+    // the map has a floor under the roof's cells and nothing under the block's. Pieces thrown
+    // along the floor at the block stay under the roof: they do not come out on top of it.
+    {
+        constexpr float kRoomAt = 300.f;
+        constexpr float kRoofTop = 3.3f;
+        mh::Node* floor = scene.createEmptyNode(&scene.root(), "RoomFloor");
+        floor->setPosition({kRoomAt - 5.f, -0.5f, 0.f});
+        scene.addCollider(floor)->setHalfExtents({5.f, 0.5f, 5.f});
+        mh::Node* roof = scene.createEmptyNode(&scene.root(), "RoomRoof");
+        roof->setPosition({kRoomAt - 5.f, kRoofTop - 0.15f, 0.f});
+        scene.addCollider(roof)->setHalfExtents({5.f, 0.15f, 5.f});
+        mh::Node* block = scene.createEmptyNode(&scene.root(), "RoomBlock");
+        block->setPosition({kRoomAt + 2.f, kRoofTop * 0.5f - 0.5f, 0.f});
+        scene.addCollider(block)->setHalfExtents({2.f, kRoofTop * 0.5f + 0.5f, 5.f});
+        rubble.clear();
+        rubble.setRegion({kRoomAt - 48.f, -16.f, -48.f}, {kRoomAt + 48.f, 16.f, 48.f});
+        constexpr float kRoomEyeY = 2.f;
+        constexpr float kRoomAway = 16.f;
+        eye->setPosition({kRoomAt, kRoomEyeY, kRoomAway});
+        for (int i = 0; i < 6; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+        }
+        int thrown = 0;
+        for (int i = 0; i < 40; ++i)
+        {
+            drop(
+                {kRoomAt - 2.5f + 0.35f * static_cast<float>(i % 5), 0.4f + 0.12f * static_cast<float>(i / 20), -0.45f + 0.3f * static_cast<float>((i / 5) % 4)},
+                {6.f, 0.f, 0.f});
+            ++thrown;
+        }
+        for (int i = 0; i < 300; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+        }
+        mh::Image room;
+        const bool roomTaken = shoot(room, "room");
+        // Each red pixel is a point of the plane the pieces were thrown in: how high it is.
+        const float roomTall = 2.f * std::tan(kFov * 0.5f * 3.14159265f / 180.f) * kRoomAway;
+        float top = -1000.f;
+        std::size_t roomReds = 0;
+        for (int y = 0; roomTaken && y < room.height; ++y)
+        {
+            for (int x = 0; x < room.width; ++x)
+            {
+                if (!red(room, x, y))
+                {
+                    continue;
+                }
+                top = std::max(top, kRoomEyeY - ((static_cast<float>(y) + 0.5f) / static_cast<float>(room.height) - 0.5f) * roomTall);
+                ++roomReds;
+            }
+        }
+        result.extra["roomTop"] = top;
+        result.check(
+            roomTaken && roomReds > 200 && top < 1.5f,
+            "under a roof",
+            std::to_string(thrown) + " pieces thrown under a roof at a block with nothing under it lie no higher than " + num(top) +
+                " m, the roof being at " + num(kRoofTop) + " m (" + std::to_string(roomReds) + " pixels)");
+    }
     session->onDraw = nullptr;
     fs::remove_all(dir, ec);
     return result;

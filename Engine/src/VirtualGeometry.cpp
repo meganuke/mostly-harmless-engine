@@ -124,10 +124,16 @@ float virtualGeometryNearW(const Matrix4& viewProj, float nearDepth)
     return std::fabs(inverseW) > 1.0e-12f ? std::fabs(1.f / inverseW) : 0.f;
 }
 
-void VirtualGeometryPass::begin()
+void VirtualGeometryPass::begin(bool side)
 {
-    ++m_frameNumber;
-    if (m_frameNumber % 256 == 0)
+    // A frame another camera draws and nobody sees is not one of the frames motion is
+    // measured between: it is not counted, and it keeps no place for the next to start from.
+    m_side = side;
+    if (!side)
+    {
+        ++m_frameNumber;
+    }
+    if (!side && m_frameNumber % 256 == 0)
     {
         // Whoever was not drawn in the last frames kept has no motion to speak of.
         for (auto it = m_past.begin(); it != m_past.end();)
@@ -1350,12 +1356,13 @@ void VirtualGeometryPass::submit(RenderSystem& renderSystem, const VirtualGeomet
     Matrix4 shutterClip;
     std::memcpy(historyClip.m, target.historyClip, sizeof(historyClip.m));
     std::memcpy(shutterClip.m, target.shutterClip, sizeof(shutterClip.m));
+    const bool side = m_side || target.side;
     const std::uint64_t historyFrame =
-        target.history && target.historyAge >= 1 && static_cast<std::uint32_t>(target.historyAge) < kPastFrames &&
+        !side && target.history && target.historyAge >= 1 && static_cast<std::uint32_t>(target.historyAge) < kPastFrames &&
                 m_frameNumber > static_cast<std::uint64_t>(target.historyAge)
             ? m_frameNumber - static_cast<std::uint64_t>(target.historyAge)
             : 0;
-    const std::uint64_t shutterFrame = target.shutter && m_frameNumber > 1 ? m_frameNumber - 1 : 0;
+    const std::uint64_t shutterFrame = !side && target.shutter && m_frameNumber > 1 ? m_frameNumber - 1 : 0;
     bool anyMoved = false;
     bool anyOverlay = false;
     bool anyOutline = false;
@@ -1405,6 +1412,10 @@ void VirtualGeometryPass::submit(RenderSystem& renderSystem, const VirtualGeomet
         const bool movedShutter = movedSince(shutterFrame, shutterClip, shutterWas);
         packMotion(words, movedHistory ? &historyWas : nullptr, movedShutter ? &shutterWas : nullptr);
         anyMoved = anyMoved || movedHistory || movedShutter;
+        if (side)
+        {
+            continue;
+        }
         const std::size_t slot = static_cast<std::size_t>(m_frameNumber % kPastFrames);
         past.world[slot] = instance.world;
         past.frame[slot] = m_frameNumber;

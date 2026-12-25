@@ -355,6 +355,17 @@ void Mesh::setVertices(std::vector<Vertex> vertices)
     bumpContent();
 }
 
+void Mesh::updateVertices(std::vector<Vertex> vertices)
+{
+    if (vertices.size() != m_vertices.size())
+    {
+        setVertices(std::move(vertices));
+        return;
+    }
+    m_vertices = std::move(vertices);
+    bumpContent();
+}
+
 void Mesh::setIndices(std::vector<std::uint32_t> indices)
 {
     m_indices = std::move(indices);

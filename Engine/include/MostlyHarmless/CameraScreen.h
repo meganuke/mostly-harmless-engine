@@ -73,6 +73,9 @@ public:
     // there is none, and shown() once the frame is drawn.
     Texture* target(RenderSystem& renderSystem);
     void shown();
+    // A frame was drawn for it and no picture came of it: it is tried again in `every`
+    // frames, and no sooner than thirty.
+    void missed();
     // Scene::draw, before the meshes: puts the texture on the materials. node carries it.
     void prepareDraw(Node& node);
     // Gives the materials their texture back and lets the picture go. Before the renderer.
@@ -83,6 +86,9 @@ protected:
 
 private:
     void restoreMaterials();
+    // The texture a material had before this screen put its picture on it. Null for a
+    // material it is not shown on.
+    Texture* previousOf(const Material* material) const;
 
     std::string m_camera;
     int m_width = 512;

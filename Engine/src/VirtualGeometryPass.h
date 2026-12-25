@@ -261,7 +261,8 @@ public:
     ~VirtualGeometryPass();
 
     // The start of a frame's list.
-    void begin();
+    // side: the frame is another camera's and is not shown (VirtualGeometryTarget::side).
+    void begin(bool side = false);
     // An instance: its clusters, where it is, a material for each of the mesh's (null draws
     // the untextured one the caller put there), and the error let go in pixels. key names
     // the instance from one frame to the next (its node object), so that one that moved has
@@ -431,6 +432,7 @@ private:
     std::vector<std::uint32_t> m_words;
     // Counted from 1 by begin. An instance not added for a while is forgotten.
     std::uint64_t m_frameNumber = 0;
+    bool m_side = false;
     std::unordered_map<const void*, Past> m_past;
     GpuCompute* m_compute = nullptr;
     // clear, cull, raster, pyramid and walk. With no walk the cull takes every cluster.

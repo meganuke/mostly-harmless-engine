@@ -88,7 +88,7 @@ The sidecar always waits a little longer than the editor, so a slow main-thread 
 | --- | --- | --- |
 | Every command not listed below | 7 s | 8 s |
 | `import_asset`, `import_texture`, `reimport_asset`, `set_mesh_virtual` | 120 s | 130 s |
-| `create_nodes` | 60 s | 70 s |
+| `create_nodes`, `set_terrain` | 60 s | 70 s |
 | `game_command` | 35 s | 40 s |
 | `reload_behaviours` | 300 s | 310 s |
 | `import_puppet`, `import_effekseer` | 7 s | 120 s |
@@ -533,7 +533,7 @@ Cooks a mesh or texture again from its archived source, as Asset Library → Rei
 | `id` | string | The library id. |
 | `scale` | number, 1e-6 to 1000 | Meshes only. It is stored and baked, and the automatic fit of meshes larger than 1000 units is not used. Left out, the stored import scale is baked again. Textures and audio reject it. |
 | `restoreMaterials` | bool or number | `true` writes the cooked shading back onto the materials that already exist. |
-| `vertexColors` | bool | Meshes only. `false` cooks the mesh without the vertex colours of its file, `true` with them, as the Vertex colours box of the mesh in the Asset Library does. The choice is stored for later reimports. Left out, the mesh keeps what it has stored. When the reimport fails, the mesh keeps the `vertexColors` and the scale it had. |
+| `vertexColors` | bool | Meshes only. `false` cooks the mesh without the vertex colours of its file, `true` with them, as the Vertex colours box of the mesh in the Asset Library does. The choice is stored for later reimports. Left out, the mesh keeps what it has stored. When the reimport fails the library says what the cooked files are: the `vertexColors` and the scale the mesh had when the files were not written, the ones of the call when they were written before it failed. |
 
 The answer of a mesh has `vertexColors`. A `vertexColors` that is not a bool, and any `vertexColors` for a texture or an audio clip, is `vertex_colors_invalid`.
 
@@ -1627,17 +1627,20 @@ Sets the parameters of a Terrain on a node that already has one (`create_node(ki
 | `uvTiles` | number | How many times the texture repeats. |
 | `materialId` | string | The terrain's material. |
 | `regenerate` | bool, default `false` | Generates the terrain again even when nothing changed. |
-| `sculpt` | list of touches | Each `{mode, at, radius, amount, falloff, height}`: `mode` `raise` or `lower` (`amount` metres, default 1), `smooth` (`amount` 0 to 1, default 1) or `flatten` (`amount` 0 to 1 of the way to `height`, a height in the world, required). `at` is `[x, z]` in the world, `radius` metres (default 1), `falloff` 0 to 1 (default 0.5). 4096 at most. |
+| `sculpt` | list of touches | Each `{mode, at, radius, amount, falloff, height}`: `mode` `raise` or `lower` (`amount` metres of the world, default 1), `smooth` (`amount` 0 to 1, default 1) or `flatten` (`amount` 0 to 1 of the way to `height`, a height in the world, required). `at` is `[x, z]` in the world, `radius` metres (default 1), `falloff` 0 to 1 (default 0.5). 4096 at most. |
 | `paint` | list of touches | Each `{layer, at, radius, opacity, falloff}`: `layer` `grass`, `dirt`, `rock`, `snow`, or `none` to take paint away; `opacity` 0 to 1 (default 1). 4096 at most. |
 | `clearSculpt`, `clearPaint` | bool | Takes all the sculpting or all the paint away, before the touches of the same call. |
 | `read` | list of `[x, z]` | The reply's `heights` has the ground's height in the world at each place, `null` off the terrain. 4096 at most. |
 
-- The touches are applied in the order given, the sculpting first, after any regeneration the call asks for. The collider is made again at the end.
+- The touches are applied in the order given, the sculpting first, after any regeneration the call asks for. The mesh and the collider are made again once, at the end.
 - The edits are kept a sample of the grid each and saved with the scene. A change of `resolution` brings them to the new grid.
+- A place, a radius, a metre of a raise and a height are of the world, whatever the scale of the terrain's node.
+- Paint is drawn by a terrain material. With another material it is kept and not seen.
+- The brushes of one call cover 64 million samples of the grid between them at most, a `smooth` touch counting four times. A call that asks for more answers `too_many_samples` and changes nothing.
 
 The reply has `resolution`, `mapSize`, `maxHeight`, `noiseScale`, `seed`, `materialId`, `sculpted`, `painted`, and with touches `touched`: how many of them met the ground.
 
-Errors: `no_terrain_on_node`, `material_not_found`, `bad_sculpt`, `bad_paint`, `bad_clearSculpt`, `bad_clearPaint`, `bad_read`. A call with a touch that cannot be read changes nothing.
+Errors: `no_terrain_on_node`, `material_not_found`, `bad_sculpt`, `bad_paint`, `bad_clearSculpt`, `bad_clearPaint`, `bad_read`, `too_many_samples`. A call with a touch that cannot be read, a place that is no number among them, changes nothing.
 
 See `docs/terrain.md`.
 
@@ -3727,7 +3730,7 @@ Sets the Camera screen of a node: the mesh of the node shows what another camera
 - It draws in the game. In the editor the mesh shows its own material.
 - Everything is checked before anything changes.
 
-The reply gives every setting, `materials` (how many the mesh has), `hasMesh` and `cameraFound` (an active node of that name with a camera is in the scene).
+The reply gives every setting, `materials` (how many the mesh has), `hasMesh` and `cameraFound`: whether the game will find the camera, which is the first camera on an active node of that name. Another node of the same name with no camera does not hide it.
 
 Errors: `no_camera_screen_on_node`, `bad_camera`, `bad_width`, `bad_height`, `bad_every`, `bad_whenVisible`, `bad_material_slot`. Nothing changes on an error. `create_node` answers `camera_screen_refused` when the screen cannot be put on the parent.
 

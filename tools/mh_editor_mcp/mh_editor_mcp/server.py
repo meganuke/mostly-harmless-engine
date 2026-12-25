@@ -852,8 +852,11 @@ def set_terrain(
     terrain.
     The edits are kept a sample of the grid each and saved with the scene; a change of resolution brings
     them to the new grid. The reply has sculpted and painted, and touched: how many touches met the ground.
+    Paint is drawn by a terrain material; with another it is kept and not seen.
+    A list has 4096 touches at most, and the brushes of a call cover 64 million samples between them at most
+    (a smooth touch counts four times): past that the call answers too_many_samples and changes nothing.
     Errors: no_terrain_on_node, material_not_found, bad_sculpt, bad_paint, bad_clearSculpt, bad_clearPaint,
-    bad_read; a call with a bad touch changes nothing.
+    bad_read, too_many_samples; a call with a bad touch changes nothing.
     """
     params: dict[str, Any] = {"name": name, "regenerate": regenerate}
     if sculpt is not None:
@@ -886,7 +889,8 @@ def set_terrain(
         params["gain"] = gain
     if uvTiles is not None:
         params["uvTiles"] = uvTiles
-    return _call("set_terrain", params)
+    # Many touches, or a large grid made again, outlast the 8s command timeout.
+    return _call("set_terrain", params, timeout=BATCH_CALL_TIMEOUT_S)
 
 
 @mcp.tool()

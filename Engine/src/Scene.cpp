@@ -11536,6 +11536,9 @@ void Scene::cameraScreensDue(std::vector<CameraScreen*>& out)
         {
             continue;
         }
+        // Counted for every screen, in view or out: one that comes back into view after its
+        // wait is given a picture at once, not the old one for as long again.
+        const bool turn = screen->due();
         if (screen->whenVisible() && viewed)
         {
             const Mesh* mesh = nullptr;
@@ -11575,7 +11578,7 @@ void Scene::cameraScreensDue(std::vector<CameraScreen*>& out)
                 }
             }
         }
-        if (screen->due())
+        if (turn)
         {
             due.push_back(screen);
         }
@@ -11603,22 +11606,58 @@ bool Scene::beginScreenDraw(CameraScreen& screen)
     {
         return false;
     }
-    ensureFrameLists();
-    const Node* holder = m_root->find(screen.camera());
-    for (Camera* camera : m_lists.cameras)
-    {
-        if (holder && camera && camera->node() == holder && holder->activeInHierarchy())
-        {
-            m_screenCamera = camera;
-            break;
-        }
-    }
+    m_screenCamera = cameraNamed(screen.camera());
     if (!m_screenCamera)
     {
         return false;
     }
     m_screenAspect = static_cast<float>(screen.width()) / static_cast<float>(screen.height());
     return true;
+}
+
+Camera* Scene::cameraNamed(const std::string& name) const
+{
+    if (!m_root || name.empty())
+    {
+        return nullptr;
+    }
+    ensureFrameLists();
+    // The cameras, not the nodes: another node may have the name and no camera.
+    for (Camera* camera : m_lists.cameras)
+    {
+        const Node* holder = camera ? camera->node() : nullptr;
+        if (holder && holder->name() == name && holder->activeInHierarchy())
+        {
+            return camera;
+        }
+    }
+    return nullptr;
+}
+
+LightSelectionState& Scene::lightSelection()
+{
+    // A frame from another camera than the one the game is seen through, a screen's or a
+    // capture's, keeps its own: with one for all, each frame would undo the other's choice
+    // and the lights past the cap would change every frame.
+    const Camera* side = m_screenCamera ? m_screenCamera : (m_captureStage == CaptureStage::Drawing ? m_captureCamera : nullptr);
+    if (!side)
+    {
+        return m_lightSelection;
+    }
+    for (auto& kept : m_sideLightSelection)
+    {
+        if (kept.first == side)
+        {
+            return kept.second;
+        }
+    }
+    if (m_sideLightSelection.size() >= 16)
+    {
+        // Cameras that came and went: start over.
+        m_sideLightSelection.clear();
+    }
+    m_sideLightSelection.emplace_back(side, LightSelectionState{});
+    return m_sideLightSelection.back().second;
 }
 
 void Scene::endScreenDraw()
@@ -13058,7 +13097,8 @@ void Scene::submitVirtualGeometry(RenderSystem& renderSystem, VirtualGeometry& o
             m_virtualPass = std::make_unique<VirtualGeometryPass>();
             m_virtualPass->setMemory(m_virtualMemoryMb * 1024u * 1024u);
             m_virtualPass->setMeshOcclusion(m_virtualMeshOcclusion);
-            m_virtualPass->begin();
+            VirtualGeometryTarget first;
+            m_virtualPass->begin(renderSystem.virtualGeometryTarget(first) && first.side);
         }
         if (object.dissolve() >= 1.f)
         {
@@ -13143,9 +13183,12 @@ void Scene::submitVirtualGeometry(RenderSystem& renderSystem, VirtualGeometry& o
 void Scene::submitEffects(RenderSystem& renderSystem)
 {
     ensureFrameLists();
+    VirtualGeometryTarget virtualTarget;
+    const bool virtualDrawn = renderSystem.virtualGeometryTarget(virtualTarget);
     if (m_virtualPass)
     {
-        m_virtualPass->begin();
+        // A frame of another camera that is not shown is not one its motion is measured from.
+        m_virtualPass->begin(virtualDrawn && virtualTarget.side);
     }
     if (m_pieceBatches)
     {
@@ -13164,8 +13207,6 @@ void Scene::submitEffects(RenderSystem& renderSystem)
         }
         return;
     }
-    VirtualGeometryTarget virtualTarget;
-    const bool virtualDrawn = renderSystem.virtualGeometryTarget(virtualTarget);
     vector3 rubbleLow;
     vector3 rubbleHigh;
     bool rubbleAny = false;
@@ -15214,7 +15255,7 @@ void Scene::submitFrame(RenderSystem& renderSystem, const Matrix4* projection)
         chosen,
         std::min(renderSystem.maxFrameLights(), kMaxLights),
         m_frameLightKeys.data(),
-        &m_lightSelection);
+        &lightSelection());
     chosenCount = addSkyOccluder(
         m_lighting.sky,
         renderSystem.supportsSkyOcclusion(),

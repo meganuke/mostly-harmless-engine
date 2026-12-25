@@ -150,10 +150,16 @@ public:
     bool sculpt(TerrainSculpt mode, float x, float z, float radius, float amount, float falloff = 0.5f, float target = 0.f);
     /// paint: one touch of a brush that lays a layer (0 grass, 1 dirt, 2 rock, 3 snow) over
     /// what is there, `opacity` (0 to 1) of it at the brush's middle. A layer below 0 takes
-    /// paint away instead, back to the blend by height and slope.
+    /// paint away instead, back to the blend by height and slope. The paint is drawn by a
+    /// terrain material; with any other it is kept and not seen.
     bool paint(int layer, float x, float z, float radius, float opacity, float falloff = 0.5f);
-    /// The mesh shows a touch at once. The collider is made again here, which takes longer:
-    /// after a stroke, or after each touch for ground that things stand on meanwhile.
+    /// The mesh shows a touch at once. For many touches in a row, between beginTouches and
+    /// endTouches the mesh is left as it is and made once, when the last endTouches comes.
+    void beginTouches();
+    void endTouches();
+    /// The collider is made again here, which takes longer: after a stroke, or after each
+    /// touch for ground that things stand on meanwhile. The bodies asleep where the ground
+    /// moved are woken.
     void rebuildCollider();
     bool colliderStale() const;
     bool sculpted() const;
@@ -208,7 +214,7 @@ private:
     struct Edits;
     std::unique_ptr<Edits> m_edits;
     Edits& edits();
-    void refreshMesh();
+    void refreshMesh(bool ground);
 };
 
 /// Runtime helper. Creates a Terrain node under parent,

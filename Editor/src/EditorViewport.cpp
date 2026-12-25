@@ -2192,15 +2192,23 @@ void Editor::updateTerrainBrush(const ImVec2& origin, const ImVec2& size)
     const mh::vector3 nearPoint = unproject(invViewProj, ndcX, ndcY, -1.f);
     const mh::vector3 farPoint = unproject(invViewProj, ndcX, ndcY, 1.f);
 
-    // Where the pointer's ray meets the ground, in the terrain's own space.
+    // Where the pointer's ray meets the ground, in the terrain's own space. Looked for
+    // while the pointer is over the viewport or a stroke goes on, and with a pointer that
+    // is somewhere: out of the window its place is no number.
     const mh::Matrix4 world = m_selected->worldMatrix();
     const mh::Matrix4 toTerrain = world.inverse();
     const mh::vector3 from = transformPoint(toTerrain, nearPoint);
     const mh::vector3 along = transformPoint(toTerrain, farPoint) - from;
-    mh::vector3 at;
-    const bool onGround = terrain->rayHit(from, along, along.length(), at);
     const bool hovered =
         ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(origin, ImVec2(origin.x + size.x, origin.y + size.y));
+    const float reach = along.length();
+    const bool pointed = ImGui::IsMousePosValid(&io.MousePos) && std::isfinite(reach) && std::isfinite(from.x) &&
+                         std::isfinite(from.y) && std::isfinite(from.z);
+    mh::vector3 at;
+    const bool onGround = pointed && (hovered || m_terrainStroke) && terrain->rayHit(from, along, reach, at);
+    // The brushes that paint work with a material that draws paint.
+    const mh::Material* drawn = terrain->material();
+    const bool paints = drawn && mh::isTerrainShaderName(drawn->shader());
     // A click here works on the ground, or does nothing: it picks no other node.
     m_terrainBrushHot = hovered;
 
@@ -2223,8 +2231,14 @@ void Editor::updateTerrainBrush(const ImVec2& origin, const ImVec2& size)
         {
             mode = mode == 0 ? 1 : (mode == 1 ? 0 : (mode == 4 ? 5 : (mode == 5 ? 4 : mode)));
         }
+        if (mode >= 4 && !paints)
+        {
+            mode = -1;
+        }
         switch (mode)
         {
+        case -1:
+            break;
         case 0:
             terrain->sculpt(mh::TerrainSculpt::Raise, at.x, at.z, radius, strength * 12.f * time, m_terrainBrushFalloff);
             break;

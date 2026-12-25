@@ -426,6 +426,9 @@ public:
     bool beginScreenDraw(CameraScreen& screen);
     void endScreenDraw();
     float screenAspect() const { return m_screenAspect; }
+    // The camera a CameraScreen names: the first camera on an active node of that name.
+    // Null when there is none.
+    Camera* cameraNamed(const std::string& name) const;
     // Whether a screen is still one of the scene's and active: for a picture that comes
     // some frames after it was drawn.
     bool hasCameraScreen(const CameraScreen* screen) const;
@@ -876,6 +879,10 @@ private:
     // Appended. Gone when the scene is: for whoever keeps a pointer to the scene and may
     // outlive it (alive).
     std::shared_ptr<void> m_alive = std::make_shared<char>('s');
+    // Appended. The lights chosen for the frames of each camera that is not the one the
+    // game is seen through (lightSelection).
+    std::vector<std::pair<const Camera*, LightSelectionState>> m_sideLightSelection;
+    LightSelectionState& lightSelection();
 };
 
 } // namespace mh

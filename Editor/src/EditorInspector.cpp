@@ -1284,6 +1284,56 @@ void Editor::drawTerrainMaterial(mh::Terrain& terrain)
     {
         syncTerrainsUsingMaterial(scene().root(), currentMaterial);
     }
+    // The brush moves the ground under any material. Its paint is drawn by a terrain
+    // material alone, so the two brushes that paint are offered with one.
+    const auto brushControls = [&](bool paints) {
+        ImGui::SeparatorText(paints ? "Sculpt and paint" : "Sculpt");
+        ImGui::Checkbox("Brush in the viewport", &m_terrainBrush);
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("With this node selected, the left button works on the ground under the pointer.\nCtrl turns a brush into its opposite: raise and lower, paint and take away.\nWhile it is on, a click in the viewport picks no node.");
+        }
+        if (!paints && m_terrainBrushMode > 3)
+        {
+            m_terrainBrushMode = 0;
+        }
+        ImGui::Combo("Brush", &m_terrainBrushMode, paints ? "Raise\0Lower\0Smooth\0Flatten\0Paint\0Take paint away\0" : "Raise\0Lower\0Smooth\0Flatten\0");
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip(
+                paints ? "Raise and Lower move the ground. Smooth eases it. Flatten brings it to the height\nthe stroke began at. Paint lays a layer over the blend by height and slope."
+                       : "Raise and Lower move the ground. Smooth eases it. Flatten brings it to the height\nthe stroke began at. The brushes that paint come with a terrain material.");
+        }
+        if (paints && m_terrainBrushMode == 4)
+        {
+            ImGui::Combo("Paint layer", &m_terrainBrushLayer, "Grass\0Dirt\0Rock\0Snow\0");
+        }
+        ImGui::DragFloat("Radius", &m_terrainBrushRadius, 0.1f, 0.25f, 500.f, "%.2f m");
+        ImGui::SliderFloat("Strength", &m_terrainBrushStrength, 0.01f, 1.f);
+        ImGui::SliderFloat("Falloff", &m_terrainBrushFalloff, 0.f, 1.f);
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("How much of the radius the brush fades over, from its rim inward. 0: a hard rim.");
+        }
+        if (terrain.sculpted())
+        {
+            if (ImGui::Button("Clear sculpting"))
+            {
+                terrain.clearSculpt();
+                setStatus("Terrain: the ground is the generated one again", 3.0);
+            }
+            if (terrain.painted())
+            {
+                ImGui::SameLine();
+            }
+        }
+        if (terrain.painted() && ImGui::Button("Clear paint"))
+        {
+            terrain.clearPaint();
+            setStatus("Terrain: its paint is gone", 3.0);
+        }
+        ImGui::TextDisabled(paints ? "Kept a sample of the grid each, saved with the scene." : "Kept a sample of the grid each, saved with the scene.\nPaint there is shows again with a terrain material.");
+    };
     if (!terrainShader)
     {
         if (needsRegen)
@@ -1291,6 +1341,7 @@ void Editor::drawTerrainMaterial(mh::Terrain& terrain)
             terrain.regenerate();
             setStatus("Terrain regenerated", 2.0);
         }
+        brushControls(false);
         return;
     }
 
@@ -1402,46 +1453,7 @@ void Editor::drawTerrainMaterial(mh::Terrain& terrain)
         setStatus("Terrain regenerated", 2.0);
     }
 
-    ImGui::SeparatorText("Sculpt and paint");
-    ImGui::Checkbox("Brush in the viewport", &m_terrainBrush);
-    if (ImGui::IsItemHovered())
-    {
-        ImGui::SetTooltip("With this node selected, the left button works on the ground under the pointer.\nCtrl turns a brush into its opposite: raise and lower, paint and take away.\nWhile it is on, a click in the viewport picks no node.");
-    }
-    ImGui::Combo("Brush", &m_terrainBrushMode, "Raise\0Lower\0Smooth\0Flatten\0Paint\0Take paint away\0");
-    if (ImGui::IsItemHovered())
-    {
-        ImGui::SetTooltip("Raise and Lower move the ground. Smooth eases it. Flatten brings it to the height\nthe stroke began at. Paint lays a layer over the blend by height and slope.");
-    }
-    if (m_terrainBrushMode == 4)
-    {
-        ImGui::Combo("Layer", &m_terrainBrushLayer, "Grass\0Dirt\0Rock\0Snow\0");
-    }
-    ImGui::DragFloat("Radius", &m_terrainBrushRadius, 0.1f, 0.25f, 500.f, "%.2f m");
-    ImGui::SliderFloat("Strength", &m_terrainBrushStrength, 0.01f, 1.f);
-    ImGui::SliderFloat("Falloff", &m_terrainBrushFalloff, 0.f, 1.f);
-    if (ImGui::IsItemHovered())
-    {
-        ImGui::SetTooltip("How much of the radius the brush fades over, from its rim inward. 0: a hard rim.");
-    }
-    if (terrain.sculpted())
-    {
-        if (ImGui::Button("Clear sculpting"))
-        {
-            terrain.clearSculpt();
-            setStatus("Terrain: the ground is the generated one again", 3.0);
-        }
-        if (terrain.painted())
-        {
-            ImGui::SameLine();
-        }
-    }
-    if (terrain.painted() && ImGui::Button("Clear paint"))
-    {
-        terrain.clearPaint();
-        setStatus("Terrain: its paint is gone", 3.0);
-    }
-    ImGui::TextDisabled("Kept a sample of the grid each, saved with the scene.");
+    brushControls(true);
 }
 
 void Editor::drawCharacterInspector(mh::CharacterController& character)

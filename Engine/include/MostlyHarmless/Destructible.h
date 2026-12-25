@@ -411,7 +411,7 @@ private:
     void remakeChunkBody(Chunk& chunk);
     // A chunk that lay and lost a block: what is left may have rested on it, so it is a
     // body again and comes to rest again.
-    void wakeChunk(Chunk& chunk);
+    void wakeChunk(Chunk& chunk, Node* by);
     // A dynamic body of a chunk's blocks at a pose. 0 when it cannot be made.
     std::uint32_t makeChunkBody(const Chunk& chunk, const vector3& at, const quaternion& turned);
     // Takes a block's copy out of the list that draws its kind.

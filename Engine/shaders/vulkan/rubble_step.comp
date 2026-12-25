@@ -78,6 +78,15 @@ float underAt(ivec2 cell)
     return uHeights.heights[cells + cell.y * int(uRubble.mapSize.x) + cell.x];
 }
 
+// What holds a piece in a cell: the map's ground with the rubble on it, or, for a piece whose
+// base is more than a step under the map's ground where the map has something under it (it
+// is under a roof), that.
+float heldBy(ivec2 cell, float base, float stepHigh)
+{
+    float lower = underAt(cell);
+    return lower > uRubble.mapLow.y - 999.0 && baseAt(cell) - base > stepHigh ? lower : groundAt(cell);
+}
+
 // On a map whose cells are large a hillside rises more than a step from one cell to the
 // next. Whether the ground from a cell toward another is such a slope: no steeper than fifty
 // degrees, and going on the same way behind the first cell or beyond the second. A wall and
@@ -169,14 +178,22 @@ void main()
             -spin.x * q.x - spin.y * q.y - spin.z * q.z);
         q = normalize(q + rate * (0.5 * dt));
         // Into a cell whose ground stands more than a step over it: a wall. It stays in the
-        // cell it came from. Up a hillside is not into a wall.
+        // cell it came from. Up a hillside is not into a wall. A piece that lies under a roof
+        // is measured from what holds it there, not from the roof: it goes on under a roof
+        // that has something under it, and meets as a wall a cell that has nothing under its
+        // ground, where it would otherwise come out on top.
         float stepHigh = max(0.6, 2.0 * radius);
         ivec2 cellNow = cellOf((position.xz - uRubble.mapLow.xz) / uRubble.mapLow.w);
-        if (groundAt(cellNow) - (position.y - radius) > stepHigh)
+        float feet = position.y - radius;
+        float feetWas = before.y - radius;
+        if (groundAt(cellNow) - feet > stepHigh)
         {
             ivec2 cellWas = cellOf((before.xz - uRubble.mapLow.xz) / uRubble.mapLow.w);
-            if (cellWas != cellNow && groundAt(cellWas) - (before.y - radius) <= stepHigh &&
-                !slopes(cellWas, cellNow - cellWas, stepHigh))
+            float heldWas = heldBy(cellWas, feetWas, stepHigh);
+            bool roofed = heldWas != groundAt(cellWas);
+            bool underNow = underAt(cellNow) > uRubble.mapLow.y - 999.0 && baseAt(cellNow) - max(feet, feetWas) > stepHigh;
+            if (cellWas != cellNow && heldWas - feetWas <= stepHigh &&
+                (roofed ? !underNow : !slopes(cellWas, cellNow - cellWas, stepHigh)))
             {
                 position.xz = before.xz;
                 velocity.xz *= -0.3;
