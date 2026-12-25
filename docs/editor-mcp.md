@@ -1640,7 +1640,7 @@ Sets the parameters of a Terrain on a node that already has one (`create_node(ki
 
 The reply has `resolution`, `mapSize`, `maxHeight`, `noiseScale`, `seed`, `materialId`, `sculpted`, `painted`, and with touches `touched`: how many of them met the ground.
 
-Errors: `no_terrain_on_node`, `material_not_found`, `bad_sculpt`, `bad_paint`, `bad_clearSculpt`, `bad_clearPaint`, `bad_read`, `too_many_samples`. A call with a touch that cannot be read, a place that is no number among them, changes nothing.
+Errors: `no_terrain_on_node`, `material_not_found`, `bad_sculpt`, `bad_paint`, `bad_clearSculpt`, `bad_clearPaint`, `bad_read`, `too_many_samples`. A touch that cannot be read, a place that is no number among them, refuses the call. A refused call changes nothing: no setting, no clearing and no touch of it is applied.
 
 See `docs/terrain.md`.
 

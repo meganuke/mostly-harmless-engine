@@ -3769,6 +3769,54 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             return errResult(request, "bad_read");
         }
+        // What can refuse the call is settled before anything is set: a refused call changes
+        // nothing. The touches are given in the world: x and z of a place, a radius, the
+        // metres a raise or a lower moves the ground, and a height for flatten.
+        const mh::Matrix4 terrainWorld = node->worldMatrix();
+        const mh::Matrix4 toTerrain = terrainWorld.inverse();
+        const float across = std::max(mh::vector3{terrainWorld.m[0], terrainWorld.m[1], terrainWorld.m[2]}.length(), 1.0e-6f);
+        const float upward = std::max(mh::vector3{terrainWorld.m[4], terrainWorld.m[5], terrainWorld.m[6]}.length(), 1.0e-6f);
+        // No more samples under all the brushes of a call than the editor works through in
+        // a few seconds, on the grid the call leaves.
+        {
+            // As setResolution and setMapSize keep what they are given.
+            const int side = params.contains("resolution") && params["resolution"].is_number_integer()
+                ? std::clamp(params["resolution"].get<int>(), mh::Terrain::kMinResolution, mh::Terrain::kMaxResolution)
+                : terrain->resolution();
+            const float mapSize = params.contains("mapSize") && params["mapSize"].is_number()
+                ? std::max(params["mapSize"].get<float>(), 0.01f)
+                : terrain->mapSize();
+            const float spacing = mapSize / static_cast<float>(std::max(side - 1, 1));
+            double samples = 0.0;
+            const auto under = [&](const Touch& touch, double cost) {
+                const double wide = std::min(2.0 * static_cast<double>(touch.radius / across) / static_cast<double>(spacing) + 2.0, static_cast<double>(side));
+                samples += wide * wide * cost;
+            };
+            for (const Touch& touch : sculpts)
+            {
+                // Smoothing reads the samples round each one.
+                under(touch, touch.mode == 2 ? 4.0 : 1.0);
+            }
+            for (const Touch& touch : paints)
+            {
+                under(touch, 1.0);
+            }
+            if (samples > 64.0e6)
+            {
+                return errResult(request, "too_many_samples");
+            }
+        }
+        const bool setsMaterial = params.contains("materialId");
+        const std::string materialId = setsMaterial ? params.value("materialId", "") : std::string{};
+        mh::Material* givenMaterial = nullptr;
+        if (!materialId.empty())
+        {
+            givenMaterial = ensureMaterialInScene(materialId) ? scene().material(materialId) : nullptr;
+            if (!givenMaterial)
+            {
+                return errResult(request, "material_not_found");
+            }
+        }
         bool needsRegen = false;
         if (params.contains("resolution") && params["resolution"].is_number_integer())
         {
@@ -3860,32 +3908,11 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             terrain->syncMaterial();
         }
-        if (params.contains("materialId"))
+        if (setsMaterial)
         {
-            const std::string materialId = params.value("materialId", "");
-            if (materialId.empty())
-            {
-                terrain->setMaterialId({});
-                terrain->setMaterial(scene().untexturedMaterial());
-                needsRegen = true;
-            }
-            else
-            {
-                if (!ensureMaterialInScene(materialId))
-                {
-                    return errResult(request, "material_not_found");
-                }
-                if (mh::Material* material = scene().material(materialId))
-                {
-                    terrain->setMaterialId(materialId);
-                    terrain->setMaterial(material);
-                    needsRegen = true;
-                }
-                else
-                {
-                    return errResult(request, "material_not_found");
-                }
-            }
+            terrain->setMaterialId(materialId);
+            terrain->setMaterial(givenMaterial ? givenMaterial : scene().untexturedMaterial());
+            needsRegen = true;
         }
         const bool forceRegen = params.value("regenerate", false);
         if (needsRegen || forceRegen)
@@ -3899,36 +3926,6 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         if (params.value("clearPaint", false))
         {
             terrain->clearPaint();
-        }
-        // The touches are given in the world: x and z of a place, a radius, the metres a
-        // raise or a lower moves the ground, and a height for flatten.
-        const mh::Matrix4 terrainWorld = node->worldMatrix();
-        const mh::Matrix4 toTerrain = terrainWorld.inverse();
-        const float across = std::max(mh::vector3{terrainWorld.m[0], terrainWorld.m[1], terrainWorld.m[2]}.length(), 1.0e-6f);
-        const float upward = std::max(mh::vector3{terrainWorld.m[4], terrainWorld.m[5], terrainWorld.m[6]}.length(), 1.0e-6f);
-        // No more samples under all the brushes of a call than the editor works through in
-        // a few seconds: a call that asks for more changes nothing.
-        {
-            const int side = terrain->resolution();
-            const float spacing = terrain->mapSize() / static_cast<float>(std::max(side - 1, 1));
-            double samples = 0.0;
-            const auto under = [&](const Touch& touch, double cost) {
-                const double wide = std::min(2.0 * static_cast<double>(touch.radius / across) / static_cast<double>(spacing) + 2.0, static_cast<double>(side));
-                samples += wide * wide * cost;
-            };
-            for (const Touch& touch : sculpts)
-            {
-                // Smoothing reads the samples round each one.
-                under(touch, touch.mode == 2 ? 4.0 : 1.0);
-            }
-            for (const Touch& touch : paints)
-            {
-                under(touch, 1.0);
-            }
-            if (samples > 64.0e6)
-            {
-                return errResult(request, "too_many_samples");
-            }
         }
         const auto inTerrain = [&](float x, float y, float z) {
             return mh::vector3{

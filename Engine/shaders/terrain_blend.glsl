@@ -1,8 +1,10 @@
 // Height and slope blend of four albedo layers. The caller supplies the
 // scalars because OpenGL uses uniforms and Vulkan uses push constants.
-// paint is the vertex colour (Terrain::paint): red, green, blue and alpha are each 1 less how
-// much of the place the first, second, third and fourth layer has. (1, 1, 1, 1), a vertex
-// nobody painted, leaves the blend as it is, and half way to it there is half the paint.
+// paint is the vertex colour (Terrain::paint): red, green and blue are each 1 less how much
+// of the place the first, second and third layer has, and alpha is 1 less how much of it is
+// painted, the fourth layer having the rest. With alpha 1 nothing is painted, whatever the
+// colour: a mesh that keeps a colour of its own there is drawn by its height and its slope.
+// Half way from a painted vertex to one that is not there is half the same paint.
 // maxHeight is the height the noise reaches: with none (a flat terrain, whatever was sculpted
 // on it) there is no blend by height, and the ground is the first layer's.
 
@@ -72,10 +74,11 @@ vec3 mhTerrainBlend(
     wRock /= sum;
     wSnow /= sum;
 
-    vec4 coat = clamp(vec4(1.0) - paint, 0.0, 1.0);
-    float painted = coat.x + coat.y + coat.z + coat.w;
-    coat /= max(painted, 1.0);
-    painted = min(painted, 1.0);
+    float painted = clamp(1.0 - paint.a, 0.0, 1.0);
+    vec3 named = clamp(vec3(1.0) - paint.rgb, 0.0, 1.0);
+    float given = named.x + named.y + named.z;
+    named *= min(1.0, painted / max(given, 1e-5));
+    vec4 coat = vec4(named, painted - min(given, painted));
     wGrass = wGrass * (1.0 - painted) + coat.x;
     wDirt = wDirt * (1.0 - painted) + coat.y;
     wRock = wRock * (1.0 - painted) + coat.z;

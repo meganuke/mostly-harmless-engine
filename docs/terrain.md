@@ -134,7 +134,7 @@ terrain->rebuildCollider();
 - A touch that moves the ground leaves the mesh without the coarse form it is drawn with from far away until `rebuildCollider()`. A touch of paint keeps it.
 - A change of `resolution` brings both edits to the new grid, each new sample taking its value from the four old ones round it.
 
-In the mesh the paint is the vertex colour: red, green, blue and alpha are each 1 less how much of the vertex the first, second, third and fourth layer has. A vertex nobody painted is white with alpha 1, and the terrain shaders leave their blend as it is there; half way between it and a painted vertex there is half of the same paint.
+In the mesh the paint is the vertex colour: red, green and blue are each 1 less how much of the vertex the first, second and third layer has, and alpha is 1 less how much of the vertex is painted; the fourth layer has the rest. A vertex nobody painted is white with alpha 1, and the terrain shaders leave their blend as it is there; half way between it and a painted vertex there is half of the same paint. With alpha 1 nothing is painted whatever the colour, so a mesh that is not a terrain's and has colours of its own in its vertices is drawn by a terrain material as one without them: by its height and its slope.
 
 The paint is drawn by a terrain material. Under any other material, which would take the vertex colour for a tint, the vertices stay white: the paint is kept, saved with the scene, and shows again when the terrain has a terrain material.
 

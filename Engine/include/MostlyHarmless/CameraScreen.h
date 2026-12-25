@@ -86,9 +86,9 @@ protected:
 
 private:
     void restoreMaterials();
-    // The texture a material had before this screen put its picture on it. Null for a
-    // material it is not shown on.
-    Texture* previousOf(const Material* material) const;
+    // Whether this screen is shown on the material, and then the texture the material had
+    // before it was: `previous` is left alone for a material it is not shown on.
+    bool keptFor(const Material* material, Texture*& previous) const;
 
     std::string m_camera;
     int m_width = 512;

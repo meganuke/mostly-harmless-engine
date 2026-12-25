@@ -145,16 +145,17 @@ void CameraScreen::missed()
     m_wait = std::max(m_every, 30) - 1;
 }
 
-Texture* CameraScreen::previousOf(const Material* material) const
+bool CameraScreen::keptFor(const Material* material, Texture*& previous) const
 {
     for (const Swap& swap : m_swaps)
     {
         if (swap.material == material)
         {
-            return swap.previous;
+            previous = swap.previous;
+            return true;
         }
     }
-    return nullptr;
+    return false;
 }
 
 void CameraScreen::shown()
@@ -235,14 +236,16 @@ void CameraScreen::prepareDraw(Node& node)
         if (!known)
         {
             // What the material had before any screen. With the picture of another screen
-            // on it (two screens on one material), that is what the other one keeps: its
-            // picture is gone when that screen is.
+            // that is shown on it too (two screens on one material), that is what the other
+            // one keeps: its picture is gone when that screen is. A picture of another
+            // screen that the game put there is what the material had, and that screen
+            // takes it out of here when it lets go of it (releaseGpu).
             Texture* before = material->albedo();
             for (const CameraScreen* other : texturedScreens())
             {
                 if (other != this && before && other->m_texture.get() == before)
                 {
-                    before = other->previousOf(material);
+                    other->keptFor(material, before);
                     break;
                 }
             }
@@ -278,6 +281,17 @@ void CameraScreen::releaseGpu()
     {
         std::vector<CameraScreen*>& screens = texturedScreens();
         screens.erase(std::remove(screens.begin(), screens.end(), this), screens.end());
+        // A screen that keeps this picture as what a material had has nothing to give back.
+        for (CameraScreen* other : screens)
+        {
+            for (Swap& swap : other->m_swaps)
+            {
+                if (swap.previous == m_texture.get())
+                {
+                    swap.previous = nullptr;
+                }
+            }
+        }
     }
     m_texture.reset();
     m_renderSystem = nullptr;

@@ -69,10 +69,11 @@ void main()
     wSnow /= sum;
 
     // What was painted there goes over the blend (terrain_blend.glsl says how it is kept).
-    vec4 coat = clamp(vec4(1.0) - vPaint, 0.0, 1.0);
-    float painted = coat.x + coat.y + coat.z + coat.w;
-    coat /= max(painted, 1.0);
-    painted = min(painted, 1.0);
+    float painted = clamp(1.0 - vPaint.a, 0.0, 1.0);
+    vec3 named = clamp(vec3(1.0) - vPaint.rgb, 0.0, 1.0);
+    float given = named.x + named.y + named.z;
+    named *= min(1.0, painted / max(given, 1e-5));
+    vec4 coat = vec4(named, painted - min(given, painted));
     wGrass = wGrass * (1.0 - painted) + coat.x;
     wDirt = wDirt * (1.0 - painted) + coat.y;
     wRock = wRock * (1.0 - painted) + coat.z;

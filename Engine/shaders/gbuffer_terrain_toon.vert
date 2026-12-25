@@ -5,8 +5,8 @@ layout(location = 1) in vec2 aTexCoord;
 layout(location = 2) in vec3 aNormal;
 layout(location = 3) in vec3 aTangent;
 layout(location = 4) in float aBitangentSign;
-// The paint (Terrain::paint): each of the four is 1 less how much of the vertex that layer
-// has. White and whole where nothing was painted.
+// The paint (Terrain::paint): red, green and blue are 1 less how much of the vertex the first
+// three layers have, alpha 1 less how much of it is painted. Whole in alpha: none.
 layout(location = 5) in vec4 aColor;
 
 uniform mat4 uMVP;

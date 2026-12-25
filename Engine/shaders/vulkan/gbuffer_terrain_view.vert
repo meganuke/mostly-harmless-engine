@@ -2,8 +2,8 @@
 
 layout(location = 0) in vec3 aPosition;
 layout(location = 2) in vec3 aNormal;
-// The paint (Terrain::paint): each of the four is 1 less how much of the vertex that layer
-// has. White and whole where nothing was painted.
+// The paint (Terrain::paint): red, green and blue are 1 less how much of the vertex the first
+// three layers have, alpha 1 less how much of it is painted. Whole in alpha: none.
 layout(location = 5) in vec4 aColor;
 
 layout(location = 0) out vec3 vN;

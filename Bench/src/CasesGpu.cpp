@@ -13051,6 +13051,23 @@ CaseResult runT62(Session* session)
             "nodes": [{"name": "Terrain", "position": [-32, 0, -32], "objects": [
                 {"type": "terrain", "resolution": 129, "mapSize": 64, "maxHeight": 0, "seed": 3, "material": "terrain_layered"}]}]})";
     }
+    // A slab ten metres across that is not the terrain's: grey in its vertices, whole in alpha.
+    mh::Mesh slab;
+    {
+        std::vector<mh::Vertex> corners(4);
+        const float places[4][2] = {{-5.f, -5.f}, {5.f, -5.f}, {5.f, 5.f}, {-5.f, 5.f}};
+        for (int i = 0; i < 4; ++i)
+        {
+            corners[static_cast<std::size_t>(i)].position = {places[i][0], 0.f, places[i][1]};
+            corners[static_cast<std::size_t>(i)].texCoord = {places[i][0] * 0.1f + 0.5f, places[i][1] * 0.1f + 0.5f};
+            corners[static_cast<std::size_t>(i)].normal = {0.f, 1.f, 0.f};
+            corners[static_cast<std::size_t>(i)].tangent = {1.f, 0.f, 0.f};
+            corners[static_cast<std::size_t>(i)].color = {0.3f, 0.3f, 0.3f};
+        }
+        slab.setVertices(corners);
+        // Both ways round: whichever the renderer takes for its front.
+        slab.setIndices({0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2});
+    }
     mh::Scene scene;
     SceneExit guard{&scene, &renderer};
     if (!written || !scene.load(scenePath, renderer, 16.f / 9.f))
@@ -13271,6 +13288,38 @@ CaseResult runT62(Session* session)
     cleared += shows(32.f, 10.f, 0.f);
     cleared += shows(32.f, 32.f, 0.f);
     result.check(taken && cleared == "ggggg", "cleared", "with the edits cleared, at five places: " + cleared + " (ggggg)");
+
+    // A mesh that is not a terrain's, with a colour of its own in its vertices and whole in
+    // alpha, under the terrain's material: its colour is no paint, and it is drawn by its
+    // height and its slope as the ground is. It lies flat a metre over a disc of snow: grass.
+    {
+        const bool snowed = terrain->paint(3, 48.f, 48.f, 8.f, 1.f, 0.f);
+        mh::GameObject* drawn = nullptr;
+        for (const auto& object : ground->objects())
+        {
+            drawn = object && object->asGameObject() ? object->asGameObject() : drawn;
+        }
+        mh::Material* layered = drawn && !drawn->materials().empty() ? drawn->material(0) : nullptr;
+        mh::Node* holder = nullptr;
+        if (layered)
+        {
+            addMesh(scene, &slab, *layered, {16.f, 1.f, 16.f});
+            holder = scene.root().children().back().get();
+        }
+        shoot("coloured-mesh");
+        const char over = shows(48.f, 48.f, 1.f);
+        const char beside = shows(54.5f, 48.f, 0.f);
+        result.check(
+            taken && snowed && holder && over == 'g' && beside == 'w',
+            "coloured mesh",
+            std::string("a slab that is grey in its vertices, under the terrain's material over a disc of snow, shows ") + over +
+                " (g), and the snow beside it " + beside + " (w)");
+        if (holder)
+        {
+            scene.destroyNode(holder);
+        }
+        terrain->clearPaint();
+    }
 
     // What a touch costs on a grid of 257 samples a side: the vertices made again and sent.
     {

@@ -289,10 +289,12 @@ bool unpackBytes(const std::string& text, std::size_t expected, std::vector<std:
 
 // The mesh's vertices for a grid of heights: places, texture coordinates, normals by the
 // heights either side (as the height field has them) and, where the ground is painted, the
-// paint in the vertex colour: red, green, blue and alpha are each 1 less how much of the
-// sample the first, second, third and fourth layer has. A vertex that is not painted is
-// white and whole, as it was before there was paint, and what lies between a painted vertex
-// and one that is not has less of the same paint, not another.
+// paint in the vertex colour: red, green and blue are each 1 less how much of the sample
+// the first, second and third layer has, and alpha is 1 less how much of it is painted, the
+// fourth layer having the rest. A vertex that is not painted is white and whole, as it was
+// before there was paint, and what lies between a painted vertex and one that is not has
+// less of the same paint, not another. Whole in alpha is not painted whatever the colour: a
+// mesh with a colour of its own under a terrain material is drawn as it was.
 std::vector<Vertex> terrainVertices(
     int n, float spacing, float uvTiles, const std::vector<float>& heights, const std::vector<float>& paint)
 {
@@ -312,7 +314,7 @@ std::vector<Vertex> terrainVertices(
             {
                 const float* p = &paint[i * 4u];
                 v.color = {1.f - clampf(p[0], 0.f, 1.f), 1.f - clampf(p[1], 0.f, 1.f), 1.f - clampf(p[2], 0.f, 1.f)};
-                v.alpha = 1.f - clampf(p[3], 0.f, 1.f);
+                v.alpha = 1.f - clampf(p[0] + p[1] + p[2] + p[3], 0.f, 1.f);
             }
             else
             {

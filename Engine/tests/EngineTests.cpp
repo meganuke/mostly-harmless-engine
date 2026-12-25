@@ -34076,7 +34076,7 @@ void testTerrainEdits()
     {
         const mh::Vertex& whole = terrain->mesh()->vertices()[40u * 65u + 20u];
         const mh::Vertex& plain = terrain->mesh()->vertices()[40u * 65u + 50u];
-        CHECK(near(whole.color.x, 1.f) && near(whole.color.y, 1.f) && near(whole.color.z, 0.f) && near(whole.alpha, 1.f));
+        CHECK(near(whole.color.x, 1.f) && near(whole.color.y, 1.f) && near(whole.color.z, 0.f) && near(whole.alpha, 0.f));
         CHECK(near(plain.color.x, 1.f) && near(plain.color.y, 1.f) && near(plain.color.z, 1.f) && near(plain.alpha, 1.f));
     }
     CHECK(terrain->paint(3, 20.f, 40.f, 2.f, 0.5f, 0.f));
@@ -34226,16 +34226,20 @@ void testTerrainEditFaults()
     CHECK(terrain->paint(2, 20.f, 40.f, 6.f, 1.f, 0.f) && terrain->painted() && !terrain->colliderStale());
     CHECK(terrain->mesh()->coarseIndexCount() == farShape);
     {
-        // The vertex colour is 1 less what each layer has, so half way from a painted vertex
-        // to one that is not there is half the same paint and none of another layer.
+        // The colour is 1 less what each of the first three layers has and the alpha 1 less
+        // how much is painted, the fourth layer having the rest: half way from a painted
+        // vertex to one that is not there is half the same paint and none of another layer.
+        // A vertex that is whole in alpha is not painted, whatever its colour.
         const mh::Vertex& whole = terrain->mesh()->vertices()[40u * 65u + 20u];
         const mh::Vertex& plain = terrain->mesh()->vertices()[40u * 65u + 50u];
-        CHECK(near(whole.color.x, 1.f) && near(whole.color.y, 1.f) && near(whole.color.z, 0.f) && near(whole.alpha, 1.f));
+        CHECK(near(whole.color.x, 1.f) && near(whole.color.y, 1.f) && near(whole.color.z, 0.f) && near(whole.alpha, 0.f));
         CHECK(near(plain.color.x, 1.f) && near(plain.color.y, 1.f) && near(plain.color.z, 1.f) && near(plain.alpha, 1.f));
-        const float between[4] = {
+        const float covered = 1.f - (whole.alpha + plain.alpha) * 0.5f;
+        float between[4] = {
             1.f - (whole.color.x + plain.color.x) * 0.5f, 1.f - (whole.color.y + plain.color.y) * 0.5f,
-            1.f - (whole.color.z + plain.color.z) * 0.5f, 1.f - (whole.alpha + plain.alpha) * 0.5f};
-        CHECK(near(between[0], 0.f) && near(between[1], 0.f) && near(between[2], 0.5f) && near(between[3], 0.f));
+            1.f - (whole.color.z + plain.color.z) * 0.5f, 0.f};
+        between[3] = covered - between[0] - between[1] - between[2];
+        CHECK(near(covered, 0.5f) && near(between[0], 0.f) && near(between[1], 0.f) && near(between[2], 0.5f) && near(between[3], 0.f));
     }
 
     // A weak brush adds up over its touches, which between beginTouches and endTouches
@@ -34252,6 +34256,7 @@ void testTerrainEditFaults()
     const float laid = 1.f - std::pow(0.999f, 500.f);
     CHECK(terrain->paintAt(50.f, 12.f, weights, amount) && near(amount, laid, 0.01f) && near(weights[1], 1.f, 0.01f));
     CHECK(near(1.f - terrain->mesh()->vertices()[12u * 65u + 50u].color.y, laid, 0.01f));
+    CHECK(near(1.f - terrain->mesh()->vertices()[12u * 65u + 50u].alpha, laid, 0.01f));
     // One more endTouches than there were beginTouches does nothing.
     terrain->endTouches();
     // The scene file's bytes keep it to a step of theirs.
@@ -34291,6 +34296,8 @@ void testTerrainEditFaults()
     terrain->setMaterial(scene.material(layered));
     terrain->regenerate();
     CHECK(near(terrain->mesh()->vertices()[40u * 65u + 20u].alpha, 0.f) && near(terrain->mesh()->vertices()[40u * 65u + 44u].color.x, 0.f));
+    // The first layer whole is as little whole in alpha as the fourth.
+    CHECK(near(terrain->mesh()->vertices()[40u * 65u + 44u].alpha, 0.f));
     terrain->clearPaint();
 
     // Touches held: the ground is where they put it, the mesh shows it at the end.
@@ -34402,6 +34409,7 @@ void testCameraScreenFaults()
         quad.setIndices({0, 1, 2, 0, 2, 3});
     }
     mh::Material shared;
+    mh::Material lent;
     mh::Texture painted;
     shared.setAlbedo(&painted);
     ScreenRenderer renderer;
@@ -34531,6 +34539,36 @@ void testCameraScreenFaults()
         renderer.cap = mh::kMaxLights;
     }
 
+    // The picture of one screen put on a material by the game, and another screen then
+    // shown on that material: when that one goes, the material has the first one's picture
+    // again.
+    const auto lentTo = [&](const char* name) {
+        mh::Node* monitor = scene.createEmptyNode(&scene.root(), name);
+        monitor->setPosition({0.f, 0.f, -5.f});
+        auto gameObject = std::make_unique<mh::GameObject>();
+        gameObject->setMesh(&quad);
+        gameObject->addMaterial(&lent);
+        monitor->attach(std::move(gameObject));
+        mh::CameraScreen* screen = scene.addCameraScreen(monitor);
+        screen->setCamera("Spy");
+        screen->setSize(16, 16);
+        screen->show(renderer, picture());
+        return monitor;
+    };
+    a->show(renderer, picture());
+    CHECK(a->texture() != nullptr);
+    lent.setAlbedo(a->texture());
+    mh::Node* third = lentTo("Third");
+    scene.draw(renderer);
+    CHECK(lent.albedo() != nullptr && lent.albedo() != a->texture());
+    scene.destroyNode(third);
+    scene.update(1.f / 60.f);
+    CHECK(lent.albedo() == a->texture());
+    // And once more, for the first one's picture to go while the other screen keeps it.
+    mh::Node* fourth = lentTo("Fourth");
+    scene.draw(renderer);
+    CHECK(lent.albedo() != nullptr && lent.albedo() != a->texture());
+
     // Two screens on one material: each puts its picture on it, and when both are gone the
     // material has the texture it had before either, whichever went first.
     a->show(renderer, picture());
@@ -34544,6 +34582,12 @@ void testCameraScreenFaults()
     scene.destroyNode(second);
     scene.update(1.f / 60.f);
     CHECK(shared.albedo() == &painted);
+
+    // The first screen is gone and its picture with it: the one that kept it for the lent
+    // material has nothing to give back, not a texture that is no more.
+    scene.destroyNode(fourth);
+    scene.update(1.f / 60.f);
+    CHECK(lent.albedo() == nullptr);
 }
 
 // A CameraScreen: what a camera sees, on a mesh's materials. The game's part (BaseGame) is

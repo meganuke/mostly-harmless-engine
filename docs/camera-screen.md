@@ -10,7 +10,7 @@ To set one up in the editor through MCP, see `guide(topic="lights-camera")`.
 - The camera is any camera of the scene, named by its node: the first camera on an active node of that name, whatever other node has the name. It need not be the one the game is seen through. Turn it off (`"enabled": false`) or give it a priority after the main camera's so that it never is: it draws for its screen either way.
 - For each picture the game draws one frame more from that camera, before the frame the window shows: every pass of a frame, with no UI. That frame is not shown. It is drawn at the window's size, in the shape of the screen (`width` over `height`), and brought to the screen's size.
 - The picture is of the same moment as the frame the window shows. A screen that is in its own camera's view shows in it the picture it had the frame before, smaller each time.
-- A material shared with other meshes shows the picture on all of them. Give the screen a material of its own. Two screens on one material each put their picture on it, and the one drawn last shows; when both are gone the material has the texture it had before either.
+- A material shared with other meshes shows the picture on all of them. Give the screen a material of its own. Two screens on one material each put their picture on it, and the one drawn last shows; when both are gone the material has the texture it had before either. A material that has another screen's `texture()` because a behaviour put it there gets that picture back when the screen shown on it goes, or nothing if that picture is gone by then.
 - It draws while the game runs, for the scene the game shows. In the editor the mesh shows its own material.
 
 ## What a picture costs
