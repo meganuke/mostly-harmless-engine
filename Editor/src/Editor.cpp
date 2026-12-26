@@ -145,6 +145,7 @@ constexpr GLenum GL_UNSIGNED_BYTE = 0x1401;
 #include <memory>
 #include <optional>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <utility>
 #include <vector>
@@ -285,9 +286,47 @@ bool particlesPlayingOverride(const nlohmann::json& instance, const nlohmann::js
     }
 }
 
+// True for the change of a linked instance that says which frame a sprite shows. Read from
+// the instance's prefab as above: "frame" is a sprite's when the object there is one.
+bool spriteFrameOverride(const nlohmann::json& instance, const nlohmann::json& op, const PrefabReader& reader)
+{
+    if (!reader || !op.is_object() || !op.contains("path") || !op["path"].is_string()
+        || !instance.contains("prefab") || !instance["prefab"].is_string())
+    {
+        return false;
+    }
+    const std::string& path = op["path"].get_ref<const std::string&>();
+    constexpr const char* kEnd = "/frame";
+    constexpr std::size_t kEndLength = 6;
+    if (path.size() <= kEndLength || path.compare(path.size() - kEndLength, kEndLength, kEnd) != 0)
+    {
+        return false;
+    }
+    const nlohmann::json* prefab = reader(instance["prefab"].get_ref<const std::string&>());
+    if (!prefab)
+    {
+        return false;
+    }
+    try
+    {
+        const nlohmann::json::json_pointer at(path.substr(0, path.size() - kEndLength));
+        if (!prefab->contains(at))
+        {
+            return false;
+        }
+        const nlohmann::json& object = prefab->at(at);
+        return object.is_object() && object.value("type", "") == "sprite";
+    }
+    catch (const std::exception&)
+    {
+        return false;
+    }
+}
+
 // Takes out of a linked instance's changes those that are not edits: whether a particle
-// emitter is playing and, with `times`, the time of an Animator.
-void eraseInstanceTransients(nlohmann::json& node, const PrefabReader& reader, bool times)
+// emitter is playing and, with `playback`, all that playback moves: the poses under the
+// instance, the time of an Animator, whether an object is playing and a sprite's frame.
+void eraseInstanceTransients(nlohmann::json& node, const PrefabReader& reader, bool playback)
 {
     if (!node.contains("prefab") || !node.contains("overrides") || !node["overrides"].is_array())
     {
@@ -296,7 +335,8 @@ void eraseInstanceTransients(nlohmann::json& node, const PrefabReader& reader, b
     nlohmann::json kept = nlohmann::json::array();
     for (auto& op : node["overrides"])
     {
-        if ((times && poseOverrideKind(op) == 2) || particlesPlayingOverride(node, op, reader))
+        if ((playback && (poseOverrideKind(op) != 0 || spriteFrameOverride(node, op, reader)))
+            || particlesPlayingOverride(node, op, reader))
         {
             continue;
         }
@@ -339,16 +379,21 @@ void eraseParticlesPlaying(nlohmann::json& node, const PrefabReader& reader)
     }
 }
 
-// Compare-only. Stored snapshots keep time and playing so a restore does not
-// restart a clip at frame 0 or force particles back on.
-void normalizeHistoryNode(nlohmann::json& node, const PrefabReader& reader)
+// Takes out of a node's export what playback moves in the editor while nothing is edited:
+// the pose of every node, the time of an Animator, the frame of a sprite, and whether an
+// Animator, a sprite, a sound or a particle emitter is playing. For asking whether the
+// scene differs from the one that was saved: an edit of one of these is told by the
+// history (Editor::sceneEditedSinceBaseline), and a scene with an Animator that plays is
+// never twice the same in them.
+void erasePlayback(nlohmann::json& node, const PrefabReader& reader)
 {
     if (!node.is_object())
     {
         return;
     }
-    // A linked instance: the time of an Animator in it and whether an emitter in it is
-    // playing are among its changes.
+    node.erase("position");
+    node.erase("rotation");
+    node.erase("scale");
     eraseInstanceTransients(node, reader, true);
     if (node.contains("objects") && node["objects"].is_array())
     {
@@ -359,13 +404,19 @@ void normalizeHistoryNode(nlohmann::json& node, const PrefabReader& reader)
                 continue;
             }
             const std::string type = object.value("type", "");
-            if (type == "particles")
+            if (type == "particles" || type == "sound")
             {
                 object.erase("playing");
             }
             else if (type == "animator")
             {
+                object.erase("playing");
                 object.erase("time");
+            }
+            else if (type == "sprite")
+            {
+                object.erase("playing");
+                object.erase("frame");
             }
         }
     }
@@ -373,34 +424,198 @@ void normalizeHistoryNode(nlohmann::json& node, const PrefabReader& reader)
     {
         for (auto& child : node["children"])
         {
-            normalizeHistoryNode(child, reader);
+            erasePlayback(child, reader);
         }
     }
 }
 
+// The history holds two exports as the same when they differ only in the time of an
+// Animator and in whether a particle emitter is playing: playback moves both, and the
+// snapshots it keeps have them so a restore does not restart a clip at frame 0 or force
+// particles back on. In a linked instance the two are among its changes.
+
+// The key of one of a node's objects that the history leaves out, or null.
+const char* historyTransientKey(const nlohmann::json& object)
+{
+    const auto type = object.find("type");
+    if (type == object.end() || !type->is_string())
+    {
+        return nullptr;
+    }
+    const std::string& name = type->get_ref<const std::string&>();
+    if (name == "particles")
+    {
+        return "playing";
+    }
+    return name == "animator" ? "time" : nullptr;
+}
+
+// Whether two of a node's objects are the same but for that key.
+bool historyObjectSame(const nlohmann::json& a, const nlohmann::json& b)
+{
+    if (!a.is_object() || !b.is_object())
+    {
+        return a == b;
+    }
+    const char* dropA = historyTransientKey(a);
+    const char* dropB = historyTransientKey(b);
+    std::size_t kept = 0;
+    for (auto it = a.begin(); it != a.end(); ++it)
+    {
+        if (dropA && it.key() == dropA)
+        {
+            continue;
+        }
+        ++kept;
+        if (dropB && it.key() == dropB)
+        {
+            return false;
+        }
+        const auto other = b.find(it.key());
+        if (other == b.end() || *other != it.value())
+        {
+            return false;
+        }
+    }
+    return kept == b.size() - ((dropB && b.contains(dropB)) ? 1u : 0u);
+}
+
+// What the history compares under a node's "overrides": the changes of a linked instance
+// that are edits, or what the node has there when it is no instance's list.
+struct HistoryOverrides
+{
+    bool present = false;
+    bool instance = false;
+    std::vector<const nlohmann::json*> kept;
+    const nlohmann::json* raw = nullptr;
+};
+
+HistoryOverrides historyOverrides(const nlohmann::json& node, const PrefabReader& reader)
+{
+    HistoryOverrides out;
+    const auto list = node.find("overrides");
+    if (list == node.end())
+    {
+        return out;
+    }
+    if (!node.contains("prefab") || !list->is_array())
+    {
+        out.present = true;
+        out.raw = &*list;
+        return out;
+    }
+    out.instance = true;
+    for (const auto& op : *list)
+    {
+        if (poseOverrideKind(op) != 2 && !particlesPlayingOverride(node, op, reader))
+        {
+            out.kept.push_back(&op);
+        }
+    }
+    out.present = !out.kept.empty();
+    return out;
+}
+
+// Whether two nodes are the same for the history. It compares them as they are: a copy
+// of the scene to take the keys out of costs about what the frame's whole export does, and
+// this is asked in every frame in which playback moved something.
+bool historyNodeSame(const nlohmann::json& a, const nlohmann::json& b, const PrefabReader& reader)
+{
+    if (!a.is_object() || !b.is_object())
+    {
+        return a == b;
+    }
+    std::size_t others = 0;
+    for (auto it = a.begin(); it != a.end(); ++it)
+    {
+        const std::string& key = it.key();
+        if (key == "overrides")
+        {
+            continue;
+        }
+        ++others;
+        const auto found = b.find(key);
+        if (found == b.end())
+        {
+            return false;
+        }
+        const nlohmann::json& left = it.value();
+        const nlohmann::json& right = *found;
+        const bool objects = key == "objects";
+        if ((objects || key == "children") && (left.is_array() || right.is_array()))
+        {
+            if (!left.is_array() || !right.is_array() || left.size() != right.size())
+            {
+                return false;
+            }
+            for (std::size_t i = 0; i < left.size(); ++i)
+            {
+                if (!(objects ? historyObjectSame(left[i], right[i]) : historyNodeSame(left[i], right[i], reader)))
+                {
+                    return false;
+                }
+            }
+            continue;
+        }
+        if (left != right)
+        {
+            return false;
+        }
+    }
+    if (others != b.size() - (b.contains("overrides") ? 1u : 0u))
+    {
+        return false;
+    }
+    const HistoryOverrides mine = historyOverrides(a, reader);
+    const HistoryOverrides theirs = historyOverrides(b, reader);
+    if (mine.present != theirs.present)
+    {
+        return false;
+    }
+    if (!mine.present)
+    {
+        return true;
+    }
+    if (!mine.instance || !theirs.instance)
+    {
+        // One of them at least is no instance's list. Both as they are, or the two differ:
+        // an instance's list is an array on a node with a link, and the other is not that.
+        return !mine.instance && !theirs.instance && *mine.raw == *theirs.raw;
+    }
+    if (mine.kept.size() != theirs.kept.size())
+    {
+        return false;
+    }
+    for (std::size_t i = 0; i < mine.kept.size(); ++i)
+    {
+        if (*mine.kept[i] != *theirs.kept[i])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Whether two lists of nodes are the same for the history.
 bool historyNodesSame(const nlohmann::json& a, const nlohmann::json& b, const PrefabReader& reader)
 {
     if (a == b)
     {
         return true;
     }
-    nlohmann::json left = a;
-    nlohmann::json right = b;
-    if (left.is_array())
+    // Not two lists: nothing is taken out of either, and they are not the same.
+    if (!a.is_array() || !b.is_array() || a.size() != b.size())
     {
-        for (auto& node : left)
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i)
+    {
+        if (!historyNodeSame(a[i], b[i], reader))
         {
-            normalizeHistoryNode(node, reader);
+            return false;
         }
     }
-    if (right.is_array())
-    {
-        for (auto& node : right)
-        {
-            normalizeHistoryNode(node, reader);
-        }
-    }
-    return left == right;
+    return true;
 }
 
 void copyPoseFields(const nlohmann::json& from, nlohmann::json& to)
@@ -10292,8 +10507,15 @@ void Editor::drawAssetLibrary()
     }
     else
     {
-        ImGui::BeginChild("##assetLibraryList", ImVec2(0.f, 0.f), false);
+        // False while the panel is collapsed or is a tab behind another: its rows are still
+        // inside its clip rectangle then, and none of them is in view.
+        const bool listShown = ImGui::BeginChild("##assetLibraryList", ImVec2(0.f, 0.f), false);
         ensureHelperIconTextures();
+        // The picture of a texture reads its whole image, and a project can list thousands:
+        // only the rows in view get one, and new ones take a few milliseconds of each frame
+        // (one at least, however long it takes to read).
+        constexpr double kPictureSeconds = 0.008;
+        double pictureSeconds = 0.0;
         for (const ListedAsset& row : listed)
         {
             const int i = row.index;
@@ -10375,15 +10597,19 @@ void Editor::drawAssetLibrary()
             const ImVec2 thumbMin(rowPos.x + 4.f, rowPos.y + 4.f);
             const ImVec2 thumbMax(thumbMin.x + 32.f, thumbMin.y + 32.f);
             bool drewThumb = false;
-            if (asset.type == "texture" && !asset.file.empty())
+            if (asset.type == "texture" && !asset.file.empty() && listShown
+                && ImGui::IsRectVisible(thumbMin, thumbMax)
+                && (pictureSeconds < kPictureSeconds || g_libraryThumbs.count(asset.file) != 0))
             {
                 std::filesystem::path path = pathFromUtf8(asset.file);
                 if (path.is_relative())
                 {
                     path = scene().sourcePath().parent_path() / path;
                 }
+                const auto pictureStart = std::chrono::steady_clock::now();
                 const LibraryThumbView thumb =
                     libraryTextureThumb(asset.file, path, colorSpaceFromJsonId(asset.colorSpace));
+                pictureSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - pictureStart).count();
                 if (thumb.texture != 0)
                 {
                     drawList->AddImage(
@@ -13707,6 +13933,7 @@ bool Editor::overwriteSelectedPrefab(const std::string& prefabId, bool asUi, std
     if (m_prefabEdit && !m_prefabEditIsUi && m_prefabEditId == prefabId)
     {
         m_prefabEditBaseline = nodeJson;
+        m_sceneBaselineRevision = m_historyCurrent.sceneRevision;
     }
     for (int i = 0; i < static_cast<int>(m_library.assets().size()); ++i)
     {
@@ -13860,6 +14087,11 @@ bool Editor::openSceneIsDirty()
         return true;
     }
 
+    // An edit the history holds and undo has not taken back.
+    if (sceneEditedSinceBaseline())
+    {
+        return true;
+    }
     nlohmann::json now = nlohmann::json::array();
     for (const auto& child : scene().root().children())
     {
@@ -13869,13 +14101,17 @@ bool Editor::openSceneIsDirty()
         }
     }
     nlohmann::json baseline = m_sceneBaselineNodes;
+    // And anything else that is not as it was saved, but for what playback moves: an
+    // Animator that plays in the editor moves its time and the bones it drives in every
+    // frame, so with those in the scene would never be as saved. An edit of one of them
+    // is a step of the history, asked above.
     for (auto& node : now)
     {
-        eraseParticlesPlaying(node, [this](const std::string& id) { return prefabFile(id); });
+        erasePlayback(node, [this](const std::string& id) { return prefabFile(id); });
     }
     for (auto& node : baseline)
     {
-        eraseParticlesPlaying(node, [this](const std::string& id) { return prefabFile(id); });
+        erasePlayback(node, [this](const std::string& id) { return prefabFile(id); });
     }
     if (now != baseline)
     {
@@ -13966,6 +14202,24 @@ void Editor::captureSceneBaseline()
     m_sceneBaselineLevelScriptFields = scene().levelScriptFields();
     m_sceneBaselinePools = scene().scenePoolsJson();
     resetEditorHistory();
+    m_sceneBaselineRevision = m_historyCurrent.sceneRevision;
+}
+
+bool Editor::sceneEditedSinceBaseline() const
+{
+    return m_historyReady && m_historyCurrent.sceneRevision != m_sceneBaselineRevision;
+}
+
+bool Editor::mcpSceneDirty()
+{
+    commitEditorHistory();
+    return openSceneIsDirty();
+}
+
+bool Editor::mcpPrefabDirty()
+{
+    commitEditorHistory();
+    return prefabEditIsDirty();
 }
 
 Editor::EditorHistoryState Editor::captureEditorState()
@@ -14031,6 +14285,7 @@ void Editor::resetEditorHistory()
     m_historyGestureTransform = false;
     m_historyPoseWrite = false;
     m_historyCurrent = captureEditorState();
+    m_historyCurrent.sceneRevision = m_sceneRevisionNext++;
     m_historyFrameStartNodes = m_historyCurrent.nodes;
     m_historyFrameEndNodes = m_historyCurrent.nodes;
     m_historyFrameEndValid = true;
@@ -14071,6 +14326,12 @@ bool Editor::historyUiContentSame(const EditorHistoryState& a, const EditorHisto
 
 bool Editor::historyDocumentSame(const EditorHistoryState& a, const EditorHistoryState& b) const
 {
+    return historySceneSame(a, b) && a.uiOpen == b.uiOpen && a.uiPath == b.uiPath
+        && a.uiDiskDirty == b.uiDiskDirty && historyUiContentSame(a, b);
+}
+
+bool Editor::historySceneSame(const EditorHistoryState& a, const EditorHistoryState& b) const
+{
     return historyNodesSame(a.nodes, b.nodes, [this](const std::string& id) { return prefabFile(id); }) && a.physicsEnabled == b.physicsEnabled
         && sameVec3(a.ambient, b.ambient) && sameSky(a.sky, b.sky) && sameSkyImage(a.skyImage, b.skyImage)
         && sameSoftToon(a.softToon, b.softToon) && sameWatercolor(a.watercolor, b.watercolor)
@@ -14080,9 +14341,7 @@ bool Editor::historyDocumentSame(const EditorHistoryState& a, const EditorHistor
         && a.visualStyle == b.visualStyle && a.indirectBounces == b.indirectBounces
         && a.virtualMemoryMb == b.virtualMemoryMb && a.virtualMeshOcclusion == b.virtualMeshOcclusion
         && a.levelScript == b.levelScript
-        && a.levelScriptFields == b.levelScriptFields && a.scenePools == b.scenePools
-        && a.uiOpen == b.uiOpen && a.uiPath == b.uiPath
-        && a.uiDiskDirty == b.uiDiskDirty && historyUiContentSame(a, b);
+        && a.levelScriptFields == b.levelScriptFields && a.scenePools == b.scenePools;
 }
 
 bool Editor::historyGestureActive() const
@@ -14119,6 +14378,8 @@ void Editor::rebaseEditorHistory()
         return;
     }
     EditorHistoryState now = captureEditorState();
+    // Playback is no edit: the state it is folded into keeps its number.
+    now.sceneRevision = m_historyCurrent.sceneRevision;
     // Scene playback landed after the previous frame. Fold that pose into an
     // open text or UI gesture so releasing the field does not undo the clip.
     if (m_historyGesture && !m_historyGestureTransform && m_historyFrameEndValid)
@@ -14132,17 +14393,21 @@ void Editor::rebaseEditorHistory()
             m_historyGestureBefore.nodes = std::move(posed);
         }
     }
-    m_historyFrameStartNodes = now.nodes;
+    // The frame's first nodes are `now`'s: taken from it where the history does not keep
+    // it, since a copy of the scene's export costs about what the export does.
     if (m_historyGesture)
     {
+        m_historyFrameStartNodes = std::move(now.nodes);
         return;
     }
     if (!historyDocumentSame(now, m_historyCurrent))
     {
+        m_historyFrameStartNodes = now.nodes;
         m_historyCurrent = std::move(now);
         return;
     }
     notePlaybackHistory(now);
+    m_historyFrameStartNodes = std::move(now.nodes);
 }
 
 void Editor::commitEditorHistory()
@@ -14154,7 +14419,9 @@ void Editor::commitEditorHistory()
     }
 
     EditorHistoryState now = captureEditorState();
-    m_historyFrameEndNodes = now.nodes;
+    now.sceneRevision = m_historyCurrent.sceneRevision;
+    // The frame's last nodes (m_historyFrameEndNodes) are `now`'s. They are taken from it
+    // on the way out, where the history does not keep it, and copied where it does.
     m_historyFrameEndValid = true;
 
     const bool gesture = historyGestureActive();
@@ -14162,13 +14429,28 @@ void Editor::commitEditorHistory()
     const bool ignorePose = m_historyPoseWrite && !transformTool;
     m_historyPoseWrite = false;
 
-    auto sameAs = [&](const EditorHistoryState& baseline) {
-        EditorHistoryState compare = now;
-        if (ignorePose)
+    // What the frame left, to hold against `baseline`: `now` itself, or `now` with the
+    // poses of `baseline` when the frame wrote poses that are no edit (a clip's preview).
+    // Only that case copies it.
+    EditorHistoryState posed;
+    const auto against = [&](const EditorHistoryState& baseline) -> const EditorHistoryState& {
+        if (!ignorePose)
         {
-            copyPoseFieldsArray(baseline.nodes, compare.nodes);
+            return now;
         }
-        return historyDocumentSame(compare, baseline);
+        posed = now;
+        copyPoseFieldsArray(baseline.nodes, posed.nodes);
+        return posed;
+    };
+    // `now` becomes the current state after an edit. It takes a new number when the edit
+    // changed the scene, `held` being what the frame left and `baseline` what it had.
+    const auto keep = [&](const EditorHistoryState& held, const EditorHistoryState& baseline) {
+        if (!historySceneSame(held, baseline))
+        {
+            now.sceneRevision = m_sceneRevisionNext++;
+        }
+        m_historyFrameEndNodes = now.nodes;
+        m_historyCurrent = std::move(now);
     };
 
     if (gesture)
@@ -14187,37 +14469,42 @@ void Editor::commitEditorHistory()
         {
             m_historyGestureTransform = true;
         }
-        if (sameAs(m_historyGestureBefore))
+        if (historyDocumentSame(against(m_historyGestureBefore), m_historyGestureBefore))
         {
             notePlaybackHistory(now);
         }
+        m_historyFrameEndNodes = std::move(now.nodes);
         return;
     }
 
     if (m_historyGesture)
     {
-        const bool same = sameAs(m_historyGestureBefore);
+        const EditorHistoryState& held = against(m_historyGestureBefore);
+        const bool same = historyDocumentSame(held, m_historyGestureBefore);
         m_historyGesture = false;
         m_historyGestureTransform = false;
         if (!same)
         {
             pushEditorHistory(m_historyUndo, m_historyGestureBefore);
             m_historyRedo.clear();
-            m_historyCurrent = std::move(now);
+            keep(held, m_historyGestureBefore);
             return;
         }
         notePlaybackHistory(now);
+        m_historyFrameEndNodes = std::move(now.nodes);
         return;
     }
 
-    if (!sameAs(m_historyCurrent))
+    const EditorHistoryState& held = against(m_historyCurrent);
+    if (!historyDocumentSame(held, m_historyCurrent))
     {
         pushEditorHistory(m_historyUndo, m_historyCurrent);
         m_historyRedo.clear();
-        m_historyCurrent = std::move(now);
+        keep(held, m_historyCurrent);
         return;
     }
     notePlaybackHistory(now);
+    m_historyFrameEndNodes = std::move(now.nodes);
 }
 
 void Editor::restoreHistoryNodes(const EditorHistoryState& state)
@@ -14849,11 +15136,16 @@ bool Editor::prefabEditIsDirty()
     {
         return true;
     }
+    if (sceneEditedSinceBaseline())
+    {
+        return true;
+    }
     nlohmann::json now = scene().exportNode(*root);
     nlohmann::json baseline = m_prefabEditBaseline;
-    // Once play-out flips playing false and would false-dirty the prefab.
-    eraseParticlesPlaying(now, [this](const std::string& id) { return prefabFile(id); });
-    eraseParticlesPlaying(baseline, [this](const std::string& id) { return prefabFile(id); });
+    // As Editor::openSceneIsDirty: what playback moves is left out of both. An emitter
+    // that played out and a clip that plays would have the prefab never as saved.
+    erasePlayback(now, [this](const std::string& id) { return prefabFile(id); });
+    erasePlayback(baseline, [this](const std::string& id) { return prefabFile(id); });
     return now != baseline;
 }
 
@@ -15250,6 +15542,7 @@ void Editor::savePrefabEdit()
         return;
     }
     m_prefabEditBaseline = nodeJson;
+    m_sceneBaselineRevision = m_historyCurrent.sceneRevision;
     m_prefabIsUiCache[m_prefabEditId] = false;
     // The scene keeps what it read of each prefab's file. Without this the scene loaded when
     // the edit closes would build its linked instances from the file as it was.

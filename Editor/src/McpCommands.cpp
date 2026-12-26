@@ -14003,7 +14003,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         }
         const bool forceDiscard =
             params.contains("force") && params["force"].is_boolean() && params["force"].get<bool>();
-        if (openSceneIsDirty() && !forceDiscard)
+        if (mcpSceneDirty() && !forceDiscard)
         {
             return errResult(request, "scene_dirty");
         }
@@ -14053,7 +14053,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         }
         const bool forceDiscard =
             params.contains("force") && params["force"].is_boolean() && params["force"].get<bool>();
-        if (openSceneIsDirty() && !forceDiscard)
+        if (mcpSceneDirty() && !forceDiscard)
         {
             return errResult(request, "scene_dirty");
         }
@@ -15527,7 +15527,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"visualStyles", styles},
              {"openScene",
               {{"path", openPath},
-               {"dirty", openSceneIsDirty()},
+               {"dirty", mcpSceneDirty()},
                {"prefabEdit", m_prefabEdit},
                {"visualStyle", mh::visualStyleJsonId(scene().visualStyle())}}}});
     }
@@ -15623,7 +15623,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         const mh::VirtualGeometryStats virtualStats = scene().virtualGeometryStats();
         return okResult(
             request,
-            {{"dirty", openSceneIsDirty()},
+            {{"dirty", mcpSceneDirty()},
              {"path", path},
              {"prefabEdit", m_prefabEdit},
              {"visualStyle", mh::visualStyleJsonId(scene().visualStyle())},
@@ -16411,7 +16411,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             return errResult(request, "no_scene_path");
         }
-        if (openSceneIsDirty())
+        if (mcpSceneDirty())
         {
             // The scene is unloaded while the prefab is open and read again from its file after.
             if (!params.contains("saveScene"))
@@ -16425,7 +16425,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 {
                     saveUiDocument();
                 }
-                if (openSceneIsDirty())
+                if (mcpSceneDirty())
                 {
                     return errResult(request, "scene_save_failed");
                 }
@@ -16450,8 +16450,11 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             return errResult(request, "not_editing_prefab");
         }
+        // What earlier commands of this frame changed becomes a step first: the prefab is
+        // then as saved at that step, and not one step before what its file holds.
+        commitEditorHistory();
         savePrefabEdit();
-        if (prefabEditIsDirty())
+        if (mcpPrefabDirty())
         {
             // A world prefab is one node with what hangs from it: no node, or two beside each
             // other under the root, cannot be written.
@@ -16471,7 +16474,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             return errResult(request, "bad_discard");
         }
         const bool discard = params.value("discard", false);
-        if (prefabEditIsDirty() && !discard)
+        if (mcpPrefabDirty() && !discard)
         {
             return errResult(request, "prefab_dirty");
         }

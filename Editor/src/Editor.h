@@ -569,6 +569,11 @@ private:
         int selectedUiWidget = -1;
         int selectedUiAtlas = -1;
         int selectedUiSprite = -1;
+        // Which state of the scene this is. An edit of the scene (its nodes or its
+        // settings) gives the state a new number. Playback folded into a state and a
+        // change of the UI document alone leave it its number, and undo and redo bring
+        // the number back with the state.
+        std::uint64_t sceneRevision = 0;
     };
 
     EditorHistoryState captureEditorState();
@@ -585,6 +590,16 @@ private:
     void notePlaybackHistory(const EditorHistoryState& now);
     bool historyGestureActive() const;
     bool historyDocumentSame(const EditorHistoryState& a, const EditorHistoryState& b) const;
+    // The part of historyDocumentSame that is the scene: its nodes and its settings.
+    bool historySceneSame(const EditorHistoryState& a, const EditorHistoryState& b) const;
+    // True when the history holds an edit of the scene (or of the prefab being edited)
+    // made since it was loaded or last saved, and not taken back by undo.
+    bool sceneEditedSinceBaseline() const;
+    // What an MCP command answers as dirty. What the frame's earlier commands changed is
+    // made a step of the history first: the history is what tells a moved node from one
+    // that playback moves.
+    bool mcpSceneDirty();
+    bool mcpPrefabDirty();
     bool historyUiContentSame(const EditorHistoryState& a, const EditorHistoryState& b) const;
     void copyEditorSelection();
     void pasteEditorClipboard();
@@ -1112,6 +1127,10 @@ private:
     nlohmann::json m_sceneBaselinePools = nlohmann::json::array();
     // False after New Scene / disposable shell until a successful Save or Open.
     bool m_sceneDiskSynced = true;
+    // The number the next state of the scene takes (EditorHistoryState::sceneRevision),
+    // and the one of the state that was loaded or last saved.
+    std::uint64_t m_sceneRevisionNext = 1;
+    std::uint64_t m_sceneBaselineRevision = 0;
 
     EditorHistoryState m_historyCurrent;
     std::vector<EditorHistoryState> m_historyUndo;

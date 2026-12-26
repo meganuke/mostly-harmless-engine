@@ -193,6 +193,12 @@ Returns the state of the open scene. It takes no arguments.
 
 Returns `dirty` (the scene has unsaved changes), `path`, `prefabEdit`, `visualStyle`, `levelScript`, `pools` and `virtualGeometry`.
 
+`dirty` is true when the scene holds an edit made since it was opened or last saved, and `undo` has not taken it back. It is also true when the scene differs from the saved one in something no step of the history accounts for, and for a scene that has no file yet.
+
+- What plays in the editor is not a change: the time of an Animator and the bones it poses, the nodes a spring bone or a tail moves, the frame of a sprite, and whether an Animator, a sprite, a sound or a particle emitter is playing. Saving writes them as they are at that moment.
+- A node moved and moved back by hand is still an edit: `undo` is what returns the scene to the saved one.
+- The same holds for every `dirty` and for `scene_dirty` and `prefab_dirty` in the other tools.
+
 `virtualGeometry` is what the view's Virtual geometry (`set_virtual_geometry`) came to in the last frames:
 
 | Key | Meaning |
@@ -3744,7 +3750,7 @@ Takes back the last change to the open scene or UI document, as Ctrl+Z does.
 | --- | --- | --- |
 | `steps` | int, 1 to 64, default 1 | How many steps to take back. |
 
-- A step is what one frame of the editor changed: one tool call, or several that were flushed in the same frame. A call first closes the step of what earlier commands of its frame changed.
+- A step is what one frame of the editor changed: one tool call, or several that were flushed in the same frame. A call first closes the step of what earlier commands of its frame changed, and so does a call that answers whether the scene or the prefab is dirty (`get_scene_state`, `get_project_info`, `load_scene`, `new_scene`, `edit_prefab`, `save_prefab_edit`, `close_prefab_edit`).
 - Opening or saving a scene, and entering or leaving a prefab edit, empty the list.
 - The asset library, project settings and input actions are not in it.
 
