@@ -80,6 +80,11 @@ on an RTX 3070 at 1080p.*
 
 *`Content/LightTest.json`, in the repository: a hall with 508 lights.*
 
+![A ruined hall drawn as virtualized geometry: the frame, then the clusters it is drawn from, each in a colour](docs/images/virtual-geometry.gif)
+
+*Virtualized geometry: a hall of 45 million triangles, of which a frame draws about 780,000.
+The second half shows the clusters that frame is drawn from, each in a colour.*
+
 - Deferred rendering with point, spot and directional lights, up to 512 a frame on OpenGL
   and Vulkan.
 - Shadows in an atlas with a cache, cascades for the sun, soft penumbras (PCSS) and point-light

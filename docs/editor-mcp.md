@@ -231,6 +231,8 @@ Loads a `world3d` or `world2d` scene JSON file under `Content`.
 
 Errors: `scene_dirty` when the open scene has unsaved changes and `force` is not set, `path_required` for an empty path, `prefab_edit_active` while a prefab is open for editing.
 
+The call answers when the scene is loaded. Until then the editor's window shows `Loading <file> ...`.
+
 ### `new_scene`
 
 Creates a new unsaved world scene.

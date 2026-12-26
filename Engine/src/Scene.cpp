@@ -64,6 +64,8 @@
 #include "MostlyHarmless/VisualStyle.h"
 #include "Platform.h"
 
+#include "DecodeAhead.h"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -599,6 +601,25 @@ bool compressedTextureReady(RenderSystem& renderSystem, const std::filesystem::p
     return renderSystem.supportsCompressedTextures() && compressedCopyReady(texturePath, space);
 }
 
+// A compressed copy that was read, as a texture. Null when the GPU refuses it.
+std::unique_ptr<Texture> createTextureOfCopy(
+    RenderSystem& renderSystem,
+    const std::filesystem::path& texturePath,
+    const CompressedImage& compressed)
+{
+    auto texture = renderSystem.createCompressedTexture(compressed);
+    if (texture)
+    {
+        logInfo(
+            "Loaded compressed texture %s (%dx%d, %zu levels)",
+            pathToUtf8(texturePath).c_str(),
+            compressed.width,
+            compressed.height,
+            compressed.levels.size());
+    }
+    return texture;
+}
+
 // The compressed copy as a texture, or null to make the caller decode the image.
 std::unique_ptr<Texture> createCompressedMaterialTexture(
     RenderSystem& renderSystem,
@@ -614,17 +635,7 @@ std::unique_ptr<Texture> createCompressedMaterialTexture(
     {
         return nullptr;
     }
-    auto texture = renderSystem.createCompressedTexture(compressed);
-    if (texture)
-    {
-        logInfo(
-            "Loaded compressed texture %s (%dx%d, %zu levels)",
-            pathToUtf8(texturePath).c_str(),
-            compressed.width,
-            compressed.height,
-            compressed.levels.size());
-    }
-    return texture;
+    return createTextureOfCopy(renderSystem, texturePath, compressed);
 }
 
 LightType lightTypeFromName(const std::string& name)
@@ -747,6 +758,104 @@ const std::string& textureShareKey(
     return found->second;
 }
 
+// The pictures that were read and wait their turn to become textures stay under this many
+// bytes, decoded images and compressed copies together: past it the threads that read stop
+// until the thread that loads the scene catches up.
+constexpr std::size_t kDecodedAheadBytes = std::size_t(256) << 20;
+
+unsigned sceneLoadThreads(std::size_t jobs);
+
+// The files of a scene that is being loaded, read on other threads ahead of the thread
+// that makes their meshes and textures, in the order that thread asks for them.
+struct SceneFilesAhead
+{
+    enum class Kind : std::uint8_t
+    {
+        Mesh,
+        Image, // a picture's pixels
+        Copy,  // a picture's compressed copy, which the GPU gets as it is
+    };
+    struct Job
+    {
+        Kind kind = Kind::Mesh;
+        std::filesystem::path path; // of the mesh, or of the picture a material names
+        ColorSpace space = ColorSpace::sRGB;
+    };
+    // What one file gave. Its part is empty when the file could not be read.
+    struct Decoded
+    {
+        Kind kind = Kind::Mesh;
+        std::unique_ptr<Asset> mesh;
+        Image image;
+        CompressedImage copy;
+    };
+
+    std::vector<Job> jobs;
+    std::unordered_map<std::string, std::size_t> pictures; // the job of a picture, by imageCacheKey
+    std::unique_ptr<DecodeAhead<Decoded>> ahead;
+
+    // After the jobs are listed, and before the first of them is asked for.
+    void start(std::size_t cap = kDecodedAheadBytes)
+    {
+        ahead = std::make_unique<DecodeAhead<Decoded>>(
+            jobs.size(),
+            sceneLoadThreads(jobs.size()),
+            cap,
+            [this](std::size_t job) {
+                const Job& from = jobs[job];
+                Decoded file;
+                file.kind = from.kind;
+                try
+                {
+                    if (from.kind == Kind::Mesh)
+                    {
+                        file.mesh = Asset::load(from.path);
+                    }
+                    else if (from.kind == Kind::Image)
+                    {
+                        if (!loadImage(from.path, file.image, from.space))
+                        {
+                            file.image = Image{};
+                        }
+                    }
+                    else if (!loadCompressedImage(compressedTexturePath(from.path, from.space), file.copy))
+                    {
+                        file.copy = CompressedImage{};
+                    }
+                }
+                catch (const std::exception& ex)
+                {
+                    logError("Scene load: %s (%s)", ex.what(), pathToUtf8(from.path).c_str());
+                    file = Decoded{};
+                    file.kind = from.kind;
+                }
+                return file;
+            },
+            // A mesh stays in the scene: it is not something that waits to be let go.
+            [](const Decoded& file) { return file.image.pixels.size() + file.copy.data.size(); });
+    }
+
+    unsigned threads() const { return ahead ? ahead->workers() : 0; }
+
+    std::unique_ptr<Asset> takeMesh(std::size_t job)
+    {
+        Decoded file;
+        if (ahead)
+        {
+            ahead->take(job, file);
+        }
+        return std::move(file.mesh);
+    }
+
+    // What was read ahead of the picture with this key. False when nothing was: the caller
+    // reads the file itself.
+    bool takePicture(const std::string& key, Decoded& out)
+    {
+        const auto job = pictures.find(key);
+        return ahead && job != pictures.end() && ahead->take(job->second, out);
+    }
+};
+
 bool loadMeshAsset(
     const nlohmann::json& json,
     const std::filesystem::path& sceneDir,
@@ -793,7 +902,7 @@ bool loadMaterialAsset(
     RenderSystem& renderSystem,
     AssetCatalog& catalog,
     PendingScene& pending,
-    const std::unordered_map<std::string, Image>* decodedImages = nullptr)
+    SceneFilesAhead* ahead = nullptr)
 {
     const std::string id = json.value("id", "");
     if (idTaken(catalog, pending, id))
@@ -884,22 +993,32 @@ bool loadMaterialAsset(
                 continue;
             }
 
-            auto texture = createCompressedMaterialTexture(renderSystem, texturePath, space);
+            // Read ahead by the scene's load, or here: a material read by itself.
+            SceneFilesAhead::Decoded read;
+            const bool readAhead = ahead && ahead->takePicture(imageCacheKey(texturePath, space), read);
+            const bool pixelsAhead = readAhead && read.kind == SceneFilesAhead::Kind::Image;
+            std::unique_ptr<Texture> texture;
+            if (!readAhead)
+            {
+                texture = createCompressedMaterialTexture(renderSystem, texturePath, space);
+            }
+            else if (!read.copy.empty())
+            {
+                texture = createTextureOfCopy(renderSystem, texturePath, read.copy);
+            }
             if (!texture)
             {
                 Image image;
                 const Image* pixels = nullptr;
-                if (decodedImages)
+                if (pixelsAhead)
                 {
-                    const auto found = decodedImages->find(imageCacheKey(texturePath, space));
-                    if (found != decodedImages->end() && !found->second.empty())
-                    {
-                        pixels = &found->second;
-                    }
+                    // Its file was tried once already: it is not read again.
+                    pixels = read.image.empty() ? nullptr : &read.image;
                 }
-                // Not decoded ahead: a serial load, or a compressed copy that the GPU refused.
-                if (!pixels && loadImage(texturePath, image, space))
+                else if (loadImage(texturePath, image, space))
                 {
+                    // No pixels were read ahead, or a compressed copy was and the GPU refused
+                    // it, or the copy could not be read.
                     pixels = &image;
                 }
                 if (!pixels)
@@ -1040,23 +1159,29 @@ void parallelJobs(std::size_t count, Body&& body)
     }
 }
 
-bool loadAssetsParallel(
+// Reads a scene's assets. The files of the ones read now are decoded on other threads, ahead
+// of this one, which makes the meshes and the textures in the order of the list. With
+// referencedOnly, the assets it does not name stay on disk; so do the ones that wait in a
+// scene loaded on demand.
+bool loadAssets(
     const nlohmann::json& assetsJson,
     const std::filesystem::path& sceneDir,
     RenderSystem& renderSystem,
     AssetCatalog& catalog,
-    PendingScene& pending)
+    PendingScene& pending,
+    const std::unordered_set<std::string>* referencedOnly)
 {
-    const std::size_t count = assetsJson.size();
-    std::vector<std::uint8_t> kind(count, 0);
-    std::vector<std::unique_ptr<Asset>> meshes(count);
-    struct ImageJob
+    enum class Plan : std::uint8_t
     {
-        std::string key;
-        std::filesystem::path path;
-        ColorSpace space = ColorSpace::sRGB;
+        Leave,    // not named by the scene: on disk
+        Wait,     // a mesh of a scene on demand: on disk until it is brought
+        Mesh,
+        Material,
     };
-    std::vector<ImageJob> imageJobs;
+    const std::size_t count = assetsJson.size();
+    std::vector<Plan> plan(count, Plan::Leave);
+    std::vector<std::size_t> meshJob(count, 0);
+    SceneFilesAhead files;
     std::unordered_set<std::string> imageKeys;
     std::unordered_set<std::string> ids;
 
@@ -1075,181 +1200,114 @@ bool loadAssetsParallel(
             logError("%s asset needs a unique id", type.c_str());
             return false;
         }
-        if (type == "mesh")
+        const std::string meshFile = type == "mesh" ? assetJson.value("file", assetJson.value("path", "")) : std::string();
+        if (type == "mesh" && meshFile.empty())
         {
-            const std::string file = assetJson.value("file", assetJson.value("path", ""));
-            if (file.empty())
+            logError("Mesh asset '%s' has no file", id.c_str());
+            return false;
+        }
+
+        const bool waits = pending.onDemand && pending.onDemand->waiting.count(id) != 0;
+        if (referencedOnly && referencedOnly->find(id) == referencedOnly->end())
+        {
+            plan[index] = Plan::Leave;
+        }
+        else if (type == "mesh")
+        {
+            if (waits)
             {
-                logError("Mesh asset '%s' has no file", id.c_str());
-                return false;
+                plan[index] = Plan::Wait;
             }
-            kind[index] = 1;
+            else
+            {
+                plan[index] = Plan::Mesh;
+                meshJob[index] = files.jobs.size();
+                files.jobs.push_back({SceneFilesAhead::Kind::Mesh, sceneFilePath(sceneDir, meshFile), ColorSpace::sRGB});
+            }
         }
         else
         {
-            kind[index] = 2;
-            const std::string shader = assetJson.value("shader", "gbuffer");
-            if (assetJson.contains("textures") && assetJson["textures"].is_object())
+            plan[index] = Plan::Material;
+            // A material that waits has its textures read when it is brought.
+            if (!waits && assetJson.contains("textures") && assetJson["textures"].is_object())
             {
+                const std::string shader = assetJson.value("shader", "gbuffer");
                 for (auto it = assetJson["textures"].begin(); it != assetJson["textures"].end(); ++it)
                 {
                     if (!it.value().is_string())
                     {
                         continue;
                     }
-                    const std::string file = it.value().get<std::string>();
-                    const auto path = sceneFilePath(sceneDir, file);
+                    const auto path = sceneFilePath(sceneDir, it.value().get<std::string>());
                     const ColorSpace space = colorSpaceForSlot(it.key(), shader);
                     const std::string key = imageCacheKey(path, space);
+                    // Once for each picture: its compressed copy when that is what the GPU
+                    // gets, its pixels when not.
                     if (!imageKeys.insert(key).second)
                     {
                         continue;
                     }
-                    if (compressedTextureReady(renderSystem, path, space))
-                    {
-                        continue;
-                    }
-                    imageJobs.push_back(ImageJob{key, path, space});
+                    const bool copy = compressedTextureReady(renderSystem, path, space);
+                    files.pictures.emplace(key, files.jobs.size());
+                    files.jobs.push_back({copy ? SceneFilesAhead::Kind::Copy : SceneFilesAhead::Kind::Image, path, space});
                 }
             }
         }
         ++index;
     }
 
-    struct MeshJob
-    {
-        std::size_t index = 0;
-        std::filesystem::path path;
-    };
-    std::vector<MeshJob> meshJobs;
-    index = 0;
-    for (const auto& assetJson : assetsJson)
-    {
-        if (kind[index] == 1)
-        {
-            const std::string file = assetJson.value("file", assetJson.value("path", ""));
-            meshJobs.push_back(MeshJob{index, sceneFilePath(sceneDir, file)});
-        }
-        ++index;
-    }
-
-    const std::size_t jobCount = meshJobs.size() + imageJobs.size();
-    const unsigned threads = sceneLoadThreads(jobCount == 0 ? 1 : jobCount);
-    std::vector<Image> decoded(imageJobs.size());
-    std::vector<char> imageOk(imageJobs.size(), 0);
-
-    if (jobCount > 0)
-    {
-        parallelJobs(jobCount, [&](std::size_t job) {
-            if (job < meshJobs.size())
-            {
-                meshes[meshJobs[job].index] = Asset::load(meshJobs[job].path);
-                return;
-            }
-            const std::size_t imageIndex = job - meshJobs.size();
-            Image image;
-            if (loadImage(imageJobs[imageIndex].path, image, imageJobs[imageIndex].space) && !image.empty())
-            {
-                decoded[imageIndex] = std::move(image);
-                imageOk[imageIndex] = 1;
-            }
-        });
-        if (threads > 1)
-        {
-            logInfo("Scene load decoded %zu files on %u threads", jobCount, threads);
-        }
-    }
-
-    std::unordered_map<std::string, Image> images;
-    for (std::size_t imageIndex = 0; imageIndex < imageJobs.size(); ++imageIndex)
-    {
-        if (imageOk[imageIndex])
-        {
-            images.emplace(imageJobs[imageIndex].key, std::move(decoded[imageIndex]));
-        }
-    }
-
-    index = 0;
-    for (const auto& assetJson : assetsJson)
-    {
-        if (kind[index] == 1)
-        {
-            if (!loadMeshAsset(assetJson, sceneDir, catalog, pending, &meshes[index]))
-            {
-                return false;
-            }
-        }
-        else if (!loadMaterialAsset(assetJson, sceneDir, renderSystem, catalog, pending, &images))
-        {
-            return false;
-        }
-        ++index;
-    }
-    return true;
-}
-
-bool loadAssets(
-    const nlohmann::json& assetsJson,
-    const std::filesystem::path& sceneDir,
-    RenderSystem& renderSystem,
-    AssetCatalog& catalog,
-    PendingScene& pending,
-    const std::unordered_set<std::string>* referencedOnly)
-{
-    // The parallel load reads every file; a scene on demand leaves most of them.
-    if (!referencedOnly && !pending.onDemand && assetsJson.size() >= 4)
-    {
-        return loadAssetsParallel(assetsJson, sceneDir, renderSystem, catalog, pending);
-    }
+    files.start();
 
     std::size_t readCount = 0;
     std::size_t kept = 0;
+    index = 0;
     for (const auto& assetJson : assetsJson)
     {
-        const std::string type = toLower(assetJson.value("type", ""));
-        const std::string id = assetJson.value("id", "");
-        const bool keepOnDisk =
-            referencedOnly && referencedOnly->find(id) == referencedOnly->end();
-        if (keepOnDisk)
+        switch (plan[index])
         {
+        case Plan::Leave:
             if (!recordUnloadedAsset(assetJson, catalog, pending))
             {
                 return false;
             }
             ++kept;
-            continue;
-        }
-        if (type == "mesh" && pending.onDemand && pending.onDemand->waiting.count(id) != 0)
-        {
+            break;
+        case Plan::Wait:
             if (!recordUnloadedAsset(assetJson, catalog, pending))
             {
                 return false;
             }
-            pending.onDemand->meshes[id].path = sceneFilePath(sceneDir, pending.assets.back().file);
-            continue;
-        }
-        if (type == "mesh")
+            pending.onDemand->meshes[pending.assets.back().id].path = sceneFilePath(sceneDir, pending.assets.back().file);
+            break;
+        case Plan::Mesh:
         {
-            if (!loadMeshAsset(assetJson, sceneDir, catalog, pending))
+            std::unique_ptr<Asset> decoded = files.takeMesh(meshJob[index]);
+            if (!loadMeshAsset(assetJson, sceneDir, catalog, pending, &decoded))
             {
                 return false;
             }
+            ++readCount;
+            break;
         }
-        else if (type == "material")
-        {
-            if (!loadMaterialAsset(assetJson, sceneDir, renderSystem, catalog, pending))
+        case Plan::Material:
+            if (!loadMaterialAsset(assetJson, sceneDir, renderSystem, catalog, pending, &files))
             {
                 return false;
             }
+            ++readCount;
+            break;
         }
-        else
-        {
-            logError("Unknown asset type '%s'", assetJson.value("type", "").c_str());
-            return false;
-        }
-        ++readCount;
+        ++index;
     }
 
+    if (files.threads() > 1)
+    {
+        logInfo(
+            "Scene load read %zu files on %u threads (%zu MB of pictures waited at most)",
+            files.jobs.size(),
+            files.threads(),
+            (files.ahead->peak() + (std::size_t(1) << 19)) >> 20);
+    }
     if (referencedOnly && kept > 0)
     {
         logInfo("Scene load read %zu assets and left %zu on disk", readCount, kept);

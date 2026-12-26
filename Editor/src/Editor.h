@@ -372,6 +372,8 @@ private:
     void adoptSceneUi();
     bool saveSceneUiFile();
     bool loadWorld3dScene(const std::filesystem::path& path);
+    // Shows "Loading <file>" in the window at once, before a scene is read.
+    void presentLoadingMessage(const std::filesystem::path& file);
     void setStatus(std::string text, double seconds);
     void importModel();
     void importTexture();

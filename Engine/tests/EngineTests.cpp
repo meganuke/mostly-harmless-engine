@@ -93,6 +93,7 @@
 #include "MostlyHarmless/VirtualMesh.h"
 #include "MostlyHarmless/VirtualGeometry.h"
 #include "VirtualGeometryPass.h"
+#include "DecodeAhead.h"
 #include "MostlyHarmless/Swarm.h"
 #include "SwarmRagdoll.h"
 #include "MostlyHarmless/Rope.h"
@@ -8873,6 +8874,522 @@ void testFileTextureFailureCached()
     CHECK(scene.ensureFileTexture(missing, renderer) == nullptr);
     CHECK(renderer.creates == 2);
     std::filesystem::remove(file, ec);
+}
+
+// Things made ahead on other threads reach the caller in order and whole, and no more of them
+// wait than the cap lets.
+void testDecodeAhead()
+{
+    using Bytes = std::vector<std::uint8_t>;
+    const auto weigh = [](const Bytes& thing) { return thing.size(); };
+
+    // Each the thing of its index, on threads and without them.
+    for (const unsigned workers : {0u, 1u, 2u, 8u})
+    {
+        std::atomic<int> made{0};
+        mh::DecodeAhead<Bytes> ahead(
+            200,
+            workers,
+            std::size_t(1) << 30,
+            [&made](std::size_t index) {
+                ++made;
+                return Bytes(1 + index % 7, static_cast<std::uint8_t>(index));
+            },
+            weigh);
+        CHECK(ahead.workers() == (workers < 2 ? 0u : workers));
+        bool right = true;
+        for (std::size_t index = 0; index < 200; ++index)
+        {
+            Bytes thing;
+            right = right && ahead.take(index, thing) && thing.size() == 1 + index % 7 &&
+                    thing[0] == static_cast<std::uint8_t>(index);
+        }
+        CHECK(right && made == 200 && ahead.held() == 0);
+        Bytes again;
+        CHECK(!ahead.take(5, again) && !ahead.take(200, again));
+    }
+
+    // A caller that does not come: the threads fill up to the cap and stop there. A thing is
+    // started only under the cap, so one more of them a thread is the most that can wait.
+    {
+        const std::size_t count = 400;
+        const std::size_t each = 1000;
+        const std::size_t cap = 4 * each;
+        const unsigned workers = 8;
+        const std::size_t most = cap - each + workers * each;
+        mh::DecodeAhead<Bytes> ahead(count, workers, cap, [each](std::size_t) { return Bytes(each, 1); }, weigh);
+        for (int tries = 0; tries < 5000 && ahead.held() < cap; ++tries)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(ahead.held() >= cap);
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        CHECK(ahead.held() <= most);
+        bool right = true;
+        for (std::size_t index = 0; index < count; ++index)
+        {
+            Bytes thing;
+            right = right && ahead.take(index, thing) && thing.size() == each;
+        }
+        CHECK(right && ahead.peak() >= cap && ahead.peak() <= most && ahead.held() == 0);
+    }
+
+    // Indices passed over are dropped, made or not, and what they held is let go.
+    {
+        mh::DecodeAhead<Bytes> ahead(
+            300, 6, 8000, [](std::size_t index) { return Bytes(500, static_cast<std::uint8_t>(index)); }, weigh);
+        bool right = true;
+        for (std::size_t index = 0; index < 299; index += 1 + index % 5)
+        {
+            Bytes thing;
+            right = right && ahead.take(index, thing) && thing.size() == 500 && thing[0] == static_cast<std::uint8_t>(index);
+        }
+        Bytes last;
+        CHECK(right && ahead.take(299, last) && last[0] == static_cast<std::uint8_t>(299) && ahead.held() == 0);
+    }
+
+    // A thing whose making throws is not there. The others are.
+    for (const unsigned workers : {0u, 4u})
+    {
+        mh::DecodeAhead<Bytes> ahead(
+            40,
+            workers,
+            std::size_t(1) << 20,
+            [](std::size_t index) -> Bytes {
+                if (index % 10 == 3)
+                {
+                    throw std::runtime_error("no");
+                }
+                return Bytes(4, 7);
+            },
+            weigh);
+        int there = 0;
+        for (std::size_t index = 0; index < 40; ++index)
+        {
+            Bytes thing;
+            there += ahead.take(index, thing) ? 1 : 0;
+        }
+        CHECK(there == 36);
+    }
+
+    // Let go with most of it not taken and its threads held by the cap: it ends, and the
+    // rest was never made.
+    {
+        std::atomic<int> made{0};
+        {
+            mh::DecodeAhead<Bytes> ahead(
+                5000,
+                8,
+                2000,
+                [&made](std::size_t) {
+                    ++made;
+                    return Bytes(1000, 1);
+                },
+                weigh);
+            Bytes thing;
+            CHECK(ahead.take(0, thing) && ahead.take(1, thing));
+        }
+        CHECK(made < 100);
+    }
+}
+
+// A scene's files are read on other threads ahead of the thread that loads it, whether it
+// reads every asset or only the ones its nodes name: the same scene comes out either way.
+void testSceneLoadAhead()
+{
+    class Counting : public NullRenderSystem
+    {
+    public:
+        int images = 0;
+        int copies = 0;
+        bool sample = false;
+        bool refuse = false;
+        bool supportsCompressedTextures() const override { return sample; }
+        std::unique_ptr<mh::Texture> createTexture(const mh::Image&, mh::GpuSamplerMode) override
+        {
+            ++images;
+            return std::make_unique<mh::Texture>();
+        }
+        std::unique_ptr<mh::Texture> createCompressedTexture(const mh::CompressedImage&) override
+        {
+            if (refuse)
+            {
+                return nullptr;
+            }
+            ++copies;
+            return std::make_unique<mh::Texture>();
+        }
+    };
+
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mh-engine-tests" / "load-ahead";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const auto meshFile = [&dir](const char* name) {
+        std::vector<mh::Vertex> corners(3);
+        corners[1].position = {1.f, 0.f, 0.f};
+        corners[2].position = {0.f, 1.f, 0.f};
+        mh::Mesh mesh;
+        mesh.setVertices(corners);
+        mesh.setIndices({0, 1, 2});
+        return mh::writeMeshBinary(mesh, dir / name);
+    };
+    CHECK(meshFile("a.mhmesh") && meshFile("b.mhmesh") && meshFile("c.mhmesh") && meshFile("d.mhmesh"));
+    mh::Image image;
+    image.width = 4;
+    image.height = 4;
+    image.format = mh::PixelFormat::RGBA8Unorm;
+    image.pixels.assign(64, 255);
+    CHECK(mh::saveImage(dir / "p1.png", image) && mh::saveImage(dir / "p2.png", image) &&
+          mh::saveImage(dir / "p3.png", image) && mh::saveImage(dir / "p4.png", image));
+    {
+        // A picture that is only its compressed copy: the copy is what the GPU gets.
+        mh::CompressedImage copy;
+        CHECK(mh::compressImageBc7(image, copy, 1));
+        copy.srgb = true;
+        copy.sourceBytes = 64;
+        copy.sourceHash = 9;
+        CHECK(mh::saveCompressedImage(mh::compressedTexturePath(dir / "packed.png", mh::ColorSpace::sRGB), copy));
+    }
+    const std::vector<std::string> order = {"A", "B", "C", "D", "M1", "M2", "M3", "M4", "M5", "M6"};
+    const fs::path path = dir / "scene.json";
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << R"({"name": "ahead", "kind": "world3d",
+            "assets": [{"id": "A", "type": "mesh", "file": "a.mhmesh"}, {"id": "B", "type": "mesh", "file": "b.mhmesh"},
+                       {"id": "C", "type": "mesh", "file": "c.mhmesh"}, {"id": "D", "type": "mesh", "file": "d.mhmesh"},
+                       {"id": "M1", "type": "material", "shader": "gbuffer", "textures": {"albedo": "p1.png"}},
+                       {"id": "M2", "type": "material", "shader": "gbuffer", "textures": {"albedo": "p1.png", "normal": "p2.png"}},
+                       {"id": "M3", "type": "material", "shader": "gbuffer", "textures": {"albedo": "p3.png"}},
+                       {"id": "M4", "type": "material", "shader": "gbuffer", "textures": {"albedo": "missing.png"}},
+                       {"id": "M5", "type": "material", "shader": "gbuffer", "textures": {"albedo": "p4.png"}},
+                       {"id": "M6", "type": "material", "shader": "gbuffer", "textures": {"albedo": "packed.png"}}],
+            "nodes": [{"name": "One", "objects": [{"type": "mesh", "id": "A", "material": "M1"}]},
+                      {"name": "Two", "objects": [{"type": "mesh", "id": "B", "materials": ["M2", "M3"]}]},
+                      {"name": "Three", "objects": [{"type": "mesh", "id": "C", "material": "M4"}]},
+                      {"name": "Four", "objects": [{"type": "mesh", "id": "A", "material": "M6"}]}]})";
+    }
+    const auto drawn = [](mh::Scene& scene, const char* name) -> mh::GameObject* {
+        mh::Node* node = scene.root().find(name);
+        return node && !node->objects().empty() ? node->objects().front()->asGameObject() : nullptr;
+    };
+    const auto savedOrder = [&](mh::Scene& scene) {
+        std::vector<std::string> ids;
+        const fs::path out = dir / "saved.json";
+        if (!scene.save(out))
+        {
+            return ids;
+        }
+        std::ifstream in(out);
+        nlohmann::json json;
+        in >> json;
+        for (const auto& asset : json["assets"])
+        {
+            ids.push_back(asset.value("id", ""));
+        }
+        return ids;
+    };
+
+    for (const bool referencedOnly : {false, true})
+    {
+        for (const bool sample : {false, true})
+        {
+            Counting renderer;
+            renderer.sample = sample;
+            mh::Scene scene;
+            scene.setLoadReferencedAssetsOnly(referencedOnly);
+            CHECK(scene.load(path, renderer, 1.f));
+            mh::GameObject* one = drawn(scene, "One");
+            mh::GameObject* two = drawn(scene, "Two");
+            mh::GameObject* three = drawn(scene, "Three");
+            mh::GameObject* four = drawn(scene, "Four");
+            CHECK(one && two && three && four);
+            if (!one || !two || !three || !four)
+            {
+                continue;
+            }
+            CHECK(one->mesh() && one->mesh() == scene.mesh("A") && two->mesh() == scene.mesh("B") && three->mesh() == scene.mesh("C"));
+            mh::Material* m1 = scene.material("M1");
+            mh::Material* m2 = scene.material("M2");
+            mh::Material* m3 = scene.material("M3");
+            mh::Material* m4 = scene.material("M4");
+            mh::Material* m6 = scene.material("M6");
+            CHECK(m1 && m2 && m3 && m4 && m6);
+            if (!m1 || !m2 || !m3 || !m4 || !m6)
+            {
+                continue;
+            }
+            // One texture for the picture two materials name, none for the file that is not there.
+            CHECK(m1->albedo() && m1->albedo() == m2->albedo() && m2->normal() && m2->normal() != m2->albedo());
+            CHECK(m3->albedo() && m3->albedo() != m1->albedo() && m4->albedo() == nullptr && m6->albedo() != nullptr);
+            CHECK(one->sharedMaterial(0) == m1 && two->sharedMaterial(0) == m2 && four->sharedMaterial(0) == m6);
+            // p1, p2 and p3, p4 when every asset is read, and the picture that is only a copy:
+            // as it is on a GPU that samples it, decoded for one that does not.
+            const int pictures = 3 + (referencedOnly ? 0 : 1);
+            CHECK(renderer.copies == (sample ? 1 : 0) && renderer.images == pictures + (sample ? 0 : 1));
+            // What no node names stays on disk when only the named assets are read.
+            CHECK((scene.mesh("D") == nullptr) == referencedOnly && (scene.material("M5") == nullptr) == referencedOnly);
+            CHECK(scene.hasAsset("D") && scene.hasAsset("M5"));
+            CHECK(savedOrder(scene) == order);
+            scene.destroyGpu(renderer);
+        }
+    }
+
+    // A GPU that refuses the copy it was read for gets the picture's pixels.
+    {
+        Counting renderer;
+        renderer.sample = true;
+        renderer.refuse = true;
+        mh::Scene scene;
+        scene.setLoadReferencedAssetsOnly(true);
+        CHECK(scene.load(path, renderer, 1.f));
+        CHECK(renderer.copies == 0 && renderer.images == 4 && scene.material("M6") && scene.material("M6")->albedo() != nullptr);
+        scene.destroyGpu(renderer);
+    }
+
+    // A mesh file that cannot be read fails the load, with the other files already on their
+    // way, and leaves the scene that was there.
+    {
+        {
+            std::ofstream out(dir / "bad.mhmesh", std::ios::binary | std::ios::trunc);
+            out << "not a mesh";
+        }
+        const fs::path broken = dir / "broken.json";
+        {
+            std::ofstream out(broken, std::ios::binary | std::ios::trunc);
+            out << R"({"name": "broken", "kind": "world3d",
+                "assets": [{"id": "A", "type": "mesh", "file": "a.mhmesh"}, {"id": "Bad", "type": "mesh", "file": "bad.mhmesh"},
+                           {"id": "B", "type": "mesh", "file": "b.mhmesh"}, {"id": "C", "type": "mesh", "file": "c.mhmesh"},
+                           {"id": "M1", "type": "material", "shader": "gbuffer", "textures": {"albedo": "p1.png"}},
+                           {"id": "M3", "type": "material", "shader": "gbuffer", "textures": {"albedo": "p3.png"}}],
+                "nodes": [{"name": "One", "objects": [{"type": "mesh", "id": "A", "material": "M1"}]},
+                          {"name": "Two", "objects": [{"type": "mesh", "id": "Bad", "material": "M3"}]},
+                          {"name": "Three", "objects": [{"type": "mesh", "id": "B", "material": "M3"}]},
+                          {"name": "Four", "objects": [{"type": "mesh", "id": "C", "material": "M1"}]}]})";
+        }
+        for (const bool referencedOnly : {false, true})
+        {
+            Counting renderer;
+            mh::Scene scene;
+            scene.setLoadReferencedAssetsOnly(referencedOnly);
+            CHECK(scene.load(path, renderer, 1.f));
+            CHECK(!scene.load(broken, renderer, 1.f));
+            CHECK(scene.name() == "ahead" && drawn(scene, "Four") != nullptr && scene.mesh("A") != nullptr);
+            scene.destroyGpu(renderer);
+        }
+    }
+    fs::remove_all(dir, ec);
+}
+
+// The coarse form of a mesh, against the same rule written the plain way: for each sub-mesh, a
+// grid of 10 x 10 x 10 cells over its box, the first vertex met in a cell standing for the
+// cell, and the triangles that keep three different vertices.
+void testMeshCoarseReference()
+{
+    struct Span
+    {
+        std::uint32_t offset = 0;
+        std::uint32_t count = 0;
+    };
+    const auto reference = [](const mh::Mesh& mesh, std::vector<Span>& spans) {
+        std::vector<std::uint32_t> all;
+        spans.assign(mesh.subMeshes().size(), Span{});
+        if (mesh.vertexCount() == 0 || mesh.indexCount() < 144)
+        {
+            return all;
+        }
+        const mh::Vertex* vertices = mesh.vertices();
+        const std::uint32_t* indices = mesh.indices();
+        for (std::size_t sub = 0; sub < mesh.subMeshes().size(); ++sub)
+        {
+            const mh::SubMesh& range = mesh.subMeshes()[sub];
+            if (range.indexCount < 144 || range.indexCount % 3 != 0 ||
+                static_cast<std::uint64_t>(range.indexOffset) + range.indexCount > mesh.indexCount())
+            {
+                continue;
+            }
+            bool any = false;
+            mh::vector3 low{};
+            mh::vector3 high{};
+            for (std::uint32_t at = 0; at < range.indexCount; ++at)
+            {
+                const std::uint32_t index = indices[range.indexOffset + at];
+                if (index >= mesh.vertexCount())
+                {
+                    continue;
+                }
+                const mh::vector3& p = vertices[index].position;
+                if (!any)
+                {
+                    low = high = p;
+                    any = true;
+                    continue;
+                }
+                low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+                high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+            }
+            const float cell = std::max(high.x - low.x, std::max(high.y - low.y, high.z - low.z)) / 10.f;
+            if (!any || !(cell > 1.0e-6f))
+            {
+                continue;
+            }
+            std::map<std::tuple<int, int, int>, std::uint32_t> first;
+            const auto stands = [&](std::uint32_t index) -> std::uint32_t {
+                if (index >= mesh.vertexCount())
+                {
+                    return 0xffffffffu;
+                }
+                const mh::vector3& p = vertices[index].position;
+                const auto along = [cell](float value, float origin) {
+                    return std::clamp(static_cast<int>(std::floor((value - origin) / cell)), 0, 9);
+                };
+                return first.try_emplace({along(p.x, low.x), along(p.y, low.y), along(p.z, low.z)}, index).first->second;
+            };
+            std::vector<std::uint32_t> made;
+            for (std::uint32_t at = 0; at + 2 < range.indexCount; at += 3)
+            {
+                const std::uint32_t a = stands(indices[range.indexOffset + at]);
+                const std::uint32_t b = stands(indices[range.indexOffset + at + 1]);
+                const std::uint32_t c = stands(indices[range.indexOffset + at + 2]);
+                if (a == 0xffffffffu || b == 0xffffffffu || c == 0xffffffffu || a == b || b == c || a == c)
+                {
+                    continue;
+                }
+                made.insert(made.end(), {a, b, c});
+            }
+            if (made.size() < 12 || made.size() * 5ull > static_cast<std::uint64_t>(range.indexCount) * 3ull)
+            {
+                continue;
+            }
+            spans[sub] = {static_cast<std::uint32_t>(all.size()), static_cast<std::uint32_t>(made.size())};
+            all.insert(all.end(), made.begin(), made.end());
+        }
+        return all;
+    };
+    const auto same = [&reference](const mh::Mesh& mesh, int& withCoarse) {
+        std::vector<Span> spans;
+        const std::vector<std::uint32_t> expected = reference(mesh, spans);
+        bool right = mesh.coarseIndexCount() == expected.size() &&
+                     (expected.empty() || std::memcmp(mesh.coarseIndices(), expected.data(), expected.size() * sizeof(std::uint32_t)) == 0);
+        for (std::size_t sub = 0; sub < mesh.subMeshes().size(); ++sub)
+        {
+            const mh::SubMesh& range = mesh.subMeshes()[sub];
+            mh::MeshLodDraw draws[2];
+            const int count = mesh.lodDraws(range.indexOffset, range.indexCount, 0.f, true, draws);
+            const bool coarse = spans[sub].count >= 12;
+            withCoarse += coarse ? 1 : 0;
+            right = right && count == 1 &&
+                    draws[0].indexOffset == (coarse ? mesh.indexCount() + spans[sub].offset : range.indexOffset) &&
+                    draws[0].indexCount == (coarse ? spans[sub].count : range.indexCount);
+        }
+        return right;
+    };
+
+    std::uint32_t seed = 12345u;
+    const auto random = [&seed]() {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<float>(seed >> 8) / 16777216.f;
+    };
+    int withCoarse = 0;
+    int meshes = 0;
+    bool right = true;
+
+    // Sheets of squares, each a sub-mesh of its own size and place: fine ones get a coarse
+    // form, and one of too few triangles does not.
+    for (int round = 0; round < 12; ++round)
+    {
+        std::vector<mh::Vertex> vertices;
+        std::vector<std::uint32_t> indices;
+        std::vector<mh::SubMesh> ranges;
+        const int sheets = 1 + round % 4;
+        for (int sheet = 0; sheet < sheets; ++sheet)
+        {
+            const int cells = sheet == 2 ? 3 : 12 + static_cast<int>(random() * 30.f);
+            const float size = 0.5f + random() * 20.f;
+            const mh::vector3 at{random() * 50.f - 25.f, random() * 50.f - 25.f, random() * 50.f - 25.f};
+            const auto base = static_cast<std::uint32_t>(vertices.size());
+            for (int row = 0; row <= cells; ++row)
+            {
+                for (int column = 0; column <= cells; ++column)
+                {
+                    mh::Vertex vertex;
+                    vertex.position = {
+                        at.x + size * static_cast<float>(column) / cells,
+                        at.y + size * static_cast<float>(row) / cells,
+                        at.z + size * 0.3f * random()};
+                    vertices.push_back(vertex);
+                }
+            }
+            mh::SubMesh range;
+            range.indexOffset = static_cast<std::uint32_t>(indices.size());
+            for (int row = 0; row < cells; ++row)
+            {
+                for (int column = 0; column < cells; ++column)
+                {
+                    const std::uint32_t corner = base + static_cast<std::uint32_t>(row * (cells + 1) + column);
+                    const std::uint32_t next = corner + static_cast<std::uint32_t>(cells + 1);
+                    indices.insert(indices.end(), {corner, corner + 1, next, corner + 1, next + 1, next});
+                }
+            }
+            range.indexCount = static_cast<std::uint32_t>(indices.size()) - range.indexOffset;
+            ranges.push_back(range);
+        }
+        mh::Mesh mesh;
+        mesh.setVertices(vertices);
+        mesh.setIndices(indices);
+        for (const mh::SubMesh& range : ranges)
+        {
+            mesh.addSubMesh(range);
+        }
+        right = right && same(mesh, withCoarse);
+        ++meshes;
+    }
+
+    // Triangles between vertices thrown about a box, with indices past the last vertex among
+    // them, a range that is not whole triangles and one that runs past the end.
+    for (int round = 0; round < 12; ++round)
+    {
+        const std::uint32_t count = 200 + static_cast<std::uint32_t>(random() * 3000.f);
+        std::vector<mh::Vertex> vertices(count);
+        for (mh::Vertex& vertex : vertices)
+        {
+            vertex.position = {random() * 4.f, random() * 9.f - 3.f, random() * 0.5f};
+        }
+        std::vector<std::uint32_t> indices(3 * (300 + static_cast<std::size_t>(random() * 4000.f)));
+        for (std::uint32_t& index : indices)
+        {
+            index = static_cast<std::uint32_t>(random() * static_cast<float>(count + (round % 3 == 0 ? 6 : 0)));
+        }
+        const auto all = static_cast<std::uint32_t>(indices.size());
+        const std::uint32_t third = (all / 9) * 3;
+        mh::Mesh mesh;
+        mesh.setVertices(vertices);
+        mesh.setIndices(indices);
+        mesh.addSubMesh({"", 0, third});
+        mesh.addSubMesh({"", third, third + 1});
+        mesh.addSubMesh({"", 2 * third, all - 2 * third});
+        mesh.addSubMesh({"", all - 150, 300});
+        right = right && same(mesh, withCoarse);
+        ++meshes;
+    }
+
+    // Every vertex in one place: there is no grid to make.
+    {
+        std::vector<mh::Vertex> vertices(64);
+        std::vector<std::uint32_t> indices(300);
+        for (std::size_t at = 0; at < indices.size(); ++at)
+        {
+            indices[at] = static_cast<std::uint32_t>(at % 64);
+        }
+        mh::Mesh mesh;
+        mesh.setVertices(vertices);
+        mesh.setIndices(indices);
+        mesh.addSubMesh({"", 0, 300});
+        right = right && same(mesh, withCoarse) && mesh.coarseIndexCount() == 0;
+        ++meshes;
+    }
+    CHECK(right && meshes == 25 && withCoarse >= 12);
 }
 
 // Materials that name the same file share one texture, and what a scene is told to leave for
@@ -44798,6 +45315,9 @@ int main()
     testFileTextureFailureCached();
     testSceneOnDemand();
     testSceneOnDemandFaults();
+    testDecodeAhead();
+    testSceneLoadAhead();
+    testMeshCoarseReference();
     testSceneFrameListsFollowTree();
     testFogFluid();
     testReactiveFog();

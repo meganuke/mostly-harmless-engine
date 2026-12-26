@@ -84,7 +84,7 @@
 #include <cmath>
 #include <set>
 
-// Five OpenGL 1.1 calls from opengl32. GL/gl.h requires windows.h (WINGDIAPI),
+// Six OpenGL 1.1 calls from opengl32. GL/gl.h requires windows.h (WINGDIAPI),
 // and windows.h's near/far macros collide with headers included below.
 using GLenum = unsigned int;
 using GLuint = unsigned int;
@@ -108,6 +108,7 @@ MH_GL_IMPORT void APIENTRY glGenTextures(GLsizei n, GLuint* textures);
 MH_GL_IMPORT void APIENTRY glDeleteTextures(GLsizei n, const GLuint* textures);
 MH_GL_IMPORT void APIENTRY glBindTexture(GLenum target, GLuint texture);
 MH_GL_IMPORT void APIENTRY glTexParameteri(GLenum target, GLenum pname, GLint param);
+MH_GL_IMPORT void APIENTRY glGetIntegerv(GLenum pname, GLint* data);
 MH_GL_IMPORT void APIENTRY glTexImage2D(
     GLenum target,
     GLint level,
@@ -129,6 +130,8 @@ constexpr GLenum GL_CLAMP_TO_EDGE = 0x812F;
 constexpr GLint GL_RGBA8 = 0x8058;
 constexpr GLenum GL_RGBA = 0x1908;
 constexpr GLenum GL_UNSIGNED_BYTE = 0x1401;
+constexpr GLenum GL_FRAMEBUFFER = 0x8D40;
+constexpr GLenum GL_FRAMEBUFFER_BINDING = 0x8CA6;
 
 #include <imgui.h>
 #include <imgui_impl_opengl3.h>
@@ -1997,6 +2000,112 @@ mh::Animator* findDirectChildAnimator(mh::Node* node)
 
 } // namespace
 
+namespace
+{
+
+// Draws a dark picture with one line of text in the middle of the window and, with `show`,
+// puts it on the screen at once. For what stops the editor for seconds, a scene being read:
+// the window would show nothing new until it ends. It is drawn with a list of its own and
+// starts no frame of the interface, so it can be called in the middle of one, where a panel
+// or a command asks for a scene, and before the first one. False when nothing was drawn: a
+// window with no size, or no font yet.
+bool presentMessage(SDL_Window* window, const std::string& text, bool show = true)
+{
+    if (!window || text.empty() || !ImGui::GetCurrentContext())
+    {
+        return false;
+    }
+    int width = 0;
+    int height = 0;
+    int pixelsWide = 0;
+    int pixelsHigh = 0;
+    SDL_GetWindowSize(window, &width, &height);
+    SDL_GL_GetDrawableSize(window, &pixelsWide, &pixelsHigh);
+    if (width <= 0 || height <= 0 || pixelsWide <= 0 || pixelsHigh <= 0)
+    {
+        return false;
+    }
+    // The shader and the picture of the fonts, when no frame made them yet.
+    ImGui_ImplOpenGL3_NewFrame();
+    ImGuiIO& io = ImGui::GetIO();
+    ImFont* font = io.Fonts->Fonts.empty() ? nullptr : io.Fonts->Fonts[0];
+    if (!font || !font->IsLoaded())
+    {
+        return false;
+    }
+
+    const ImVec2 size(static_cast<float>(width), static_cast<float>(height));
+    // What a list reads of the interface, given by hand: the interface's own is filled by a
+    // frame, and there may have been none.
+    ImDrawListSharedData shared;
+    shared.TexUvWhitePixel = io.Fonts->TexUvWhitePixel;
+    shared.TexUvLines = io.Fonts->TexUvLines;
+    shared.Font = font;
+    shared.FontSize = font->FontSize;
+    shared.FontScale = 1.f;
+    shared.CurveTessellationTol = 1.25f;
+    shared.SetCircleTessellationMaxError(0.3f);
+    shared.ClipRectFullscreen = ImVec4(0.f, 0.f, size.x, size.y);
+    ImDrawList list(&shared);
+    list._ResetForNewFrame();
+    list.PushTextureID(io.Fonts->TexID);
+    list.PushClipRectFullScreen();
+
+    // The whole window is painted: what the back buffer holds between two frames is not known.
+    list.AddRectFilled(ImVec2(0.f, 0.f), size, IM_COL32(26, 26, 30, 255));
+    const float textHeight = font->FontSize * 2.f;
+    const ImVec2 textSize = font->CalcTextSizeA(textHeight, FLT_MAX, 0.f, text.c_str());
+    const ImVec2 textAt(std::floor((size.x - textSize.x) * 0.5f), std::floor((size.y - textSize.y) * 0.5f));
+    const ImVec2 margin(28.f, 18.f);
+    const ImVec2 boxMin(textAt.x - margin.x, textAt.y - margin.y);
+    const ImVec2 boxMax(textAt.x + textSize.x + margin.x, textAt.y + textSize.y + margin.y);
+    list.AddRectFilled(boxMin, boxMax, IM_COL32(48, 48, 54, 255));
+    list.AddRect(boxMin, boxMax, IM_COL32(96, 96, 104, 255));
+    list.AddText(font, textHeight, textAt, IM_COL32(235, 235, 235, 255), text.c_str());
+
+    ImDrawData data;
+    data.Valid = true;
+    data.DisplayPos = ImVec2(0.f, 0.f);
+    data.DisplaySize = size;
+    data.FramebufferScale = ImVec2(static_cast<float>(pixelsWide) / size.x, static_cast<float>(pixelsHigh) / size.y);
+    data.AddDrawList(&list);
+    if (data.CmdListsCount == 0)
+    {
+        return false;
+    }
+
+    // Into the window's own framebuffer, whatever the renderer left bound, and that put back.
+    using BindFramebuffer = void(APIENTRY*)(GLenum, GLuint);
+    const auto bindFramebuffer = reinterpret_cast<BindFramebuffer>(SDL_GL_GetProcAddress("glBindFramebuffer"));
+    GLint bound = 0;
+    if (bindFramebuffer)
+    {
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &bound);
+        bindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+    ImGui_ImplOpenGL3_RenderDrawData(&data);
+    if (show)
+    {
+        SDL_GL_SwapWindow(window);
+    }
+    if (bindFramebuffer)
+    {
+        bindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(bound));
+    }
+    return true;
+}
+
+} // namespace
+
+void Editor::presentLoadingMessage(const std::filesystem::path& file)
+{
+    if (!m_imgui)
+    {
+        return;
+    }
+    presentMessage(window().native(), "Loading " + pathToUtf8(file.filename()) + " ...");
+}
+
 void Editor::configure(mh::EngineConfig& config)
 {
     // Editor always stays OpenGL for ImGui. BaseGame may have overlaid project.json
@@ -2051,7 +2160,24 @@ bool Editor::onStart()
         }
     }
 
+    // The interface is made before the scene is read: the window says what it is reading.
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+    io.ConfigWindowsMoveFromTitleBarOnly = true;
+    io.IniFilename = "editor.ini";
+    ImGui::StyleColorsDark();
+    ImGui_ImplSDL2_InitForOpenGL(window().native(), SDL_GL_GetCurrentContext());
+    if (!ImGui_ImplOpenGL3_Init("#version 330"))
+    {
+        mh::logError("ImGui OpenGL3 init failed");
+        return false;
+    }
+    m_imgui = true;
+
     bool openedFallback = false;
+    presentLoadingMessage(mh::contentDir() / "scene.json");
     if (!scene().load(mh::contentDir() / "scene.json", renderer(), window().aspect()))
     {
         if (mh::contentDirOverridden())
@@ -2060,6 +2186,7 @@ bool Editor::onStart()
                 "Could not open the last project's scene.json in %s",
                 pathToUtf8(mh::contentDir()).c_str());
             mh::clearContentDirOverride();
+            presentLoadingMessage(mh::contentDir() / "scene.json");
             if (!scene().load(mh::contentDir() / "scene.json", renderer(), window().aspect()))
             {
                 mh::logError("Could not load Content/scene.json");
@@ -2085,20 +2212,6 @@ bool Editor::onStart()
     m_sceneDiskSynced = true;
     captureSceneBaseline();
 
-    IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-    io.ConfigWindowsMoveFromTitleBarOnly = true;
-    io.IniFilename = "editor.ini";
-    ImGui::StyleColorsDark();
-    ImGui_ImplSDL2_InitForOpenGL(window().native(), SDL_GL_GetCurrentContext());
-    if (!ImGui_ImplOpenGL3_Init("#version 330"))
-    {
-        mh::logError("ImGui OpenGL3 init failed");
-        return false;
-    }
-    m_imgui = true;
     renderer().setCompositeToTexture(true);
     initEditorCamera();
     const auto projectPath = scene().sourcePath().parent_path() / "project.json";
@@ -18347,6 +18460,7 @@ bool Editor::loadWorld3dScene(const std::filesystem::path& path)
         setStatus("Finish prefab edit (Save or Close) before opening a scene", 3.0);
         return false;
     }
+    presentLoadingMessage(path);
     if (!scene().load(path, renderer(), window().aspect()))
     {
         return false;

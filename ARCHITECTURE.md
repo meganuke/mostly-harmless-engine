@@ -282,6 +282,15 @@ A scene (`scene.json`) is the world:
 - `assets[]` with stable ids.
 - `nodes[]` that reference those ids.
 
+The assets are read by `loadAssets` (`Scene.cpp`), files ahead of the thread that loads the scene:
+
+- It first lists the files of the assets that are read now, in the order the asset list will ask for them: a mesh's file, and for each picture a material names, once, its compressed copy when that is what the GPU gets and its pixels when not. An asset the scene does not name (`Scene::setLoadReferencedAssetsOnly`, which the editor sets) and one that waits in a scene loaded on demand are only recorded.
+- `DecodeAhead` (`DecodeAhead.h`) reads that list on other threads, one per logical processor or per file, while the loading thread walks the asset list, takes each file when its turn comes (waiting for it when it is not read yet) and makes the mesh or the texture. With fewer than two threads, as in the browser, a file is read where it is taken.
+- A file that was read weighs its bytes until it is taken, and no file is started while the ones that wait weigh 256 MB or more (`kDecodedAheadBytes`): the loading thread uploads slower than the others decode. A mesh weighs nothing, since it stays in the scene. A file passed over is dropped (a picture a second material shares was taken by the first).
+- A material read by itself afterwards (`Scene::realizeAsset`, for a prefab made in a scene that left it on disk) reads its files on the calling thread.
+
+What runs on those threads (`Asset::load` with `Mesh::rebuildCoarse`, `loadImage`, `loadCompressedImage`) keeps maps and `push_back` out of its loops over vertices: in a Debug build with checked iterators each of those holds one lock of the runtime, and the threads would wait for each other.
+
 An object of a node is read by the function of its kind (`loadMeshObject`, `loadParticlesObject` and the rest, in `Scene.cpp`), which `loadNodeObject` reaches through a table of pointers (`kNodeObjectLoaders`). They stay apart: read in one function, every kind together is a function of over 600 KB in the web player, and a browser's WebAssembly compiler runs out of memory on it. A new kind is a new function and a row of the table.
 
 `globalLighting` holds:

@@ -8,6 +8,7 @@
 #include "MostlyHarmless/Vector3.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -210,59 +211,70 @@ void Mesh::rebuildCoarse()
             continue;
         }
 
-        std::unordered_map<std::uint64_t, std::uint32_t> cellVertex;
+        // The first vertex met in each cell of the grid stands for the cell. A slot for each
+        // cell and indices written by position: a scene's load reads its meshes on several
+        // threads, and in a Debug build a map's lookup and a push_back each hold the
+        // runtime's one lock for checked iterators.
+        constexpr std::uint32_t kNone = 0xffffffffu;
+        constexpr int kCells = 10;
+        std::array<std::uint32_t, kCells * kCells * kCells> cellVertex;
+        cellVertex.fill(kNone);
+        const Vertex* const vertices = m_vertices.data();
+        const std::size_t vertexCount = m_vertices.size();
         auto representative = [&](std::uint32_t index) -> std::uint32_t {
-            if (index >= m_vertices.size())
+            if (index >= vertexCount)
             {
-                return 0xffffffffu;
+                return kNone;
             }
-            const vector3& position = m_vertices[index].position;
+            const vector3& position = vertices[index].position;
             auto quantize = [&](float value, float origin) {
                 int quantized = static_cast<int>(std::floor((value - origin) / cell));
                 if (quantized < 0)
                 {
                     quantized = 0;
                 }
-                if (quantized > 9)
+                if (quantized > kCells - 1)
                 {
-                    quantized = 9;
+                    quantized = kCells - 1;
                 }
                 return quantized;
             };
-            const std::uint64_t key = static_cast<std::uint64_t>(quantize(position.x, boxMin.x)) |
-                                      (static_cast<std::uint64_t>(quantize(position.y, boxMin.y)) << 8) |
-                                      (static_cast<std::uint64_t>(quantize(position.z, boxMin.z)) << 16);
-            const auto found = cellVertex.find(key);
-            if (found != cellVertex.end())
+            const int key = quantize(position.x, boxMin.x) + kCells * quantize(position.y, boxMin.y) +
+                            kCells * kCells * quantize(position.z, boxMin.z);
+            std::uint32_t& first = cellVertex[static_cast<std::size_t>(key)];
+            if (first == kNone)
             {
-                return found->second;
+                first = index;
             }
-            cellVertex.emplace(key, index);
-            return index;
+            return first;
         };
 
-        const std::size_t coarseStart = m_coarseIndices.size();
+        const std::uint32_t* const source = m_indices.data() + subMesh.indexOffset;
+        std::vector<std::uint32_t> kept(subMesh.indexCount);
+        std::uint32_t* const out = kept.data();
+        std::uint64_t produced = 0;
         for (std::uint32_t cursor = 0; cursor + 2 < subMesh.indexCount; cursor += 3)
         {
-            const std::uint32_t i0 = representative(m_indices[subMesh.indexOffset + cursor]);
-            const std::uint32_t i1 = representative(m_indices[subMesh.indexOffset + cursor + 1]);
-            const std::uint32_t i2 = representative(m_indices[subMesh.indexOffset + cursor + 2]);
-            if (i0 == 0xffffffffu || i1 == 0xffffffffu || i2 == 0xffffffffu || i0 == i1 || i1 == i2 || i0 == i2)
+            const std::uint32_t i0 = representative(source[cursor]);
+            const std::uint32_t i1 = representative(source[cursor + 1]);
+            const std::uint32_t i2 = representative(source[cursor + 2]);
+            if (i0 == kNone || i1 == kNone || i2 == kNone || i0 == i1 || i1 == i2 || i0 == i2)
             {
                 continue;
             }
-            m_coarseIndices.push_back(i0);
-            m_coarseIndices.push_back(i1);
-            m_coarseIndices.push_back(i2);
+            out[produced] = i0;
+            out[produced + 1] = i1;
+            out[produced + 2] = i2;
+            produced += 3;
         }
 
-        const std::uint64_t produced = m_coarseIndices.size() - coarseStart;
         if (produced < kMinCoarseIndices ||
             produced * 5ull > static_cast<std::uint64_t>(subMesh.indexCount) * 3ull)
         {
-            m_coarseIndices.resize(coarseStart);
             continue;
         }
+        const std::size_t coarseStart = m_coarseIndices.size();
+        m_coarseIndices.insert(m_coarseIndices.end(), out, out + produced);
         CoarseSpan& span = m_coarseSpans[submeshIndex];
         span.indexOffset = static_cast<std::uint32_t>(coarseStart);
         span.indexCount = static_cast<std::uint32_t>(produced);

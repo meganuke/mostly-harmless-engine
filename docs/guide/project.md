@@ -22,6 +22,8 @@ How to read the open scene, create and load scenes, create and move nodes, and e
 
 `load_scene` loads a `world3d` or `world2d` JSON file under Content. A UI document is not opened with `load_scene`; open it with `ui_open`.
 
+While the editor reads a scene its window shows `Loading <file> ...` and nothing else, and it answers no other command: at startup, from File > Open Scene, from the Content Browser, from `load_scene`, and when a prefab edit closes and its scene comes back.
+
 Both tools refuse a scene with unsaved changes unless `force` is passed. `save_scene` writes the open scene. See `guide(topic="index")` for which tools save by themselves.
 
 ### The scene's UI document
@@ -65,11 +67,13 @@ There are two ways to load a scene from game code: `loadScene`, which blocks, an
 
 ### Decoding assets
 
-When the game loads the whole asset catalogue, meshes and images are decoded on one thread per logical processor. That number is read once at startup. With fewer files than processors, one thread per file is used.
+The files of a scene's assets are read on other threads, ahead of the thread that loads the scene: mesh files, images, and the compressed copies of images. One thread per logical processor is used, a number read once at startup; with fewer files than processors, one thread per file. A scene with one file, and the browser player, read on the loading thread.
 
-Uploading textures to the GPU stays on the thread that loads the scene: the main thread in `loadScene`, the worker in `loadSceneAsync`.
+- The loading thread makes the meshes and the textures in the order of the scene's asset list. Uploading textures to the GPU stays on it: the main thread in `loadScene`, the worker in `loadSceneAsync`.
+- The pictures that were read and wait for their turn stay under 256 MB, decoded images and compressed copies together. Past that the reading threads stop until the loading thread catches up. A picture is started only under that limit, so one more picture per thread can be added to it.
+- A mesh file that cannot be read fails the load. An image that cannot be read is logged and leaves its material without that texture.
 
-The editor does not use those threads: it reads only the assets that a node or `levelScriptFields` names, on its own thread.
+The editor loads the same way, and reads only the assets that a node or `levelScriptFields` names. So does a scene loaded with nodes left for later (`SceneLoadOptions::onDemand`), for what it reads at once.
 
 ### `loadScene`
 
