@@ -43,7 +43,6 @@ vector3 orthonormalPerpendicular(const vector3& axis)
 }
 
 constexpr int kMaxSubEmitterDepth = 2;
-constexpr std::size_t kMaxLiveSubEmitters = 64;
 
 template <typename Fn>
 void eachEmitter(Node& node, Fn&& fn)
@@ -1946,7 +1945,7 @@ Node* ParticleEmitter::spawnSubEmitterAt(
     {
         return nullptr;
     }
-    if (!runtimeInstancesAllowed() || m_effects.size() >= kMaxLiveSubEmitters)
+    if (!runtimeInstancesAllowed() || m_effects.size() >= static_cast<std::size_t>(m_subEmitterLimit))
     {
         return nullptr;
     }
@@ -2768,6 +2767,14 @@ void ParticleEmitter::simulate(float dt, const Matrix4& world)
         m_killRule.shape != KillShape::None && !m_killRule.worldSpace && !m_localSpace;
     const Matrix4 killInverse = killNeedsInverse ? world.inverse() : Matrix4::identity();
     forcesInSim(world, m_forcesInSim);
+    // The collisions and deaths of this step, for the emitters fed by them that asked.
+    const unsigned eventsWanted = m_treeEventsWanted;
+    m_treeEventsWanted = 0;
+    if (eventsWanted != 0 || !m_treeEvents.empty())
+    {
+        m_treeEvents.clear();
+        ++m_treeEventStamp;
+    }
     const bool forced = !m_forcesInSim.empty() && !prefabMotion && !joltDrives;
     const bool ownAcceleration =
         !prefabMotion && !joltDrives &&
@@ -2845,9 +2852,12 @@ void ParticleEmitter::simulate(float dt, const Matrix4& world)
         }
 
         bool hit = false;
+        // Where it touched, which is not where the step leaves it: it bounces or slides on
+        // for what is left of the step.
+        vector3 touchedAt;
         if (!prefabMotion && !joltDrives && physics)
         {
-            hit = integrateCollision(particle, dt, *physics, world);
+            hit = integrateCollision(particle, dt, *physics, world, &touchedAt);
         }
         else
         {
@@ -2906,8 +2916,19 @@ void ParticleEmitter::simulate(float dt, const Matrix4& world)
         if (hit && !particle.contact)
         {
             spawnSubEmitterAt(m_collisionPrefab, effectPos, m_collisionMiss, &particle, world);
+            if ((eventsWanted & (1u << static_cast<unsigned>(Feed::Collision))) != 0)
+            {
+                noteTreeEvent(Feed::Collision, particle, touchedAt, world);
+            }
         }
         particle.contact = hit;
+        if (hit && m_dieOnCollision)
+        {
+            // Where it touched is where it dies: taken as a kill rule takes one.
+            particle.age = particle.lifetime;
+            particle.killed = true;
+            effectPos = touchedAt;
+        }
         if (m_killRule.shape != KillShape::None && killedByRule(particle, world, killInverse))
         {
             particle.age = particle.lifetime;
@@ -2915,6 +2936,10 @@ void ParticleEmitter::simulate(float dt, const Matrix4& world)
         }
         if (particle.killed || (particle.age >= particle.lifetime && !m_immortal))
         {
+            if ((eventsWanted & (1u << static_cast<unsigned>(Feed::Death))) != 0)
+            {
+                noteTreeEvent(Feed::Death, m_particles[i], effectPos, world);
+            }
             endBirthEffect(m_particles[i]);
             spawnSubEmitterAt(m_deathPrefab, effectPos, m_deathMiss, &m_particles[i], world);
             retireParticle(i);
@@ -3137,7 +3162,7 @@ void ParticleEmitter::retireParticle(std::size_t index)
 }
 
 bool ParticleEmitter::integrateCollision(
-    Particle& particle, float dt, PhysicsWorld& physics, const Matrix4& world)
+    Particle& particle, float dt, PhysicsWorld& physics, const Matrix4& world, vector3* touched)
 {
     // Radius keeps the billboard center off the surface. Head-on, contact is hit.t - radius.
     // On a diagonal the same gap is measured along the normal so the sphere does not sink.
@@ -3201,6 +3226,7 @@ bool ParticleEmitter::integrateCollision(
             break;
         }
 
+        const bool first = !contact;
         contact = true;
         if (centerTravel > 0.f)
         {
@@ -3212,6 +3238,10 @@ bool ParticleEmitter::integrateCollision(
             const float currentDist = hit.t * into;
             const float overlap = radius - currentDist;
             pos += normal * ((overlap > 0.f ? overlap : 0.f) + kSkin);
+        }
+        if (first && touched)
+        {
+            *touched = pos;
         }
 
         // Collision: the surface normal is the only collider input.
@@ -3326,6 +3356,79 @@ bool ParticleEmitter::inheritFromName(const std::string& name, Inherit& inherit)
         return true;
     }
     return false;
+}
+
+const char* ParticleEmitter::feedName(Feed feed)
+{
+    switch (feed)
+    {
+    case Feed::Collision:
+        return "collision";
+    case Feed::Death:
+        return "death";
+    case Feed::Life:
+    default:
+        return "life";
+    }
+}
+
+bool ParticleEmitter::feedFromName(const std::string& name, Feed& feed)
+{
+    if (name == "life")
+    {
+        feed = Feed::Life;
+        return true;
+    }
+    if (name == "collision")
+    {
+        feed = Feed::Collision;
+        return true;
+    }
+    if (name == "death")
+    {
+        feed = Feed::Death;
+        return true;
+    }
+    return false;
+}
+
+void ParticleEmitter::setSubEmitterLimit(int copies)
+{
+    m_subEmitterLimit = std::max(1, std::min(copies, kMaxSubEmitterLimit));
+}
+
+void ParticleEmitter::noteTreeEvent(Feed kind, const Particle& from, const vector3& worldPos, const Matrix4& world)
+{
+    // The particle as a fed emitter reads a live one (emitFromSources).
+    TreeEvent event;
+    event.kind = kind;
+    event.position = worldPos;
+    event.velocity = m_localSpace ? transformVector(world, from.velocity) : from.velocity;
+    const float t = std::min(1.f, from.age / std::max(from.lifetime, 0.001f));
+    particleColor(from, t, event.color, event.alpha);
+    const float sizeMul = m_sizeOverLifetime.enabled ? m_sizeOverLifetime.curve.evaluate(t, modulePick(from, 0)) : 1.f;
+    event.scale = sizeMul * from.noiseSize * sourceGrowth(from);
+    event.angle = from.angle;
+    event.spatial = m_rotation3D.enabled;
+    if (event.spatial)
+    {
+        vector3 fx;
+        vector3 fy;
+        vector3 fz;
+        particleFrame(from, world, fx, fy, fz);
+        Matrix4 stands = Matrix4::identity();
+        stands.m[0] = fx.x;
+        stands.m[1] = fx.y;
+        stands.m[2] = fx.z;
+        stands.m[4] = fy.x;
+        stands.m[5] = fy.y;
+        stands.m[6] = fy.z;
+        stands.m[8] = fz.x;
+        stands.m[9] = fz.y;
+        stands.m[10] = fz.z;
+        event.rotation = (quaternion::fromMatrix(stands) * particleTurn(from)).normalized();
+    }
+    m_treeEvents.push_back(event);
 }
 
 ParticleEmitter* ParticleEmitter::parentEmitter() const
@@ -3466,9 +3569,58 @@ void ParticleEmitter::emitFromSources(float dt, ParticleEmitter& parent, const M
         }
     }
 
+    // Sources of events: one for each collision or death of the parent's last step. The
+    // parent is asked for them again each time, and a step's list is read once.
+    const bool byEvent = m_link.emitOn != Feed::Life;
+    if (byEvent)
+    {
+        parent.m_treeEventsWanted |= 1u << static_cast<unsigned>(m_link.emitOn);
+        if (parent.m_treeEventStamp != m_treeEventSeen)
+        {
+            m_treeEventSeen = parent.m_treeEventStamp;
+            for (const TreeEvent& event : parent.m_treeEvents)
+            {
+                if (event.kind != m_link.emitOn)
+                {
+                    continue;
+                }
+                int slot = -1;
+                if (!m_sourceFree.empty())
+                {
+                    slot = m_sourceFree.back();
+                    m_sourceFree.pop_back();
+                }
+                else
+                {
+                    slot = static_cast<int>(m_sources.size());
+                    m_sources.emplace_back();
+                }
+                Source& born = m_sources[static_cast<std::size_t>(slot)];
+                born = Source{};
+                born.used = true;
+                born.event = true;
+                born.alive = true;
+                born.delayLeft = m_startDelay;
+                born.position = event.position;
+                born.velocity = event.velocity;
+                born.angle = event.angle;
+                born.scale = event.scale;
+                born.color = event.color;
+                born.alpha = event.alpha;
+                born.spatial = event.spatial;
+                born.rotation = event.rotation;
+                born.turnedBy = quaternion::identity();
+            }
+        }
+    }
+
     // The parent's particles as they are now, each matched to its source by its serial.
     for (const Particle& from : parent.m_particles)
     {
+        if (byEvent)
+        {
+            break;
+        }
         int slot = -1;
         bool fresh = false;
         const auto found = m_sourceOf.find(from.serial);
@@ -3558,6 +3710,11 @@ void ParticleEmitter::emitFromSources(float dt, ParticleEmitter& parent, const M
         {
             continue;
         }
+        // One of an event lasts while it emits.
+        if (source.event && source.alive && source.playing && m_playing)
+        {
+            continue;
+        }
         if (source.alive)
         {
             source.alive = false;
@@ -3565,7 +3722,10 @@ void ParticleEmitter::emitFromSources(float dt, ParticleEmitter& parent, const M
             source.turned = 0.f;
             source.turnedBy = quaternion::identity();
             source.grown = 1.f;
-            m_sourceOf.erase(source.serial);
+            if (!source.event)
+            {
+                m_sourceOf.erase(source.serial);
+            }
         }
         if (source.children <= 0)
         {
@@ -3603,7 +3763,15 @@ void ParticleEmitter::emitFromSources(float dt, ParticleEmitter& parent, const M
         m_playing = true;
         m_emitSource = static_cast<int>(slot);
         const Matrix4 frame = sourceFrame(m_sources[slot], parentWorld, local, world);
+        // A source of an event emits once, for the duration, whatever the play mode: there
+        // is no particle whose death would end a loop.
+        const ParticlePlayMode keptMode = m_playMode;
+        if (m_sources[slot].event)
+        {
+            m_playMode = ParticlePlayMode::Once;
+        }
         emitStep(dt, frame);
+        m_playMode = keptMode;
         Source& source = m_sources[slot];
         source.playing = m_playing;
         source.elapsed = m_playElapsed;
@@ -3629,6 +3797,11 @@ void ParticleEmitter::carryWithSource(Particle& particle)
         return;
     }
     const Source& source = m_sources[static_cast<std::size_t>(particle.source)];
+    if (source.event)
+    {
+        // It stands where the event was: nothing to carry, and no particle to die with.
+        return;
+    }
     if (!source.alive)
     {
         if (m_link.dieWithParent)

@@ -63,6 +63,15 @@ public:
     void stop();
     void pause();
 
+    // Whether a sound starts by itself when it is attached to a node, by `playOnLoad` or
+    // `playing`. On unless set, for every sound of the process. The editor turns it off:
+    // there a sound is heard only when it is played by hand (play, setPlaying(true)), and
+    // until then `playing` stays as the scene has it, which is what is saved.
+    static void setAutoPlay(bool enabled);
+    static bool autoPlay();
+    // Whether its source is sounding now.
+    bool sounding() const;
+
     // How loud the clip is where it is playing now, 0 to 1 (audio::sourceLevel): 0 when it
     // is not playing. What a mouth follows (ExpressionLife::lipParameter).
     float level() const;
@@ -110,6 +119,10 @@ private:
     bool m_paused = false;
     // True after a variation has been heard, so a pause is not treated as the clip ending.
     bool m_variationHeard = false;
+    // Appended. play() was called and stop() was not since: `playing` is the source's own
+    // state, kept up as it plays. False for a sound that was never started (setAutoPlay
+    // off), whose `playing` is still what the scene said.
+    bool m_playRequested = false;
 };
 
 } // namespace mh

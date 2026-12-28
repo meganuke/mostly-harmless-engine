@@ -2482,6 +2482,49 @@ void testParticlePrefabsAndSubEmitters()
     }
 
     {
+        // The most copies an emitter has out at once is its own number, 256 unless set:
+        // an event that comes while that many are out makes none.
+        mh::Scene scene;
+        mh::Node* node = scene.createParticleNode(&scene.root(), "Many");
+        mh::ParticleEmitter* emitter = onlyEmitter(node);
+        emitter->setPlaying(false);
+        emitter->setRate(0.f);
+        emitter->setSpread(0.f);
+        emitter->setGravityEnabled(false);
+        emitter->setLifetime(0.05f);
+        emitter->setMaxParticles(512);
+        emitter->setDeathPrefab("Ball");
+        CHECK(emitter->subEmitterLimit() == 256 && mh::ParticleEmitter::kDefaultSubEmitterLimit == 256);
+        emitter->setSubEmitterLimit(0);
+        CHECK(emitter->subEmitterLimit() == 1);
+        emitter->setSubEmitterLimit(100000);
+        CHECK(emitter->subEmitterLimit() == mh::ParticleEmitter::kMaxSubEmitterLimit);
+        emitter->setSubEmitterLimit(3);
+        CHECK(emitter->emitBurst(8) == 8);
+        scene.update(0.1f);
+        CHECK(node->children().size() == 3);
+        CHECK(scene.exportNode(*node)["objects"][0]["subEmitters"].value("limit", 0) == 3);
+        // A copy with no emitter in it is never done, and keeps its place: no more come.
+        CHECK(emitter->emitBurst(8) == 8);
+        scene.update(0.1f);
+        CHECK(node->children().size() == 3);
+        // With the number an emitter starts with, a hundred deaths are a hundred copies.
+        mh::Node* more = scene.createParticleNode(&scene.root(), "More");
+        mh::ParticleEmitter* plenty = onlyEmitter(more);
+        plenty->setPlaying(false);
+        plenty->setRate(0.f);
+        plenty->setSpread(0.f);
+        plenty->setGravityEnabled(false);
+        plenty->setLifetime(0.05f);
+        plenty->setMaxParticles(512);
+        plenty->setDeathPrefab("Ball");
+        CHECK(plenty->emitBurst(100) == 100);
+        scene.update(0.1f);
+        CHECK(more->children().size() == 100);
+        CHECK(!scene.exportNode(*more)["objects"][0]["subEmitters"].contains("limit"));
+    }
+
+    {
         mh::Scene scene;
         mh::Node* node = scene.createParticleNode(&scene.root(), "Nested");
         mh::ParticleEmitter* emitter = onlyEmitter(node);
@@ -20109,6 +20152,125 @@ void testAsyncSoundDefersSource()
     }
     scenes.dispatchAsyncCallbacks();
     CHECK(saw);
+
+    mh::audio::shutdown();
+    mh::clearContentDirOverride();
+    std::filesystem::remove_all(dir, ec);
+}
+
+// Sounds that start by themselves, as in a game, and sounds that wait to be played, as in
+// the editor (Sound::setAutoPlay): the same scene is silent there, each sound keeps the
+// `playing` the scene gave it, and one is heard when it is played by hand.
+void testSoundAutoPlay()
+{
+    mh::audio::init();
+    const auto dir = std::filesystem::temp_directory_path() / "mh-sound-autoplay";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir / "audio", ec);
+    writeTinyWav(dir / "audio" / "tiny.wav");
+    writeTinyWav(dir / "audio" / "other.wav");
+    {
+        std::ofstream out(dir / "snd.json", std::ios::trunc);
+        out << R"({"name": "snd", "kind": "world3d", "nodes": [
+            {"name": "Hum", "objects": [{"type": "sound", "clip": "audio/tiny.wav", "loop": true, "playOnLoad": true, "playing": true}]},
+            {"name": "Shot", "objects": [{"type": "sound", "clip": "audio/tiny.wav", "loop": false, "playOnLoad": false, "playing": true}]},
+            {"name": "Varied", "objects": [{"type": "sound", "clip": "audio/tiny.wav", "clips": ["audio/tiny.wav", "audio/other.wav"],
+                                           "loop": true, "playOnLoad": true, "playing": true}]}]})";
+    }
+    mh::setContentDir(dir);
+    const auto soundOf = [](mh::Node* node) -> mh::Sound* {
+        mh::Sound* found = nullptr;
+        if (node)
+        {
+            for (const auto& object : node->objects())
+            {
+                found = object && object->asSound() ? object->asSound() : found;
+            }
+        }
+        return found;
+    };
+    const float dt = 1.f / 60.f;
+    const bool device = mh::audio::ready();
+    NullRenderSystem renderer;
+    CHECK(mh::Sound::autoPlay());
+
+    // ---- As a game has it: what the scene says plays is heard from the first update on.
+    {
+        mh::Scene scene;
+        CHECK(scene.load(dir / "snd.json", renderer, 1.f));
+        scene.update(dt);
+        mh::audio::update();
+        scene.update(dt);
+        mh::Sound* hum = soundOf(scene.root().find("Hum"));
+        mh::Sound* varied = soundOf(scene.root().find("Varied"));
+        CHECK(hum && varied && hum->playing() && varied->playing());
+        if (device && hum && varied)
+        {
+            CHECK(hum->sounding() && varied->sounding());
+        }
+    }
+
+    // ---- As the editor has it: nothing is heard, and nothing of the scene is changed.
+    mh::Sound::setAutoPlay(false);
+    CHECK(!mh::Sound::autoPlay());
+    {
+        mh::Scene scene;
+        CHECK(scene.load(dir / "snd.json", renderer, 1.f));
+        for (int i = 0; i < 6; ++i)
+        {
+            scene.update(dt);
+            mh::audio::update();
+        }
+        mh::Sound* hum = soundOf(scene.root().find("Hum"));
+        mh::Sound* shot = soundOf(scene.root().find("Shot"));
+        mh::Sound* varied = soundOf(scene.root().find("Varied"));
+        CHECK(hum && shot && varied);
+        if (hum && shot && varied)
+        {
+            CHECK(!hum->sounding() && !shot->sounding() && !varied->sounding());
+            // A sound that was never started is not taken for one that ended.
+            CHECK(hum->playing() && shot->playing() && varied->playing());
+            const nlohmann::json written = scene.exportNode(*scene.root().find("Shot"));
+            CHECK(written["objects"][0]["playing"] == true && written["objects"][0]["playOnLoad"] == false);
+            // Another clip for it does not start it.
+            hum->setClip("audio/other.wav");
+            varied->setClips({"audio/other.wav", "audio/tiny.wav"});
+            scene.update(dt);
+            CHECK(!hum->sounding() && !varied->sounding() && hum->playing());
+            // Played by hand it is heard, and stopped it is not.
+            hum->play();
+            varied->play();
+            scene.update(dt);
+            if (device)
+            {
+                CHECK(hum->sounding() && varied->sounding());
+            }
+            hum->stop();
+            varied->stop();
+            CHECK(!hum->sounding() && !varied->sounding() && !hum->playing());
+            // And by the flag, as the inspector's box and set_sound do.
+            hum->setPlaying(true);
+            if (device)
+            {
+                CHECK(hum->sounding());
+            }
+            hum->setPlaying(false);
+            CHECK(!hum->sounding());
+        }
+        // A sound made here is silent as well, also once it has a clip that can be read.
+        mh::Sound* made = soundOf(scene.createSoundNode(&scene.root(), "Made"));
+        CHECK(made != nullptr);
+        if (made)
+        {
+            made->setClip("audio/tiny.wav");
+            scene.update(dt);
+            mh::audio::update();
+            scene.update(dt);
+            CHECK(!made->sounding() && made->playing());
+        }
+    }
+    mh::Sound::setAutoPlay(true);
 
     mh::audio::shutdown();
     mh::clearContentDirOverride();
@@ -38752,6 +38914,264 @@ void testParticleTree()
     }
 }
 
+// The emitter tree fed by what happens to the parent's particles: a source where one dies
+// or touches something, which stays there and emits once; and a particle that dies where
+// it touches.
+void testParticleTreeEvents()
+{
+    using Emitter = mh::ParticleEmitter;
+    const auto still = [](Emitter& emitter) {
+        quietEmitter(emitter);
+        emitter.setGravityEnabled(false);
+        emitter.setVelocity({0.f, 0.f, 0.f});
+        emitter.setSpeedMin(0.f);
+        emitter.setSpeedMax(0.f);
+        emitter.setMaxParticles(256);
+    };
+    Emitter::Burst three;
+    three.countMin = 3;
+    three.countMax = 3;
+    Emitter::Burst one;
+    one.countMin = 1;
+    one.countMax = 1;
+
+    CHECK(std::string(Emitter::feedName(Emitter::Feed::Life)) == "life" && std::string(Emitter::feedName(Emitter::Feed::Collision)) == "collision" &&
+          std::string(Emitter::feedName(Emitter::Feed::Death)) == "death");
+    Emitter::Feed feed = Emitter::Feed::Life;
+    CHECK(Emitter::feedFromName("death", feed) && feed == Emitter::Feed::Death && !Emitter::feedFromName("birth", feed) && feed == Emitter::Feed::Death);
+
+    // ---- A death.
+    {
+        mh::Scene scene;
+        mh::Node* rocketNode = scene.createParticleNode(&scene.root(), "Rocket");
+        Emitter* rocket = onlyEmitter(rocketNode);
+        still(*rocket);
+        rocket->setVelocity({1.f, 0.f, 0.f});
+        rocket->setSpeedMin(2.f);
+        rocket->setSpeedMax(2.f);
+        rocket->setLifetime(0.25f);
+        mh::Node* smokeNode = scene.createParticleNode(rocketNode, "Smoke");
+        smokeNode->setPosition({0.f, 1.f, 0.f});
+        Emitter* smoke = onlyEmitter(smokeNode);
+        still(*smoke);
+        smoke->setBursts({three});
+        // A second emitter fed by the same particles.
+        mh::Node* flashNode = scene.createParticleNode(rocketNode, "Flash");
+        Emitter* flash = onlyEmitter(flashNode);
+        still(*flash);
+        flash->setBursts({one});
+        Emitter::ParentParticles link;
+        CHECK(link.emitOn == Emitter::Feed::Life);
+        link.enabled = true;
+        link.emitOn = Emitter::Feed::Death;
+        link.dieWithParent = true;
+        smoke->setParentParticles(link);
+        flash->setParentParticles(link);
+        smoke->restart();
+        flash->restart();
+        const auto step = [&]() {
+            rocket->update(0.1f, rocketNode->worldMatrix());
+            smoke->update(0.1f, smokeNode->worldMatrix());
+            flash->update(0.1f, flashNode->worldMatrix());
+        };
+        step();
+        CHECK(smoke->particleCount() == 0 && smoke->sourceCount() == 0);
+        CHECK(rocket->emitBurst(1) == 1);
+        step();
+        step();
+        // While the particle lives nothing is born of it.
+        CHECK(rocket->particleCount() == 1 && smoke->particleCount() == 0 && smoke->sourceCount() == 0);
+        step();
+        // It died 0.6 along: one burst of each emitter, born there with the node's own place
+        // as the offset.
+        CHECK(rocket->particleCount() == 0);
+        CHECK(smoke->particleCount() == 3 && smoke->sourceCount() == 1 && flash->particleCount() == 1);
+        CHECK(near(smoke->particlePosition(0).x, 0.6f, 1.0e-3f) && near(smoke->particlePosition(0).y, 1.f, 1.0e-3f));
+        CHECK(near(flash->particlePosition(0).x, 0.6f, 1.0e-3f) && near(flash->particlePosition(0).y, 0.f, 1.0e-3f));
+        // The fed one updated again before the parent is: the parent's list is the same
+        // one, and it is read once.
+        smoke->update(0.1f, smokeNode->worldMatrix());
+        CHECK(smoke->particleCount() == 3 && smoke->sourceCount() == 1);
+        // They stay there, and are not taken with a parent that is gone already.
+        step();
+        step();
+        CHECK(smoke->particleCount() == 3 && near(smoke->particlePosition(2).x, 0.6f, 1.0e-3f) && flash->particleCount() == 1);
+
+        // The source's velocity in the launch: what the particle had when it died.
+        link.inheritVelocity = 1.f;
+        smoke->setParentParticles(link);
+        smoke->restart();
+        rocket->restart();
+        rocket->setPlaying(false);
+        CHECK(rocket->emitBurst(1) == 1);
+        step();
+        step();
+        step();
+        CHECK(smoke->particleCount() == 3 && near(smoke->particleVelocity(0).x, 2.f, 1.0e-3f));
+        link.inheritVelocity = 0.f;
+
+        // A rate in a loop: a source of a death emits for the duration and is done, where a
+        // live particle would go on for as long as it lived.
+        smoke->setBursts({});
+        smoke->setRate(100.f);
+        smoke->setPlayMode(mh::ParticlePlayMode::Loop);
+        smoke->setDuration(0.2f);
+        smoke->setParentParticles(link);
+        smoke->restart();
+        rocket->restart();
+        rocket->setPlaying(false);
+        CHECK(rocket->emitBurst(1) == 1);
+        step();
+        step();
+        step();
+        CHECK(smoke->particleCount() >= 9 && smoke->particleCount() <= 11);
+        step();
+        const int emitted = smoke->particleCount();
+        CHECK(emitted >= 19 && emitted <= 21);
+        step();
+        step();
+        CHECK(smoke->particleCount() == emitted);
+        // The source is let go with its particles.
+        smoke->clearParticles();
+        step();
+        CHECK(smoke->sourceCount() == 0);
+
+        // Whichever of the two is updated first, a death is one source: the fed one first.
+        smoke->setRate(0.f);
+        smoke->setBursts({three});
+        smoke->setPlayMode(mh::ParticlePlayMode::Once);
+        smoke->restart();
+        rocket->restart();
+        rocket->setPlaying(false);
+        const auto reversed = [&]() {
+            smoke->update(0.1f, smokeNode->worldMatrix());
+            rocket->update(0.1f, rocketNode->worldMatrix());
+        };
+        reversed();
+        CHECK(rocket->emitBurst(1) == 1);
+        reversed();
+        reversed();
+        reversed();
+        CHECK(rocket->particleCount() == 0 && smoke->particleCount() == 0);
+        reversed();
+        CHECK(smoke->particleCount() == 3 && near(smoke->particlePosition(0).x, 0.6f, 1.0e-3f));
+        reversed();
+        reversed();
+        CHECK(smoke->particleCount() == 3);
+        // A parent that is not updated gives the same list again: it is read once.
+        smoke->update(0.1f, smokeNode->worldMatrix());
+        smoke->update(0.1f, smokeNode->worldMatrix());
+        CHECK(smoke->particleCount() == 3);
+
+        // Back to the life of the particle: a source for as long as it lives, as before.
+        link.emitOn = Emitter::Feed::Life;
+        link.dieWithParent = false;
+        smoke->setParentParticles(link);
+        smoke->restart();
+        rocket->restart();
+        rocket->setPlaying(false);
+        CHECK(rocket->emitBurst(1) == 1);
+        step();
+        CHECK(smoke->particleCount() == 3 && smoke->sourceCount() == 1 && near(smoke->particlePosition(0).x, 0.2f, 1.0e-3f));
+        // Written only when it is not the life.
+        nlohmann::json saved = scene.exportNode(*rocketNode);
+        CHECK(saved["children"][0]["objects"][0].contains("parentParticles") && !saved["children"][0]["objects"][0]["parentParticles"].contains("emitOn"));
+        CHECK(saved["children"][1]["objects"][0]["parentParticles"].value("emitOn", std::string()) == "death");
+    }
+
+    // ---- A collision, and a particle that dies where it touches. A floor with its top at
+    // 0.5, a drop 0.2 across that falls 3.2 m in the step from 3 m up: it touches with its
+    // middle at 0.6 and, with the bounce an emitter starts with, ends the step over a metre up.
+    {
+        mh::Scene scene;
+        scene.physics().setGravity({0.f, 0.f, 0.f});
+        mh::Node* floor = scene.createEmptyNode(&scene.root(), "Floor");
+        mh::Collider* box = scene.addCollider(floor);
+        CHECK(box != nullptr);
+        if (box)
+        {
+            box->setHalfExtents({2.f, 0.5f, 2.f});
+        }
+        mh::Node* rainNode = scene.createParticleNode(&scene.root(), "Rain");
+        rainNode->setPosition({0.f, 3.f, 0.f});
+        Emitter* rain = onlyEmitter(rainNode);
+        quietEmitter(*rain);
+        rain->setCollide(true);
+        rain->setVelocity({0.f, -1.f, 0.f});
+        rain->setSpeedMin(32.f);
+        rain->setSpeedMax(32.f);
+        CHECK(!rain->dieOnCollision());
+        mh::Node* splashNode = scene.createParticleNode(rainNode, "Splash");
+        Emitter* splash = onlyEmitter(splashNode);
+        still(*splash);
+        splash->setBursts({three});
+        Emitter::ParentParticles link;
+        link.enabled = true;
+        link.emitOn = Emitter::Feed::Collision;
+        splash->setParentParticles(link);
+        splash->restart();
+        const auto step = [&]() {
+            rain->update(0.1f, rainNode->worldMatrix());
+            splash->update(0.1f, splashNode->worldMatrix());
+        };
+        step();
+        CHECK(rain->emitBurst(1) == 1);
+        step();
+        // The drop bounced and flies on; the splash is where it touched, not where it is.
+        CHECK(rain->particleCount() == 1 && rain->particlePosition(0).y > 1.f);
+        CHECK(splash->sourceCount() == 1 && splash->particleCount() == 3);
+        CHECK(near(splash->particlePosition(0).y, 0.6f, 0.02f) && near(splash->particlePosition(0).x, 0.f, 0.02f));
+        step();
+        step();
+        CHECK(splash->particleCount() == 3 && near(splash->particlePosition(1).y, 0.6f, 0.02f));
+
+        // A drop that dies where it touches, and the splash fed by its death.
+        rain->setDieOnCollision(true);
+        link.emitOn = Emitter::Feed::Death;
+        splash->setParentParticles(link);
+        splash->restart();
+        rain->restart();
+        rain->setPlaying(false);
+        step();
+        CHECK(rain->emitBurst(1) == 1);
+        step();
+        CHECK(rain->particleCount() == 0);
+        CHECK(splash->sourceCount() == 1 && splash->particleCount() == 3);
+        CHECK(near(splash->particlePosition(0).y, 0.6f, 0.02f) && near(splash->particlePosition(0).x, 0.f, 0.02f));
+        // Many drops, one emitter for all their splashes.
+        splash->setMaxParticles(4096);
+        splash->restart();
+        rain->setMaxParticles(1024);
+        rain->restart();
+        rain->setPlaying(false);
+        step();
+        CHECK(rain->emitBurst(1000) == 1000);
+        step();
+        CHECK(rain->particleCount() == 0 && splash->particleCount() == 3000);
+
+        // Both are kept by a scene, and one without them writes neither.
+        const auto path = std::filesystem::temp_directory_path() / "mh-engine-tests" / "particle-tree-events.json";
+        std::error_code ec;
+        std::filesystem::create_directories(path.parent_path(), ec);
+        CHECK(scene.save(path));
+        NullRenderSystem renderer;
+        mh::Scene loaded;
+        CHECK(loaded.load(path, renderer, 16.f / 9.f));
+        Emitter* rainAgain = onlyEmitter(loaded.root().find("Rain"));
+        Emitter* splashAgain = onlyEmitter(loaded.root().find("Splash"));
+        CHECK(rainAgain && splashAgain);
+        if (rainAgain && splashAgain)
+        {
+            CHECK(rainAgain->dieOnCollision() && rainAgain->collide());
+            CHECK(splashAgain->parentParticles().enabled && splashAgain->parentParticles().emitOn == Emitter::Feed::Death);
+            CHECK(splashAgain->parentEmitter() == rainAgain);
+        }
+        rain->setDieOnCollision(false);
+        CHECK(!scene.exportNode(*rainNode)["objects"][0].contains("dieOnCollision"));
+        std::filesystem::remove(path, ec);
+    }
+}
+
 // An Effekseer effect read into our emitters: the text form and the packed one.
 namespace
 {
@@ -46349,6 +46769,7 @@ int main()
     testUiFileKeepsDocumentModal();
     testSceneLoadDropsTipFont();
     testAsyncSoundDefersSource();
+    testSoundAutoPlay();
     testLogRingKeepsNewest();
     testLogFileAppends();
     testInputMapActionCap();
@@ -46382,6 +46803,7 @@ int main()
     testParticleRibbon();
     testParticleRing();
     testParticleTree();
+    testParticleTreeEvents();
     testEffekseerImport();
     testParticleRotation3D();
     testPrefabPool();

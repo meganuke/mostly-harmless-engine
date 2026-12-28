@@ -2489,6 +2489,18 @@ void Editor::drawParticleInspector(mh::ParticleEmitter& emitter)
                 "0 slides along the ground, 1 reflects. Smoke and vapor want Bounce and Dampen near 0. "
                 "The collider's friction and restitution are not used.");
         }
+
+        bool dieOnCollision = emitter.dieOnCollision();
+        if (ImGui::Checkbox("Die on collision", &dieOnCollision))
+        {
+            emitter.setDieOnCollision(dieOnCollision);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip(
+                "A particle dies where it first touches something: a raindrop. Used while Use physics is on. "
+                "The Death sub-emitter fires there, and so does an emitter fed by these particles when they die.");
+        }
         if (prefabMode)
         {
             ImGui::EndDisabled();
@@ -3603,6 +3615,18 @@ void Editor::drawParticleInspector(mh::ParticleEmitter& emitter)
         {
             emitter.setSubInheritColor(inheritColor);
         }
+        int subLimit = emitter.subEmitterLimit();
+        if (ImGui::DragInt("Most copies at once", &subLimit, 1.f, 1, mh::ParticleEmitter::kMaxSubEmitterLimit))
+        {
+            emitter.setSubEmitterLimit(subLimit);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip(
+                "Each copy is a whole instance of the prefab, with its own draws. An event that comes while this "
+                "many are out makes none.\nFor one effect on each of thousands of particles, use an emitter fed by "
+                "them instead: Parent Particles, Emit on a collision or a death.");
+        }
         ImGui::TextDisabled(
             "Birth spawns with each particle and stops emitting when the particle dies.\n"
             "Inherit velocity adds that share of the particle velocity to the copy's launches.\n"
@@ -4039,7 +4063,31 @@ void Editor::drawParticleInspector(mh::ParticleEmitter& emitter)
                 "offsets and on the size.");
             combo("Color##parentParticles", link.color, "The parent particle's colour and alpha, as drawn.");
             changed |= ImGui::SliderFloat("Inherit velocity##parentParticles", &link.inheritVelocity, 0.f, 1.f);
-            changed |= ImGui::Checkbox("Die with the parent's particle", &link.dieWithParent);
+            const char* feeds[] = {"While it lives", "When it collides", "When it dies"};
+            int feed = static_cast<int>(link.emitOn);
+            if (ImGui::Combo("Emit##parentParticles", &feed, feeds, 3))
+            {
+                link.emitOn = static_cast<mh::ParticleEmitter::Feed>(feed);
+                changed = true;
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip(
+                    "While it lives: each of the parent's particles emits for as long as it lives.\n"
+                    "When it collides, When it dies: this emitter's emission runs once (start delay, rate and bursts "
+                    "for the duration) where a particle of the parent's touched something, or died, and stays there. "
+                    "Rain whose drops splash where they land.");
+            }
+            if (link.emitOn == mh::ParticleEmitter::Feed::Life)
+            {
+                changed |= ImGui::Checkbox("Die with the parent's particle", &link.dieWithParent);
+            }
+            else if (link.emitOn == mh::ParticleEmitter::Feed::Collision && emitter.parentEmitter() &&
+                     !emitter.parentEmitter()->collide())
+            {
+                ImGui::TextColored(
+                    ImVec4(1.f, 0.7f, 0.3f, 1.f), "The parent's emitter has Use physics off: its particles touch nothing.");
+            }
             ImGui::TextDisabled("Simulated in the scene's space: Local Space is switched off.");
         }
         if (changed)
@@ -10475,6 +10523,12 @@ void Editor::drawSoundInspector(mh::Sound& sound)
     if (ImGui::Checkbox("Playing", &playing))
     {
         sound.setPlaying(playing);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip(
+            "Saved with the scene: with it or Play On Load the sound starts when the game loads the scene.\n"
+            "In the editor a sound is silent until it is played: Play below, or this box turned on.");
     }
     bool playOnLoad = sound.playOnLoad();
     if (ImGui::Checkbox("Play On Load", &playOnLoad))

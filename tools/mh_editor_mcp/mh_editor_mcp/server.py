@@ -916,6 +916,7 @@ def set_particle(
     collide: bool | None = None,
     dampen: float | None = None,
     bounce: float | None = None,
+    dieOnCollision: bool | None = None,
     billboard: bool | None = None,
     renderMode: str | None = None,
     localSpace: bool | None = None,
@@ -986,6 +987,7 @@ def set_particle(
     birthFollow: bool | None = None,
     inheritVelocity: float | None = None,
     inheritColor: bool | None = None,
+    subEmitterLimit: int | None = None,
     circleRadius: float | None = None,
     radiusThickness: float | None = None,
     arc: float | None = None,
@@ -1027,7 +1029,10 @@ def set_particle(
     interval (seconds between cycles, 0.01), probability (0..1, 1).
     birthPrefab spawns with each particle. birthFollow (default true) keeps it on the particle. Its emitters stop when the particle dies.
     inheritVelocity (0..1) adds that share of the particle velocity to the spawned emitters' launches; inheritColor multiplies their start color
-    by the particle color. Both apply to birth, collision, and death.
+    by the particle color. Both apply to birth, collision, and death. subEmitterLimit (1..4096, default 256) is the most copies of
+    birthPrefab/collisionPrefab/deathPrefab this emitter has out at once; an event that comes while that many are out makes none.
+    Each copy is a whole prefab instance: for one effect on each of thousands of particles use parentParticles with emitOn instead.
+    Bad value: bad_subEmitterLimit.
     size3D with size3DMin/size3DMax gives a per-axis start size (one random pick, so the aspect holds). Billboards use X as width, Y as height.
     sizeSeparateAxes uses sizeOverLifetime as X and sizeOverLifetimeY/Z for the other axes (same blob shape; sizeOverLifetime.enabled turns all on).
     limitVelocity: enabled, limit (number, constant) or mode/constant/keys for a curve, dampen (0..1 per 1/30 s, default 1), drag (v *= 1 - drag*dt).
@@ -1051,12 +1056,19 @@ def set_particle(
     velocityRange {min [x, y, z], max [x, y, z]}: a launch velocity of its own, whatever the shape: each particle adds one drawn
     between min and max, axis by axis, in the node's space (m/s). With speedMin/speedMax at 0 it is the whole launch. Off at zero.
     Bad value: bad_velocity_range.
-    parentParticles {enabled, position, rotation, scale, color (each never|birth|always), inheritVelocity (0..1), dieWithParent}:
+    parentParticles {enabled, position, rotation, scale, color (each never|birth|always), inheritVelocity (0..1), dieWithParent,
+    emitOn (life|collision|death, default life)}:
     the emitter tree. With it on, every live particle of the emitter on the PARENT node runs this emitter's whole emission of its
     own (rate, bursts, startDelay, duration and playMode, counted from that particle's birth), from where that particle is: make the
     node a child of the feeding emitter's node. never: not inherited (position: born from the node itself); birth: as the parent's
     particle was when each particle was born; always: carried along with it. Defaults: position always, the rest never. Bad value:
     bad_parent_particles. get_node reports fed (the parent node has an emitter) and sources.
+    emitOn collision | death: a source is not a live particle but an event. It begins where a particle of the parent's touches
+    something (the parent needs collide) or dies, stays there, and runs this emitter's emission once: startDelay, then rate and
+    bursts for the duration, whatever playMode. always is then as birth and dieWithParent does nothing. One emitter draws every
+    splash of a rain: the drops with collide and dieOnCollision, the splash emitter under them with emitOn death, a burst and
+    playMode once.
+    dieOnCollision (with collide): a particle dies where it first touches something, firing deathPrefab and emitOn death there.
     ring {enabled, mode/constant/keys (the inner radius as a share of the outer, 0..1 over life), segments (3..128), arc (degrees;
     under 360 a crescent), innerColor/middleColor/outerColor [r, g, b, a] (each times the particle's colour and alpha), middle (0..1,
     where the middle colour sits), innerHeight, outerHeight (the edges pushed along the axis, in outer radii), uv across|planar|strip
@@ -1099,6 +1111,7 @@ def set_particle(
         ("collide", collide),
         ("dampen", dampen),
         ("bounce", bounce),
+        ("dieOnCollision", dieOnCollision),
         ("billboard", billboard),
         ("renderMode", renderMode),
         ("localSpace", localSpace),
@@ -1169,6 +1182,7 @@ def set_particle(
         ("birthFollow", birthFollow),
         ("inheritVelocity", inheritVelocity),
         ("inheritColor", inheritColor),
+        ("subEmitterLimit", subEmitterLimit),
         ("circleRadius", circleRadius),
         ("radiusThickness", radiusThickness),
         ("arc", arc),

@@ -1915,6 +1915,7 @@ MH_SCENE_NOINLINE bool loadParticlesObject(
         ParticleEmitter::inheritFromName(blob.value("color", std::string("never")), link.color);
         link.inheritVelocity = blob.value("inheritVelocity", 0.f);
         link.dieWithParent = blob.value("dieWithParent", false);
+        ParticleEmitter::feedFromName(blob.value("emitOn", std::string("life")), link.emitOn);
         emitter->setParentParticles(link);
     }
     if (json.contains("ring") && json["ring"].is_object())
@@ -2256,6 +2257,7 @@ MH_SCENE_NOINLINE bool loadParticlesObject(
     emitter->setCollide(json.value("collide", false));
     emitter->setDampen(json.value("dampen", 0.f));
     emitter->setBounce(json.value("bounce", 1.f));
+    emitter->setDieOnCollision(json.value("dieOnCollision", false));
     emitter->setBillboard(json.value("billboard", true));
     if (json.contains("renderMode") && json["renderMode"].is_string())
     {
@@ -2296,6 +2298,7 @@ MH_SCENE_NOINLINE bool loadParticlesObject(
         emitter->setDeathPrefab(sub.value("death", ""));
         emitter->setSubInheritVelocity(sub.value("inheritVelocity", 0.f));
         emitter->setSubInheritColor(sub.value("inheritColor", false));
+        emitter->setSubEmitterLimit(sub.value("limit", ParticleEmitter::kDefaultSubEmitterLimit));
     }
     emitter->setTextureFile(json.value("texture", ""));
     emitter->setMaterialId(json.value("material", ""));
@@ -5527,6 +5530,10 @@ nlohmann::json writeNodeObject(
                 {"inheritVelocity", jsonNumber(link.inheritVelocity)},
                 {"dieWithParent", link.dieWithParent},
             };
+            if (link.emitOn != ParticleEmitter::Feed::Life)
+            {
+                json["parentParticles"]["emitOn"] = ParticleEmitter::feedName(link.emitOn);
+            }
         }
         if (!emitter->secondTexture().file.empty())
         {
@@ -5752,6 +5759,10 @@ nlohmann::json writeNodeObject(
         json["collide"] = emitter->collide();
         json["dampen"] = jsonNumber(emitter->dampen());
         json["bounce"] = jsonNumber(emitter->bounce());
+        if (emitter->dieOnCollision())
+        {
+            json["dieOnCollision"] = true;
+        }
         json["billboard"] = emitter->billboard();
         json["renderMode"] = particleRenderModeName(emitter->renderMode());
         if (emitter->renderMode() == ParticleRenderMode::StretchedBillboard)
@@ -5802,6 +5813,10 @@ nlohmann::json writeNodeObject(
             if (!emitter->deathPrefab().empty())
             {
                 sub["death"] = emitter->deathPrefab();
+            }
+            if (emitter->subEmitterLimit() != ParticleEmitter::kDefaultSubEmitterLimit)
+            {
+                sub["limit"] = emitter->subEmitterLimit();
             }
             json["subEmitters"] = std::move(sub);
         }

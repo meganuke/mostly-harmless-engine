@@ -2192,6 +2192,9 @@ bool Editor::onStart()
     // The editor shows and saves behaviours; it never starts them. A behaviour's onStart
     // changing the scene (a spawned prefab, a node switched off) would be saved with it.
     mh::BehaviourSystem::setEditOnly(true);
+    // Nor does a sound start by itself here: a scene with music and ambience in it would
+    // play them for as long as it is open. A sound is heard when it is played by hand.
+    mh::Sound::setAutoPlay(false);
     scene().setBehaviourSystem(&m_behaviours);
     scene().setRenderSystem(&renderer());
     scene().setLoadReferencedAssetsOnly(true);

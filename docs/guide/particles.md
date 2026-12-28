@@ -180,6 +180,8 @@ A copy can fire one more generation, and the chain stops there. When all the emi
 
 The copies come from the scene's pool, and the same node comes back on the next event. The depth is rewritten each time a copy leaves the pool, so a copy that already reached the limit can fire its death event again when an emitter at depth 0 asks for it.
 
+An emitter has at most `subEmitterLimit` copies out at once, of the three events together: 256 unless set, from 1 to 4096. An event that comes while that many are out makes no copy, and is not kept for later. Each copy is a whole instance of the prefab, a node with its own emitters and its own draws, so this is for tens of effects, not thousands. For one effect on each of thousands of particles, rain that splashes, use the emitter tree with `emitOn`: one emitter draws them all.
+
 The editor creates these copies too. Physics stays paused there, so a dynamic body holds its birth pose.
 
 ## Material, texture and shading
@@ -320,7 +322,7 @@ From a behaviour, `setForcePosition(index, position)` moves the target of a fiel
 
 ## Collision and kill rule
 
-For the emitter's collision module, `dampen` and `bounce` go from 0 to 1.
+For the emitter's collision module, `dampen` and `bounce` go from 0 to 1. `dieOnCollision` makes a particle die where it first touches something, instead of bouncing or sliding on; it needs `collide`. That death fires the death sub-emitter and feeds an emitter tree with `emitOn: "death"`.
 
 `killRule` is `{shape none|box|sphere|plane, center, size, normal, killInside, worldSpace}`. It kills a particle by where it is:
 
@@ -435,7 +437,7 @@ In the game the scene loads it. Code that draws an emitter by hand passes the te
 
 ## Emitter tree
 
-`parentParticles` is `{enabled, position, rotation, scale, color, inheritVelocity, dieWithParent}`. With it on, the emitter is fed by the particles of the emitter on its parent node.
+`parentParticles` is `{enabled, position, rotation, scale, color, inheritVelocity, dieWithParent, emitOn}`. With it on, the emitter is fed by the particles of the emitter on its parent node.
 
 Each live particle of the parent emitter is a source. It runs the whole emission of this emitter on its own (`rate`, `bursts`, `startDelay`, `duration` and `playMode`, counted from the birth of the source), as if the node stood on that particle, with the node's own position as an offset. Emitters can sit under emitters as deep as needed: a spark that drops smoke, a rocket that throws a ring when it is born, a firework of three generations.
 
@@ -470,6 +472,30 @@ Other rules:
 - `get_node` reports `fed` and `sources`.
 
 Error: `bad_parent_particles`.
+
+### Emitting on a collision or a death
+
+`emitOn` says what makes a source:
+
+| Value | Meaning |
+| --- | --- |
+| `life` | Each live particle of the parent emitter, for as long as it lives. The default, and what the rest of this section describes. |
+| `collision` | Each time a particle of the parent emitter touches something: on the first contact, and again after it came off and touches again. The parent emitter needs `collide`. |
+| `death` | Each particle of the parent emitter when it dies: at the end of its life, by a kill rule, or where it touches something with `dieOnCollision`. |
+
+With `collision` or `death` a source is not a particle but what happened to one:
+
+- It begins where that happened, with what the particle was then (its velocity, colour, scale and angle), and stays there. `always` is the same as `birth`, and `dieWithParent` does nothing.
+- It runs the emitter's emission once: `startDelay`, then `rate` and `bursts` for `duration`, whatever `playMode` says. An emitter of one burst and a `duration` of 0 fires that burst and is done.
+- A collision is where the particle's middle was when it touched, half its size off the surface. `inheritVelocity` takes the velocity it leaves with, after the bounce.
+- Every source of the emitter is drawn by that one emitter. Its `maxParticles` is the limit: when it is full, a source emits nothing.
+
+Rain that splashes on the terrain, with any number of drops:
+
+1. The rain: a particle node with `collide` and `dieOnCollision`, so a drop dies where it lands. The terrain needs its collider.
+2. The splash: a particle node under the rain's node, with `parentParticles: {enabled: true, emitOn: "death"}`, one burst, `playMode: "once"` and a short `lifetime`. Raise its `maxParticles` to the drops that land in one lifetime of a splash, times the burst.
+
+A particle of an emitter with `collide` costs a ray of the physics world in each frame it is alive.
 
 The sub-emitters by prefab (`birthPrefab`, `collisionPrefab`, `deathPrefab`) are a different feature and are not affected.
 

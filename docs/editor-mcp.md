@@ -1424,6 +1424,7 @@ A burst entry has `time`; `count` (sets both ends) or `countMin` and `countMax` 
 | `gravityEnabled` | bool | Turns the gravity on. |
 | `collide` | bool | The particles collide. |
 | `dampen`, `bounce` | number, 0 to 1 | What a collision takes from the speed, and how much it bounces. |
+| `dieOnCollision` | bool, default `false` | A particle dies where it first touches something. It needs `collide`. |
 | `noise` | object | Perlin noise. See below. |
 | `forces` | list of objects | Up to 8 force fields. The list replaces the one before. See below. |
 | `limitVelocity` | object | `enabled`; `limit` (a number), or `mode`, `constant` and `keys` for a curve; `dampen` (0 to 1 per 1/30 s, default 1); `drag` (the speed is multiplied by 1 - drag × dt). |
@@ -1558,15 +1559,17 @@ Prefab mode:
 | `deathPrefab` | string | Spawns when a particle dies. `""` clears it. |
 | `inheritVelocity` | number, 0 to 1 | Adds that share of the particle's velocity to the launches of the spawned emitters. |
 | `inheritColor` | bool | Multiplies the start colour of the spawned emitters by the particle's colour. |
+| `subEmitterLimit` | int, 1 to 4096, default 256 | The most copies of the three prefabs this emitter has out at once. An event that comes while that many are out makes none. Less than 1 or not a whole number answers `bad_subEmitterLimit`; more than 4096 is 4096. |
 
-`inheritVelocity` and `inheritColor` apply to birth, collision and death copies.
+`inheritVelocity` and `inheritColor` apply to birth, collision and death copies. Each copy is a whole instance of the prefab: for one effect on each of thousands of particles use `parentParticles` with `emitOn`.
 
 #### Emitter tree
 
-`parentParticles` is `{enabled, position, rotation, scale, color, inheritVelocity, dieWithParent}`. With it on, the emitter is fed by the particles of the emitter on its parent node: every live particle of that emitter runs this emitter's whole emission of its own (rate, bursts, `startDelay`, `duration` and `playMode`, counted from that particle's birth), from where that particle is. Make the node a child of the feeding emitter's node.
+`parentParticles` is `{enabled, position, rotation, scale, color, inheritVelocity, dieWithParent, emitOn}`. With it on, the emitter is fed by the particles of the emitter on its parent node: every live particle of that emitter runs this emitter's whole emission of its own (rate, bursts, `startDelay`, `duration` and `playMode`, counted from that particle's birth), from where that particle is. Make the node a child of the feeding emitter's node.
 
 - `position`, `rotation`, `scale` and `color` are each `never`, `birth` or `always`. `never`: not inherited (for `position`, born from the node itself). `birth`: as the parent's particle was when each particle was born. `always`: carried along with it. The defaults are `position` `always` and the rest `never`.
 - `inheritVelocity` is 0 to 1.
+- `emitOn` is `life` (the default), `collision` or `death`. With `collision` or `death` a source begins where a particle of the parent emitter touches something (the parent needs `collide`) or dies, stays there, and runs this emitter's emission once: `startDelay`, then `rate` and `bursts` for `duration`, whatever `playMode` says. `always` is then as `birth`, and `dieWithParent` does nothing. See "Emitting on a collision or a death" in `guide/particles.md`.
 - `get_node` reports `fed` (the parent node has an emitter) and `sources`.
 
 #### Level of detail
@@ -1600,6 +1603,7 @@ The editor's `set_particle` command accepts these keys, but the tool in `server.
 | `bad_noise` | A bad `noise`, an unknown `quality` included. The noise stays. |
 | `bad_trails`, `bad_forces`, `bad_lod` | A bad value in that object. |
 | `bad_velocity_range`, `bad_parent_particles`, `bad_ribbon`, `bad_second_texture`, `bad_ring` | A bad value in that object. |
+| `bad_subEmitterLimit` | `subEmitterLimit` is not a whole number, or is less than 1. |
 | `bad_immortal`, `bad_pivot`, `bad_arcSteps`, `bad_uvRect`, `bad_corners`, `bad_alphaMax`, `bad_acceleration_range`, `bad_position_over_lifetime`, `bad_rotation_3d` | A bad value in one of the keys the sidecar does not declare. |
 
 ### `import_effekseer`
@@ -1811,8 +1815,8 @@ Sets a Sound on a node that already has one (`create_node(kind="sound")`).
 | `volume` | number | The volume. |
 | `loop` | bool | The sound loops. |
 | `spatial` | bool | The sound is placed in the world. |
-| `playing` | bool | The sound plays. |
-| `playOnLoad` | bool | The sound starts when the scene loads. |
+| `playing` | bool | The sound plays. In the editor `true` starts it now and `false` stops it: a sound is silent there until it is played. |
+| `playOnLoad` | bool | The sound starts when the game loads the scene. |
 | `mute` | bool | The sound is muted. |
 | `pitch` | number | The pitch. |
 | `bus` | string | `sfx`, `music` or `master`. |

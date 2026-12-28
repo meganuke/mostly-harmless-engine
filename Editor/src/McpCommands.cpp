@@ -6888,6 +6888,10 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             emitter->setBounce(params["bounce"].get<float>());
         }
+        if (params.contains("dieOnCollision") && params["dieOnCollision"].is_boolean())
+        {
+            emitter->setDieOnCollision(params["dieOnCollision"].get<bool>());
+        }
         mh::ParticleRenderMode requestedMode = emitter->renderMode();
         bool hasRenderMode = false;
         if (params.contains("renderMode"))
@@ -6960,6 +6964,15 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         if (params.contains("deathPrefab") && params["deathPrefab"].is_string())
         {
             emitter->setDeathPrefab(params["deathPrefab"].get<std::string>());
+        }
+        if (params.contains("subEmitterLimit"))
+        {
+            if (!params["subEmitterLimit"].is_number_integer() || params["subEmitterLimit"].get<long long>() < 1)
+            {
+                return errResult(request, "bad_subEmitterLimit");
+            }
+            emitter->setSubEmitterLimit(
+                static_cast<int>(std::min<long long>(params["subEmitterLimit"].get<long long>(), mh::ParticleEmitter::kMaxSubEmitterLimit)));
         }
         if (params.contains("textureFile") && params["textureFile"].is_string())
         {
@@ -7759,6 +7772,11 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 bad = bad || !blob["inheritVelocity"].is_number();
                 link.inheritVelocity = bad ? link.inheritVelocity : blob["inheritVelocity"].get<float>();
             }
+            if (blob.contains("emitOn"))
+            {
+                bad = bad || !blob["emitOn"].is_string() ||
+                      !mh::ParticleEmitter::feedFromName(blob["emitOn"].get<std::string>(), link.emitOn);
+            }
             if (bad)
             {
                 return errResult(request, "bad_parent_particles");
@@ -8184,6 +8202,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                   {"color", mh::ParticleEmitter::inheritName(emitter->parentParticles().color)},
                   {"inheritVelocity", emitter->parentParticles().inheritVelocity},
                   {"dieWithParent", emitter->parentParticles().dieWithParent},
+                  {"emitOn", mh::ParticleEmitter::feedName(emitter->parentParticles().emitOn)},
                   {"fed", emitter->parentEmitter() != nullptr},
                   {"sources", emitter->sourceCount()}}},
                 {"killRule", std::move(killOut)},
@@ -8241,6 +8260,8 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 {"prefabId", emitter->prefabId()},
                 {"collisionPrefab", emitter->collisionPrefab()},
                 {"deathPrefab", emitter->deathPrefab()},
+                {"subEmitterLimit", emitter->subEmitterLimit()},
+                {"dieOnCollision", emitter->dieOnCollision()},
                 {"renderMode", mh::particleRenderModeName(emitter->renderMode())},
                 {"sizeOverLifetime", floatOverLifetimeJson(emitter->sizeOverLifetime())},
                 {"colorOverLifetime", colorOverLifetimeJson(emitter->colorOverLifetime())},

@@ -709,6 +709,13 @@ public:
     void setBounce(float bounce) { m_bounce = std::max(0.f, std::min(1.f, bounce)); }
     float bounce() const { return m_bounce; }
 
+    // A particle dies where it first touches something, instead of bouncing or sliding on:
+    // a raindrop. It is a death like any other, at the place of the contact: the death
+    // sub-emitter fires, and so does an emitter fed on death. Only with collide on. Off by
+    // default. Saved as "dieOnCollision" when it is on.
+    void setDieOnCollision(bool enabled) { m_dieOnCollision = enabled; }
+    bool dieOnCollision() const { return m_dieOnCollision; }
+
     // Puts `count` new particles out now, as if the emitter stood at `world`: for an effect
     // on many things at once that are no nodes (a swarm's agents on fire). They live and
     // are drawn with the emitter's own, up to its most; the emitter's rate may be 0.
@@ -793,6 +800,16 @@ public:
     float subInheritVelocity() const { return m_subInheritVelocity; }
     void setSubInheritColor(bool enabled) { m_subInheritColor = enabled; }
     bool subInheritColor() const { return m_subInheritColor; }
+    // The most copies this emitter has out at once, of the three events together. Each is
+    // a whole instance of the prefab, a node with its own emitters and its own draws: an
+    // event that comes while that many are out makes none. 256 unless set, 1 to 4096.
+    // Saved under "subEmitters" as "limit" when it is not 256. For one effect on each of
+    // thousands of particles, an emitter fed by them does it in one emitter
+    // (parentParticles with emitOn).
+    void setSubEmitterLimit(int copies);
+    int subEmitterLimit() const { return m_subEmitterLimit; }
+    static constexpr int kDefaultSubEmitterLimit = 256;
+    static constexpr int kMaxSubEmitterLimit = 4096;
     // Runtime, not saved. Set on the emitters of a spawned sub-emitter copy.
     void setInheritedLaunch(const vector3& worldVelocity, const vector3& colorScale)
     {
@@ -975,6 +992,14 @@ public:
     // the particles round the source only with position on Always; with another position
     // they act as Birth (scale still follows on the size). When the source dies its
     // particles stay where it left them, or die with it (dieWithParent).
+    // emitOn says what makes a source. Life, as above: each of the parent's particles, for
+    // as long as it lives. Collision and Death: a source begins where a particle of the
+    // parent's touches something (each time it does, after it came off; the parent needs
+    // Use physics) or where one dies, with what that particle was then, and stays there. It
+    // runs this emitter's emission once (start delay, rate and bursts for the duration,
+    // whatever the play mode) and is done: rain whose drops splash where they land, with
+    // one emitter for every splash. For such a source Always is as Birth, since nothing
+    // moves it, and dieWithParent does nothing.
     // The particles are simulated in the scene's space: Local Space is switched off.
     // Off by default, and off while the parent node has no emitter. Saved as
     // "parentParticles". The prefab sub-emitters below are a different thing and stay.
@@ -983,6 +1008,12 @@ public:
         Never = 0,
         Birth = 1,
         Always = 2
+    };
+    enum class Feed
+    {
+        Life = 0,
+        Collision = 1,
+        Death = 2
     };
     struct ParentParticles
     {
@@ -994,11 +1025,15 @@ public:
         // The share (0..1) of the source's velocity added to each launch.
         float inheritVelocity = 0.f;
         bool dieWithParent = false;
+        // Appended. Saved as "emitOn" ("life", "collision", "death") when it is not Life.
+        Feed emitOn = Feed::Life;
     };
     void setParentParticles(ParentParticles link);
     const ParentParticles& parentParticles() const { return m_link; }
     static const char* inheritName(Inherit inherit);
     static bool inheritFromName(const std::string& name, Inherit& inherit);
+    static const char* feedName(Feed feed);
+    static bool feedFromName(const std::string& name, Feed& feed);
     // The emitter that feeds this one: the one on the parent node, while the link is on.
     ParticleEmitter* parentEmitter() const;
     // Sources this emitter keeps: the parent's live particles, and the dead ones that
@@ -1215,8 +1250,11 @@ private:
     struct Source
     {
         bool used = false;
-        bool alive = false; // the parent's particle still lives
+        bool alive = false; // the parent's particle still lives; of an event: still emitting
         bool seen = false;
+        // Begun at a collision or a death of a parent's particle (Feed): matched to no
+        // particle, standing where that happened.
+        bool event = false;
         std::uint32_t serial = 0;
         int children = 0; // particles of ours born from it, counted every step
         vector3 position; // world
@@ -1245,6 +1283,21 @@ private:
     void emitStep(float dt, const Matrix4& world);
     void simulate(float dt, const Matrix4& world);
     void emitFromSources(float dt, ParticleEmitter& parent, const Matrix4& world);
+    // What a particle of this emitter did in the step that an emitter it feeds begins a
+    // source at: where, and what the particle was then.
+    struct TreeEvent
+    {
+        Feed kind = Feed::Collision;
+        vector3 position; // world
+        vector3 velocity; // world
+        float angle = 0.f;
+        float scale = 1.f;
+        vector3 color{1.f, 1.f, 1.f};
+        float alpha = 1.f;
+        bool spatial = false;
+        quaternion rotation;
+    };
+    void noteTreeEvent(Feed kind, const Particle& particle, const vector3& worldPos, const Matrix4& world);
     void dropSources();
     void carryWithSource(Particle& particle);
     Matrix4 sourceFrame(const Source& source, const Matrix4& parentWorld, const Matrix4& local, const Matrix4& world) const;
@@ -1324,7 +1377,9 @@ private:
     void suppressPrefab(std::string id) { m_suppressedPrefab = std::move(id); }
     void setSubEmitterDepth(int depth) { m_subEmitterDepth = depth; }
     vector3 toWorldPosition(const Matrix4& nodeWorld, const vector3& simPos) const;
-    bool integrateCollision(Particle& particle, float dt, PhysicsWorld& physics, const Matrix4& world);
+    // touched, when given and the particle touched something in the step: where its middle
+    // was at the first contact, in the scene.
+    bool integrateCollision(Particle& particle, float dt, PhysicsWorld& physics, const Matrix4& world, vector3* touched = nullptr);
     void particleAppearance(const Particle& particle, float& size, vector3& rgb, float& alpha) const;
     void particleColor(const Particle& particle, float t, vector3& rgb, float& alpha) const;
     void resolveDrawSurface(std::string& shader, Texture*& texture) const;
@@ -1557,6 +1612,18 @@ private:
     RibbonSettings m_ribbon;
     Mesh m_ribbonMesh;
     std::uint32_t m_nextSerial = 0;
+    // Appended. setSubEmitterLimit's, and setDieOnCollision's.
+    int m_subEmitterLimit = kDefaultSubEmitterLimit;
+    bool m_dieOnCollision = false;
+    // The collisions and deaths of the last step, kept only while an emitter this one
+    // feeds asks for them (m_treeEventsWanted, a bit for each Feed, set by that emitter
+    // each time it updates and taken at the next step). The stamp counts the steps that
+    // wrote the list; a fed emitter keeps the stamp of the list it last read, so the list
+    // of one step is read once whichever of the two updates first.
+    std::vector<TreeEvent> m_treeEvents;
+    unsigned m_treeEventsWanted = 0;
+    std::uint32_t m_treeEventStamp = 0;
+    std::uint32_t m_treeEventSeen = 0;
 };
 
 } // namespace mh

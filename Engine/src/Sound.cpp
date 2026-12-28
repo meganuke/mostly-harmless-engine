@@ -24,6 +24,8 @@ bool clipFileExists(const std::string& clip)
     return mh::files::exists(resolveResourcePath(std::filesystem::path(clip)));
 }
 
+// Sound::setAutoPlay.
+std::atomic<bool> g_autoPlay{true};
 std::mutex g_pendingMutex;
 std::vector<Sound*> g_pendingSounds;
 std::atomic<int> g_deferredSources{0};
@@ -227,10 +229,26 @@ void Sound::onAttached(Node*)
     ensureSource();
     // playOnLoad starts even when playing was authored false (decoupled).
     // Defer AL play until update() syncs world position (avoids 3D pop at origin).
-    if (!m_startedPlayOnLoad && (m_playOnLoad || m_playing))
+    // Not where sounds do not start by themselves (an editor): it waits for play().
+    if (g_autoPlay.load() && !m_startedPlayOnLoad && (m_playOnLoad || m_playing))
     {
         m_deferPlay = true;
     }
+}
+
+void Sound::setAutoPlay(bool enabled)
+{
+    g_autoPlay.store(enabled);
+}
+
+bool Sound::autoPlay()
+{
+    return g_autoPlay.load();
+}
+
+bool Sound::sounding() const
+{
+    return m_sourceId != 0 && audio::sourcePlaying(m_sourceId);
 }
 
 void Sound::onDetached()
@@ -252,7 +270,8 @@ void Sound::setClip(std::string clip)
     {
         return;
     }
-    const bool wasPlaying = m_playing && (m_sourceId == 0 || audio::sourcePlaying(m_sourceId));
+    // One that was never started has nothing to go on with.
+    const bool wasPlaying = m_playing && m_playRequested && (m_sourceId == 0 || audio::sourcePlaying(m_sourceId));
     releaseSource();
     ensureSource();
     if (wasPlaying && m_playing && node())
@@ -267,7 +286,7 @@ void Sound::setClips(std::vector<std::string> clips)
     {
         return;
     }
-    const bool restart = node() && m_playing && !m_paused
+    const bool restart = node() && m_playing && m_playRequested && !m_paused
         && (m_sourceId == 0 || audio::sourcePlaying(m_sourceId));
     m_clips = std::move(clips);
     m_lastIndex = -1;
@@ -377,6 +396,7 @@ void Sound::setMaxDistance(float distance)
 void Sound::play()
 {
     m_playing = true;
+    m_playRequested = true;
     m_paused = false;
     m_deferPlay = false;
     if (usesVariations())
@@ -403,6 +423,7 @@ void Sound::play()
 void Sound::stop()
 {
     m_playing = false;
+    m_playRequested = false;
     m_paused = false;
     m_variationHeard = false;
     m_deferPlay = false;
@@ -466,8 +487,9 @@ void Sound::update(const Matrix4& world)
         place();
     }
 
-    // A variation chosen before the device was ready starts after the pose sync.
-    if (m_sourceId == 0 && usesVariations() && m_playing && !m_paused && audio::ready())
+    // A variation chosen before the device was ready starts after the pose sync. Only one
+    // that was played: a sound that waits for play() has `playing` from its scene.
+    if (m_sourceId == 0 && usesVariations() && m_playing && m_playRequested && !m_paused && audio::ready())
     {
         if (m_activeClip.empty())
         {
@@ -505,7 +527,7 @@ void Sound::update(const Matrix4& world)
             }
         }
     }
-    else if (m_sourceId != 0 && m_playing && !m_loop && !audio::sourcePlaying(m_sourceId))
+    else if (m_sourceId != 0 && m_playing && m_playRequested && !m_loop && !audio::sourcePlaying(m_sourceId))
     {
         m_playing = false;
     }

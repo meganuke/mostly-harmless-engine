@@ -20,6 +20,8 @@ Create a sound with `create_node(kind="sound")` and then configure it with `set_
 | `refDistance` | number | |
 | `maxDistance` | number | |
 
+A scene's sounds are silent in the editor: nothing starts by itself there. `set_sound(playing=true)` starts one at once, and `playing=false` stops it. In the game a sound starts when its scene loads if `playOnLoad` or `playing` is true.
+
 ### File formats
 
 A sound node plays `.wav` files. The combo boxes of the inspector, for the clip and for each variation, list `.wav` only.

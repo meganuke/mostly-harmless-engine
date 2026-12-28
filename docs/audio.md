@@ -264,11 +264,14 @@ Volume, pitch and mute can change while the sound plays.
 - `setPlaying` before the sound is attached only stores the intent. It does not start the source.
 - After attach, the start waits for the first update that sets the world position. A 3D sound never starts at the origin and then jumps.
 - `playOnLoad: true` starts the sound when the scene loads even when `playing` was saved as false. After that, `playing` says whether the source is meant to be heard.
+- `Sound::setAutoPlay(false)` keeps every sound of the process from starting by itself: neither `playOnLoad` nor `playing` starts one, and `playing` stays as the scene has it until the sound is played. `play()` and `setPlaying(true)` start it as always. It is on unless set; the editor turns it off.
+- `sounding()` says whether the sound's source is sounding now.
 
 ## The editor
 
 - **Create > Sound** adds a node with a `Sound`. The MCP equivalent is `create_node(kind="sound")`, then `set_sound`.
-- The Inspector shows the fields and has Play, Stop and Pause buttons to preview the sound.
+- A sound is silent in the editor until it is played by hand: a scene that is opened plays nothing, and neither does a sound that is created or brought back by undo. What plays one is the Play button of the Inspector, the Playing box turned on, and `set_sound(playing=true)`.
+- The Inspector shows the fields and has Play, Stop and Pause buttons to preview the sound. Playing and Play On Load are saved as they are set: either starts the sound when the game loads the scene.
 - **Add Clip** in the Inspector builds the `clips` list under the single clip. Each row is a clip combo and a Remove button.
 - **Asset Library > Import Audio** copies a `.wav` or `.ogg` file into the `audio/` folder of the project. The clip path is `audio/<name>.wav` or `audio/<name>.ogg`. The original is kept in `Source/audio/`.
 - The clip combo of a Sound and each variation combo list `.wav` files only. An `.ogg` path already stored on a node stays in the file and does not play. Use `.ogg` for music with `playMusic`.
