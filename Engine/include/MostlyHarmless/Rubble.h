@@ -12,6 +12,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace mh
@@ -179,6 +180,15 @@ public:
     // heap as it was last read becomes the sheets. owner is the node a ray that hits the
     // heap gives (the scene's root); with no physics world the sheets go.
     void settleHeap(PhysicsWorld* physics, Node* owner);
+    // The scene's bodies leave the physics world (the scene stops running, or leaves a
+    // world it shared): so do the sheets. They are made again from the heap as it was last
+    // read when settleHeap next has a world.
+    void leaveWorld();
+    // The boxes of the world, each as its low and its high corner, where the heap's ground
+    // went lower or away since this was last asked. The heap wakes the bodies there itself:
+    // this is for what lies there with no body of its own to wake (the chunks of a
+    // Destructible that came to rest, Destructible::wakeChunks). False when there are none.
+    bool takeHeapLowered(std::vector<std::pair<vector3, vector3>>& boxes);
     static constexpr int kHeapTile = 31;
     static constexpr float kHeapSolidHeight = 0.1f;
 
@@ -291,6 +301,12 @@ private:
         Wall
     };
     HeapKind heapVertex(int x, int z, float& height, float& floor) const;
+    // Whether the map's ground from a cell to one beside it is a hillside, and not a wall
+    // or an edge, though it rises more than a step: as `slopes` of rubble_step.
+    bool heapSlopes(int x, int z, int dx, int dz) const;
+    // The heap's ground went lower or away in a box: the bodies there wake, and the box is
+    // kept for takeHeapLowered.
+    void heapWentDown(const vector3& low, const vector3& high);
     void levelHeap();
     void makeHeapSheet(std::size_t index);
     void dropHeapSheets();
@@ -322,6 +338,7 @@ private:
     bool m_heapAll = false;
     float m_heapSince = 1.0e9f;
     std::uint64_t m_heapMade = 0;
+    std::vector<std::pair<vector3, vector3>> m_heapLowered;
 };
 
 } // namespace mh

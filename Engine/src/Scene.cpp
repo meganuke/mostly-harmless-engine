@@ -122,12 +122,52 @@ struct SceneOnDemand
     std::unordered_map<std::string, MeshFile> meshes;    // by id
     std::unordered_map<std::string, Picture> pictures;   // by textureShareKey
     std::unordered_map<const Material*, std::vector<Slot>> materials;
-    // An object that leaves the scene takes its entry with it (Scene::forgetNode).
+    // The materials whose pictures were read to stay (Scene::keepOnDemandMaterial).
+    std::unordered_set<const Material*> kept;
+    // An object has its entry until it is destroyed or its node leaves the scene
+    // (forgetOnDemandObject): each object here points back at this record.
     std::unordered_map<const GameObject*, Drawn> objects;
     // Something that was counted went without a release (an object destroyed): the next
     // release looks for what that left with no user.
     bool loose = false;
+
+    SceneOnDemand() = default;
+    SceneOnDemand(const SceneOnDemand&) = delete;
+    SceneOnDemand& operator=(const SceneOnDemand&) = delete;
+    ~SceneOnDemand()
+    {
+        // An object can outlive the record: one that a behaviour took off its node and holds.
+        for (auto& entry : objects)
+        {
+            const_cast<GameObject*>(entry.first)->setOnDemandRecord(nullptr);
+        }
+    }
 };
+
+// The object's entry leaves the record. What it was counted on has one user fewer; the next
+// release frees what has none.
+void forgetOnDemandObject(SceneOnDemand& all, const GameObject& object)
+{
+    const auto found = all.objects.find(&object);
+    if (found == all.objects.end())
+    {
+        return;
+    }
+    if (found->second.here)
+    {
+        if (!found->second.mesh.empty())
+        {
+            --all.meshes[found->second.mesh].users;
+        }
+        for (SceneOnDemand::Picture* picture : found->second.held)
+        {
+            --picture->users;
+        }
+        all.loose = true;
+    }
+    all.objects.erase(found);
+    const_cast<GameObject&>(object).setOnDemandRecord(nullptr);
+}
 
 namespace
 {
@@ -1395,6 +1435,7 @@ MH_SCENE_NOINLINE bool loadMeshObject(
                 mesh->addMaterial(materials[slot]);
             }
             catalog.onDemand->objects[mesh].mesh = waits ? id : std::string{};
+            mesh->setOnDemandRecord(catalog.onDemand);
         }
         if (json.contains("dissolve"))
         {
@@ -7902,6 +7943,62 @@ void collectReferencedAssetIds(const nlohmann::json& json, std::unordered_set<st
     }
 }
 
+void splitOnDemand(
+    const nlohmann::json& nodes,
+    const std::unordered_set<std::string>& names,
+    bool below,
+    const std::function<const nlohmann::json*(const std::string&)>& prefabOf,
+    int depth,
+    std::unordered_set<std::string>& now,
+    std::unordered_set<std::string>& later);
+
+// One node of splitOnDemand, and what hangs from it.
+void splitOnDemandNode(
+    const nlohmann::json& node,
+    const std::unordered_set<std::string>& names,
+    bool below,
+    const std::function<const nlohmann::json*(const std::string&)>& prefabOf,
+    int depth,
+    std::unordered_set<std::string>& now,
+    std::unordered_set<std::string>& later)
+{
+    if (!node.is_object())
+    {
+        return;
+    }
+    const bool here = below || (node.contains("name") && node["name"].is_string() && names.count(node["name"].get<std::string>()) != 0);
+    // A linked instance is only its link in the scene's file: what it draws is in its
+    // prefab, which takes the instance's place and name when the scene is built.
+    if (prefabOf && depth < 8 && node.contains("prefab") && node["prefab"].is_string())
+    {
+        if (const nlohmann::json* content = prefabOf(node["prefab"].get<std::string>()))
+        {
+            nlohmann::json inside = nlohmann::json::array({*content});
+            inside[0].erase("name");
+            splitOnDemand(inside, names, here, prefabOf, depth + 1, now, later);
+        }
+    }
+    for (auto it = node.begin(); it != node.end(); ++it)
+    {
+        if (it.key() == "children")
+        {
+            splitOnDemand(it.value(), names, here, prefabOf, depth, now, later);
+        }
+        else if (it.key() == "objects" && it.value().is_array())
+        {
+            for (const auto& object : it.value())
+            {
+                const bool drawn = here && object.is_object() && toLower(object.value("type", "")) == "mesh";
+                collectJsonStrings(object, drawn ? later : now);
+            }
+        }
+        else if (it.key() != "name")
+        {
+            collectJsonStrings(it.value(), now);
+        }
+    }
+}
+
 // The ids that a scene loaded on demand needs at once, and the ones that only the mesh
 // objects below its named nodes draw.
 void splitOnDemand(
@@ -7919,41 +8016,7 @@ void splitOnDemand(
     }
     for (const auto& node : nodes)
     {
-        if (!node.is_object())
-        {
-            continue;
-        }
-        const bool here = below || (node.contains("name") && node["name"].is_string() && names.count(node["name"].get<std::string>()) != 0);
-        // A linked instance is only its link in the scene's file: what it draws is in its
-        // prefab, which takes the instance's place and name when the scene is built.
-        if (prefabOf && depth < 8 && node.contains("prefab") && node["prefab"].is_string())
-        {
-            if (const nlohmann::json* content = prefabOf(node["prefab"].get<std::string>()))
-            {
-                nlohmann::json inside = nlohmann::json::array({*content});
-                inside[0].erase("name");
-                splitOnDemand(inside, names, here, prefabOf, depth + 1, now, later);
-            }
-        }
-        for (auto it = node.begin(); it != node.end(); ++it)
-        {
-            if (it.key() == "children")
-            {
-                splitOnDemand(it.value(), names, here, prefabOf, depth, now, later);
-            }
-            else if (it.key() == "objects" && it.value().is_array())
-            {
-                for (const auto& object : it.value())
-                {
-                    const bool drawn = here && object.is_object() && toLower(object.value("type", "")) == "mesh";
-                    collectJsonStrings(object, drawn ? later : now);
-                }
-            }
-            else if (it.key() != "name")
-            {
-                collectJsonStrings(it.value(), now);
-            }
-        }
+        splitOnDemandNode(node, names, below, prefabOf, depth, now, later);
     }
 }
 
@@ -10000,19 +10063,42 @@ Node* Scene::instantiatePrefabNamed(
             copy["name"] = uniqueChildName(*parent, name);
         }
     }
-    // In a scene loaded on demand: what is made at or below one of its named nodes waits
-    // like the rest of what hangs from them. Anything made elsewhere that names a file that
-    // waits has it read now.
+    // In a scene loaded on demand: a mesh object made at or below one of its named nodes
+    // waits like the rest of what hangs from them, and one made anywhere else has what it
+    // draws brought once it is made, counted like any other. What something that is not a
+    // mesh object names (a collider made of the mesh, a particle emitter that draws with the
+    // material) is read now, to stay: nothing brings it for them.
     const auto named = [this](const std::string& name) {
         return std::find(m_onDemandNodes.begin(), m_onDemandNodes.end(), name) != m_onDemandNodes.end();
     };
     bool below = false;
+    // The ids that only the mesh objects of what is being made name.
+    std::unordered_set<std::string> drawnOnly;
     if (m_onDemand)
     {
         below = copy.contains("name") && copy["name"].is_string() && named(copy["name"].get<std::string>());
         for (const Node* above = parent; above && !below; above = above->parent())
         {
             below = named(above->name());
+        }
+        // The linked instances inside it are built after it, each through here.
+        std::unordered_set<std::string> now;
+        splitOnDemandNode(nodeJson, {}, true, {}, 0, now, drawnOnly);
+        for (const std::string& id : now)
+        {
+            drawnOnly.erase(id);
+            if (m_onDemand->waiting.count(id) == 0)
+            {
+                continue;
+            }
+            if (m_onDemand->meshes.count(id) != 0)
+            {
+                realizeAsset(id, m_renderSystem);
+            }
+            else
+            {
+                keepOnDemandMaterial(id);
+            }
         }
     }
 
@@ -10022,9 +10108,10 @@ Node* Scene::instantiatePrefabNamed(
         collectJsonStrings(nodeJson, names);
         for (const std::string& id : names)
         {
-            if (below && m_onDemand->meshes.count(id) != 0)
+            // It stays on disk until bringMeshes asks for it: it waits already, or it was
+            // left there because no node named it and waits from now on.
+            if (drawnOnly.count(id) != 0 && (m_onDemand->meshes.count(id) != 0 || (below && waitAsset(id))))
             {
-                // It stays on disk until bringMeshes asks for it.
                 continue;
             }
             realizeAsset(id, m_renderSystem);
@@ -10058,34 +10145,9 @@ Node* Scene::instantiatePrefabNamed(
     }
     if (!created)
     {
+        // The mesh objects of what was being built take their entries with them as they
+        // are destroyed (forgetOnDemandObject).
         rollbackAppendedChildren(*this, *parent, before);
-        if (m_onDemand && m_root)
-        {
-            // What was being built never joined the scene, and told nobody that it went:
-            // the entries of its mesh objects go here.
-            std::unordered_set<const GameObject*> live;
-            const std::function<void(const Node&)> list = [&](const Node& node) {
-                for (const auto& object : node.objects())
-                {
-                    if (const GameObject* drawn = object ? object->asGameObject() : nullptr)
-                    {
-                        live.insert(drawn);
-                    }
-                }
-                for (const auto& child : node.children())
-                {
-                    if (child)
-                    {
-                        list(*child);
-                    }
-                }
-            };
-            list(*m_root);
-            for (auto entry = m_onDemand->objects.begin(); entry != m_onDemand->objects.end();)
-            {
-                entry = live.count(entry->first) != 0 ? std::next(entry) : m_onDemand->objects.erase(entry);
-            }
-        }
         return nullptr;
     }
 
@@ -10349,12 +10411,28 @@ bool Scene::realizeAsset(const std::string& id, RenderSystem* renderSystem)
 
     if (record->type == "mesh")
     {
-        auto path = std::filesystem::path(record->file);
-        if (path.is_relative())
+        std::unique_ptr<Asset> loaded;
+        // What a scene loaded on demand has of it in memory is the same file: it stays from
+        // now on, and the objects that were brought keep drawing it.
+        SceneOnDemand::MeshFile* brought = nullptr;
+        if (m_onDemand)
         {
-            path = m_sourcePath.parent_path() / path;
+            const auto file = m_onDemand->meshes.find(id);
+            brought = file != m_onDemand->meshes.end() ? &file->second : nullptr;
         }
-        auto loaded = Asset::load(path);
+        if (brought && brought->asset)
+        {
+            loaded = std::move(brought->asset);
+        }
+        else
+        {
+            auto path = std::filesystem::path(record->file);
+            if (path.is_relative())
+            {
+                path = m_sourcePath.parent_path() / path;
+            }
+            loaded = Asset::load(path);
+        }
         if (!loaded || !loaded->mesh())
         {
             return false;
@@ -10379,8 +10457,22 @@ bool Scene::realizeAsset(const std::string& id, RenderSystem* renderSystem)
 
     PendingScene pending;
     AssetCatalog catalog;
-    if (!loadMaterialAsset(record->source, m_sourcePath.parent_path(), *system, catalog, pending) ||
-        pending.materials.empty() || pending.assets.empty())
+    // With the scene's record of what waits: a material that does (waitAsset) is made
+    // without its textures, which go there as a scene's load leaves them.
+    bool made = false;
+    {
+        struct Lent
+        {
+            std::unique_ptr<SceneOnDemand>& home;
+            std::unique_ptr<SceneOnDemand>& away;
+            ~Lent() { home = std::move(away); }
+        };
+        pending.onDemand = std::move(m_onDemand);
+        const Lent lent{m_onDemand, pending.onDemand};
+        made = loadMaterialAsset(record->source, m_sourcePath.parent_path(), *system, catalog, pending) &&
+               !pending.materials.empty() && !pending.assets.empty();
+    }
+    if (!made)
     {
         return false;
     }
@@ -10469,26 +10561,6 @@ bool drawnWithTexture(Node& node, const Texture* texture, const SceneOnDemand& a
     return false;
 }
 
-// Every Animator keeps what it worked out for a skin by the skin's address, the one that
-// poses a piece now and any that posed it before.
-void forgetSkinsUnder(Node& node)
-{
-    for (const auto& object : node.objects())
-    {
-        if (Animator* animator = object ? object->asAnimator() : nullptr)
-        {
-            animator->forgetSkins();
-        }
-    }
-    for (const auto& child : node.children())
-    {
-        if (child)
-        {
-            forgetSkinsUnder(*child);
-        }
-    }
-}
-
 } // namespace
 
 bool Scene::meshOnDemand(const GameObject* object) const
@@ -10520,7 +10592,8 @@ std::size_t Scene::bringMeshes(const std::vector<GameObject*>& objects, RenderSy
         if (!drawn.mesh.empty())
         {
             SceneOnDemand::MeshFile& file = all.meshes[drawn.mesh];
-            if (!file.asset && std::find(meshes.begin(), meshes.end(), &file) == meshes.end())
+            // One that something else had read to stay (realizeAsset) is not read again.
+            if (!file.asset && !mesh(drawn.mesh) && std::find(meshes.begin(), meshes.end(), &file) == meshes.end())
             {
                 meshes.push_back(&file);
             }
@@ -10592,7 +10665,7 @@ std::size_t Scene::bringMeshes(const std::vector<GameObject*>& objects, RenderSy
         if (!drawn->mesh.empty())
         {
             const auto& asset = all.meshes[drawn->mesh].asset;
-            Mesh* mesh = asset ? asset->mesh() : nullptr;
+            Mesh* mesh = asset ? asset->mesh() : this->mesh(drawn->mesh);
             if (!mesh)
             {
                 logError("Scene: mesh '%s' not read on demand", drawn->mesh.c_str());
@@ -10706,7 +10779,19 @@ std::size_t Scene::releaseMeshes(const std::vector<GameObject*>& objects, Render
     }
     if (skinned)
     {
-        forgetSkinsUnder(*m_root);
+        // Every Animator keeps what it worked out for a skin by the skin's address, the one
+        // that poses a piece now and any that posed it before: all the scene's, those of a
+        // subtree that was taken out of the tree (Node::removeChild) too, which may come back.
+        for (const auto& entry : m_liveNodes)
+        {
+            for (const auto& object : entry.first->objects())
+            {
+                if (Animator* animator = object ? object->asAnimator() : nullptr)
+                {
+                    animator->forgetSkins();
+                }
+            }
+        }
     }
     for (SceneOnDemand::MeshFile* file : leaving)
     {
@@ -10771,37 +10856,101 @@ std::size_t Scene::releaseMeshes(const std::vector<GameObject*>& objects, Render
     return gone;
 }
 
-void Scene::forgetObject(NodeObject* object)
-{
-    forgetOnDemand(object ? object->asGameObject() : nullptr);
-}
-
 void Scene::forgetOnDemand(const GameObject* object)
 {
-    if (!m_onDemand || !object)
+    if (m_onDemand && object)
+    {
+        forgetOnDemandObject(*m_onDemand, *object);
+    }
+}
+
+bool Scene::waitAsset(const std::string& id)
+{
+    if (!m_onDemand || !m_catalog || id.empty())
+    {
+        return false;
+    }
+    SaveCatalog::Asset* record = nullptr;
+    for (auto& asset : m_catalog->assets)
+    {
+        if (asset.id == id)
+        {
+            record = &asset;
+            break;
+        }
+    }
+    if (!record || record->resident)
+    {
+        return false;
+    }
+    if (record->type == "mesh")
+    {
+        m_onDemand->meshes[id].path = sceneFilePath(m_sourcePath.parent_path(), record->file);
+        m_onDemand->waiting.insert(id);
+        return true;
+    }
+    if (record->type != "material")
+    {
+        return false;
+    }
+    // Made as the scene's load makes one that waits: with its slots noted and no texture.
+    m_onDemand->waiting.insert(id);
+    if (!realizeAsset(id, m_renderSystem))
+    {
+        m_onDemand->waiting.erase(id);
+        return false;
+    }
+    return true;
+}
+
+void Scene::keepOnDemandMaterial(const std::string& id)
+{
+    Material* found = m_onDemand ? material(id) : nullptr;
+    if (!found)
     {
         return;
     }
     SceneOnDemand& all = *m_onDemand;
-    const auto found = all.objects.find(object);
-    if (found == all.objects.end())
+    const auto slots = all.materials.find(found);
+    if (slots == all.materials.end() || all.kept.count(found) != 0)
     {
         return;
     }
-    if (found->second.here)
+    if (!m_renderSystem)
     {
-        // What it was counted on has one user fewer; the next release frees what has none.
-        if (!found->second.mesh.empty())
-        {
-            --all.meshes[found->second.mesh].users;
-        }
-        for (SceneOnDemand::Picture* picture : found->second.held)
-        {
-            --picture->users;
-        }
-        all.loose = true;
+        logError("Scene: the material '%s' waits for its textures, and there is no renderer to read them with", id.c_str());
+        return;
     }
-    all.objects.erase(found);
+    all.kept.insert(found);
+    for (const SceneOnDemand::Slot& slot : slots->second)
+    {
+        SceneOnDemand::Picture& picture = all.pictures[slot.picture];
+        // Counted for the scene itself, and never taken back.
+        ++picture.users;
+        if (!picture.texture)
+        {
+            CompressedImage copy;
+            Image image;
+            if (!compressedTextureReady(*m_renderSystem, picture.path, picture.space) ||
+                !loadCompressedImage(compressedTexturePath(picture.path, picture.space), copy))
+            {
+                loadImage(picture.path, image, picture.space);
+            }
+            if (!copy.empty())
+            {
+                picture.texture = m_renderSystem->createCompressedTexture(copy);
+            }
+            else if (!image.empty())
+            {
+                picture.texture = m_renderSystem->createTexture(image);
+            }
+            if (!picture.texture)
+            {
+                logError("Scene: texture not read on demand: %s", pathToUtf8(picture.path).c_str());
+            }
+        }
+        found->setSlotTexture(slot.slot.c_str(), picture.texture.get());
+    }
 }
 
 bool Scene::addMeshAsset(const std::string& id, const std::filesystem::path& file)
@@ -14293,6 +14442,31 @@ void Scene::update(float dt)
     {
         m_rubbleSystem->update(dt);
         m_rubbleSystem->settleHeap(m_physicsEnabled ? &physics() : nullptr, m_root.get());
+        // Where the heap's ground went lower or away, the chunks of a destructible that lie
+        // on it fall again: they lie as part of a body that stands still, which no waking
+        // reaches.
+        std::vector<std::pair<vector3, vector3>> lowered;
+        if (m_rubbleSystem->takeHeapLowered(lowered) && m_root)
+        {
+            const std::function<void(Node&)> wake = [&](Node& node) {
+                for (const auto& object : node.objects())
+                {
+                    Destructible* destructible = object ? object->asDestructible() : nullptr;
+                    for (std::size_t box = 0; destructible && box < lowered.size(); ++box)
+                    {
+                        destructible->wakeChunks(lowered[box].first, lowered[box].second);
+                    }
+                }
+                for (const auto& child : node.children())
+                {
+                    if (child)
+                    {
+                        wake(*child);
+                    }
+                }
+            };
+            wake(*m_root);
+        }
     }
     // A dungeon that builds itself when the scene starts, before anything is updated in
     // it. Looked for again only when nodes came or went.
@@ -14427,10 +14601,22 @@ void Scene::dropJoinedBodies()
         return;
     }
     unbindColliders(*world, *m_root);
+    // The heap of its rubble is ground in that world too, and leaves it with them.
+    if (m_rubbleSystem)
+    {
+        m_rubbleSystem->leaveWorld();
+    }
 }
 
 void Scene::detachFromSharedPhysics()
 {
+    // A scene that stops being simulated takes the ground of its rubble's heap out of the
+    // world with its bodies: left there, the other scenes would stand on a heap that
+    // nothing draws.
+    if (m_rubbleSystem && (m_sharedPhysics || m_externalPhysicsStep))
+    {
+        m_rubbleSystem->leaveWorld();
+    }
     if (m_sharedPhysics)
     {
         if (m_root)

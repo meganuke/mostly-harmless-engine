@@ -2171,6 +2171,47 @@ bool Destructible::chunkMoving(int index) const
     return index >= 0 && index < chunkCount() && m_chunks[static_cast<std::size_t>(index)].moving;
 }
 
+int Destructible::wakeChunks(const vector3& low, const vector3& high, Node* by)
+{
+    Node* owner = node();
+    if (!owner || !m_world || m_worldAlive.expired())
+    {
+        return 0;
+    }
+    const Matrix4 placed = owner->worldMatrix();
+    const float size = lengthScale(placed);
+    int woken = 0;
+    for (Chunk& chunk : m_chunks)
+    {
+        if (chunk.moving || chunk.blocks.empty())
+        {
+            continue;
+        }
+        // Where it lies, block by block: the ball round each against the box.
+        const Matrix4 lies = chunk.moved * placed;
+        bool reaches = false;
+        for (const int index : chunk.blocks)
+        {
+            const DestructibleBlock& block = m_blocks[static_cast<std::size_t>(index)];
+            const vector3 middle = transformed(lies, block.position);
+            const float reach = block.halfExtents.length() * size;
+            const vector3 nearest{std::clamp(middle.x, low.x, high.x), std::clamp(middle.y, low.y, high.y), std::clamp(middle.z, low.z, high.z)};
+            if ((nearest - middle).lengthSquared() <= reach * reach)
+            {
+                reaches = true;
+                break;
+            }
+        }
+        if (!reaches)
+        {
+            continue;
+        }
+        wakeChunk(chunk, by);
+        woken += chunk.moving ? 1 : 0;
+    }
+    return woken;
+}
+
 bool Destructible::chunkPlace(int index, Matrix4& world) const
 {
     const Node* owner = node();

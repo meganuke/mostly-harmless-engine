@@ -10066,7 +10066,7 @@ void Editor::drawAnimatorInspector(mh::Animator& animator)
     const bool previewing = m_clipPreview && m_clipPreviewAnimator == &animator;
     if (previewing && duration > 0.f && animator.speed() > 0.f)
     {
-        m_historyPoseWrite = true;
+        notePreviewPose(animator);
         float previewTime = animator.time() + ImGui::GetIO().DeltaTime * animator.speed();
         if (animator.loop())
         {
@@ -10085,7 +10085,7 @@ void Editor::drawAnimatorInspector(mh::Animator& animator)
     if (ImGui::InputText("Clip", clipBuf, sizeof(clipBuf)))
     {
         animator.setClip(clipBuf);
-        m_historyPoseWrite = true;
+        notePreviewPose(animator);
         animator.setTime(0.f);
         m_clipPreview = false;
     }
@@ -10141,7 +10141,7 @@ void Editor::drawAnimatorInspector(mh::Animator& animator)
                 if (!selected)
                 {
                     animator.setClip(rel);
-                    m_historyPoseWrite = true;
+                    notePreviewPose(animator);
                     animator.setTime(0.f);
                     m_clipPreview = false;
                 }
@@ -10169,7 +10169,7 @@ void Editor::drawAnimatorInspector(mh::Animator& animator)
         const bool atEnd = animator.time() >= duration - 1.0e-4f;
         if (!previewing && !animator.loop() && atEnd)
         {
-            m_historyPoseWrite = true;
+            notePreviewPose(animator);
             animator.setTime(0.f);
         }
         m_clipPreview = !previewing;
@@ -10180,7 +10180,7 @@ void Editor::drawAnimatorInspector(mh::Animator& animator)
     if (ImGui::Button("Stop"))
     {
         m_clipPreview = false;
-        m_historyPoseWrite = true;
+        notePreviewPose(animator);
         animator.setTime(0.f);
     }
 
@@ -10190,7 +10190,7 @@ void Editor::drawAnimatorInspector(mh::Animator& animator)
         if (ImGui::SliderFloat("Time", &playhead, 0.f, duration, "%.3f s"))
         {
             m_clipPreview = false;
-            m_historyPoseWrite = true;
+            notePreviewPose(animator);
             animator.setTime(playhead);
         }
     }

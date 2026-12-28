@@ -146,7 +146,9 @@ Each event has `by`, the node given with the damage that caused it. `docs/destru
 `set_scene_settings(rubbleSolid=true)` makes the heap the rubble comes to rest in ground for the game's physics: a character walks up it, a car drives over it, a ray stops at it and a box rests on it. It is off by default and saved in the scene. `rubbleLayer` is the collision layer of that ground, by name (`"Default"` unless set). In the editor both are under Rubble in Scene Settings. The editor does not simulate, so the heap is ground in the game.
 
 - There is ground only where rubble lies 10 cm deep or more, with a foot one cell of the heap's map (half a metre or more) out. Nothing is added to the world anywhere else.
-- The ground follows the heap as the pieces come to rest, a few times a second, and what the heap rises round is put on top of it. What is under the heap passes up through it.
+- The ground follows the heap as the pieces come to rest, a few times a second, and what the heap rises round is put on top of it, unless something is over it or a joint holds it. What is under the heap passes up through it.
+- Where the heap goes lower or away, what lay on it comes down, the chunks of a destructible that lie there as well.
+- The heap is in the world with the scene's bodies: not while the scene's physics is off, and not while the scene is stopped in a world it shares.
 - A behaviour tells the heap from the rest with `scene.rubble().isHeap(hit.compound)` on a ray's `PhysicsHit`; the hit's node is the scene's root.
 - `scene.rubble().clear()` and loading another scene take the ground away with the pieces.
 - Check it in the running game: `play_game`, break something, then `get_game_state` or a picture. `get_scene_state` answers `rubble`: `solid` and `layer`.

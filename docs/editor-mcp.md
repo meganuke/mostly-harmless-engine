@@ -199,6 +199,8 @@ Returns `dirty` (the scene has unsaved changes), `path`, `prefabEdit`, `visualSt
 
 - What plays in the editor is not a change: the time of an Animator and the bones it poses, the nodes a spring bone or a tail moves, the frame of a sprite, and whether an Animator, a sprite, a sound or a particle emitter is playing. Saving writes them as they are at that moment.
 - A node moved and moved back by hand is still an edit: `undo` is what returns the scene to the saved one.
+- While the inspector previews a clip, the poses under that Animator's node are what plays. A node moved anywhere else in that time is an edit.
+- An edit counts from when it is made, in a field that is still being typed in as well.
 - The same holds for every `dirty` and for `scene_dirty` and `prefab_dirty` in the other tools.
 
 `virtualGeometry` is what the view's Virtual geometry (`set_virtual_geometry`) came to in the last frames:

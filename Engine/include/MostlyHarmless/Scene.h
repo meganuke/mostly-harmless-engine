@@ -489,8 +489,6 @@ public:
 
     void rememberNode(Node* node);
     void forgetNode(Node* node);
-    // Node says that one of its objects is being taken off it.
-    void forgetObject(NodeObject* object);
     void syncSubtreeActivity(Node* node);
 
     // Node reports tree changes here so the per-frame object lists know to rebuild.
@@ -617,7 +615,8 @@ public:
     // those of the prefabs it links there or that are instantiated there later. This reads
     // what these objects draw and is not in memory, several files at a time, and comes back
     // when they can be drawn. It makes textures: call it where the scene's own can be made.
-    // Any other object is left as it is. Returns how many files it read.
+    // Any other object is left as it is. Returns how many files it read. An object stays one
+    // of these when it is moved to another node (Node::detach, Node::attach).
     std::size_t bringMeshes(const std::vector<GameObject*>& objects, RenderSystem& renderSystem);
     // The way back: the objects are left without their mesh, and the meshes and textures that
     // nothing else needs leave the memory, the renderer's buffers with them. Hide them first.
@@ -920,6 +919,12 @@ private:
     std::unique_ptr<SceneOnDemand> m_onDemand;
     // The object is leaving the scene: what it had brought has one user fewer.
     void forgetOnDemand(const GameObject* object);
+    // In a scene loaded on demand. An asset that was left on disk because no node named it
+    // starts to wait: a mesh keeps its path, a material is made without its textures.
+    bool waitAsset(const std::string& id);
+    // The textures of a material that waits are read to stay: something that is not a mesh
+    // object draws with it.
+    void keepOnDemandMaterial(const std::string& id);
     // Appended. setRubbleSolid's and setRubbleLayer's, for the rubble that is not made yet.
     bool m_rubbleSolid = false;
     std::uint32_t m_rubbleLayer = 1u;

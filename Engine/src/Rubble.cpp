@@ -220,11 +220,78 @@ void Rubble::dropHeapSheets()
         {
             m_world->destroyCompound(sheet.compound);
             // What rested on it has nothing under it now.
-            m_world->wakeBodiesInBox(sheet.low - vector3{0.5f, 0.5f, 0.5f}, sheet.high + vector3{0.5f, 0.5f, 0.5f});
+            heapWentDown(sheet.low, sheet.high);
         }
         sheet = HeapSheet{};
     }
     std::fill(m_heapMadeOf.begin(), m_heapMadeOf.end(), 0.f);
+}
+
+void Rubble::heapWentDown(const vector3& low, const vector3& high)
+{
+    const vector3 margin{std::max(m_cell, 0.5f), 0.5f, std::max(m_cell, 0.5f)};
+    const vector3 from = low - margin;
+    const vector3 to = high + margin;
+    if (m_world && !m_worldAlive.expired())
+    {
+        m_world->wakeBodiesInBox(from, to);
+    }
+    // Nobody may ever ask: past a few, one box round them all.
+    if (m_heapLowered.size() >= 32)
+    {
+        std::pair<vector3, vector3> all = m_heapLowered.front();
+        for (const auto& box : m_heapLowered)
+        {
+            all.first = {std::min(all.first.x, box.first.x), std::min(all.first.y, box.first.y), std::min(all.first.z, box.first.z)};
+            all.second = {std::max(all.second.x, box.second.x), std::max(all.second.y, box.second.y), std::max(all.second.z, box.second.z)};
+        }
+        m_heapLowered.assign(1, all);
+    }
+    m_heapLowered.emplace_back(from, to);
+}
+
+bool Rubble::takeHeapLowered(std::vector<std::pair<vector3, vector3>>& boxes)
+{
+    boxes.clear();
+    boxes.swap(m_heapLowered);
+    return !boxes.empty();
+}
+
+void Rubble::leaveWorld()
+{
+    if (heapSheets() > 0)
+    {
+        dropHeapSheets();
+        // Every sheet, from the heap as it was last read, when there is a world again.
+        m_heapAll = true;
+        m_heapPending = m_heapSolid && !m_heapRead.empty();
+    }
+}
+
+bool Rubble::heapSlopes(int x, int z, int dx, int dz) const
+{
+    // Never on a map of cells so small that fifty degrees is under a step.
+    const float steepest = 1.2f * m_cell;
+    if (steepest <= kHeapStep)
+    {
+        return false;
+    }
+    const auto ground = [this](int cx, int cz) {
+        cx = std::clamp(cx, 0, m_mapWidth - 1);
+        cz = std::clamp(cz, 0, m_mapDepth - 1);
+        return m_heights[static_cast<std::size_t>(cz) * static_cast<std::size_t>(m_mapWidth) + static_cast<std::size_t>(cx)];
+    };
+    const float here = ground(x, z);
+    const float there = ground(x + dx, z + dz);
+    if (std::fabs(there - here) > steepest * std::sqrt(static_cast<float>(dx * dx + dz * dz)))
+    {
+        return false;
+    }
+    // Going on the same way behind the first cell or beyond the second: a wall and an edge
+    // do neither.
+    const float behind = ground(x - dx, z - dz);
+    const float beyond = ground(x + 2 * dx, z + 2 * dz);
+    return std::min(std::fabs(there - 2.f * here + behind), std::fabs(beyond - 2.f * there + here)) <= kHeapStep;
 }
 
 void Rubble::heapStartsAgain()
@@ -316,7 +383,7 @@ void Rubble::levelHeap()
         }
         const std::size_t own = index(x, z);
         const std::size_t there = index(nx, nz);
-        if (m_heapLevel[own] <= 0.f || std::fabs(m_heights[own] - m_heights[there]) > kHeapStep)
+        if (m_heapLevel[own] <= 0.f || (std::fabs(m_heights[own] - m_heights[there]) > kHeapStep && !heapSlopes(x, z, dx, dz)))
         {
             return;
         }
@@ -373,7 +440,7 @@ void Rubble::levelHeap()
                     continue;
                 }
                 const std::size_t there = index(nx, nz);
-                if (std::fabs(m_heights[own] - m_heights[there]) > kHeapStep)
+                if (std::fabs(m_heights[own] - m_heights[there]) > kHeapStep && !heapSlopes(x, z, nx - x, nz - z))
                 {
                     continue;
                 }
@@ -427,13 +494,15 @@ Rubble::HeapKind Rubble::heapVertex(int x, int z, float& height, float& floor) c
             }
             const float theirBase = m_heights[there];
             const float theirTop = theirBase + theirLies;
-            if (base - theirTop > kHeapStep)
+            // On a map of large cells a hillside rises more than a step from a cell to the
+            // next, and is no wall: the heap on it has its foot up and down the hill.
+            if (base - theirTop > kHeapStep && !heapSlopes(x, z, dx, dz))
             {
                 level = walled ? std::max(level, theirTop) : theirTop;
                 lowest = std::min(lowest, theirBase);
                 walled = true;
             }
-            else if (base >= theirBase - kHeapStep)
+            else if (base >= theirBase - kHeapStep || heapSlopes(x, z, dx, dz))
             {
                 beside = true;
             }
@@ -500,8 +569,10 @@ void Rubble::makeHeapSheet(std::size_t index)
     }
     // Ground is a triangle of three heights: a sheet with none is no sheet.
     bool any = false;
-    float lowY = 0.f;
-    float highY = 0.f;
+    const vector3 origin{m_low.x + (static_cast<float>(firstX) + 0.5f) * m_cell, 0.f, m_low.z + (static_cast<float>(firstZ) + 0.5f) * m_cell};
+    // The box round the heights that are ground.
+    vector3 low;
+    vector3 high;
     bool anyHeight = false;
     for (int j = 0; j < side; ++j)
     {
@@ -512,8 +583,9 @@ void Rubble::makeHeapSheet(std::size_t index)
             {
                 continue;
             }
-            lowY = anyHeight ? std::min(lowY, here) : here;
-            highY = anyHeight ? std::max(highY, here) : here;
+            const vector3 at{origin.x + static_cast<float>(i) * m_cell, here, origin.z + static_cast<float>(j) * m_cell};
+            low = anyHeight ? vector3{std::min(low.x, at.x), std::min(low.y, at.y), std::min(low.z, at.z)} : at;
+            high = anyHeight ? vector3{std::max(high.x, at.x), std::max(high.y, at.y), std::max(high.z, at.z)} : at;
             anyHeight = true;
             if (i + 1 < side && j + 1 < side &&
                 heights[static_cast<std::size_t>(j + 1) * static_cast<std::size_t>(side) + static_cast<std::size_t>(i + 1)] != kNoHeight &&
@@ -531,7 +603,7 @@ void Rubble::makeHeapSheet(std::size_t index)
         if (had)
         {
             m_world->destroyCompound(sheet.compound);
-            m_world->wakeBodiesInBox(sheet.low - vector3{0.5f, 0.5f, 0.5f}, sheet.high + vector3{0.5f, 0.5f, 0.5f});
+            heapWentDown(sheet.low, sheet.high);
         }
         sheet = HeapSheet{};
         return;
@@ -540,20 +612,28 @@ void Rubble::makeHeapSheet(std::size_t index)
     {
         return;
     }
-    // Lower anywhere than it was: what rests there has to wake to come down with it.
+    // Lower anywhere than it was: what rests there has to wake to come down with it. The
+    // box round the heights that went down, from where they are now up to where they were.
     bool lower = false;
+    vector3 downLow;
+    vector3 downHigh;
     if (had && sheet.heights.size() == heights.size())
     {
-        for (std::size_t k = 0; k < heights.size() && !lower; ++k)
+        for (std::size_t k = 0; k < heights.size(); ++k)
         {
-            lower = sheet.heights[k] != kNoHeight && (heights[k] == kNoHeight || heights[k] < sheet.heights[k] - 1.0e-3f);
+            const float was = sheet.heights[k];
+            if (was == kNoHeight || (heights[k] != kNoHeight && heights[k] >= was - 1.0e-3f))
+            {
+                continue;
+            }
+            const float x = origin.x + static_cast<float>(k % static_cast<std::size_t>(side)) * m_cell;
+            const float z = origin.z + static_cast<float>(k / static_cast<std::size_t>(side)) * m_cell;
+            const float now = heights[k] != kNoHeight ? heights[k] : was;
+            downLow = lower ? vector3{std::min(downLow.x, x), std::min(downLow.y, now), std::min(downLow.z, z)} : vector3{x, now, z};
+            downHigh = lower ? vector3{std::max(downHigh.x, x), std::max(downHigh.y, was), std::max(downHigh.z, z)} : vector3{x, was, z};
+            lower = true;
         }
     }
-    const vector3 origin{m_low.x + (static_cast<float>(firstX) + 0.5f) * m_cell, 0.f, m_low.z + (static_cast<float>(firstZ) + 0.5f) * m_cell};
-    const vector3 low{origin.x, lowY, origin.z};
-    const vector3 high{origin.x + static_cast<float>(kHeapTile) * m_cell, highY, origin.z + static_cast<float>(kHeapTile) * m_cell};
-    const vector3 wasLow = had ? sheet.low : low;
-    const vector3 wasHigh = had ? sheet.high : high;
     if (!had || !m_world->setHeightSheet(sheet.compound, heights.data()))
     {
         if (had)
@@ -582,9 +662,7 @@ void Rubble::makeHeapSheet(std::size_t index)
     m_world->liftOntoHeightSheet(sheet.compound, floors.data());
     if (lower)
     {
-        const vector3 from{std::min(low.x, wasLow.x), std::min(low.y, wasLow.y), std::min(low.z, wasLow.z)};
-        const vector3 to{std::max(high.x, wasHigh.x), std::max(high.y, wasHigh.y), std::max(high.z, wasHigh.z)};
-        m_world->wakeBodiesInBox(from - vector3{0.5f, 0.5f, 0.5f}, to + vector3{0.5f, 0.5f, 0.5f});
+        heapWentDown(downLow, downHigh);
     }
 }
 
@@ -592,10 +670,9 @@ void Rubble::settleHeap(PhysicsWorld* physics, Node* owner)
 {
     if (!m_heapSolid || !physics)
     {
-        if (heapSheets() > 0)
-        {
-            dropHeapSheets();
-        }
+        // No world this time (the scene's physics is off): the sheets go, and are made
+        // again when it is back.
+        leaveWorld();
         return;
     }
     if (m_world != physics || m_worldAlive.expired() || m_heapOwner != owner)

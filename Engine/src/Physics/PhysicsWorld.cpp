@@ -2467,24 +2467,6 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
         return true;
     }
 
-    // The sheet's ground under a box of the world, seen from above: the highest of it under
-    // the middle and four places about it. False where there is none under any of them.
-    static bool sheetUnder(const CompoundRecord& record, float x, float z, float halfX, float halfZ, float& height)
-    {
-        const float offsets[5][2] = {{0.f, 0.f}, {-0.6f, -0.6f}, {0.6f, -0.6f}, {-0.6f, 0.6f}, {0.6f, 0.6f}};
-        bool any = false;
-        for (const auto& offset : offsets)
-        {
-            float here = 0.f;
-            if (sheetHeight(record, x + offset[0] * halfX, z + offset[1] * halfZ, here))
-            {
-                height = any ? std::max(height, here) : here;
-                any = true;
-            }
-        }
-        return any;
-    }
-
     // The floor given for the height nearest a point: far below when none was given.
     static float sheetFloor(const CompoundRecord& record, const float* floors, float x, float z)
     {
@@ -2516,33 +2498,52 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
         const JPH::BodyLockInterface& locks = m_system.GetBodyLockInterfaceNoLock();
         const JPH::AABox bounds = bodies.GetTransformedShape(record.body).GetWorldSpaceBounds();
         int lifted = 0;
-
-        // How far up something goes, or 0: by where its lowest point is over the sheet.
-        const auto rise = [&](float x, float z, float halfX, float halfZ, float lowest) {
-            float ground = 0.f;
-            if (!sheetUnder(record, x, z, halfX, halfZ, ground) || lowest >= ground - kInside)
+        // Where something is looked at, seen from above: its middle and four places about it.
+        // It is inside the sheet by how far the sheet stands over its own underside at one of
+        // them, not by its lowest point anywhere against the sheet's highest: what rests on
+        // a slope has a low edge and a high ground, and is not inside.
+        const float offsets[5][2] = {{0.f, 0.f}, {-0.6f, -0.6f}, {0.6f, -0.6f}, {-0.6f, 0.6f}, {0.6f, 0.6f}};
+        // In the way of something that goes up: any body but itself, a sheet or a trigger.
+        class Above final : public JPH::BodyFilter
+        {
+        public:
+            const Impl* world = nullptr;
+            JPH::BodyID own;
+            bool ShouldCollide(const JPH::BodyID& candidate) const override { return candidate != own; }
+            bool ShouldCollideLocked(const JPH::Body& candidate) const override
             {
-                return 0.f;
+                return !candidate.IsSensor() && !world->sheetFromUser(candidate.GetUserData());
             }
-            if (lowest < sheetFloor(record, floors, x, z) - kUnderFloor)
-            {
-                return 0.f;
-            }
-            return ground + kOnTop - lowest;
         };
+        // What a joint holds stays where the joint has it: a door on its hinge.
+        std::unordered_set<JPH::uint32> jointed;
+        for (const auto& entry : m_joints)
+        {
+            if (entry.second.constraint && !entry.second.broken)
+            {
+                jointed.insert(entry.second.first.GetIndexAndSequenceNumber());
+                jointed.insert(entry.second.second.GetIndexAndSequenceNumber());
+            }
+        }
 
         // The bodies whose bounds reach into the sheet's, from far under it up.
         JPH::AABox reach = bounds;
         reach.mMin.SetY(-1.0e6f);
         JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> touched;
         m_system.GetBroadPhaseQuery().CollideAABox(reach, touched);
+        struct Candidate
+        {
+            Collider* collider = nullptr;
+            JPH::BodyID body;
+        };
+        std::vector<Candidate> candidates;
         for (const JPH::BodyID& bodyId : touched.mHits)
         {
             if (bodyId == record.body)
             {
                 continue;
             }
-            JPH::Body* body = locks.TryGetBody(bodyId);
+            const JPH::Body* body = locks.TryGetBody(bodyId);
             if (!body || !body->IsDynamic() || body->IsSensor() || body->IsSoftBody())
             {
                 continue;
@@ -2560,24 +2561,88 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
             {
                 continue;
             }
-            const JPH::AABox box = body->GetWorldSpaceBounds();
-            const JPH::Vec3 middle = box.GetCenter();
-            const JPH::Vec3 half = box.GetExtent();
-            const float up = rise(middle.GetX(), middle.GetZ(), half.GetX(), half.GetZ(), box.mMin.GetY());
-            if (up <= 0.f)
+            candidates.push_back({ofCollider ? collider : nullptr, bodyId});
+        }
+        for (const Candidate& candidate : candidates)
+        {
+            JPH::BodyID bodyId = candidate.body;
+            if (candidate.collider)
+            {
+                // Its node says where it is, and the game may have moved the node since the
+                // last step: the body is taken there first, as the step that comes would.
+                // Judged where the last step left it, it would be written back to there.
+                syncBody(*candidate.collider, true);
+                const auto again = m_bodies.find(candidate.collider);
+                if (again == m_bodies.end())
+                {
+                    continue;
+                }
+                bodyId = again->second;
+            }
+            const JPH::Body* body = locks.TryGetBody(bodyId);
+            if (!body || !body->IsDynamic() || jointed.count(bodyId.GetIndexAndSequenceNumber()) != 0)
             {
                 continue;
             }
+            const JPH::AABox box = body->GetWorldSpaceBounds();
+            const JPH::Vec3 middle = box.GetCenter();
+            const JPH::Vec3 half = box.GetExtent();
+            const JPH::TransformedShape shape = body->GetTransformedShape();
+            const float from = box.mMin.GetY() - 0.1f;
+            const float span = box.mMax.GetY() - from + 0.1f;
+            float deepest = 0.f;
+            for (const auto& offset : offsets)
+            {
+                const float x = middle.GetX() + offset[0] * half.GetX();
+                const float z = middle.GetZ() + offset[1] * half.GetZ();
+                float ground = 0.f;
+                if (!sheetHeight(record, x, z, ground))
+                {
+                    continue;
+                }
+                // Its underside there: where a ray from under it first meets it.
+                JPH::RayCastResult under;
+                if (shape.CastRay(JPH::RRayCast(JPH::RVec3(x, from, z), JPH::Vec3(0.f, span, 0.f)), under))
+                {
+                    deepest = std::max(deepest, ground - (from + under.mFraction * span));
+                }
+            }
+            if (deepest <= kInside || box.mMin.GetY() < sheetFloor(record, floors, middle.GetX(), middle.GetZ()) - kUnderFloor)
+            {
+                continue;
+            }
+            const float up = deepest + kOnTop;
+            // Room over it for the way up. Something in the way that is no sheet (a box that
+            // rests on it, a floor) leaves it where it is: the sheet lifts what it holds
+            // from under a little each step, and with it what that carries.
+            {
+                Above above;
+                above.world = this;
+                above.own = bodyId;
+                const JPH::ObjectLayer layer = body->GetObjectLayer();
+                const JPH::RShapeCast cast = JPH::RShapeCast::sFromWorldTransform(
+                    body->GetShape(), JPH::Vec3::sReplicate(1.f), body->GetCenterOfMassTransform(), JPH::Vec3(0.f, up, 0.f));
+                // What it rests on is behind the way up, and is not met.
+                const JPH::ShapeCastSettings settings;
+                JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> blocked;
+                m_system.GetNarrowPhaseQueryNoLock().CastShape(
+                    cast, settings, cast.mCenterOfMassStart.GetTranslation(), blocked,
+                    m_system.GetDefaultBroadPhaseLayerFilter(layer), m_system.GetDefaultLayerFilter(layer), above);
+                if (blocked.HadHit())
+                {
+                    continue;
+                }
+            }
             const JPH::RVec3 at = bodies.GetPosition(bodyId) + JPH::Vec3(0.f, up, 0.f);
             bodies.SetPosition(bodyId, at, JPH::EActivation::Activate);
-            if (ofCollider)
+            if (candidate.collider)
             {
                 // The node is what the body follows: it goes up with it.
                 vector3 nodeAt;
                 quaternion nodeTurned;
-                if (dynamicNodeWorld(*collider, bodies, bodyId, nodeAt, nodeTurned))
+                if (dynamicNodeWorld(*candidate.collider, bodies, bodyId, nodeAt, nodeTurned))
                 {
-                    applyWorldPose(*collider->node(), nodeAt, nodeTurned);
+                    applyWorldPose(*candidate.collider->node(), nodeAt, nodeTurned);
                 }
             }
             ++lifted;
@@ -2600,27 +2665,30 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
             {
                 continue;
             }
-            const float around = character->radius() * 0.7f;
-            const float up = rise(feet.x, feet.z, around, around, feet.y);
-            if (up <= 0.f)
+            // The underside of its capsule is round: over the sheet by that much more away
+            // from its middle, so one that stands on a slope is not inside it.
+            const float radius = character->radius();
+            float deepest = 0.f;
+            for (const auto& offset : offsets)
+            {
+                const float dx = offset[0] * radius * 0.7f;
+                const float dz = offset[1] * radius * 0.7f;
+                float ground = 0.f;
+                if (sheetHeight(record, feet.x + dx, feet.z + dz, ground))
+                {
+                    const float under = feet.y + radius - std::sqrt(std::max(radius * radius - dx * dx - dz * dz, 0.f));
+                    deepest = std::max(deepest, ground - under);
+                }
+            }
+            if (deepest <= kInside || feet.y < sheetFloor(record, floors, feet.x, feet.z) - kUnderFloor)
             {
                 continue;
             }
+            const float up = deepest + kOnTop;
             // Room over its head for the way up: something solid there that is no sheet (the
             // floor over a room that fills) leaves it where it is, under the sheet, which
             // lets it out.
-            class Overhead final : public JPH::BodyFilter
-            {
-            public:
-                const Impl* world = nullptr;
-                JPH::BodyID own;
-                bool ShouldCollide(const JPH::BodyID& candidate) const override { return candidate != own; }
-                bool ShouldCollideLocked(const JPH::Body& candidate) const override
-                {
-                    return !candidate.IsSensor() && !world->sheetFromUser(candidate.GetUserData());
-                }
-            };
-            Overhead overhead;
+            Above overhead;
             overhead.world = this;
             overhead.own = cv->GetInnerBodyID();
             const JPH::ObjectLayer layer = physics::objectLayerFromMask(character->layer());

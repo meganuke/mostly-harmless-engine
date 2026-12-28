@@ -373,12 +373,15 @@ public:
     // How high a sheet's ground is under a point of the world. False where it has none.
     bool heightSheetAt(std::uint32_t id, float x, float z, float& height) const;
     // Puts on a sheet what is inside it: every character, every dynamic body of a collider
-    // and every dynamic compound whose lowest point is more than 5 cm under the sheet's
-    // ground there is moved straight up until it stands on it, and woken. floors, when
-    // given, is a height for each of the sheet's: what is more than half a metre under it
-    // is not inside the sheet but under what the sheet lies on (the room under a roof), and
-    // stays. A character with no room over it for the way up stays too. Returns how many
-    // were moved. Between steps only, with the nodes where the last step left them.
+    // and every dynamic compound over whose own underside the sheet's ground stands more
+    // than 5 cm, at its middle or at one of four places about it, is moved straight up
+    // until it stands on it, and woken. What rests on a slope of the sheet is not inside
+    // it. floors, when given, is a height for each of the sheet's: what is more than half a
+    // metre under it is not inside the sheet but under what the sheet lies on (the room
+    // under a roof), and stays. So does what has no room over it for the way up (a floor,
+    // a box that rests on it) and what a joint holds. A body is looked at where its node is:
+    // one that the game moved since the last step is taken there first. Returns how many
+    // were moved. Between steps only.
     int liftOntoHeightSheet(std::uint32_t id, const float* floors = nullptr);
 
     int bodyCount() const;

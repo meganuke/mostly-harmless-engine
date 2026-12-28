@@ -19,6 +19,7 @@ class Mesh;
 class RenderSystem;
 class Scene;
 struct MeshMorph;
+struct SceneOnDemand;
 
 // Solid clip while ghost is up. Shadow draws keep the real dissolve.
 // Amount 0 leaves the dissolve alone. Amount 1 removes every solid pixel.
@@ -222,6 +223,11 @@ public:
     // worked out on several threads before it submits (Scene::submitRenderables).
     Animator* poseAnimator(std::uint32_t cullingMask) const;
 
+    // For the engine. The record that a scene loaded on demand keeps of this object
+    // (Scene::bringMeshes): the object takes its entry out of it when it is destroyed,
+    // on a node or off one.
+    void setOnDemandRecord(SceneOnDemand* record) { m_onDemandRecord = record; }
+
 private:
     // The Animator that poses this skinned mesh, found once per tree change instead of
     // searching the hierarchy on every submit.
@@ -259,6 +265,8 @@ private:
     // The mesh's content when m_morphed was made of it: the copy is made again when the
     // mesh changes under it, and only then.
     std::uint32_t m_morphedContent = 0;
+    // Appended. setOnDemandRecord's.
+    SceneOnDemand* m_onDemandRecord = nullptr;
 };
 
 } // namespace mh

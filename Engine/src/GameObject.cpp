@@ -13,7 +13,16 @@
 namespace mh
 {
 
-GameObject::~GameObject() = default;
+// In Scene.cpp.
+void forgetOnDemandObject(SceneOnDemand& record, const GameObject& object);
+
+GameObject::~GameObject()
+{
+    if (m_onDemandRecord)
+    {
+        forgetOnDemandObject(*m_onDemandRecord, *this);
+    }
+}
 
 void GameObject::setMesh(Mesh* mesh)
 {

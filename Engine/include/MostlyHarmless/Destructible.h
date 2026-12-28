@@ -306,6 +306,11 @@ public:
     int chunkCount() const { return static_cast<int>(m_chunks.size()); }
     bool chunkMoving(int index) const;
     bool chunkPlace(int index, Matrix4& world) const;
+    // The chunks that lie and reach into a box of the world fall again: what they lay on
+    // there went lower or away (the heap of the scene's rubble, when it is ground). One
+    // that had nothing taken from under it comes to rest again where it was. Returns how
+    // many fell; none past the limit of moving chunks.
+    int wakeChunks(const vector3& low, const vector3& high, Node* by = nullptr);
     // The pieces a block breaks into (Fracture.h), in the space of the block's mesh: its
     // piece's own, or the cut mesh's. They are worked out the first time they are asked
     // for, once for each kind of piece and once for each block of a cut mesh, from the

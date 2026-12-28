@@ -600,6 +600,16 @@ private:
     // True when the history holds an edit of the scene (or of the prefab being edited)
     // made since it was loaded or last saved, and not taken back by undo.
     bool sceneEditedSinceBaseline() const;
+    // True when these nodes, the scene's as captureEditorState lists them, hold an edit that
+    // is no step of the history yet: a field that is still being typed in, or what this
+    // frame did so far.
+    bool uncommittedNodeEdit(const nlohmann::json& nodes) const;
+    // Makes a step of what was edited so far, in the middle of a gesture too: what the
+    // gesture does after is another step. For a save, so the state that was saved has a
+    // number of its own.
+    void closeHistoryStep();
+    // The inspector wrote the pose of this Animator's clip in this frame, which is no edit.
+    void notePreviewPose(const mh::Animator& animator);
     // What an MCP command answers as dirty. What the frame's earlier commands changed is
     // made a step of the history first: the history is what tells a moved node from one
     // that playback moves.
@@ -1148,8 +1158,16 @@ private:
     // A gizmo, collider handle, or inspector transform drag. Playback is not folded in.
     bool m_historyGestureTransform = false;
     bool m_applyingHistory = false;
-    // Set when this frame's inspector writes an animator pose (preview, scrub, stop).
+    // Set when this frame's inspector writes an animator pose (preview, scrub, stop), with
+    // the way to that Animator's node in the scene's export, from a top node down: at each
+    // step which of the children that are written. The poses under that node are the ones
+    // the frame wrote. Empty when the node is not written.
     bool m_historyPoseWrite = false;
+    std::vector<std::size_t> m_historyPoseChain;
+    // True from the frame's rebaseEditorHistory to the end of the frame's interface: while
+    // the history's states are the scene as the frame found it, so what differs from them
+    // is an edit. Between frames the scene plays on and they are not.
+    bool m_historyInFrame = false;
     // Node JSON around scene playback, so a text edit does not swallow the clip pose.
     nlohmann::json m_historyFrameStartNodes = nlohmann::json::array();
     nlohmann::json m_historyFrameEndNodes = nlohmann::json::array();

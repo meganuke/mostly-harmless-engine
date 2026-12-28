@@ -675,7 +675,11 @@ void Navigation::bake(PhysicsWorld& physics, const Matrix4& world)
                 {
                     break;
                 }
-                if (standsStill(hit.node))
+                // The heap of a scene's rubble, when it is ground, is a height sheet of the
+                // world that answers with the scene's root: floor like any ground that stands
+                // still. Passed over as something that moves, the root would take every
+                // other body out of the ray with it.
+                if (standsStill(hit.node) || physics.isHeightSheet(hit.compound))
                 {
                     floor = true;
                     break;

@@ -747,6 +747,72 @@ void copyPoseFieldsArray(const nlohmann::json& from, nlohmann::json& to)
     }
 }
 
+// The poses that `from` has under one node, put on `to`: those of the nodes below it and
+// the time of its Animators. `chain` is the way to the node from a top node down: at each
+// step, which of the nodes in the list. The node's own position, rotation and scale stay as
+// `to` has them. Where the way leads into a linked instance, the poses are among that
+// instance's changes and all of them are taken. Nothing is copied when the two lists do
+// not hold the same node at that place: another count of nodes on the way, or another name.
+void copyPoseFieldsUnder(const nlohmann::json& from, nlohmann::json& to, const std::vector<std::size_t>& chain)
+{
+    const auto sameName = [](const nlohmann::json& a, const nlohmann::json& b) {
+        if (!a.is_object() || !b.is_object())
+        {
+            return false;
+        }
+        const auto mine = a.find("name");
+        const auto theirs = b.find("name");
+        return (mine == a.end() && theirs == b.end()) || (mine != a.end() && theirs != b.end() && *mine == *theirs);
+    };
+    const nlohmann::json* fromList = &from;
+    nlohmann::json* toList = &to;
+    for (std::size_t depth = 0; depth < chain.size(); ++depth)
+    {
+        if (!fromList->is_array() || !toList->is_array() || fromList->size() != toList->size())
+        {
+            return;
+        }
+        const std::size_t at = chain[depth];
+        if (at >= toList->size() || !sameName((*fromList)[at], (*toList)[at]))
+        {
+            return;
+        }
+        const nlohmann::json& fromNode = (*fromList)[at];
+        nlohmann::json& toNode = (*toList)[at];
+        const bool instance = fromNode.contains("prefab") && toNode.contains("prefab") && fromNode["prefab"] == toNode["prefab"];
+        if (instance || depth + 1 == chain.size())
+        {
+            nlohmann::json own = nlohmann::json::object();
+            for (const char* key : {"position", "rotation", "scale"})
+            {
+                if (toNode.contains(key))
+                {
+                    own[key] = toNode[key];
+                }
+            }
+            copyPoseFields(fromNode, toNode);
+            for (const char* key : {"position", "rotation", "scale"})
+            {
+                if (own.contains(key))
+                {
+                    toNode[key] = own[key];
+                }
+                else
+                {
+                    toNode.erase(key);
+                }
+            }
+            return;
+        }
+        if (!fromNode.contains("children") || !toNode.contains("children"))
+        {
+            return;
+        }
+        fromList = &fromNode["children"];
+        toList = &toNode["children"];
+    }
+}
+
 bool sameVec3(const mh::vector3& a, const mh::vector3& b)
 {
     return a.x == b.x && a.y == b.y && a.z == b.z;
@@ -2359,6 +2425,8 @@ bool Editor::onUpdate()
     updateEditorCamera();
     flushMcp();
     commitEditorHistory();
+    // The scene plays on from here to the next frame's rebase.
+    m_historyInFrame = false;
 
     return true;
 }
@@ -14076,6 +14144,9 @@ bool Editor::overwriteSelectedPrefab(const std::string& prefabId, bool asUi, std
     scene().clearPrefabCatalog();
     if (m_prefabEdit && !m_prefabEditIsUi && m_prefabEditId == prefabId)
     {
+        // What was saved is the state as it is now, a field that is still being typed in
+        // included: it takes its number here, not when the field is let go.
+        closeHistoryStep();
         m_prefabEditBaseline = nodeJson;
         m_sceneBaselineRevision = m_historyCurrent.sceneRevision;
     }
@@ -14244,6 +14315,11 @@ bool Editor::openSceneIsDirty()
             now.push_back(scene().exportNode(*child));
         }
     }
+    // And one that is no step yet. The comparison below leaves the poses out.
+    if (uncommittedNodeEdit(now))
+    {
+        return true;
+    }
     nlohmann::json baseline = m_sceneBaselineNodes;
     // And anything else that is not as it was saved, but for what playback moves: an
     // Animator that plays in the editor moves its time and the bones it drives in every
@@ -14355,6 +14431,105 @@ void Editor::captureSceneBaseline()
 bool Editor::sceneEditedSinceBaseline() const
 {
     return m_historyReady && m_historyCurrent.sceneRevision != m_sceneBaselineRevision;
+}
+
+bool Editor::uncommittedNodeEdit(const nlohmann::json& nodes) const
+{
+    // Asked between frames (a build that saves before the frame begins), the scene has
+    // played on since the history last looked: nothing can be told from the difference,
+    // and no edit is made there.
+    if (!m_historyReady || m_applyingHistory || !m_historyInFrame)
+    {
+        return false;
+    }
+    // What the history has as the scene before the edit: where the open gesture began, or
+    // where this frame did.
+    const nlohmann::json& before = m_historyGesture ? m_historyGestureBefore.nodes : m_historyCurrent.nodes;
+    const PrefabReader reader = [this](const std::string& id) { return prefabFile(id); };
+    if (!m_historyPoseWrite)
+    {
+        return !historyNodesSame(nodes, before, reader);
+    }
+    // But for what the frame's preview of a clip wrote.
+    nlohmann::json held = nodes;
+    copyPoseFieldsUnder(before, held, m_historyPoseChain);
+    return !historyNodesSame(held, before, reader);
+}
+
+void Editor::notePreviewPose(const mh::Animator& animator)
+{
+    m_historyPoseWrite = true;
+    m_historyPoseChain.clear();
+    // From the Animator's node up to the root, then down: at each step, which of the
+    // children the scene's export writes (Scene::exportNode leaves the runtime ones out).
+    std::vector<const mh::Node*> up;
+    for (const mh::Node* node = animator.node(); node && node->parent(); node = node->parent())
+    {
+        up.push_back(node);
+    }
+    for (auto step = up.rbegin(); step != up.rend(); ++step)
+    {
+        std::size_t index = 0;
+        bool found = false;
+        for (const auto& child : (*step)->parent()->children())
+        {
+            if (!child || isRuntimeHierarchyNode(*child))
+            {
+                continue;
+            }
+            if (child.get() == *step)
+            {
+                found = true;
+                break;
+            }
+            ++index;
+        }
+        if (!found)
+        {
+            // Not written: no pose of it is in the export to be left out.
+            m_historyPoseChain.clear();
+            return;
+        }
+        m_historyPoseChain.push_back(index);
+    }
+}
+
+void Editor::closeHistoryStep()
+{
+    if (!m_historyReady || m_applyingHistory)
+    {
+        return;
+    }
+    EditorHistoryState now = captureEditorState();
+    now.sceneRevision = m_historyCurrent.sceneRevision;
+    if (!m_historyInFrame)
+    {
+        // Between frames there is no edit to make a step of: what differs is what played.
+        notePlaybackHistory(now);
+        return;
+    }
+    const EditorHistoryState before = m_historyGesture ? m_historyGestureBefore : m_historyCurrent;
+    const bool transformTool = ImGuizmo::IsUsingAny() || g_colliderDrag.kind != ColliderHandleKind::None;
+    EditorHistoryState held = now;
+    if (m_historyPoseWrite && !transformTool)
+    {
+        copyPoseFieldsUnder(before.nodes, held.nodes, m_historyPoseChain);
+    }
+    if (!historyDocumentSame(held, before))
+    {
+        pushEditorHistory(m_historyUndo, before);
+        m_historyRedo.clear();
+        if (!historySceneSame(held, before))
+        {
+            now.sceneRevision = m_sceneRevisionNext++;
+        }
+    }
+    m_historyCurrent = std::move(now);
+    if (m_historyGesture)
+    {
+        // What the gesture does from here is held against this.
+        m_historyGestureBefore = m_historyCurrent;
+    }
 }
 
 bool Editor::mcpSceneDirty()
@@ -14523,10 +14698,14 @@ bool Editor::historyGestureActive() const
 
 void Editor::rebaseEditorHistory()
 {
+    // A new frame: the inspector has written no pose in it yet.
+    m_historyPoseWrite = false;
+    m_historyInFrame = false;
     if (!m_historyReady || m_applyingHistory)
     {
         return;
     }
+    m_historyInFrame = true;
     EditorHistoryState now = captureEditorState();
     // Playback is no edit: the state it is folded into keeps its number.
     now.sceneRevision = m_historyCurrent.sceneRevision;
@@ -14576,11 +14755,13 @@ void Editor::commitEditorHistory()
 
     const bool gesture = historyGestureActive();
     const bool transformTool = ImGuizmo::IsUsingAny() || g_colliderDrag.kind != ColliderHandleKind::None;
+    // The flag stays for the rest of the frame: an MCP command that asks whether the scene
+    // has changes closes the step here and then asks, in the same frame.
     const bool ignorePose = m_historyPoseWrite && !transformTool;
-    m_historyPoseWrite = false;
 
     // What the frame left, to hold against `baseline`: `now` itself, or `now` with the
-    // poses of `baseline` when the frame wrote poses that are no edit (a clip's preview).
+    // poses of `baseline` where the frame wrote poses that are no edit: under the node
+    // whose clip is previewed. A pose changed anywhere else in such a frame is an edit.
     // Only that case copies it.
     EditorHistoryState posed;
     const auto against = [&](const EditorHistoryState& baseline) -> const EditorHistoryState& {
@@ -14589,7 +14770,7 @@ void Editor::commitEditorHistory()
             return now;
         }
         posed = now;
-        copyPoseFieldsArray(baseline.nodes, posed.nodes);
+        copyPoseFieldsUnder(baseline.nodes, posed.nodes, m_historyPoseChain);
         return posed;
     };
     // `now` becomes the current state after an edit. It takes a new number when the edit
@@ -14614,8 +14795,19 @@ void Editor::commitEditorHistory()
         nlohmann::json hidden = now.nodes;
         copyPoseFieldsArray(m_historyFrameStartNodes, hidden);
         const bool nonPose = !historyNodesSame(hidden, m_historyFrameStartNodes, [this](const std::string& id) { return prefabFile(id); });
-        const bool anyNode = !historyNodesSame(now.nodes, m_historyFrameStartNodes, [this](const std::string& id) { return prefabFile(id); });
-        if (transformTool || (anyNode && !nonPose && !ignorePose))
+        // Whether the frame changed a node, the poses a preview wrote left aside.
+        bool anyNode = false;
+        if (ignorePose)
+        {
+            nlohmann::json edited = now.nodes;
+            copyPoseFieldsUnder(m_historyFrameStartNodes, edited, m_historyPoseChain);
+            anyNode = !historyNodesSame(edited, m_historyFrameStartNodes, [this](const std::string& id) { return prefabFile(id); });
+        }
+        else
+        {
+            anyNode = !historyNodesSame(now.nodes, m_historyFrameStartNodes, [this](const std::string& id) { return prefabFile(id); });
+        }
+        if (transformTool || (anyNode && !nonPose))
         {
             m_historyGestureTransform = true;
         }
@@ -15293,6 +15485,20 @@ bool Editor::prefabEditIsDirty()
     {
         return true;
     }
+    // An edit that is no step yet (a field that is still being typed in): the comparison
+    // below leaves the poses out.
+    nlohmann::json nodes = nlohmann::json::array();
+    for (const auto& child : scene().root().children())
+    {
+        if (child && !isRuntimeHierarchyNode(*child))
+        {
+            nodes.push_back(scene().exportNode(*child));
+        }
+    }
+    if (uncommittedNodeEdit(nodes))
+    {
+        return true;
+    }
     nlohmann::json now = scene().exportNode(*root);
     nlohmann::json baseline = m_prefabEditBaseline;
     // As Editor::openSceneIsDirty: what playback moves is left out of both. An emitter
@@ -15694,6 +15900,8 @@ void Editor::savePrefabEdit()
         setStatus("Could not write " + m_prefabEditFile.filename().string(), 4.0);
         return;
     }
+    // As where a prefab is saved from a node: the state that was saved takes its number here.
+    closeHistoryStep();
     m_prefabEditBaseline = nodeJson;
     m_sceneBaselineRevision = m_historyCurrent.sceneRevision;
     m_prefabIsUiCache[m_prefabEditId] = false;

@@ -109,7 +109,9 @@ A character that can wear hundreds of pieces wears a few of them. `loadSceneAsyn
 - `Scene::releaseMeshes(objects, renderSystem)` lets go of the meshes and textures that nothing else needs, and of the renderer's buffers for them. Hide the objects first.
 - A mesh or a texture that a behaviour gave to something else (another object, a collider, another material, a terrain layer) stays, and goes at a later release that finds it on nothing.
 - A brought object that is destroyed is no longer counted. What it had brought goes at the next release: `releaseMeshes({}, renderSystem)` is enough.
-- A prefab instantiated later at or below a named node waits too. One instantiated anywhere else that draws with a mesh or a material that waits has it read when it is made, and keeps it until it is destroyed.
+- A prefab instantiated later at or below a named node waits too, with the meshes and materials of the scene's file that no node named until then. One instantiated anywhere else that draws with a mesh or a material that waits has it read when it is made, and keeps it until it is destroyed.
+- A mesh or a material that waits and that something other than a mesh object names when it is made (a collider made of the mesh) is read then, and stays in memory.
+- A mesh object stays one of these when it is moved to another node (`Node::detach`, `Node::attach`), and while its node is out of the tree (`Node::removeChild`).
 - `Scene::meshOnDemand(object)` says whether those two do anything with an object. In a scene loaded whole they do nothing, so the same behaviour works in the editor.
 - An object that was not brought draws nothing. It has its materials, so a behaviour can change their colours.
 
