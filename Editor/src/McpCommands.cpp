@@ -14591,11 +14591,24 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         const bool hasShafts = params.contains("lightShafts");
         const bool hasVirtualMemory = params.contains("virtualGeometryMemory");
         const bool hasVirtualMeshOcclusion = params.contains("virtualGeometryMeshOcclusion");
+        const bool hasRubbleSolid = params.contains("rubbleSolid");
+        const bool hasRubbleLayer = params.contains("rubbleLayer");
         if (!hasAmbient && !hasPhysics && !backgroundJson && !hasFog && !hasSky && !hasSoftToon && !hasWatercolor &&
             !hasPencil && !hasComic && !hasToon && !hasGrade && !hasDisney && !hasShafts && !hasVirtualMemory &&
-            !hasVirtualMeshOcclusion)
+            !hasVirtualMeshOcclusion && !hasRubbleSolid && !hasRubbleLayer)
         {
             return errResult(request, "settings_required");
+        }
+        if (hasRubbleSolid && !params["rubbleSolid"].is_boolean())
+        {
+            return errResult(request, "bad_rubble_solid");
+        }
+        // One layer, by its name or its number, as a collider's.
+        std::uint32_t rubbleLayer = scene().rubbleLayer();
+        if (hasRubbleLayer &&
+            (!parseLayerMask(params["rubbleLayer"], rubbleLayer) || std::string(layerMaskName(rubbleLayer)) == "Custom"))
+        {
+            return errResult(request, "bad_rubble_layer");
         }
         if (hasVirtualMeshOcclusion && !params["virtualGeometryMeshOcclusion"].is_boolean())
         {
@@ -15212,6 +15225,14 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             scene().setVirtualGeometryMeshOcclusion(params["virtualGeometryMeshOcclusion"].get<bool>());
         }
+        if (hasRubbleLayer)
+        {
+            scene().setRubbleLayer(rubbleLayer);
+        }
+        if (hasRubbleSolid)
+        {
+            scene().setRubbleSolid(params["rubbleSolid"].get<bool>());
+        }
         if (hasGrade)
         {
             scene().lighting().grade = grade;
@@ -15277,6 +15298,8 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         result["physicsEnabled"] = scene().physicsEnabled();
         result["virtualGeometryMemory"] = scene().virtualGeometryMemory();
         result["virtualGeometryMeshOcclusion"] = scene().virtualGeometryMeshOcclusion();
+        result["rubbleSolid"] = scene().rubbleSolid();
+        result["rubbleLayer"] = layerMaskName(scene().rubbleLayer());
         result["ambient"] = vec3Json(scene().lighting().ambient);
         {
             const mh::SkySettings& live = scene().lighting().sky;
@@ -15629,6 +15652,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"visualStyle", mh::visualStyleJsonId(scene().visualStyle())},
              {"levelScript", scene().levelScript()},
              {"pools", scene().scenePoolsJson()},
+             {"rubble", {{"solid", scene().rubbleSolid()}, {"layer", layerMaskName(scene().rubbleLayer())}}},
              {"virtualGeometry",
               {{"memory", scene().virtualGeometryMemory()},
                {"meshOcclusion", scene().virtualGeometryMeshOcclusion()},

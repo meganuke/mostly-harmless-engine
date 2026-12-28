@@ -7180,6 +7180,37 @@ void Editor::drawSceneSettingsModal()
     }
 
     ImGui::Separator();
+    ImGui::TextUnformatted("Rubble");
+    {
+        bool rubbleSolid = scene().rubbleSolid();
+        if (ImGui::Checkbox("Heap is solid ground##Rubble", &rubbleSolid))
+        {
+            scene().setRubbleSolid(rubbleSolid);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip(
+                "The heap the rubble of this scene's destructibles comes to rest in is ground for the\n"
+                "game's physics: a character walks up it, a ray stops at it, a box rests on it. Only\n"
+                "where rubble lies 10 cm deep or more; nothing is added anywhere else. Off: rubble is\n"
+                "for the eye only. Saved in this scene.");
+        }
+        if (scene().rubbleSolid())
+        {
+            std::uint32_t rubbleLayer = scene().rubbleLayer();
+            drawLayerCombo("Heap layer##Rubble", rubbleLayer, true);
+            if (rubbleLayer != scene().rubbleLayer())
+            {
+                scene().setRubbleLayer(rubbleLayer);
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("The collision layer the heap's ground is on.");
+            }
+        }
+    }
+
+    ImGui::Separator();
     ImGui::TextUnformatted("Ambient");
     float ambient[3] = {
         scene().lighting().ambient.x,
@@ -14246,7 +14277,8 @@ bool Editor::openSceneIsDirty()
     if (scene().visualStyle() != m_sceneBaselineVisualStyle ||
         scene().indirectBounces() != m_sceneBaselineIndirectBounces ||
         scene().virtualGeometryMemory() != m_sceneBaselineVirtualMemoryMb ||
-        scene().virtualGeometryMeshOcclusion() != m_sceneBaselineVirtualMeshOcclusion)
+        scene().virtualGeometryMeshOcclusion() != m_sceneBaselineVirtualMeshOcclusion ||
+        scene().rubbleSolid() != m_sceneBaselineRubbleSolid || scene().rubbleLayer() != m_sceneBaselineRubbleLayer)
     {
         return true;
     }
@@ -14311,6 +14343,8 @@ void Editor::captureSceneBaseline()
     m_sceneBaselineIndirectBounces = scene().indirectBounces();
     m_sceneBaselineVirtualMemoryMb = scene().virtualGeometryMemory();
     m_sceneBaselineVirtualMeshOcclusion = scene().virtualGeometryMeshOcclusion();
+    m_sceneBaselineRubbleSolid = scene().rubbleSolid();
+    m_sceneBaselineRubbleLayer = scene().rubbleLayer();
     m_sceneBaselineLevelScript = scene().levelScript();
     m_sceneBaselineLevelScriptFields = scene().levelScriptFields();
     m_sceneBaselinePools = scene().scenePoolsJson();
@@ -14362,6 +14396,8 @@ Editor::EditorHistoryState Editor::captureEditorState()
     state.indirectBounces = scene().indirectBounces();
     state.virtualMemoryMb = scene().virtualGeometryMemory();
     state.virtualMeshOcclusion = scene().virtualGeometryMeshOcclusion();
+    state.rubbleSolid = scene().rubbleSolid();
+    state.rubbleLayer = scene().rubbleLayer();
     state.levelScript = scene().levelScript();
     state.levelScriptFields = scene().levelScriptFields();
     state.scenePools = scene().scenePoolsJson();
@@ -14453,6 +14489,7 @@ bool Editor::historySceneSame(const EditorHistoryState& a, const EditorHistorySt
         && sameGrade(a.grade, b.grade) && sameGradeBlend(a.gradeBlend, b.gradeBlend)
         && a.visualStyle == b.visualStyle && a.indirectBounces == b.indirectBounces
         && a.virtualMemoryMb == b.virtualMemoryMb && a.virtualMeshOcclusion == b.virtualMeshOcclusion
+        && a.rubbleSolid == b.rubbleSolid && a.rubbleLayer == b.rubbleLayer
         && a.levelScript == b.levelScript
         && a.levelScriptFields == b.levelScriptFields && a.scenePools == b.scenePools;
 }
@@ -14774,6 +14811,7 @@ void Editor::applyEditorState(const EditorHistoryState& state)
         || !sameFog(live.fog, state.fog) || !sameLightShafts(live.lightShafts, state.lightShafts)
         || live.visualStyle != state.visualStyle || live.indirectBounces != state.indirectBounces
         || live.virtualMemoryMb != state.virtualMemoryMb || live.virtualMeshOcclusion != state.virtualMeshOcclusion
+        || live.rubbleSolid != state.rubbleSolid || live.rubbleLayer != state.rubbleLayer
         || live.levelScript != state.levelScript
         || live.levelScriptFields != state.levelScriptFields || live.scenePools != state.scenePools)
     {
@@ -14795,6 +14833,8 @@ void Editor::applyEditorState(const EditorHistoryState& state)
         scene().setIndirectBounces(state.indirectBounces);
         scene().setVirtualGeometryMemory(state.virtualMemoryMb);
         scene().setVirtualGeometryMeshOcclusion(state.virtualMeshOcclusion);
+        scene().setRubbleLayer(state.rubbleLayer);
+        scene().setRubbleSolid(state.rubbleSolid);
         scene().setLevelScript(state.levelScript);
         scene().setLevelScriptFields(state.levelScriptFields);
         std::vector<mh::ScenePoolDesc> restored;

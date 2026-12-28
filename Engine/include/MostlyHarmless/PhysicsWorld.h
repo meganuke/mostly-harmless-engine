@@ -7,6 +7,7 @@
 #include "MostlyHarmless/Vector3.h"
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -101,6 +102,32 @@ struct CompoundDesc
     Node* owner = nullptr;
     // Its contacts are in PhysicsWorld::contacts.
     bool contactReports = false;
+};
+
+// A height that is no ground: a sheet has nothing there (HeightSheetDesc).
+inline constexpr float kNoHeight = (std::numeric_limits<float>::max)();
+
+// A sheet of ground given as heights on a square grid, with no Collider and no node behind
+// it: what a heap of rubble is to the physics world. It does not move. It holds up what is
+// on it and stops what comes down on it; what is under it passes up through it, so nothing
+// is shut in below. Where a height is kNoHeight it has no ground at all, and the four
+// squares round that height are open.
+struct HeightSheetDesc
+{
+    // Where the first height is, in the world: the others go from there toward +X, a row
+    // after another toward +Z. origin.y is not read.
+    vector3 origin;
+    // Metres from one height to the next, along X and along Z.
+    float spacing = 1.f;
+    // side * side heights, world Y, row after row (z * side + x). At least 2 a side.
+    const float* heights = nullptr;
+    int side = 0;
+    float friction = 0.6f;
+    // One layer bit (Layer.h), as a collider's.
+    std::uint32_t layer = kLayerDefault;
+    // The node a ray and a contact give for it, as a compound's. With none, no ray or
+    // overlap finds the sheet.
+    Node* owner = nullptr;
 };
 
 // Where a capsule is inside a solid body (PhysicsWorld::capsuleContacts).
@@ -332,6 +359,27 @@ public:
     bool removeCompoundPart(std::uint32_t id, std::uint32_t tag);
     int compoundPartCount(std::uint32_t id) const;
     int compoundCount() const;
+
+    // Height sheets (HeightSheetDesc). To everything else a sheet is a static compound with
+    // no parts: its id is one of theirs (compoundAlive, destroyCompound, compoundCount), a
+    // ray that hits it gives the id in PhysicsHit::compound with part 0, and raycastGround
+    // passes through it. 0 when the world is full, or when no height is ground.
+    std::uint32_t createHeightSheet(const HeightSheetDesc& desc);
+    // Other heights for a sheet that exists: as many as it was made with, at the same
+    // places. What rests on it is not woken (wakeBodiesInBox). False for an id that is no
+    // sheet's and when no height is ground: the sheet is then as it was.
+    bool setHeightSheet(std::uint32_t id, const float* heights);
+    bool isHeightSheet(std::uint32_t id) const;
+    // How high a sheet's ground is under a point of the world. False where it has none.
+    bool heightSheetAt(std::uint32_t id, float x, float z, float& height) const;
+    // Puts on a sheet what is inside it: every character, every dynamic body of a collider
+    // and every dynamic compound whose lowest point is more than 5 cm under the sheet's
+    // ground there is moved straight up until it stands on it, and woken. floors, when
+    // given, is a height for each of the sheet's: what is more than half a metre under it
+    // is not inside the sheet but under what the sheet lies on (the room under a roof), and
+    // stays. A character with no room over it for the way up stays too. Returns how many
+    // were moved. Between steps only, with the nodes where the last step left them.
+    int liftOntoHeightSheet(std::uint32_t id, const float* floors = nullptr);
 
     int bodyCount() const;
     int characterCount() const;

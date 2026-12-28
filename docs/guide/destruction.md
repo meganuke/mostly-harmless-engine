@@ -69,7 +69,7 @@ All of them are arguments of `set_destructible`. Lengths are in the node's own s
 | `fragments` | `8` | How many pieces a block breaks into, 0 to 64. Under 2: none. |
 | `insideMaterial` | none | The library material of the inside: the faces on the cuts of a model cut into blocks, and the faces inside the pieces of a block. None: the first material of the block's own. Opaque materials only. |
 | `insideUvScale` | `1` | How many times a unit of length the inside material's texture repeats. |
-| `rubble` | `true` | A block that goes leaves its pieces as rubble, thrown and left lying by the GPU. It is for the eye only: it stops nobody. |
+| `rubble` | `true` | A block that goes leaves its pieces as rubble, thrown and left lying by the GPU. It is for the eye only: it stops nobody, unless the scene says its heap is ground (see Rubble as ground). |
 | `rubbleSpeed` | `3` | About how fast, in metres a second, the pieces of a block that breaks are thrown from where the damage was. |
 | `shatterSpeed` | `0` | How fast a falling chunk has to hit something to break up into rubble. 0: it stays whole. |
 | `chunkDamage` | `false` | Damage also breaks the blocks of what has come off, falling or lying. Off: what has come off takes no damage. |
@@ -141,11 +141,21 @@ node->local().subscribe("impact", [](const mh::EventArgs& args) {
 
 Each event has `by`, the node given with the damage that caused it. `docs/destruction.md` lists every field.
 
+## Rubble as ground
+
+`set_scene_settings(rubbleSolid=true)` makes the heap the rubble comes to rest in ground for the game's physics: a character walks up it, a car drives over it, a ray stops at it and a box rests on it. It is off by default and saved in the scene. `rubbleLayer` is the collision layer of that ground, by name (`"Default"` unless set). In the editor both are under Rubble in Scene Settings. The editor does not simulate, so the heap is ground in the game.
+
+- There is ground only where rubble lies 10 cm deep or more, with a foot one cell of the heap's map (half a metre or more) out. Nothing is added to the world anywhere else.
+- The ground follows the heap as the pieces come to rest, a few times a second, and what the heap rises round is put on top of it. What is under the heap passes up through it.
+- A behaviour tells the heap from the rest with `scene.rubble().isHeap(hit.compound)` on a ray's `PhysicsHit`; the hit's node is the scene's root.
+- `scene.rubble().clear()` and loading another scene take the ground away with the pieces.
+- Check it in the running game: `play_game`, break something, then `get_game_state` or a picture. `get_scene_state` answers `rubble`: `solid` and `layer`.
+
 ## What it does not do
 
 - What has broken is not written to the scene file: a scene that is loaded again stands whole.
 - A chunk is drawn where the physics step left it, not between steps.
-- Rubble is for the eye: nothing collides with it, and it knows only the ground, not the floors of a building. It needs a renderer that computes on the GPU.
+- Rubble is for the eye: nothing collides with a piece, and rubble knows only the ground, not the floors of a building. Its heap is ground for the physics only when the scene says so (Rubble as ground). It needs a renderer that computes on the GPU.
 - Every shape of rubble that has pieces is a draw, and one more in each shadow map while anything moves. A building made of many kinds of piece leaves many shapes: lower `fragments`, or have game code call `scene.rubble().setCastShadows(false)`.
 - The rubble of a block cut from one model is plain pieces of the inside material, not pieces of the model's own surface.
 - Nothing of a destructible shows in the editor's viewport as blocks: the pieces are plain nodes there.

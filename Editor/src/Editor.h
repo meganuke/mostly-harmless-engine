@@ -546,6 +546,9 @@ private:
         std::size_t virtualMemoryMb = 128;
         // Scene::virtualGeometryMeshOcclusion.
         bool virtualMeshOcclusion = false;
+        // Scene::rubbleSolid and Scene::rubbleLayer.
+        bool rubbleSolid = false;
+        std::uint32_t rubbleLayer = 1u;
         std::string levelScript;
         nlohmann::json levelScriptFields = nlohmann::json::object();
         nlohmann::json scenePools = nlohmann::json::array();
@@ -1124,6 +1127,8 @@ private:
     int m_sceneBaselineIndirectBounces = -1;
     std::size_t m_sceneBaselineVirtualMemoryMb = 128;
     bool m_sceneBaselineVirtualMeshOcclusion = false;
+    bool m_sceneBaselineRubbleSolid = false;
+    std::uint32_t m_sceneBaselineRubbleLayer = 1u;
     std::string m_sceneBaselineLevelScript;
     nlohmann::json m_sceneBaselineLevelScriptFields = nlohmann::json::object();
     nlohmann::json m_sceneBaselinePools = nlohmann::json::array();

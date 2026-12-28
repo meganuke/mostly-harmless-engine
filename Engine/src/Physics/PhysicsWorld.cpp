@@ -495,6 +495,8 @@ struct CompoundOwner
     std::uint32_t layer = 0;
     std::uint32_t id = 0;
     bool reports = false;
+    // A height sheet (PhysicsWorld::createHeightSheet): what is under it passes through it.
+    bool sheet = false;
 };
 using CompoundOwners = std::unordered_map<std::uintptr_t, CompoundOwner>;
 
@@ -2109,6 +2111,26 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
         return platform && platform->oneWay() && !platform->isTrigger() && towardOtherY < kBelow;
     }
 
+    // Whether the body behind a user data is a height sheet. The table changes only between
+    // steps, and with no sheet in the world nothing is looked up.
+    bool sheetFromUser(JPH::uint64 userData) const
+    {
+        if (m_sheetCount == 0 || userData == 0)
+        {
+            return false;
+        }
+        const auto found = m_compoundOwners.find(static_cast<std::uintptr_t>(userData));
+        return found != m_compoundOwners.end() && found->second.sheet;
+    }
+
+    // A sheet holds up what is on it. What is under it, toward which the way out of the
+    // sheet goes down, is not met: as under a one-way platform.
+    static bool sheetRejects(bool sheet, float towardOtherY)
+    {
+        constexpr float kBelow = -1.0e-3f;
+        return sheet && towardOtherY < kBelow;
+    }
+
     Node* ownerNode(JPH::uint64 userData)
     {
         if (userData == 0)
@@ -2302,10 +2324,324 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
         int parts = 0;
         // What the body's user data is: this record's own address, which does not move.
         std::uintptr_t user = 0;
+        // A height sheet: its shape as it is now, how many heights a side it was given, the
+        // metres between them, and where the first is.
+        JPH::RefConst<JPH::HeightFieldShape> sheet;
+        int sheetSide = 0;
+        float sheetSpacing = 1.f;
+        vector3 sheetOrigin;
     };
     std::unordered_map<std::uint32_t, std::unique_ptr<CompoundRecord>> m_compounds;
     CompoundOwners m_compoundOwners;
     std::uint32_t m_nextCompound = 1;
+    // How many of the compounds are height sheets.
+    int m_sheetCount = 0;
+
+    // ---- Height sheets (PhysicsWorld::createHeightSheet).
+
+    // The heights as a shape, about the first of them. Null when none of them is ground.
+    static JPH::RefConst<JPH::HeightFieldShape> heightSheetShape(const float* heights, int side, float spacing)
+    {
+        if (!heights || side < 2 || !(spacing > 0.f))
+        {
+            return nullptr;
+        }
+        // Jolt wants a whole number of blocks a side and at least two of them: what is added
+        // to get there is no ground.
+        constexpr int kBlock = 2;
+        const int padded = std::max(((side + kBlock - 1) / kBlock) * kBlock, 2 * kBlock);
+        std::vector<float> samples(
+            static_cast<std::size_t>(padded) * static_cast<std::size_t>(padded), JPH::HeightFieldShapeConstants::cNoCollisionValue);
+        bool any = false;
+        for (int z = 0; z < side; ++z)
+        {
+            for (int x = 0; x < side; ++x)
+            {
+                const float height = heights[static_cast<std::size_t>(z) * static_cast<std::size_t>(side) + static_cast<std::size_t>(x)];
+                if (height == height && height > -1.0e30f && height < 1.0e30f)
+                {
+                    samples[static_cast<std::size_t>(z) * static_cast<std::size_t>(padded) + static_cast<std::size_t>(x)] = height;
+                    any = true;
+                }
+            }
+        }
+        if (!any)
+        {
+            return nullptr;
+        }
+        JPH::HeightFieldShapeSettings settings(
+            samples.data(), JPH::Vec3::sZero(), JPH::Vec3(spacing, 1.f, spacing), static_cast<JPH::uint32>(padded));
+        settings.mBlockSize = kBlock;
+        settings.mBitsPerSample = 16;
+        const JPH::ShapeSettings::ShapeResult result = settings.Create();
+        if (result.HasError())
+        {
+            logError("A height sheet could not be made: %s", result.GetError().c_str());
+            return nullptr;
+        }
+        return JPH::RefConst<JPH::HeightFieldShape>(static_cast<const JPH::HeightFieldShape*>(result.Get().GetPtr()));
+    }
+
+    std::uint32_t createSheetRecord(const HeightSheetDesc& desc)
+    {
+        const float spacing = desc.spacing;
+        const JPH::RefConst<JPH::HeightFieldShape> shape = heightSheetShape(desc.heights, desc.side, spacing);
+        if (!shape)
+        {
+            return 0;
+        }
+        auto record = std::make_unique<CompoundRecord>();
+        record->user = reinterpret_cast<std::uintptr_t>(record.get());
+        record->sheet = shape;
+        record->sheetSide = desc.side;
+        record->sheetSpacing = spacing;
+        record->sheetOrigin = {desc.origin.x, 0.f, desc.origin.z};
+        m_broadPhase.setMotionMoving(false);
+        JPH::BodyCreationSettings settings(
+            shape.GetPtr(),
+            physics::toJoltR(record->sheetOrigin),
+            JPH::Quat::sIdentity(),
+            JPH::EMotionType::Static,
+            physics::objectLayerFromMask(desc.layer));
+        settings.mFriction = std::max(desc.friction, 0.f);
+        settings.mUserData = static_cast<JPH::uint64>(record->user);
+        JPH::BodyInterface& bodies = m_system.GetBodyInterfaceNoLock();
+        JPH::Body* body = bodies.CreateBody(settings);
+        if (!body)
+        {
+            if (!m_fullLogged)
+            {
+                m_fullLogged = true;
+                logError("A height sheet could not be made: the physics world is full (PhysicsWorld::setCapacity)");
+            }
+            return 0;
+        }
+        record->body = body->GetID();
+        record->inWorld = true;
+        bodies.AddBody(record->body, JPH::EActivation::DontActivate);
+        const std::uint32_t id = m_nextCompound++;
+        CompoundOwner owner;
+        owner.owner = desc.owner;
+        owner.layer = desc.layer;
+        owner.id = id;
+        owner.sheet = true;
+        m_compoundOwners.emplace(record->user, owner);
+        m_compounds.emplace(id, std::move(record));
+        ++m_sheetCount;
+        m_broadPhaseDirty = true;
+        return id;
+    }
+
+    bool setSheetHeights(std::uint32_t id, const float* heights)
+    {
+        const auto found = m_compounds.find(id);
+        if (found == m_compounds.end() || !found->second->sheet)
+        {
+            return false;
+        }
+        CompoundRecord& record = *found->second;
+        const JPH::RefConst<JPH::HeightFieldShape> shape = heightSheetShape(heights, record.sheetSide, record.sheetSpacing);
+        if (!shape)
+        {
+            return false;
+        }
+        record.sheet = shape;
+        m_system.GetBodyInterfaceNoLock().SetShape(record.body, shape.GetPtr(), false, JPH::EActivation::DontActivate);
+        return true;
+    }
+
+    // How high a sheet's ground is under a point of the world.
+    static bool sheetHeight(const CompoundRecord& record, float x, float z, float& height)
+    {
+        if (!record.sheet)
+        {
+            return false;
+        }
+        JPH::Vec3 on;
+        JPH::SubShapeID part;
+        if (!record.sheet->ProjectOntoSurface(JPH::Vec3(x - record.sheetOrigin.x, 0.f, z - record.sheetOrigin.z), on, part))
+        {
+            return false;
+        }
+        height = on.GetY();
+        return true;
+    }
+
+    // The sheet's ground under a box of the world, seen from above: the highest of it under
+    // the middle and four places about it. False where there is none under any of them.
+    static bool sheetUnder(const CompoundRecord& record, float x, float z, float halfX, float halfZ, float& height)
+    {
+        const float offsets[5][2] = {{0.f, 0.f}, {-0.6f, -0.6f}, {0.6f, -0.6f}, {-0.6f, 0.6f}, {0.6f, 0.6f}};
+        bool any = false;
+        for (const auto& offset : offsets)
+        {
+            float here = 0.f;
+            if (sheetHeight(record, x + offset[0] * halfX, z + offset[1] * halfZ, here))
+            {
+                height = any ? std::max(height, here) : here;
+                any = true;
+            }
+        }
+        return any;
+    }
+
+    // The floor given for the height nearest a point: far below when none was given.
+    static float sheetFloor(const CompoundRecord& record, const float* floors, float x, float z)
+    {
+        if (!floors || record.sheetSide <= 0)
+        {
+            return -1.0e30f;
+        }
+        const int last = record.sheetSide - 1;
+        const int column = std::clamp(static_cast<int>(std::floor((x - record.sheetOrigin.x) / record.sheetSpacing + 0.5f)), 0, last);
+        const int row = std::clamp(static_cast<int>(std::floor((z - record.sheetOrigin.z) / record.sheetSpacing + 0.5f)), 0, last);
+        return floors[static_cast<std::size_t>(row) * static_cast<std::size_t>(record.sheetSide) + static_cast<std::size_t>(column)];
+    }
+
+    int liftOntoSheet(std::uint32_t id, const float* floors)
+    {
+        const auto found = m_compounds.find(id);
+        if (found == m_compounds.end() || !found->second->sheet || !found->second->inWorld)
+        {
+            return 0;
+        }
+        const CompoundRecord& record = *found->second;
+        // Deeper than this is inside: less is the slack a body rests with. And how far under
+        // the floor given something may be and still be in the sheet.
+        constexpr float kInside = 0.05f;
+        constexpr float kOnTop = 0.01f;
+        constexpr float kUnderFloor = 0.5f;
+        ensureBroadPhase();
+        JPH::BodyInterface& bodies = m_system.GetBodyInterfaceNoLock();
+        const JPH::BodyLockInterface& locks = m_system.GetBodyLockInterfaceNoLock();
+        const JPH::AABox bounds = bodies.GetTransformedShape(record.body).GetWorldSpaceBounds();
+        int lifted = 0;
+
+        // How far up something goes, or 0: by where its lowest point is over the sheet.
+        const auto rise = [&](float x, float z, float halfX, float halfZ, float lowest) {
+            float ground = 0.f;
+            if (!sheetUnder(record, x, z, halfX, halfZ, ground) || lowest >= ground - kInside)
+            {
+                return 0.f;
+            }
+            if (lowest < sheetFloor(record, floors, x, z) - kUnderFloor)
+            {
+                return 0.f;
+            }
+            return ground + kOnTop - lowest;
+        };
+
+        // The bodies whose bounds reach into the sheet's, from far under it up.
+        JPH::AABox reach = bounds;
+        reach.mMin.SetY(-1.0e6f);
+        JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> touched;
+        m_system.GetBroadPhaseQuery().CollideAABox(reach, touched);
+        for (const JPH::BodyID& bodyId : touched.mHits)
+        {
+            if (bodyId == record.body)
+            {
+                continue;
+            }
+            JPH::Body* body = locks.TryGetBody(bodyId);
+            if (!body || !body->IsDynamic() || body->IsSensor() || body->IsSoftBody())
+            {
+                continue;
+            }
+            const auto user = static_cast<std::uintptr_t>(body->GetUserData());
+            auto* collider = reinterpret_cast<Collider*>(user);
+            const bool ofCollider = m_bodies.find(collider) != m_bodies.end();
+            const auto compound = ofCollider ? m_compoundOwners.end() : m_compoundOwners.find(user);
+            if (!ofCollider && compound == m_compoundOwners.end())
+            {
+                // A part of a rag doll, or something else that is not moved one body at a time.
+                continue;
+            }
+            if (ofCollider && (m_parked.count(collider) != 0 || !collider->node()))
+            {
+                continue;
+            }
+            const JPH::AABox box = body->GetWorldSpaceBounds();
+            const JPH::Vec3 middle = box.GetCenter();
+            const JPH::Vec3 half = box.GetExtent();
+            const float up = rise(middle.GetX(), middle.GetZ(), half.GetX(), half.GetZ(), box.mMin.GetY());
+            if (up <= 0.f)
+            {
+                continue;
+            }
+            const JPH::RVec3 at = bodies.GetPosition(bodyId) + JPH::Vec3(0.f, up, 0.f);
+            bodies.SetPosition(bodyId, at, JPH::EActivation::Activate);
+            if (ofCollider)
+            {
+                // The node is what the body follows: it goes up with it.
+                vector3 nodeAt;
+                quaternion nodeTurned;
+                if (dynamicNodeWorld(*collider, bodies, bodyId, nodeAt, nodeTurned))
+                {
+                    applyWorldPose(*collider->node(), nodeAt, nodeTurned);
+                }
+            }
+            ++lifted;
+        }
+
+        // The characters, whose feet are where their node is.
+        for (const auto& entry : m_characters)
+        {
+            CharacterController* character = entry.first;
+            JPH::CharacterVirtual* cv = entry.second.GetPtr();
+            Node* node = character ? character->node() : nullptr;
+            if (!character || !cv || !node || m_parkedCharacters.count(character) != 0)
+            {
+                continue;
+            }
+            // Where the node is, which the game may have moved since the last tick.
+            const WorldPose pose = decomposeWorld(node->worldMatrix());
+            const vector3 feet = pose.valid ? pose.translation : physics::fromJolt(cv->GetPosition());
+            if (feet.x < bounds.mMin.GetX() || feet.x > bounds.mMax.GetX() || feet.z < bounds.mMin.GetZ() || feet.z > bounds.mMax.GetZ())
+            {
+                continue;
+            }
+            const float around = character->radius() * 0.7f;
+            const float up = rise(feet.x, feet.z, around, around, feet.y);
+            if (up <= 0.f)
+            {
+                continue;
+            }
+            // Room over its head for the way up: something solid there that is no sheet (the
+            // floor over a room that fills) leaves it where it is, under the sheet, which
+            // lets it out.
+            class Overhead final : public JPH::BodyFilter
+            {
+            public:
+                const Impl* world = nullptr;
+                JPH::BodyID own;
+                bool ShouldCollide(const JPH::BodyID& candidate) const override { return candidate != own; }
+                bool ShouldCollideLocked(const JPH::Body& candidate) const override
+                {
+                    return !candidate.IsSensor() && !world->sheetFromUser(candidate.GetUserData());
+                }
+            };
+            Overhead overhead;
+            overhead.world = this;
+            overhead.own = cv->GetInnerBodyID();
+            const JPH::ObjectLayer layer = physics::objectLayerFromMask(character->layer());
+            const JPH::RRayCast ray(physics::toJoltR(feet + vector3{0.f, character->height() - character->radius(), 0.f}), JPH::Vec3(0.f, up + character->radius(), 0.f));
+            JPH::RayCastResult blocked;
+            if (m_system.GetNarrowPhaseQueryNoLock().CastRay(
+                    ray, blocked, m_system.GetDefaultBroadPhaseLayerFilter(layer), m_system.GetDefaultLayerFilter(layer), overhead))
+            {
+                continue;
+            }
+            const vector3 raised = feet + vector3{0.f, up, 0.f};
+            cv->SetPosition(physics::toJoltR(raised));
+            applyWorldPose(*node, raised, pose.valid ? pose.rotation : physics::fromJolt(cv->GetRotation()));
+            ++lifted;
+        }
+        if (lifted > 0)
+        {
+            m_broadPhaseDirty = true;
+        }
+        return lifted;
+    }
 
     // The shape of one part: its hull, or its box. Null when it has no size.
     static JPH::RefConst<JPH::Shape> compoundPartShape(const CompoundPart& part, float density)
@@ -2489,6 +2825,10 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
             bodies.RemoveBody(record.body);
         }
         bodies.DestroyBody(record.body);
+        if (record.sheet)
+        {
+            --m_sheetCount;
+        }
         m_compoundOwners.erase(record.user);
         m_compounds.erase(found);
     }
@@ -2581,7 +2921,9 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
         const Collider* second = colliderFromUser(body2.GetUserData());
         const bool firstWay = first && first->oneWay() && !first->isTrigger();
         const bool secondWay = second && second->oneWay() && !second->isTrigger();
-        if (!firstWay && !secondWay)
+        const bool firstSheet = !first && sheetFromUser(body1.GetUserData());
+        const bool secondSheet = !second && sheetFromUser(body2.GetUserData());
+        if (!firstWay && !secondWay && !firstSheet && !secondSheet)
         {
             return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
         }
@@ -2591,7 +2933,8 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
         }
         // -penetrationAxis points from body 2 toward body 1.
         const JPH::Vec3 fromSecondToFirst = -collision.mPenetrationAxis.Normalized();
-        if (oneWayRejects(second, fromSecondToFirst.GetY()) || oneWayRejects(first, (-fromSecondToFirst).GetY()))
+        if (oneWayRejects(second, fromSecondToFirst.GetY()) || oneWayRejects(first, (-fromSecondToFirst).GetY()) ||
+            sheetRejects(secondSheet, fromSecondToFirst.GetY()) || sheetRejects(firstSheet, (-fromSecondToFirst).GetY()))
         {
             return JPH::ValidateResult::RejectContact;
         }
@@ -2614,6 +2957,11 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
             }
         }
         const Collider* platform = colliderFromUser(contact.mUserData);
+        if (!platform && !contact.mIsSensorB && sheetFromUser(contact.mUserData))
+        {
+            // The way out of the sheet toward the character: down, and it is under it.
+            return !sheetRejects(true, contact.mContactNormal.GetY());
+        }
         if (!platform || contact.mIsSensorB)
         {
             return true;
@@ -4979,6 +5327,31 @@ int PhysicsWorld::compoundPartCount(std::uint32_t id) const
 int PhysicsWorld::compoundCount() const
 {
     return m_impl ? static_cast<int>(m_impl->m_compounds.size()) : 0;
+}
+
+std::uint32_t PhysicsWorld::createHeightSheet(const HeightSheetDesc& desc)
+{
+    return m_impl ? m_impl->createSheetRecord(desc) : 0;
+}
+
+bool PhysicsWorld::setHeightSheet(std::uint32_t id, const float* heights)
+{
+    return m_impl && m_impl->setSheetHeights(id, heights);
+}
+
+bool PhysicsWorld::isHeightSheet(std::uint32_t id) const
+{
+    return compoundAlive(id) && m_impl->m_compounds.find(id)->second->sheet;
+}
+
+bool PhysicsWorld::heightSheetAt(std::uint32_t id, float x, float z, float& height) const
+{
+    return isHeightSheet(id) && Impl::sheetHeight(*m_impl->m_compounds.find(id)->second, x, z, height);
+}
+
+int PhysicsWorld::liftOntoHeightSheet(std::uint32_t id, const float* floors)
+{
+    return m_impl ? m_impl->liftOntoSheet(id, floors) : 0;
 }
 
 std::uint32_t PhysicsWorld::createRagdoll(const RagdollDesc& desc)

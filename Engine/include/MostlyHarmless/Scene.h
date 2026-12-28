@@ -345,6 +345,16 @@ public:
     // The rubble of the scene (Rubble.h): the pieces what breaks turns into, moved and drawn
     // by the GPU. Made the first time it is asked for.
     Rubble& rubble();
+    // The heap the scene's rubble comes to rest in is ground for the physics world
+    // (Rubble::setHeapSolid): a character walks up it, a ray stops at it and a box rests
+    // on it. Off by default: rubble is for the eye only. And the layer of that ground, one
+    // bit (Layer.h), kLayerDefault unless set. A ray that hits the heap gives the scene's
+    // root as its node and a compound for which rubble().isHeap says true. Saved with the
+    // scene (`rubbleSolid`, and `rubbleLayer` when it is not the default) when on.
+    void setRubbleSolid(bool solid);
+    bool rubbleSolid() const;
+    void setRubbleLayer(std::uint32_t layer);
+    std::uint32_t rubbleLayer() const;
     // Damage at a point of the world to every Destructible of the scene it reaches
     // (Destructible::damage). Returns how many blocks it broke.
     int damage(const vector3& point, float radius, float amount, Node* by = nullptr);
@@ -910,6 +920,9 @@ private:
     std::unique_ptr<SceneOnDemand> m_onDemand;
     // The object is leaving the scene: what it had brought has one user fewer.
     void forgetOnDemand(const GameObject* object);
+    // Appended. setRubbleSolid's and setRubbleLayer's, for the rubble that is not made yet.
+    bool m_rubbleSolid = false;
+    std::uint32_t m_rubbleLayer = 1u;
 };
 
 } // namespace mh

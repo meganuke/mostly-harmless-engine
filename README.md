@@ -149,7 +149,8 @@ with WebGPU at 120 fps on an RTX 3070.*
   say what they hit, how hard and who is to blame. While they stand: one body each, and one draw
   for each kind of piece in the whole scene. A solid model cut into blocks shows its inside where
   it is cut, and what breaks turns into rubble: tens of thousands of pieces thrown, dropped and
-  left lying by the GPU. A prefab of dust or sound where a block breaks and where a chunk lands.
+  left lying by the GPU, whose heap a scene can make ground that is walked on, driven over and
+  hit by rays. A prefab of dust or sound where a block breaks and where a chunk lands.
 - Soft bodies: a mesh that falls, squashes and comes back to its shape, and holds up and pushes
   rigid bodies.
 - Navigation: a grid or a navigation mesh (Recast), agents that avoid each other, links, areas

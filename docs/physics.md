@@ -420,6 +420,30 @@ const std::uint32_t id = scene.physics().createCompound(desc);
 - `destroyCompound(id)` takes it out. `reset` destroys all of them. Whoever made one destroys it before its owner goes.
 - A compound is not in the scene file and is not counted by `bodyCount`; `compoundCount` counts them.
 
+### Height sheets
+
+A height sheet is a static sheet of ground given as heights on a square grid, with no collider and no node behind it. A scene's rubble stands as sheets when its heap is ground (`docs/destruction.md`).
+
+```cpp
+std::vector<float> heights(8 * 8, 1.f);          // world Y, row after row along Z
+heights[3 * 8 + 3] = mh::kNoHeight;              // no ground at that one
+mh::HeightSheetDesc desc;
+desc.origin = {-3.5f, 0.f, -3.5f};               // where the first height is; y is not read
+desc.spacing = 1.f;                              // metres from one height to the next
+desc.heights = heights.data();
+desc.side = 8;
+desc.layer = mh::kLayerDefault;
+desc.owner = node;                               // what a ray and a contact name
+const std::uint32_t id = scene.physics().createHeightSheet(desc);
+```
+
+- To everything else a sheet is a static compound with no parts. Its id is one of theirs: `compoundAlive`, `destroyCompound` and `compoundCount` take it, a ray that hits it gives the id in `PhysicsHit::compound` with `part` 0, and `raycastGround` passes through it. `isHeightSheet(id)` tells it from the others.
+- Ground is a triangle of three heights. Where a height is `kNoHeight` the triangles that touch it are open. `createHeightSheet` answers 0 when no height is ground and when the world is full.
+- A sheet stops what comes down on it and holds up what is on it. What is under it passes up through it, a body as a character: nothing is shut in below. A ray from under it passes through it as well.
+- `setHeightSheet(id, heights)` gives it other heights at the same places. What rests on it is not woken: `wakeBodiesInBox` does that. It answers false, and leaves the sheet as it was, when no height is ground.
+- `heightSheetAt(id, x, z, height)` gives how high its ground is under a point, false where it has none.
+- `liftOntoHeightSheet(id, floors)` puts on the sheet what is inside it: every character, every dynamic body of a collider and every dynamic compound whose lowest point is more than 5 cm under the sheet's ground there is moved straight up until it stands on it, and woken. `floors`, when given, is a height for each of the sheet's: what is more than half a metre under it is under what the sheet lies on, not inside the sheet, and stays. A character with something solid over its head in the way stays too. It answers how many it moved. Call it between steps.
+
 ### Rotation locks and planar bodies
 
 `lockRotationX/Y/Z` stop a dynamic body from spinning around that world axis; translation stays free. Static and kinematic bodies ignore the locks.
@@ -1456,7 +1480,7 @@ bool raycastStatic(const vector3& origin, const vector3& direction,
 
 - `raycast` returns the closest hit.
 - `raycastStatic` returns the closest hit among static bodies that are not triggers. The ray passes through every dynamic or kinematic body, character and soft body.
-- `raycastGround(origin, direction, maxDistance, out, layerMask, below)` is the same ray against the static bodies that are not compounds either: the ground under whatever stands on it as a compound, as a destructible does, however thick that is. `below`, when given, takes how far along the ray the next such thing is that is more than half a metre past the first (the floor under a roof), or -1.
+- `raycastGround(origin, direction, maxDistance, out, layerMask, below)` is the same ray against the static bodies that are not compounds either, nor height sheets: the ground under whatever stands on it as a compound, as a destructible does, however thick that is. `below`, when given, takes how far along the ray the next such thing is that is more than half a metre past the first (the floor under a roof), or -1.
 - `ignore` leaves out that node and everything under it. Pass the character's own node for a ray that starts inside the character.
 - `ignoreSensors` leaves triggers out. By default a ray hits them.
 - `raycast2d` casts on the plane `z` with an XY direction. One-way platforms register a hit from any side.

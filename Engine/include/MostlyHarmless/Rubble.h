@@ -3,6 +3,7 @@
 #include "MostlyHarmless/Api.h"
 #include "MostlyHarmless/Fracture.h"
 #include "MostlyHarmless/GpuCompute.h"
+#include "MostlyHarmless/Layer.h"
 #include "MostlyHarmless/Matrix4.h"
 #include "MostlyHarmless/Vector3.h"
 
@@ -18,6 +19,7 @@ namespace mh
 
 class Material;
 class Mesh;
+class Node;
 class PhysicsWorld;
 class RenderSystem;
 
@@ -41,7 +43,9 @@ struct RubbleShape
 //
 // It is for the eye. Rubble pushes nothing, stops nothing and is in nobody's way: no
 // collider, no body, no query finds it. What hits and crushes is the falling chunks of a
-// Destructible, which are bodies of the physics world.
+// Destructible, which are bodies of the physics world. The heap the pieces come to rest in
+// can be made ground for the physics world (setHeapSolid): the pieces are still for the eye,
+// and the heap they make holds up what walks, drives and falls on it.
 //
 // What a piece knows of the world is the ground: a map of heights over the place the
 // scene's destructibles stand in, taken from above from the colliders that are not
@@ -97,11 +101,12 @@ public:
     // velocity in metres a second and spin in radians a second about each axis, in the
     // world. It begins with the next frame that is drawn.
     void spawn(int shape, const Matrix4& world, const vector3& velocity, const vector3& spin);
-    // Lets go of every piece.
+    // Lets go of every piece, and takes the heap's ground out of the physics world.
     void clear();
     // For another scene in the same place (Scene::load): the pieces, the shapes and the map
-    // of the ground go, which were that scene's. What the game set stays: the capacity, the
-    // bounce, the friction, the rest speed, the longest flight, the shadows.
+    // of the ground go, which were that scene's, and the heap's ground with them. What the
+    // game set stays: the capacity, the bounce, the friction, the rest speed, the longest
+    // flight, the shadows. Whether the heap is ground the scene reads from its own file.
     void startOver();
 
     // Pieces begun since it was made or cleared, the places taken now (a piece that has
@@ -138,6 +143,44 @@ public:
     // lying, the shadow passes are most of what rubble costs to draw.
     void setCastShadows(bool casts) { m_castShadows = casts; }
     bool castShadows() const { return m_castShadows; }
+
+    // The heap as ground: off unless set. On, the heap is read back from the GPU as the
+    // pieces come to rest, five times a second at most, and stands in the physics world as
+    // height sheets (PhysicsWorld::createHeightSheet): a character walks up it, a ray stops
+    // at it and a box rests on it. It needs the map of the ground, so a physics world.
+    //
+    // Only where rubble lies kHeapSolidHeight deep or more is there ground, with a foot
+    // one cell out that goes down to the ground the heap lies on; everywhere else nothing
+    // is added to the world. The ground is the heap as it is seen, not as it is counted:
+    // where many pieces came to rest in one frame the count of a cell stands over what
+    // lies there, so no cell is taken steeper over the cells round it than rubble lies
+    // (a metre up for a metre along), nor higher than all eight of them. One cell of
+    // rubble by itself is therefore no ground. Against a wall, a kerb or a roof's edge that stands more than
+    // a step over it the heap runs level and stops there, and a heap up on such a thing is
+    // ground only two cells in from an edge that has rubble under it. What is inside the
+    // heap as it rises is put on top of it (PhysicsWorld::liftOntoHeightSheet); what is
+    // under it passes up through it. The map is in sheets of kHeapTile cells a side, and
+    // only the sheets whose rubble changed are made again. clear, startOver and turning
+    // this off take the sheets out of the world at once.
+    void setHeapSolid(bool solid);
+    bool heapSolid() const { return m_heapSolid; }
+    // The layer of that ground, one bit (Layer.h): kLayerDefault unless set. Changing it
+    // makes the sheets again.
+    void setHeapLayer(std::uint32_t layer);
+    std::uint32_t heapLayer() const { return m_heapLayer; }
+    // Whether a compound of the physics world (PhysicsHit::compound,
+    // PhysicsContact::otherCompound) is a sheet of the heap.
+    bool isHeap(std::uint32_t compound) const;
+    // How many sheets stand in the world now, and how many times one was made or made
+    // again since the rubble was.
+    int heapSheets() const;
+    std::uint64_t heapSheetsMade() const { return m_heapMade; }
+    // Called by the scene between steps, with the nodes where the last step left them: the
+    // heap as it was last read becomes the sheets. owner is the node a ray that hits the
+    // heap gives (the scene's root); with no physics world the sheets go.
+    void settleHeap(PhysicsWorld* physics, Node* owner);
+    static constexpr int kHeapTile = 31;
+    static constexpr float kHeapSolidHeight = 0.1f;
 
 private:
     // A run of slots, all of one shape, drawn as one list.
@@ -230,6 +273,55 @@ private:
     bool m_castShadows = true;
     void startRuns();
     int freeRunFor(int shape) const;
+
+    // The heap as ground. A sheet of the map: the compound it is in the world (0: none),
+    // the heights it was made of and the box it fills.
+    struct HeapSheet
+    {
+        std::uint32_t compound = 0;
+        std::vector<float> heights;
+        vector3 low;
+        vector3 high;
+    };
+    enum class HeapKind
+    {
+        None,
+        Ground,
+        Foot,
+        Wall
+    };
+    HeapKind heapVertex(int x, int z, float& height, float& floor) const;
+    void levelHeap();
+    void makeHeapSheet(std::size_t index);
+    void dropHeapSheets();
+    void heapStartsAgain();
+    void takeHeap(GpuCompute* compute);
+    bool m_heapSolid = false;
+    std::uint32_t m_heapLayer = kLayerDefault;
+    PhysicsWorld* m_world = nullptr;
+    std::weak_ptr<void> m_worldAlive;
+    Node* m_heapOwner = nullptr;
+    std::vector<HeapSheet> m_heapSheets;
+    int m_heapSheetsWide = 0;
+    // The heap as it last came from the GPU, in counts, and where the bytes of a readback
+    // land; how deep the rubble of each cell is taken to lie, in metres (levelHeap), and
+    // what the sheets were last made of.
+    std::vector<std::uint32_t> m_heapRead;
+    std::vector<std::uint32_t> m_heapArriving;
+    std::vector<float> m_heapLevel;
+    std::vector<float> m_heapMadeOf;
+    std::uint32_t m_heapTicket = 0;
+    int m_heapTicketAge = 0;
+    // Which heap a readback is of: it starts again with the map and with clear.
+    std::uint32_t m_heapEpoch = 1;
+    std::uint32_t m_heapTicketEpoch = 0;
+    // The GPU's heap may be other than the one last asked for; one has arrived that the
+    // sheets are not made of yet; every sheet is to be looked at again.
+    bool m_heapChanged = false;
+    bool m_heapPending = false;
+    bool m_heapAll = false;
+    float m_heapSince = 1.0e9f;
+    std::uint64_t m_heapMade = 0;
 };
 
 } // namespace mh

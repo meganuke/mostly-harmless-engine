@@ -191,7 +191,9 @@ The session scripts of the project are in [Behaviours](#behaviours), the physics
 
 Returns the state of the open scene. It takes no arguments.
 
-Returns `dirty` (the scene has unsaved changes), `path`, `prefabEdit`, `visualStyle`, `levelScript`, `pools` and `virtualGeometry`.
+Returns `dirty` (the scene has unsaved changes), `path`, `prefabEdit`, `visualStyle`, `levelScript`, `pools`, `rubble` and `virtualGeometry`.
+
+`rubble` is whether the heap of the scene's rubble is ground for the game's physics (`solid`) and the collision layer of that ground, by name (`layer`): `rubbleSolid` and `rubbleLayer` of `set_scene_settings`.
 
 `dirty` is true when the scene holds an edit made since it was opened or last saved, and `undo` has not taken it back. It is also true when the scene differs from the saved one in something no step of the history accounts for, and for a scene that has no file yet.
 
@@ -1119,6 +1121,8 @@ Writes the settings of the open scene. Every argument is optional, and every obj
 | `uiFile` | string | The scene's own UI document. |
 | `virtualGeometryMemory` | number, megabytes | How much GPU memory the pages of the scene's Virtual geometry may take: 128 by default, from 8 to 160; a number outside is brought in. A view that needs more than fits is drawn coarser where it does not fit. Saved in the scene. Not a number is `bad_virtual_geometry_memory`. |
 | `virtualGeometryMeshOcclusion` | bool, default `false` | The scene's other meshes hide the clusters of its Virtual geometry: one behind a wall that is a mesh node is not drawn. The frame then draws its meshes first, copies their depths and runs the virtual geometry's compute work after them, which costs a little every frame. The picture is the same. Saved in the scene when `true`. Not a bool is `bad_virtual_geometry_mesh_occlusion`. |
+| `rubbleSolid` | bool, default `false` | The heap the rubble of the scene's destructibles comes to rest in is ground for the game's physics: a character walks up it, a ray stops at it and a box rests on it. Only where rubble lies 10 cm deep or more, with a foot one cell of the heap's map out; nothing is added to the world anywhere else. What the heap rises round is put on top of it. Off, rubble is for the eye only. Saved in the scene when `true`. The editor does not simulate: the heap is ground in the game. Not a bool is `bad_rubble_solid`. |
+| `rubbleLayer` | layer name or index, default `"Default"` | The collision layer of that ground. Saved in the scene when `rubbleSolid` is `true` and it is not the default layer. A layer the project does not have is `bad_rubble_layer`. The reply carries `rubbleSolid` and `rubbleLayer`, the layer by its name. |
 
 Each object is checked before anything is written. A wrong type returns the error of that object and writes nothing. Number values are held to their ranges. The reply carries each object in full. A style's object is ignored by the other styles.
 

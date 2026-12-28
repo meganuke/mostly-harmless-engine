@@ -127,7 +127,7 @@ A block that goes leaves its pieces behind as rubble: thrown, dropped on the gro
 Rubble is the scene's (`Scene::rubble()`, `Rubble.h`), not the destructible's, and it is for the eye:
 
 - The GPU moves it and draws it, tens of thousands of pieces at once. Each piece falls, turns, bounces and comes to rest.
-- It pushes nothing and stops nothing. It has no collider and no body, and no query finds it. What hits and crushes is the falling chunks.
+- It pushes nothing and stops nothing. It has no collider and no body, and no query finds it. What hits and crushes is the falling chunks. The heap the pieces come to rest in can be made ground for the physics world: see The heap as ground.
 - What a piece knows of the world is the ground: a map of heights round the scene's destructibles, as the colliders are from above, taken through the destructibles themselves; and a heap over it, which rises where pieces come to rest, so later pieces lie on earlier ones. A piece does not lie on rubble that stands steeper than rubble heaps at, about 35 degrees: where the heap under it is that much higher than the heap beside it, it slides down and comes to rest where the heap is flatter. A cell whose ground stands higher (a wall, the hillside above) is nowhere to slide to, however little lies on it: pieces heap against a wall. So pieces that all fall on one spot end as a mound, not as a tower. When a piece's place is given to another, what it added to the heap comes off it.
 - A cell whose ground stands more than a step over a piece (0.6 m, or the piece's own height when that is more) is a wall to it: the piece stays on its side and does not climb it. A piece that is more than a step under the map's ground, where the map has something under that ground, and was so a frame before, is under a roof: it lies on what the map has under that roof, which is the next thing down that is ground, and falls away when it is under that as well. Those are the two heights the map has for a place: rubble from an upper storey of a destructible falls through the storeys under it to the ground. A piece that lies under a roof goes on under a roof that has something under it, and meets as a wall a higher cell that has nothing under its ground: it does not come out on top of it. A piece that ends under the ground any other way, a fast one in a long frame or one that begins inside a heap, is put back on it.
 - Where the place is so large that the map's cells are over half a metre, a hillside rises more than a step from one cell to the next. Ground that rises no steeper than 50 degrees, and goes on the same way a cell behind or a cell beyond, is a slope and not a wall: pieces cross it and lie on it.
@@ -145,7 +145,42 @@ rubble.setCapacity(131072);
 rubble.clear(); // lets go of every piece
 ```
 
-The rubble is the scene's for as long as the `Scene` is. Loading another scene into it (`Scene::load`) lets go of the pieces, the shapes and the map of the ground, and keeps what was set: the capacity, the bounce, the friction, the rest speed, the longest flight and the shadows. A reference to it stays good.
+The rubble is the scene's for as long as the `Scene` is. Loading another scene into it (`Scene::load`) lets go of the pieces, the shapes and the map of the ground, and keeps what was set: the capacity, the bounce, the friction, the rest speed, the longest flight and the shadows. Whether the heap is ground, and on which layer, is read from the scene's file. A reference to it stays good.
+
+### The heap as ground
+
+`Scene::setRubbleSolid(true)` makes the heap the pieces come to rest in ground for the physics world. It is off by default. The pieces stay what they are, for the eye; the heap they make holds up what walks, drives and falls on it, and stops a ray.
+
+```cpp
+scene.setRubbleSolid(true);
+scene.setRubbleLayer(mh::kLayerEnvironment);   // kLayerDefault unless set
+
+mh::PhysicsHit hit;
+if (scene.physics().raycast(from, toward, 100.f, hit) && scene.rubble().isHeap(hit.compound))
+{
+    // The ray stopped at the rubble. hit.node is the scene's root.
+}
+```
+
+- The heap lives on the GPU. While a piece may still come to rest or go, it is read back, five times a second at most and one reading at a time; once every piece lies it is not read again. A reading is a few frames old when it arrives.
+- The heap stands in the world as height sheets (`PhysicsWorld::createHeightSheet`, see `docs/physics.md`): static, with no collider and no node. The map of the ground is in sheets of 31 cells a side, a sheet for each part of the map that has rubble, and only the sheets whose rubble changed are made again. `Rubble::heapSheets` says how many stand, `heapSheetsMade` how many times one was made.
+- There is ground only where rubble lies 10 cm deep or more (`Rubble::kHeapSolidHeight`), and a foot one cell out, which goes down to just under the ground the heap lies on. Everywhere else nothing is added to the world: the ground is the ground.
+- The ground is the heap as it is seen, not as it is counted. Where many pieces come to rest in one frame the count of a cell stands over what lies there, so a cell is taken no steeper over the cells round it than a metre up for a metre along, and no higher than all eight of them. One cell of rubble by itself is no ground.
+- A wall, a kerb or the edge of a roof that stands more than 0.6 m over the heap is a wall to it: the heap runs level into it and stops there. A heap up on such a thing is ground two cells in from an edge that has rubble under it, so no sheet goes from the one height to the other.
+- What the heap rises round is put on top of it: a character, a dynamic body of a collider and a falling chunk whose lowest point is more than 5 cm under the heap's ground, and no more than half a metre under the ground the heap lies on, is moved straight up. A character with no room over its head for the way up stays where it is. The parts of a ragdoll and soft bodies are not moved.
+- What is under the heap passes up through it: a sheet stops what comes down on it, as a one-way platform does. A character that the heap has closed over walks out or jumps out, and a ray cast from under the heap does not stop at it.
+- The ray the map of the ground is baked with (`raycastGround`) passes through the heap, as through any compound: the heap is never taken for the ground it lies on.
+- A ray that hits the heap gives the scene's root as `PhysicsHit::node` and the sheet as `compound`; `Rubble::isHeap(compound)` says it is the heap. A contact of a falling chunk with the heap has the sheet as `otherCompound`. A wheel that stands on the heap has a contact point and no `contactNode`, as on the body of a destructible.
+- `Rubble::clear`, loading another scene and turning it off take the sheets out of the world at once, and wake what rested on them. So does a renderer that goes, and a map that is baked again.
+- It needs the map of the ground, so a scene with physics, and a renderer that computes on the GPU. Rubble knows only the ground and not the floors of a building, so its heap is on the ground under a building that still stands: a room on that ground fills with it, and who stands in the room is put on the heap while there is room over their head.
+- `Rubble::setHeapSolid`, `setHeapLayer` and `settleHeap` are what the scene calls: a `Rubble` used without a scene is given its world with `settleHeap(&world, owner)` between steps.
+
+In the scene file they are two keys of the scene itself, beside `physicsEnabled`:
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `rubbleSolid` | bool | `false` | The heap of the scene's rubble is ground for the physics world. Written when it is true. |
+| `rubbleLayer` | number | `1` | The collision layer of that ground, as a collider's `layer`: one bit. Written when `rubbleSolid` is true and it is not the default layer. |
 
 ## Effects
 

@@ -7,6 +7,7 @@
 #include "MostlyHarmless/BehaviourSystem.h"
 #include "MostlyHarmless/Camera.h"
 #include "MostlyHarmless/Terrain.h"
+#include "MostlyHarmless/CharacterController.h"
 #include "MostlyHarmless/Collider.h"
 #include "MostlyHarmless/ReactiveFog.h"
 #include "MostlyHarmless/Asset.h"
@@ -13837,6 +13838,438 @@ CaseResult runT64(Session* session)
         steady && lastRead == 2 && again == "gr",
         "again",
         "brought and let go of six times more, then brought: " + again + " (gr)" + (steady ? "" : ", and a round on the way went wrong: " + last));
+    fs::remove_all(dir, ec);
+    return result;
+}
+
+// T65: the heap as ground. The post of T60, in a scene whose file says `rubbleSolid`: its
+// 384 pieces come to rest as a mound, the GPU's heap is read back, and the mound stands in
+// the physics world. What was at the post's foot is on the mound, a ray stops at it, a box
+// dropped on it rests on it, a character walks over it, and away from it nothing was added.
+// The mound's ground is no higher than the mound that is seen: the pieces of a block come
+// to rest in one frame, and the heap's count of their cell stands over them.
+// With the rubble cleared the ground is the ground again.
+CaseResult runT65(Session* session)
+{
+    CaseResult result;
+    result.id = "T65";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    if (!renderer.compute())
+    {
+        result.check(true, "heap", "this renderer does not compute: there is no rubble to stand on");
+        return result;
+    }
+    constexpr float kDt = 1.f / 60.f;
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mh-bench-t65";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    constexpr int kBlocks = 24;
+    constexpr int kPieces = 16;
+    constexpr float kHalf = 0.2f;
+    {
+        // A block of the post: 0.4 by 1 by 0.4, a solid, about its middle.
+        std::vector<mh::Vertex> corners;
+        std::vector<std::uint32_t> triangles;
+        const auto face = [&](const mh::vector3& a, const mh::vector3& b, const mh::vector3& c, const mh::vector3& d) {
+            const std::uint32_t first = static_cast<std::uint32_t>(corners.size());
+            const mh::vector3 normal = mh::cross(b - a, c - a).normalized();
+            for (const mh::vector3& at : {a, b, c, d})
+            {
+                mh::Vertex vertex;
+                vertex.position = at;
+                vertex.normal = normal;
+                vertex.tangent = (b - a).normalized();
+                vertex.bitangentSign = 1.f;
+                corners.push_back(vertex);
+            }
+            for (const std::uint32_t index : {0u, 1u, 2u, 0u, 2u, 3u})
+            {
+                triangles.push_back(first + index);
+            }
+        };
+        const float x = kHalf;
+        const float y = 0.5f;
+        const float z = kHalf;
+        face({-x, -y, z}, {x, -y, z}, {x, y, z}, {-x, y, z});
+        face({x, -y, -z}, {-x, -y, -z}, {-x, y, -z}, {x, y, -z});
+        face({x, -y, z}, {x, -y, -z}, {x, y, -z}, {x, y, z});
+        face({-x, -y, -z}, {-x, -y, z}, {-x, y, z}, {-x, y, -z});
+        face({-x, -y, -z}, {x, -y, -z}, {x, -y, z}, {-x, -y, z});
+        face({-x, y, z}, {x, y, z}, {x, y, -z}, {-x, y, -z});
+        mh::Mesh mesh;
+        mesh.setVertices(corners);
+        mesh.setIndices(triangles);
+        mesh.addSubMesh({"", 0, static_cast<std::uint32_t>(triangles.size())});
+        if (!mh::writeMeshBinary(mesh, dir / "block.mhmesh"))
+        {
+            result.check(false, "files", "could not write the block's mesh");
+            return result;
+        }
+    }
+    constexpr float kAt = 0.25f;
+    const fs::path scenePath = dir / "post.json";
+    {
+        std::ofstream out(scenePath, std::ios::binary | std::ios::trunc);
+        out << R"({"name": "post", "kind": "world3d", "rubbleSolid": true, "assets": [
+            {"id": "Block", "type": "mesh", "file": "block.mhmesh"},
+            {"id": "Concrete", "type": "material", "shader": "gbuffer", "albedoColor": [0.62, 0.6, 0.56], "roughness": 0.9},
+            {"id": "Red", "type": "material", "shader": "gbuffer", "albedoColor": [0.8, 0.15, 0.1], "roughness": 0.9}], "nodes": [)";
+        out << "{\"name\": \"Post\", \"position\": [" << kAt << ", 0, " << kAt << "], \"objects\": [{\"type\": \"destructible\", \"fragments\": " << kPieces
+            << ", \"insideMaterial\": \"Red\", \"rubbleSpeed\": 0, \"warning\": 0, \"maxSpan\": 0}], \"children\": [";
+        for (int i = 0; i < kBlocks; ++i)
+        {
+            out << (i > 0 ? ", " : "") << "{\"position\": [0, " << static_cast<float>(i) + 0.5f
+                << ", 0], \"objects\": [{\"type\": \"mesh\", \"id\": \"Block\", \"materials\": [\"Red\"]}]}";
+        }
+        out << "]}]}";
+    }
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    if (!scene.load(scenePath, renderer, 16.f / 9.f))
+    {
+        result.check(false, "scene", "the post's scene did not load");
+        return result;
+    }
+    scene.setPhysicsEnabled(true);
+    scene.lighting().ambient = {0.3f, 0.3f, 0.3f};
+    addSun(scene, true);
+    if (mh::Node* sunNode = scene.root().find("Sun"))
+    {
+        sunNode->setEulerDegrees({-55.f, 25.f, 0.f});
+    }
+    // Level with the ground two metres up and fourteen away, as in T60: a metre is a known
+    // share of the picture where the post stood.
+    constexpr float kEye = 2.f;
+    constexpr float kAway = 14.f;
+    constexpr float kFov = 60.f;
+    mh::Camera* camera = addCamera(scene, {kAt, kEye, kAt + kAway}, kFov, 300.f);
+    if (camera)
+    {
+        camera->setBackground({0.45f, 0.6f, 0.85f});
+    }
+    mh::Node* ground = scene.createEmptyNode(&scene.root(), "Ground");
+    ground->setPosition({0.f, -0.5f, 0.f});
+    scene.addCollider(ground)->setHalfExtents({100.f, 0.5f, 100.f});
+    mh::Material groundMaterial;
+    prepareLit(groundMaterial);
+    groundMaterial.setAlbedoColor({0.2f, 0.3f, 0.2f});
+    mh::Material crateMaterial;
+    prepareLit(crateMaterial);
+    crateMaterial.setAlbedoColor({0.15f, 0.3f, 0.8f});
+    auto box = makeBox(0.f);
+    {
+        std::vector<std::uint32_t> outward(box->indices(), box->indices() + box->indexCount());
+        for (std::size_t at = 0; at + 2 < outward.size(); at += 3)
+        {
+            std::swap(outward[at + 1], outward[at + 2]);
+        }
+        box->setIndices(std::move(outward));
+    }
+    const mh::Matrix4 groundWorld = mh::Matrix4::translation({0.f, -0.5f, 0.f}) * mh::Matrix4::scale({200.f, 1.f, 200.f});
+    // The boxes and the characters of the case are drawn as blue boxes, for whoever looks
+    // at the picture.
+    std::vector<std::pair<mh::Node*, mh::vector3>> shown;
+    session->onDraw = [&]() {
+        renderer.drawMesh(*box, groundMaterial, groundWorld, 0, box->indexCount());
+        for (const auto& thing : shown)
+        {
+            renderer.drawMesh(*box, crateMaterial, thing.first->worldMatrix() * mh::Matrix4::scale(thing.second), 0, box->indexCount());
+        }
+    };
+    mh::PhysicsWorld& world = scene.physics();
+    const mh::vector3 down{0.f, -1.f, 0.f};
+    const auto frames = [&](int count) {
+        float worst = 0.f;
+        for (int i = 0; i < count; ++i)
+        {
+            worst = std::max(worst, session->frame(scene, kDt, true, nullptr).wallMs);
+        }
+        return worst;
+    };
+    const auto crate = [&](const char* name, const mh::vector3& middle) {
+        mh::Node* node = scene.createEmptyNode(&scene.root(), name);
+        node->setPosition(middle);
+        mh::Collider* collider = scene.addCollider(node);
+        collider->setHalfExtents({0.25f, 0.25f, 0.25f});
+        collider->setMotionType(mh::MotionType::Dynamic);
+        shown.push_back({node, mh::vector3{0.5f, 0.5f, 0.5f}});
+        return node;
+    };
+    // What does not move under a point, from above: the heap's ground where there is one,
+    // the ground where there is none. Boxes and characters are passed through.
+    const auto groundAt = [&](float x, float z, std::uint32_t* compound = nullptr) {
+        mh::PhysicsHit hit;
+        const bool found = world.raycastStatic({x, 40.f, z}, down, 80.f, hit);
+        if (compound)
+        {
+            *compound = found ? hit.compound : 0u;
+        }
+        return found ? hit.point.y : -100.f;
+    };
+    mh::Destructible* post = nullptr;
+    for (const auto& child : scene.root().children())
+    {
+        for (const auto& object : child->objects())
+        {
+            post = object && object->asDestructible() ? object->asDestructible() : post;
+        }
+    }
+    mh::Rubble& rubble = scene.rubble();
+    // At the post's foot before it breaks: a box, and a character that touches the post.
+    mh::Node* sunk = crate("Sunk", {kAt + 0.75f, 0.25f, kAt});
+    mh::Node* buried = scene.createEmptyNode(&scene.root(), "Buried");
+    buried->setPosition({kAt - 0.55f, 0.f, kAt});
+    scene.addCharacter(buried);
+    shown.push_back({buried, mh::vector3{0.3f, 0.3f, 0.3f}});
+    frames(20);
+    result.check(
+        post && post->built() && post->blockCount() == kBlocks && scene.rubbleSolid() && rubble.heapSolid() && rubble.heapSheets() == 0 &&
+            std::fabs(groundAt(kAt + 3.f, kAt)) < 0.02f,
+        "standing",
+        "a post of " + std::to_string(post ? post->blockCount() : 0) + " blocks stands in a scene that says its rubble is ground; no rubble, no sheet");
+    const int broken = post ? post->damage({kAt, 0.5f * static_cast<float>(kBlocks), kAt}, 3.f * static_cast<float>(kBlocks), 1.0e6f) : 0;
+    // The top falls 24 m; twelve seconds after the last piece began, every one lies.
+    // What the scene's update costs in a frame that makes sheets, against one that makes none.
+    float worstFrame = 0.f;
+    float worstMaking = 0.f;
+    std::vector<float> making;
+    std::vector<float> plain;
+    int firstSheet = -1;
+    // How high the character at the post's foot stood while the mound rose round it, and
+    // how far under the mound's ground its feet ever were at the end of a frame.
+    float buriedHighest = 0.f;
+    for (int i = 0; i < 900; ++i)
+    {
+        const std::uint64_t madeBefore = rubble.heapSheetsMade();
+        const FrameSample sample = session->frame(scene, kDt, true, nullptr);
+        buriedHighest = std::max(buriedHighest, buried->position().y);
+        worstFrame = std::max(worstFrame, sample.wallMs);
+        if (rubble.heapSheetsMade() != madeBefore)
+        {
+            making.push_back(sample.cpuUpdateMs);
+            worstMaking = std::max(worstMaking, sample.cpuUpdateMs);
+        }
+        else
+        {
+            plain.push_back(sample.cpuUpdateMs);
+        }
+        firstSheet = firstSheet < 0 && rubble.heapSheets() > 0 ? i : firstSheet;
+    }
+    const float makingMs = making.empty() ? 0.f : medianOf(making);
+    const float plainMs = plain.empty() ? 0.f : medianOf(plain);
+    result.extra["updateMakingMs"] = makingMs;
+    result.extra["updateWorstMakingMs"] = worstMaking;
+    result.extra["updatePlainMs"] = plainMs;
+    const std::uint64_t madeAtRest = rubble.heapSheetsMade();
+    frames(60);
+    const bool quiet = rubble.heapSheetsMade() == madeAtRest;
+    // The mound: its highest ground, and how wide it is, on a grid of a quarter of a metre.
+    float highest = 0.f;
+    mh::vector3 summit{kAt, 0.f, kAt};
+    std::uint32_t summitCompound = 0;
+    int cellsOfHeap = 0;
+    for (float z = kAt - 6.f; z <= kAt + 6.f; z += 0.25f)
+    {
+        for (float x = kAt - 6.f; x <= kAt + 6.f; x += 0.25f)
+        {
+            std::uint32_t compound = 0;
+            const float here = groundAt(x, z, &compound);
+            cellsOfHeap += rubble.isHeap(compound) ? 1 : 0;
+            if (rubble.isHeap(compound) && here > highest)
+            {
+                highest = here;
+                summit = {x, here, z};
+                summitCompound = compound;
+            }
+        }
+    }
+    // How high the mound is in the picture: the highest row with the red of its pieces.
+    float seen = -1.f;
+    {
+        mh::Image shot;
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        if (wanted && renderer.takePresentedCapture(shot) && !shot.empty())
+        {
+            int top = -1;
+            for (int y = 0; y < shot.height && top < 0; ++y)
+            {
+                int inRow = 0;
+                for (int x = 0; x < shot.width; ++x)
+                {
+                    const std::uint8_t* pixel = &shot.pixels[(static_cast<std::size_t>(y) * shot.width + x) * 4];
+                    inRow += static_cast<int>(pixel[0]) - std::max(static_cast<int>(pixel[1]), static_cast<int>(pixel[2])) > 35 ? 1 : 0;
+                }
+                top = inRow >= 3 ? y : top;
+            }
+            const float metresTall = 2.f * std::tan(kFov * 0.5f * 3.14159265f / 180.f) * kAway;
+            seen = top >= 0 ? kEye - (static_cast<float>(top) / static_cast<float>(shot.height) - 0.5f) * metresTall : -1.f;
+        }
+    }
+    result.extra["heapSeen"] = seen;
+    result.check(
+        seen > 0.3f && highest < seen + 0.3f && highest > seen - 0.6f,
+        "as it is seen",
+        "the mound's ground is " + num(highest) + " m up at its highest, and in the picture its pieces reach " + num(seen) + " m");
+    result.extra["heapHeight"] = highest;
+    result.extra["heapSheets"] = static_cast<float>(rubble.heapSheets());
+    result.extra["heapSheetsMade"] = static_cast<float>(madeAtRest);
+    result.extra["worstFrameMs"] = worstFrame;
+    mh::PhysicsHit hit;
+    const bool groundRay = world.raycastGround({summit.x, 40.f, summit.z}, down, 80.f, hit) && std::fabs(hit.point.y) < 0.02f;
+    std::uint32_t awayCompound = 1;
+    const float away = groundAt(kAt + 14.f, kAt + 14.f, &awayCompound);
+    result.check(
+        broken == kBlocks && rubble.heapSheets() >= 1 && firstSheet >= 0 && highest > 0.4f && highest < 3.f && world.isHeightSheet(summitCompound) &&
+            groundRay && std::fabs(away) < 0.02f && awayCompound == 0 && quiet,
+        "heap",
+        std::to_string(broken) + " blocks broke; the mound stands in the world in " + std::to_string(rubble.heapSheets()) + " sheets, made " +
+            std::to_string(madeAtRest) + " times, the first " + std::to_string(firstSheet) + " frames after the blast: a ray from above stops " +
+            num(highest) + " m up, over " + std::to_string(cellsOfHeap) + " places of the grid; the ray for the map of the ground passes to the ground; " +
+            "fourteen metres away there is the ground alone; at rest no sheet is made again; the worst frame was " + num(worstFrame) +
+            " ms, and the scene's update is " + num(makingMs) + " ms in the " + std::to_string(making.size()) + " frames that made sheets (" +
+            num(worstMaking) + " at worst) against " + num(plainMs) + " ms in the others");
+    // What stood at the post's foot is not in the mound: each is on whatever is under it,
+    // the mound or, when the mound's side pushed it off, the ground at its foot.
+    const float underSunk = groundAt(sunk->position().x, sunk->position().z);
+    const float underBuried = groundAt(buried->position().x, buried->position().z);
+    result.extra["buriedHighest"] = buriedHighest;
+    result.check(
+        sunk->position().y - 0.25f > underSunk - 0.12f && buried->position().y > underBuried - 0.1f,
+        "on top",
+        "the box that stood at the foot of the post is " + num(sunk->position().y - 0.25f) + " m up, on ground that is " + num(underSunk) +
+            " m up there; the character's feet are " + num(buried->position().y) + " m up, on ground " + num(underBuried) +
+            " m up, and stood " + num(buriedHighest) + " m up at most while the mound rose");
+    // A box dropped over the top is stopped by the mound there, and comes to rest on
+    // whatever is under it, the mound or the ground at its foot: on the mound's side it
+    // may slide for some seconds first.
+    mh::Node* dropped = crate("Dropped", {summit.x, summit.y + 2.f, summit.z});
+    float stoppedAt = -1.f;
+    {
+        mh::vector3 before = dropped->position();
+        bool falling = false;
+        int still = 0;
+        for (int i = 0; i < 1200 && still < 30; ++i)
+        {
+            frames(1);
+            const mh::vector3 now = dropped->position();
+            const float speed = (now.y - before.y) / kDt;
+            still = (now - before).length() / kDt < 0.05f ? still + 1 : 0;
+            before = now;
+            falling = falling || speed < -2.f;
+            if (falling && stoppedAt < 0.f && speed > -0.5f)
+            {
+                stoppedAt = now.y;
+            }
+        }
+    }
+    const mh::vector3 droppedAt = dropped->position();
+    const float underDropped = groundAt(droppedAt.x, droppedAt.z);
+    mh::vector3 droppedSpeed;
+    mh::vector3 droppedSpin;
+    mh::Collider* droppedBody = nullptr;
+    for (const auto& object : dropped->objects())
+    {
+        droppedBody = object && object->asCollider() ? object->asCollider() : droppedBody;
+    }
+    const bool resting = droppedBody && world.tryGetBodyVelocity(*droppedBody, droppedSpeed, droppedSpin) && droppedSpeed.length() < 0.2f;
+    result.check(
+        resting && stoppedAt > summit.y - 0.15f && stoppedAt < summit.y + 0.6f && droppedAt.y - 0.36f < underDropped + 0.25f &&
+            droppedAt.y > underDropped,
+        "a box on it",
+        "a box dropped over the top, which is " + num(summit.y) + " m up, is stopped with its middle " + num(stoppedAt) + " m up; it lies " +
+            num(droppedAt.y - 0.25f) + " m up, " + num(std::sqrt((droppedAt.x - summit.x) * (droppedAt.x - summit.x) +
+            (droppedAt.z - summit.z) * (droppedAt.z - summit.z))) + " m from where it fell, on ground " + num(underDropped) + " m up, moving at " +
+            num(droppedSpeed.length()) + " m/s");
+    // A character walks over the mound, a metre and a quarter from its top: up one side
+    // and down the other, on the ground all the way. On the side of the top that the boxes
+    // and the other character are farther from, so that it walks on the mound and not on
+    // them; and the mound is as high there as the highest ground its feet reach across.
+    float pathZ = summit.z - 1.25f;
+    {
+        float clear[2] = {100.f, 100.f};
+        for (const mh::Node* other : {dropped, sunk, buried})
+        {
+            clear[0] = std::min(clear[0], std::fabs(other->position().z - (summit.z - 1.25f)));
+            clear[1] = std::min(clear[1], std::fabs(other->position().z - (summit.z + 1.25f)));
+        }
+        pathZ = clear[1] > clear[0] ? summit.z + 1.25f : summit.z - 1.25f;
+    }
+    float pathTop = 0.f;
+    for (float x = summit.x - 6.f; x <= summit.x + 6.f; x += 0.1f)
+    {
+        for (const float aside : {-0.3f, 0.f, 0.3f})
+        {
+            pathTop = std::max(pathTop, groundAt(x, pathZ + aside));
+        }
+    }
+    mh::Node* climber = scene.createEmptyNode(&scene.root(), "Climber");
+    climber->setPosition({summit.x - 6.f, 0.f, pathZ});
+    mh::CharacterController* walking = scene.addCharacter(climber);
+    shown.push_back({climber, mh::vector3{0.3f, 0.3f, 0.3f}});
+    frames(20);
+    float climbed = 0.f;
+    float deepest = 1.f;
+    int walked = 0;
+    int offGround = 0;
+    if (walking)
+    {
+        walking->setDesiredVelocity({2.f, 0.f, 0.f});
+        while (climber->position().x < summit.x + 6.f && walked < 900)
+        {
+            frames(1);
+            ++walked;
+            const mh::vector3 feet = climber->position();
+            climbed = std::max(climbed, feet.y);
+            deepest = std::min(deepest, feet.y - groundAt(feet.x, feet.z));
+            offGround += walking->onGround() ? 0 : 1;
+        }
+        walking->setDesiredVelocity({});
+    }
+    frames(30);
+    result.extra["climbed"] = climbed;
+    result.check(
+        walking && walked < 900 && pathTop > 0.2f && climbed > pathTop - 0.35f && climbed < pathTop + 0.15f && deepest > -0.12f &&
+            std::fabs(climber->position().y) < 0.06f && offGround < walked / 10,
+        "a character over it",
+        "the mound is " + num(pathTop) + " m high where a character walks across it: its feet went " + num(climbed) + " m up and never more than " +
+            num(-std::min(deepest, 0.f)) + " m into the mound, in " + std::to_string(walked) + " frames, " + std::to_string(offGround) +
+            " of them off the ground; on the far side its feet are " + num(climber->position().y) + " m up");
+    if (const char* dump = std::getenv("MH_BENCH_DUMP"))
+    {
+        mh::Image shot;
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        if (wanted && renderer.takePresentedCapture(shot) && !shot.empty())
+        {
+            const fs::path file = fs::path(dump) /
+                (std::string(session->rendererName()) + "-t65-heap-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+            if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+            {
+                std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                std::fclose(out);
+            }
+        }
+    }
+    // The rubble cleared: the sheets go at once, and what was on the mound comes down.
+    const int compoundsBefore = world.compoundCount();
+    const int sheetsBefore = rubble.heapSheets();
+    rubble.clear();
+    const bool gone = rubble.heapSheets() == 0 && world.compoundCount() == compoundsBefore - sheetsBefore;
+    frames(120);
+    result.check(
+        gone && rubble.heapSheets() == 0 && std::fabs(groundAt(summit.x, summit.z)) < 0.02f && dropped->position().y < 0.3f &&
+            sunk->position().y < 0.3f && std::fabs(buried->position().y) < 0.06f,
+        "cleared",
+        "with the rubble cleared no sheet is left and the ground under the top is the ground: the boxes lie " + num(dropped->position().y - 0.25f) +
+            " and " + num(sunk->position().y - 0.25f) + " m up, the character's feet " + num(buried->position().y) + " m");
+    session->onDraw = nullptr;
     fs::remove_all(dir, ec);
     return result;
 }

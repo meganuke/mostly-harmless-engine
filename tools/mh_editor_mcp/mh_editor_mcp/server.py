@@ -4044,8 +4044,19 @@ def set_scene_settings(
     uiFile: str | None = None,
     virtualGeometryMemory: float | None = None,
     virtualGeometryMeshOcclusion: bool | None = None,
+    rubbleSolid: bool | None = None,
+    rubbleLayer: str | int | None = None,
 ) -> str:
     """Set scene ambient, the saved physics flag, and the active camera background.
+
+    rubbleSolid (false by default) makes the heap the rubble of the scene's destructibles
+    (set_destructible) comes to rest in ground for the game's physics: a character walks up
+    it, a ray stops at it and a box rests on it. Only where rubble lies 10 cm deep or more,
+    with a foot one cell of the heap's map out; nothing is added to the world anywhere else.
+    What the heap rises round is put on top of it. Off, rubble is for the eye only. rubbleLayer
+    is the collision layer of that ground, by name or index ("Default" unless set). Both are
+    saved in the scene when rubbleSolid is true. The editor does not simulate: the heap is
+    ground in the game. Not a bool is bad_rubble_solid; an unknown layer is bad_rubble_layer.
 
     virtualGeometryMemory is how much GPU memory the pages of the scene's virtual meshes
     (set_virtual_geometry) may take, in megabytes: 128 by default, from 8 to 160 (a number
@@ -4281,6 +4292,10 @@ def set_scene_settings(
         params["virtualGeometryMemory"] = virtualGeometryMemory
     if virtualGeometryMeshOcclusion is not None:
         params["virtualGeometryMeshOcclusion"] = virtualGeometryMeshOcclusion
+    if rubbleSolid is not None:
+        params["rubbleSolid"] = rubbleSolid
+    if rubbleLayer is not None:
+        params["rubbleLayer"] = rubbleLayer
     return _call("set_scene_settings", params)
 
 
@@ -4399,6 +4414,9 @@ def get_scene_state() -> str:
     cutout material or an effect), hiddenClusters (behind others, not drawn), pages and pagesHere (how
     many the meshes drawn have, and how many are on the GPU) and pageBytes. All 0 with none in view, on
     a renderer that draws it whole, and in the first frames after it comes into view.
+
+    rubble is whether the heap of the scene's rubble is ground for the game's physics (solid) and
+    the collision layer of that ground (layer): set_scene_settings rubbleSolid and rubbleLayer.
     """
     return _call("get_scene_state")
 

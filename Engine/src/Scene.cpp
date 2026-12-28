@@ -178,6 +178,9 @@ struct PendingScene
     std::size_t virtualMemoryMb = Scene::kDefaultVirtualGeometryMemory;
     // virtualGeometryMeshOcclusion.
     bool virtualMeshOcclusion = false;
+    // rubbleSolid and rubbleLayer.
+    bool rubbleSolid = false;
+    std::uint32_t rubbleLayer = kLayerDefault;
     // globalLighting.grade.blendLut and .blend.
     ColorGradeBlend gradeBlend;
     // Declared before root: C++ destroys members in reverse order, so root dies first and
@@ -8044,6 +8047,16 @@ bool buildScene(PendingScene& pending, const nlohmann::json& json, const std::fi
     {
         pending.virtualMeshOcclusion = json["virtualGeometryMeshOcclusion"].get<bool>();
     }
+    if (json.contains("rubbleSolid") && json["rubbleSolid"].is_boolean())
+    {
+        pending.rubbleSolid = json["rubbleSolid"].get<bool>();
+    }
+    if (json.contains("rubbleLayer") && json["rubbleLayer"].is_number_unsigned())
+    {
+        // One layer bit, as a collider's: anything else is the default.
+        const std::uint32_t layer = json["rubbleLayer"].get<std::uint32_t>();
+        pending.rubbleLayer = layer != 0 && (layer & (layer - 1)) == 0 ? layer : kLayerDefault;
+    }
     if (json.contains("levelScript") && json["levelScript"].is_string())
     {
         pending.levelScript = json["levelScript"].get<std::string>();
@@ -11970,8 +11983,43 @@ Rubble& Scene::rubble()
     if (!m_rubbleSystem)
     {
         m_rubbleSystem = std::make_unique<Rubble>();
+        m_rubbleSystem->setHeapLayer(m_rubbleLayer);
+        m_rubbleSystem->setHeapSolid(m_rubbleSolid);
     }
     return *m_rubbleSystem;
+}
+
+void Scene::setRubbleSolid(bool solid)
+{
+    m_rubbleSolid = solid;
+    if (m_rubbleSystem)
+    {
+        m_rubbleSystem->setHeapSolid(solid);
+    }
+}
+
+bool Scene::rubbleSolid() const
+{
+    // The rubble itself says, once it is made: game code may have set it there.
+    return m_rubbleSystem ? m_rubbleSystem->heapSolid() : m_rubbleSolid;
+}
+
+void Scene::setRubbleLayer(std::uint32_t layer)
+{
+    if (layer == 0 || (layer & (layer - 1)) != 0)
+    {
+        return;
+    }
+    m_rubbleLayer = layer;
+    if (m_rubbleSystem)
+    {
+        m_rubbleSystem->setHeapLayer(layer);
+    }
+}
+
+std::uint32_t Scene::rubbleLayer() const
+{
+    return m_rubbleSystem ? m_rubbleSystem->heapLayer() : m_rubbleLayer;
 }
 
 Destructible* Scene::addDestructible(Node* node)
@@ -14239,10 +14287,12 @@ void Scene::update(float dt)
 {
     // The pool root exists before any update runs, so creating it never lands mid-loop.
     ensurePoolRoot();
-    // Rubble falls while the scene runs.
+    // Rubble falls while the scene runs, and its heap, when it is ground, is made the
+    // physics world's here: between steps, with every node where the last step left it.
     if (m_rubbleSystem && m_physicsStepping)
     {
         m_rubbleSystem->update(dt);
+        m_rubbleSystem->settleHeap(m_physicsEnabled ? &physics() : nullptr, m_root.get());
     }
     // A dungeon that builds itself when the scene starts, before anything is updated in
     // it. Looked for again only when nodes came or went.
@@ -15619,6 +15669,9 @@ bool Scene::load(const nlohmann::json& json, const std::filesystem::path& source
     {
         m_rubbleSystem->startOver();
     }
+    // Whether its heap is ground is the scene's own, read from its file.
+    setRubbleLayer(pending.rubbleLayer);
+    setRubbleSolid(pending.rubbleSolid);
     m_pieceBatches.reset();
     m_meshAssets = std::move(pending.meshAssets);
     m_materials = std::move(pending.materials);
@@ -16106,6 +16159,14 @@ bool Scene::save(const std::filesystem::path& path) const
     if (m_virtualMeshOcclusion)
     {
         json["virtualGeometryMeshOcclusion"] = true;
+    }
+    if (rubbleSolid())
+    {
+        json["rubbleSolid"] = true;
+        if (rubbleLayer() != kLayerDefault)
+        {
+            json["rubbleLayer"] = rubbleLayer();
+        }
     }
     if (!m_levelScript.empty())
     {

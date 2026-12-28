@@ -12695,6 +12695,522 @@ void testRubble()
     }
 }
 
+// The heap rubble comes to rest in, as ground for the physics world (Rubble::setHeapSolid):
+// the height sheets of the physics world first, then the heap of a scene's rubble, read
+// back from a GPU that is this test.
+void testRubbleHeapGround()
+{
+    const float dt = 1.f / 60.f;
+    const mh::vector3 down{0.f, -1.f, 0.f};
+
+    // ---- Height sheets.
+    {
+        mh::Scene scene;
+        scene.physics().setGravity({0.f, -10.f, 0.f});
+        mh::Node* floorNode = scene.createEmptyNode(&scene.root(), "Floor");
+        floorNode->setPosition({0.f, -0.5f, 0.f});
+        scene.addCollider(floorNode)->setHalfExtents({20.f, 0.5f, 20.f});
+        const auto steps = [&](int count) {
+            for (int i = 0; i < count; ++i)
+            {
+                scene.update(dt);
+            }
+        };
+        steps(1);
+        mh::PhysicsWorld& world = scene.physics();
+        const int before = world.compoundCount();
+        // Eight heights a side a metre apart, a metre over the floor, one of them no ground.
+        const int side = 8;
+        std::vector<float> heights(static_cast<std::size_t>(side * side), 1.f);
+        heights[3 * side + 3] = mh::kNoHeight;
+        mh::HeightSheetDesc desc;
+        desc.origin = {-3.5f, 0.f, -3.5f};
+        desc.spacing = 1.f;
+        desc.heights = heights.data();
+        desc.side = side;
+        desc.owner = &scene.root();
+        // No height that is ground: no sheet.
+        const std::vector<float> none(heights.size(), mh::kNoHeight);
+        mh::HeightSheetDesc empty = desc;
+        empty.heights = none.data();
+        CHECK(world.createHeightSheet(empty) == 0 && world.compoundCount() == before);
+        const std::uint32_t sheet = world.createHeightSheet(desc);
+        CHECK(sheet != 0 && world.isHeightSheet(sheet) && world.compoundAlive(sheet));
+        CHECK(world.compoundCount() == before + 1 && world.compoundPartCount(sheet) == 0 && !world.isHeightSheet(sheet + 7));
+        float at = 0.f;
+        CHECK(world.heightSheetAt(sheet, 2.2f, 2.3f, at) && near(at, 1.f, 0.01f));
+        // Round the height that is none (at -0.5, -0.5) there is no ground, nor off the sheet.
+        CHECK(!world.heightSheetAt(sheet, -0.7f, -0.4f, at) && !world.heightSheetAt(sheet, 9.f, 0.f, at));
+        // A ray stops at it and says which; through the hole it reaches the floor; and the
+        // ray that looks for the ground under things passes through it.
+        mh::PhysicsHit hit;
+        CHECK(world.raycast({2.2f, 5.f, 2.3f}, down, 20.f, hit) && near(hit.point.y, 1.f, 0.02f));
+        CHECK(hit.compound == sheet && hit.part == 0 && hit.node == &scene.root());
+        CHECK(world.raycast({-0.7f, 5.f, -0.4f}, down, 20.f, hit) && near(hit.point.y, 0.f, 0.02f) && hit.compound == 0);
+        CHECK(world.raycastGround({2.2f, 5.f, 2.3f}, down, 20.f, hit) && near(hit.point.y, 0.f, 0.02f));
+        // A ray from under it passes up through it, as what is under it does.
+        CHECK(!world.raycast({2.2f, 0.2f, 2.3f}, {0.f, 1.f, 0.f}, 5.f, hit));
+
+        // A box that falls on it rests on it. One thrown up from under it passes through
+        // and comes down on it.
+        mh::Node* crateNode = scene.createEmptyNode(&scene.root(), "Crate");
+        crateNode->setPosition({2.f, 3.f, 2.f});
+        mh::Collider* crate = scene.addCollider(crateNode);
+        crate->setHalfExtents({0.25f, 0.25f, 0.25f});
+        crate->setMotionType(mh::MotionType::Dynamic);
+        mh::Node* thrownNode = scene.createEmptyNode(&scene.root(), "Thrown");
+        thrownNode->setPosition({-2.5f, 0.21f, 2.f});
+        mh::Collider* thrown = scene.addCollider(thrownNode);
+        thrown->setHalfExtents({0.2f, 0.2f, 0.2f});
+        thrown->setMotionType(mh::MotionType::Dynamic);
+        // A character whose head is over the sheet and whose middle is under it is under
+        // it: it stays on the floor, and a jump takes it through, onto the sheet.
+        mh::Node* walkerNode = scene.createEmptyNode(&scene.root(), "Walker");
+        walkerNode->setPosition({2.f, 0.f, -2.f});
+        mh::CharacterController* walker = scene.addCharacter(walkerNode);
+        steps(1);
+        world.setBodyVelocity(*thrown, {0.f, 9.f, 0.f}, {});
+        steps(30);
+        CHECK(near(walkerNode->position().y, 0.f, 0.05f));
+        walker->setDesiredVelocity({0.f, 7.f, 0.f});
+        steps(1);
+        walker->setDesiredVelocity({});
+        steps(150);
+        CHECK(near(crateNode->position().y, 1.25f, 0.06f));
+        CHECK(near(thrownNode->position().y, 1.2f, 0.06f));
+        CHECK(near(walkerNode->position().y, 1.f, 0.06f) && walker->onGround());
+
+        // What is inside it is put on it: a character and a box on the floor. With floors
+        // that say the sheet lies on something a metre up, what stands on the floor is under
+        // that and stays.
+        mh::Node* buriedNode = scene.createEmptyNode(&scene.root(), "Buried");
+        buriedNode->setPosition({-2.f, 0.f, -2.f});
+        mh::CharacterController* buried = scene.addCharacter(buriedNode);
+        mh::Node* sunkNode = scene.createEmptyNode(&scene.root(), "Sunk");
+        sunkNode->setPosition({2.f, 0.25f, -0.5f});
+        mh::Collider* sunk = scene.addCollider(sunkNode);
+        sunk->setHalfExtents({0.25f, 0.25f, 0.25f});
+        sunk->setMotionType(mh::MotionType::Dynamic);
+        steps(2);
+        const std::vector<float> floors(heights.size(), 1.f);
+        CHECK(world.liftOntoHeightSheet(sheet, floors.data()) == 0);
+        CHECK(near(buriedNode->position().y, 0.f, 0.05f) && near(sunkNode->position().y, 0.25f, 0.05f));
+        CHECK(world.liftOntoHeightSheet(sheet) == 2);
+        CHECK(near(buriedNode->position().y, 1.01f, 0.02f) && near(sunkNode->position().y, 1.26f, 0.03f));
+        steps(60);
+        CHECK(near(buriedNode->position().y, 1.f, 0.06f) && buried->onGround() && near(sunkNode->position().y, 1.25f, 0.06f));
+        // Nothing is inside it now: nothing is moved again.
+        CHECK(world.liftOntoHeightSheet(sheet) == 0);
+        // A character under a ceiling has no room for the way up, and stays.
+        mh::Node* ceilingNode = scene.createEmptyNode(&scene.root(), "Ceiling");
+        ceilingNode->setPosition({-2.f, 2.2f, 1.f});
+        scene.addCollider(ceilingNode)->setHalfExtents({0.6f, 0.1f, 0.6f});
+        mh::Node* shutNode = scene.createEmptyNode(&scene.root(), "Shut");
+        shutNode->setPosition({-2.f, 0.f, 1.f});
+        scene.addCharacter(shutNode);
+        steps(2);
+        CHECK(world.liftOntoHeightSheet(sheet) == 0 && near(shutNode->position().y, 0.f, 0.05f));
+
+        // A car stands on a sheet on its four wheels: a sheet of its own, far from the floor,
+        // a metre up.
+        {
+            const std::vector<float> level(heights.size(), 1.f);
+            mh::HeightSheetDesc lot = desc;
+            lot.origin = {30.f, 0.f, 30.f};
+            lot.spacing = 2.f;
+            lot.heights = level.data();
+            const std::uint32_t lotSheet = world.createHeightSheet(lot);
+            CHECK(lotSheet != 0 && lotSheet != sheet);
+            mh::Node* car = scene.createEmptyNode(&scene.root(), "Car");
+            car->setPosition({37.f, 2.2f, 37.f});
+            mh::Collider* chassis = scene.addCollider(car);
+            chassis->setHalfExtents({0.9f, 0.4f, 2.f});
+            chassis->setMotionType(mh::MotionType::Dynamic);
+            chassis->setMassOverride(1200.f);
+            mh::Vehicle* vehicle = scene.addVehicle(car);
+            steps(240);
+            CHECK(vehicle && vehicle->built());
+            CHECK(car->position().y > 1.45f && car->position().y < 1.95f);
+            mh::VehicleWheelState wheel;
+            int onSheet = 0;
+            for (int i = 0; vehicle && i < 4; ++i)
+            {
+                // Each wheel touches the sheet, a metre up.
+                onSheet += vehicle->wheelState(i, wheel) && wheel.contact && near(wheel.contactPoint.y, 1.f, 0.05f) ? 1 : 0;
+            }
+            CHECK(onSheet == 4);
+            scene.destroyNode(car);
+            steps(2);
+            world.destroyCompound(lotSheet);
+        }
+
+        // Other heights for the same sheet; with none that is ground it stays as it was.
+        std::vector<float> higher(heights.size(), 1.5f);
+        CHECK(world.setHeightSheet(sheet, higher.data()) && world.heightSheetAt(sheet, 2.2f, 2.3f, at) && near(at, 1.5f, 0.01f));
+        CHECK(!world.setHeightSheet(sheet, none.data()) && world.heightSheetAt(sheet, 2.2f, 2.3f, at) && near(at, 1.5f, 0.01f));
+        CHECK(!world.setHeightSheet(sheet + 7, higher.data()));
+        world.destroyCompound(sheet);
+        CHECK(!world.isHeightSheet(sheet) && world.compoundCount() == before && world.liftOntoHeightSheet(sheet) == 0);
+    }
+
+    // ---- The heap of a scene's rubble.
+    // A GPU that keeps what it is given, so that the heap comes back: the test is the
+    // program that raises it. A reading arrives the second time it is asked for.
+    class Gpu : public mh::GpuCompute
+    {
+    public:
+        std::vector<std::vector<std::uint8_t>> buffers;
+        std::uint32_t heap = 0;
+        int readbacks = 0;
+        struct Reading
+        {
+            std::vector<std::uint8_t> bytes;
+            int waits = 1;
+        };
+        std::unordered_map<std::uint32_t, Reading> readings;
+        std::uint32_t nextTicket = 1;
+        std::uint32_t createBuffer(std::size_t bytes) override
+        {
+            buffers.emplace_back(bytes, std::uint8_t(0));
+            return static_cast<std::uint32_t>(buffers.size());
+        }
+        void destroyBuffer(std::uint32_t buffer) override
+        {
+            if (buffer >= 1 && buffer <= buffers.size())
+            {
+                buffers[buffer - 1].clear();
+            }
+            heap = buffer == heap ? 0 : heap;
+        }
+        std::size_t bufferBytes(std::uint32_t buffer) const override { return buffer >= 1 && buffer <= buffers.size() ? buffers[buffer - 1].size() : 0; }
+        void writeBuffer(std::uint32_t buffer, std::size_t at, const void* data, std::size_t bytes) override
+        {
+            if (buffer >= 1 && buffer <= buffers.size() && at + bytes <= buffers[buffer - 1].size())
+            {
+                std::memcpy(buffers[buffer - 1].data() + at, data, bytes);
+            }
+        }
+        std::uint32_t program(const char* name) override
+        {
+            const std::string asked = name ? name : "";
+            return asked == "rubble_spawn" ? 11u : (asked == "rubble_step" ? 12u : 0u);
+        }
+        void dispatch(const mh::ComputeDispatch& run) override
+        {
+            // The step's fourth buffer is the heap.
+            heap = run.program == 12u ? run.buffers[3] : heap;
+        }
+        std::uint32_t requestReadback(std::uint32_t buffer, std::size_t at, std::size_t bytes) override
+        {
+            if (buffer < 1 || buffer > buffers.size() || at + bytes > buffers[buffer - 1].size())
+            {
+                return 0;
+            }
+            ++readbacks;
+            Reading reading;
+            reading.bytes.assign(buffers[buffer - 1].begin() + static_cast<std::ptrdiff_t>(at), buffers[buffer - 1].begin() + static_cast<std::ptrdiff_t>(at + bytes));
+            readings.emplace(nextTicket, std::move(reading));
+            return nextTicket++;
+        }
+        bool takeReadback(std::uint32_t ticket, void* out, std::size_t bytes) override
+        {
+            const auto found = readings.find(ticket);
+            if (found == readings.end() || found->second.waits-- > 0)
+            {
+                return false;
+            }
+            std::memcpy(out, found->second.bytes.data(), std::min(bytes, found->second.bytes.size()));
+            readings.erase(found);
+            return true;
+        }
+    };
+    class Drawer : public NullRenderSystem
+    {
+    public:
+        Gpu gpu;
+        mh::GpuCompute* compute() override { return &gpu; }
+        void drawMeshInstances(const mh::Mesh&, const mh::Material&, const mh::InstancedMeshDraw&) override {}
+    };
+    {
+        // The renderer outlives the scene, whose rubble gives its buffers back when it goes.
+        Drawer renderer;
+        Gpu& gpu = renderer.gpu;
+        mh::Material stone;
+        const auto materialOf = [&stone](const std::string&) -> const mh::Material* { return &stone; };
+        mh::Scene scene;
+        mh::PhysicsWorld& world = scene.physics();
+        world.setGravity({0.f, -10.f, 0.f});
+        const auto fixed = [&](const char* name, const mh::vector3& middle, const mh::vector3& half) {
+            mh::Node* node = scene.createEmptyNode(&scene.root(), name);
+            node->setPosition(middle);
+            scene.addCollider(node)->setHalfExtents(half);
+            return node;
+        };
+        const auto box = [&](const char* name, const mh::vector3& middle) {
+            mh::Node* node = scene.createEmptyNode(&scene.root(), name);
+            node->setPosition(middle);
+            mh::Collider* collider = scene.addCollider(node);
+            collider->setHalfExtents({0.25f, 0.25f, 0.25f});
+            collider->setMotionType(mh::MotionType::Dynamic);
+            return node;
+        };
+        const auto person = [&](const char* name, const mh::vector3& feet) {
+            mh::Node* node = scene.createEmptyNode(&scene.root(), name);
+            node->setPosition(feet);
+            scene.addCharacter(node);
+            return node;
+        };
+        // A floor with its top at 0, a roof three metres up with room under it, and a wall
+        // two metres high.
+        fixed("Floor", {0.f, -0.5f, 0.f}, {40.f, 0.5f, 40.f});
+        fixed("Roof", {10.f, 3.f, 0.f}, {2.f, 0.25f, 2.f});
+        fixed("Wall", {-8.f, 1.f, -8.f}, {0.5f, 1.f, 2.f});
+
+        mh::Rubble& rubble = scene.rubble();
+        CHECK(!rubble.heapSolid() && !scene.rubbleSolid() && scene.rubbleLayer() == mh::kLayerDefault && rubble.heapLayer() == mh::kLayerDefault);
+        rubble.setMaxFlight(1.f);
+        // A map of 64 by 64 cells of half a metre, from -16 to 16: nine sheets of 31 cells.
+        rubble.setRegion({-12.f, -1.f, -12.f}, {12.f, 6.f, 12.f});
+        mh::RubbleShape form;
+        form.mesh = std::make_shared<mh::Mesh>();
+        mh::Vertex vertex{};
+        form.mesh->setVertices({vertex, vertex, vertex});
+        form.mesh->setIndices({0, 1, 2});
+        form.ranges = {{0, 3}};
+        form.materialIds = {"Stone"};
+        form.halfExtents = {0.2f, 0.1f, 0.3f};
+        form.volume = 0.02f;
+        const int shape = rubble.addShape(form);
+        const auto frames = [&](int count) {
+            for (int i = 0; i < count; ++i)
+            {
+                scene.update(dt);
+                rubble.submit(renderer, &world, materialOf);
+            }
+        };
+        // A piece begins: until it has had the time to come to rest the heap may change.
+        const auto piece = [&]() { rubble.spawn(shape, mh::Matrix4::translation({0.f, 5.f, 0.f}), {}, {}); };
+        const auto middleOf = [](int cell) { return -16.f + (static_cast<float>(cell) + 0.5f) * 0.5f; };
+        const auto setHeap = [&](int x, int z, float metres) {
+            const std::uint32_t counts = static_cast<std::uint32_t>(metres * 1000.f + 0.5f);
+            if (gpu.heap != 0 && x >= 0 && z >= 0 && x < 64 && z < 64)
+            {
+                std::memcpy(gpu.buffers[gpu.heap - 1].data() + (static_cast<std::size_t>(z) * 64 + static_cast<std::size_t>(x)) * 4, &counts, 4);
+            }
+        };
+        // A mound about cell (32, 32): a metre high out to three cells, down a quarter of a
+        // metre a cell from there, nothing at seven.
+        const auto mound = [&](float scale) {
+            for (int z = 20; z < 45; ++z)
+            {
+                for (int x = 20; x < 45; ++x)
+                {
+                    const float away = std::sqrt(static_cast<float>((x - 32) * (x - 32) + (z - 32) * (z - 32)));
+                    setHeap(x, z, scale * std::clamp(1.75f - 0.25f * away, 0.f, 1.f));
+                }
+            }
+        };
+        const auto block = [&](int fromX, int toX, int fromZ, int toZ, float metres) {
+            for (int z = fromZ; z <= toZ; ++z)
+            {
+                for (int x = fromX; x <= toX; ++x)
+                {
+                    setHeap(x, z, metres);
+                }
+            }
+        };
+        const mh::vector3 top{middleOf(32), 10.f, middleOf(32)};
+        mh::PhysicsHit hit;
+
+        // ---- Off, as it starts: the heap rises and nothing is read, nothing is made.
+        piece();
+        frames(3);
+        CHECK(gpu.heap != 0 && gpu.bufferBytes(gpu.heap) == 64u * 64u * 4u);
+        mound(1.f);
+        // On the roof, one cell in from its edge; and beside the wall.
+        block(49, 54, 29, 34, 0.5f);
+        block(17, 20, 13, 18, 0.6f);
+        // What the heap will rise round: a box and a character on the floor, and a character
+        // under the roof.
+        mh::Node* sunk = box("Sunk", {-1.f, 0.25f, middleOf(32)});
+        mh::Node* buried = person("Buried", {middleOf(32), 0.f, -1.f});
+        mh::Node* sheltered = person("Sheltered", {middleOf(52), 0.f, middleOf(32)});
+        frames(40);
+        CHECK(gpu.readbacks == 0 && rubble.heapSheets() == 0 && world.compoundCount() == 0 && rubble.heapSheetsMade() == 0);
+        CHECK(world.raycast(top, down, 20.f, hit) && near(hit.point.y, 0.f, 0.02f) && hit.compound == 0);
+        CHECK(near(sunk->position().y, 0.25f, 0.05f) && near(buried->position().y, 0.f, 0.05f));
+
+        // ---- On: the heap is read and stands in the world, in the four sheets it reaches.
+        scene.setRubbleSolid(true);
+        CHECK(rubble.heapSolid() && scene.rubbleSolid());
+        frames(8);
+        CHECK(gpu.readbacks == 1 && rubble.heapSheets() == 4 && world.compoundCount() == 4 && rubble.heapSheetsMade() == 4);
+        // A ray stops at the top of the mound, and says it is the heap.
+        CHECK(world.raycast(top, down, 20.f, hit) && near(hit.point.y, 1.f, 0.02f));
+        CHECK(rubble.isHeap(hit.compound) && world.isHeightSheet(hit.compound) && hit.node == &scene.root() && !rubble.isHeap(0));
+        // The ray the map of the ground is baked with does not take the heap for ground.
+        CHECK(world.raycastGround(top, down, 20.f, hit) && near(hit.point.y, 0.f, 0.02f));
+        // Where no rubble lies nothing was added: the floor, and a ray along it meets the
+        // foot of the mound, seven cells out, and nothing before it.
+        CHECK(world.raycast({5.25f, 10.f, 5.25f}, down, 20.f, hit) && near(hit.point.y, 0.f, 0.02f) && hit.compound == 0);
+        CHECK(world.raycast({7.5f, 0.05f, middleOf(32)}, {-1.f, 0.f, 0.f}, 20.f, hit) && rubble.isHeap(hit.compound));
+        CHECK(hit.point.x > 3.4f && hit.point.x < 3.8f);
+        // What the heap rose round is on it. Under the roof nobody was moved: that heap is
+        // on the roof, and a ray from under meets the roof.
+        frames(60);
+        CHECK(near(sunk->position().y, 1.25f, 0.06f) && near(buried->position().y, 1.f, 0.06f));
+        CHECK(near(sheltered->position().y, 0.f, 0.05f));
+        CHECK(world.raycast({middleOf(52), 10.f, middleOf(32)}, down, 20.f, hit) && near(hit.point.y, 3.75f, 0.02f) && rubble.isHeap(hit.compound));
+        CHECK(world.raycast({middleOf(52), 1.9f, middleOf(31)}, {0.f, 1.f, 0.f}, 5.f, hit) && near(hit.point.y, 2.75f, 0.02f) && hit.compound == 0);
+        // A box that falls on the mound rests on it.
+        mh::Node* crate = box("Crate", {middleOf(32), 3.f, 0.75f});
+        // A character walks up it from the floor.
+        mh::Node* climber = scene.createEmptyNode(&scene.root(), "Climber");
+        climber->setPosition({6.25f, 0.f, middleOf(32)});
+        mh::CharacterController* walking = scene.addCharacter(climber);
+        CHECK(walking != nullptr);
+        frames(30);
+        CHECK(near(climber->position().y, 0.f, 0.05f));
+        if (walking)
+        {
+            // From the floor, up the side, onto the top: it walks, and never leaves the ground.
+            walking->setDesiredVelocity({-3.f, 0.f, 0.f});
+            int walked = 0;
+            float highest = 0.f;
+            bool onGround = true;
+            while (climber->position().x > 1.4f && walked < 300)
+            {
+                frames(1);
+                ++walked;
+                highest = std::max(highest, climber->position().y);
+                // Off the floor for a frame at the foot, where the slope begins, is a step.
+                onGround = onGround && (walking->onGround() || climber->position().y < 0.15f);
+            }
+            walking->setDesiredVelocity({});
+            frames(30);
+            CHECK(walked < 300 && climber->position().x <= 1.4f && climber->position().x > 0.6f);
+            CHECK(near(climber->position().y, 1.f, 0.08f) && walking->onGround() && onGround && highest < 1.1f);
+        }
+        CHECK(near(crate->position().y, 1.25f, 0.06f));
+
+        // ---- Beside a wall the heap runs level into it: no slope up the wall, no gap.
+        CHECK(world.raycast({-7.4f, 10.f, -8.f}, down, 20.f, hit) && near(hit.point.y, 0.6f, 0.02f) && rubble.isHeap(hit.compound));
+        if (rubble.isHeap(hit.compound))
+        {
+            float level = 0.f;
+            CHECK(world.heightSheetAt(hit.compound, -7.7f, -8.f, level) && near(level, 0.6f, 0.02f));
+        }
+        CHECK(world.raycast({-7.6f, 10.f, -8.f}, down, 20.f, hit) && near(hit.point.y, 2.f, 0.02f) && hit.compound == 0);
+        // Rubble on top of the wall as well: the sheet does not go from the one height to
+        // the other. The wall's own top is what is met there, and the sheet, which is the
+        // same as it was, is not made again.
+        std::uint64_t made = rubble.heapSheetsMade();
+        int reads = gpu.readbacks;
+        piece();
+        frames(2);
+        block(15, 16, 13, 18, 0.5f);
+        frames(40);
+        CHECK(rubble.heapSheetsMade() == made && rubble.heapSheets() == 4 && gpu.readbacks > reads);
+        CHECK(world.raycast({-8.f, 10.f, -8.f}, down, 20.f, hit) && near(hit.point.y, 2.f, 0.02f) && hit.compound == 0);
+        CHECK(world.raycast({-7.4f, 10.f, -8.f}, down, 20.f, hit) && near(hit.point.y, 0.6f, 0.02f) && rubble.isHeap(hit.compound));
+
+        // ---- Only what changed is made again: rubble in one sheet makes that sheet again,
+        // and the same heap read again makes none.
+        made = rubble.heapSheetsMade();
+        reads = gpu.readbacks;
+        piece();
+        frames(2);
+        block(10, 11, 40, 41, 0.5f);
+        frames(40);
+        CHECK(rubble.heapSheetsMade() == made + 1 && rubble.heapSheets() == 4 && gpu.readbacks > reads);
+        CHECK(world.raycast({-10.5f, 10.f, 4.5f}, down, 20.f, hit) && near(hit.point.y, 0.5f, 0.02f) && rubble.isHeap(hit.compound));
+        reads = gpu.readbacks;
+        piece();
+        frames(40);
+        CHECK(rubble.heapSheetsMade() == made + 1 && gpu.readbacks > reads);
+        // Every piece at rest: the heap is not read any more.
+        frames(120);
+        reads = gpu.readbacks;
+        frames(60);
+        CHECK(gpu.readbacks == reads && rubble.heapSheetsMade() == made + 1);
+
+        // ---- The mound goes: what was on it comes down to the floor.
+        piece();
+        frames(2);
+        mound(0.f);
+        frames(90);
+        CHECK(world.raycast(top, down, 20.f, hit) && hit.point.y < 0.6f && !rubble.isHeap(hit.compound));
+        CHECK(near(crate->position().y, 0.25f, 0.06f) && near(sunk->position().y, 0.25f, 0.06f));
+        CHECK(near(climber->position().y, 0.f, 0.06f) && near(buried->position().y, 0.f, 0.06f));
+        CHECK(rubble.heapSheets() == 4);
+
+        // ---- The layer: a ray that does not ask for it passes through the heap.
+        scene.setRubbleLayer(mh::kLayerEnvironment);
+        CHECK(rubble.heapLayer() == mh::kLayerEnvironment && scene.rubbleLayer() == mh::kLayerEnvironment);
+        frames(3);
+        CHECK(rubble.heapSheets() == 4);
+        const mh::vector3 overRoof{middleOf(52), 10.f, middleOf(32)};
+        CHECK(world.raycast(overRoof, down, 20.f, hit, mh::kLayerDefault) && near(hit.point.y, 3.25f, 0.02f) && hit.compound == 0);
+        CHECK(world.raycast(overRoof, down, 20.f, hit, mh::kLayerEnvironment) && near(hit.point.y, 3.75f, 0.02f) && rubble.isHeap(hit.compound));
+        // A layer is one bit: two are not taken.
+        scene.setRubbleLayer(mh::kLayerEnvironment | mh::kLayerDefault);
+        CHECK(scene.rubbleLayer() == mh::kLayerEnvironment);
+
+        // ---- Saved with the scene, and read from it.
+        const std::filesystem::path file = std::filesystem::temp_directory_path() / "mh_rubble_heap_scene.json";
+        CHECK(scene.save(file));
+        {
+            std::ifstream plain(file);
+            const nlohmann::json written = nlohmann::json::parse(plain, nullptr, false);
+            CHECK(written.is_object() && written.value("rubbleSolid", false) && written.value("rubbleLayer", 0u) == mh::kLayerEnvironment);
+        }
+        {
+            NullRenderSystem nullRenderer;
+            mh::Scene loaded;
+            CHECK(loaded.load(file, nullRenderer, 1.6f));
+            CHECK(loaded.rubbleSolid() && loaded.rubbleLayer() == mh::kLayerEnvironment);
+            // Its rubble, made later, is told.
+            CHECK(loaded.rubble().heapSolid() && loaded.rubble().heapLayer() == mh::kLayerEnvironment);
+            loaded.setRubbleSolid(false);
+            CHECK(loaded.save(file));
+            std::ifstream plain(file);
+            const nlohmann::json written = nlohmann::json::parse(plain, nullptr, false);
+            CHECK(written.is_object() && !written.contains("rubbleSolid") && !written.contains("rubbleLayer"));
+        }
+        std::error_code ignored;
+        std::filesystem::remove(file, ignored);
+
+        // ---- clear: the sheets are out of the world at once, and rubble that comes after
+        // makes its own.
+        rubble.clear();
+        CHECK(rubble.heapSheets() == 0 && world.compoundCount() == 0);
+        CHECK(world.raycast(overRoof, down, 20.f, hit) && near(hit.point.y, 3.25f, 0.02f) && hit.compound == 0);
+        frames(4);
+        CHECK(rubble.heapSheets() == 0);
+        piece();
+        frames(3);
+        block(10, 11, 10, 11, 0.4f);
+        frames(40);
+        CHECK(rubble.heapSheets() == 1 && world.compoundCount() == 1);
+        CHECK(world.raycast({-10.5f, 10.f, -10.5f}, down, 20.f, hit, mh::kLayerEnvironment) && near(hit.point.y, 0.4f, 0.02f));
+
+        // ---- Off again: the sheet goes and the heap is not read.
+        scene.setRubbleSolid(false);
+        CHECK(rubble.heapSheets() == 0 && world.compoundCount() == 0 && !scene.rubbleSolid());
+        reads = gpu.readbacks;
+        piece();
+        frames(40);
+        CHECK(gpu.readbacks == reads && rubble.heapSheets() == 0);
+
+        // ---- Another scene in its place: its rubble starts over, without the sheets.
+        scene.setRubbleSolid(true);
+        frames(40);
+        CHECK(rubble.heapSheets() == 1 && world.compoundCount() == 1);
+        rubble.startOver();
+        CHECK(rubble.heapSheets() == 0 && world.compoundCount() == 0 && rubble.heapSolid());
+    }
+}
+
 // What is seen and heard when a destructible breaks: prefabs taken from the scene's pools
 // where things happen, and given back when their time is up.
 void testDestructibleEffects()
@@ -45160,6 +45676,7 @@ int main()
     testDestructibleBatches();
     testFracture();
     testRubble();
+    testRubbleHeapGround();
     testDestructibleEffects();
     testDrawToFarPlane();
     testLightShafts();
