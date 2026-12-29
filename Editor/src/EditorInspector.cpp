@@ -6104,6 +6104,17 @@ void Editor::drawSwarmInspector(mh::Swarm& swarm)
             ImGui::SetTooltip("Nodes named \"NavArea <cost> ...\" with a trigger box make the ground inside cost that\n"
                               "many times more on the crowd's way to its goal (0: avoided), as on a navigation mesh.");
         }
+        bool navFloor = swarm.navMesh();
+        if (ImGui::Checkbox("Keep to the navigation's floor", &navFloor))
+        {
+            swarm.setNavMesh(navFloor);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("The crowd's way keeps to the floor of the scene's Navigation: ground that is not its floor\n"
+                              "(beside a wall, a gap its agents do not fit through, under a low ceiling) is crossed only\n"
+                              "where there is no other way. Read in the game, once the navigation is baked.");
+        }
     }
     value = swarm.agentDamage();
     if (ImGui::DragFloat("Agent damage", &value, 0.1f, 0.f, 100000.f, "%.1f / s"))

@@ -2137,6 +2137,7 @@ def set_swarm(
     attackClip: str | None = None,
     statuses: list[dict] | None = None,
     navAreas: bool | None = None,
+    navMesh: bool | None = None,
     acceleration: float | None = None,
     stepHeight: float | None = None,
     climbSpeed: float | None = None,
@@ -2218,7 +2219,12 @@ def set_swarm(
     state with its material's colour moved that much towards tint [r, g, b] (rag dolls are not
     tinted; each tinted state keeps one more set of draws). navAreas (on by default): nodes named
     "NavArea <cost> ..." with a trigger box make the ground inside cost that many times more on the
-    crowd's way to its goal (0: avoided), the same nodes a navigation mesh reads. ragdolls (0 to
+    crowd's way to its goal (0: avoided), the same nodes a navigation mesh reads. navMesh (off by
+    default): the way keeps to the floor of the scene's Navigation node (a mesh or a grid, the one
+    made for agents at least as wide as agentRadius); ground that is not its floor (beside a wall,
+    a gap its agents do not fit through, under a low ceiling) costs a thousand times more, so it
+    is crossed only where there is no other way; read in the game once the navigation is baked,
+    and again when its floor changes. ragdolls (0 to
     4096, 0 none): how many of the dead are a rag doll at a time instead of
     playing deathClip. The GPU throws them as a blast threw them and stops them at the ground and walls
     of the swarm's own map (nothing passes under a bridge; they touch no physics body and nobody gets up).
@@ -2279,6 +2285,7 @@ def set_swarm(
         ("attackClip", attackClip),
         ("statuses", statuses),
         ("navAreas", navAreas),
+        ("navMesh", navMesh),
         ("acceleration", acceleration),
         ("stepHeight", stepHeight),
         ("climbSpeed", climbSpeed),

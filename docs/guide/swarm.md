@@ -129,6 +129,18 @@ With `navAreas` (on by default) the swarm reads the same `NavArea <cost> ...` no
 
 See `guide(topic="navigation")` for the `NavArea` nodes.
 
+### The navigation's floor
+
+With `navMesh` (off by default) the swarm's way to the goal keeps to the floor of the scene's Navigation node, so the crowd goes where a `NavAgent` would.
+
+- Ground that the navigation does not have as floor costs a thousand times more on the way, as inside a `NavArea 0`: the strip beside every wall, as wide as the agents the navigation was baked for; a gap those agents do not fit through; what lies under a ceiling too low for them; a slope too steep.
+- No ground is closed. Where there is no way on the navigation's floor, the swarm crosses what is not floor at its narrowest, and climbs a wall by piling up as it does without this. An agent the crowd shoves off the floor walks back to it.
+- The navigation is the one made for the narrowest agents at least as wide as the swarm's `agentRadius`, or the widest when none is. It can be a mesh or a grid, on the `xz` plane. Where it has floors one above another, the one at the height of the swarm's own ground counts: the swarm's map is still a height map.
+- It is read in the game once the navigation is baked, and again whenever its floor changes (`requestBake`), about a second later at most. The ways are then worked out again a little each frame, and the agents follow the old ones until the new are ready. With no baked navigation in the scene the way is the swarm's own.
+- `Swarm::rebake(boxMin, boxMax)` reads the navigation again under that box.
+- `Swarm::navFloorCells()` is how many cells of the swarm's map are on the navigation's floor, -1 while it has not been read.
+- `NavLink` nodes are not read with this either.
+
 ## Statuses
 
 `statuses` is the list of statuses that part of the swarm can be put in, up to 8. The game defines them: fire, ice, tar, poison.

@@ -237,7 +237,8 @@ What is not built yet. Nothing here is scheduled.
 - Navigation:
   - crowds that flow through a narrow door (ORCA, or a queue at the door);
   - movers with mesh colliders are not seen;
-  - GPU swarms do not read the navigation mesh.
+  - GPU swarms take none of the navigation's links, and of its floors one above another
+    only the one their own height map has.
 - Dungeon builder:
   - footprints that are not a box;
   - a 47-tile set that sees corners diagonally;

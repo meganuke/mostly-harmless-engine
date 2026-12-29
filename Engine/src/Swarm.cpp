@@ -1730,6 +1730,115 @@ int Swarm::spawn(const SwarmSpawn& batch)
     return made;
 }
 
+void Swarm::setNavMesh(bool follow)
+{
+    if (follow == m_navMesh)
+    {
+        return;
+    }
+    m_navMesh = follow;
+    // Read at the next update, and the ways worked out with it or without.
+    m_navFloor.clear();
+    m_navRead = nullptr;
+    m_navSeen = 0;
+    m_navLookIn = 0.f;
+    m_flowNeeded = true;
+}
+
+int Swarm::navFloorCells() const
+{
+    if (m_navFloor.empty())
+    {
+        return -1;
+    }
+    int count = 0;
+    for (const std::uint8_t floor : m_navFloor)
+    {
+        count += floor ? 1 : 0;
+    }
+    return count;
+}
+
+const Navigation* Swarm::findNavigation() const
+{
+    const Node* top = node();
+    if (!top)
+    {
+        return nullptr;
+    }
+    while (top->parent())
+    {
+        top = top->parent();
+    }
+    // As Scene::navigationFor: the one made for the narrowest agents that are at least as
+    // wide as these, else the widest there is.
+    const Navigation* fits = nullptr;
+    const Navigation* widest = nullptr;
+    const std::function<void(const Node&)> look = [&](const Node& at) {
+        if (!at.active())
+        {
+            return;
+        }
+        for (const auto& object : at.objects())
+        {
+            const Navigation* found = object ? object->asNavigation() : nullptr;
+            if (!found || found->plane() != NavPlane::XZ)
+            {
+                continue;
+            }
+            if (found->agentRadius() >= m_agentRadius - 1e-3f && (!fits || found->agentRadius() < fits->agentRadius()))
+            {
+                fits = found;
+            }
+            if (!widest || found->agentRadius() > widest->agentRadius())
+            {
+                widest = found;
+            }
+        }
+        for (const auto& child : at.children())
+        {
+            if (child)
+            {
+                look(*child);
+            }
+        }
+    };
+    look(*top);
+    return fits ? fits : widest;
+}
+
+bool Swarm::readNavigation(const Navigation* navigation, int x0, int z0, int x1, int z1)
+{
+    const std::size_t cells = static_cast<std::size_t>(m_mapWidth) * static_cast<std::size_t>(m_mapDepth);
+    if (!navigation || !navigation->baked() || cells == 0 || m_heights.size() != cells)
+    {
+        return false;
+    }
+    if (m_navFloor.size() != cells)
+    {
+        m_navFloor.assign(cells, 0);
+        x0 = 0;
+        z0 = 0;
+        x1 = m_mapWidth - 1;
+        z1 = m_mapDepth - 1;
+    }
+    const vector3 low = boxMin();
+    // The navigation's floor follows the ground within what its agents step up, a little
+    // more for the boxes it was measured with.
+    const float within = std::max(navigation->stepHeight(), m_stepHeight) + 0.3f;
+    for (int z = std::max(z0, 0); z <= std::min(z1, m_mapDepth - 1); ++z)
+    {
+        for (int x = std::max(x0, 0); x <= std::min(x1, m_mapWidth - 1); ++x)
+        {
+            const std::size_t cell = static_cast<std::size_t>(z) * static_cast<std::size_t>(m_mapWidth) + static_cast<std::size_t>(x);
+            const vector3 at{low.x + (static_cast<float>(x) + 0.5f) * m_mapCell, m_heights[cell], low.z + (static_cast<float>(z) + 0.5f) * m_mapCell};
+            float floor = 0.f;
+            m_navFloor[cell] = navigation->floorAt(at, floor) && std::fabs(floor - at.y) <= within ? 1 : 0;
+        }
+    }
+    return true;
+}
+
 int Swarm::bake(PhysicsWorld* physics)
 {
     const float side = 2.f * std::max(m_extents.x, m_extents.z);
@@ -1897,6 +2006,18 @@ void Swarm::startFlow(int level)
                         areaCost[at(x, z)] = factor;
                     }
                 }
+            }
+        }
+    }
+    // What the scene's navigation does not have as floor (setNavMesh): not closed either, and
+    // as dear as an area with no floor.
+    if (m_navMesh && m_navFloor.size() == cells)
+    {
+        for (std::size_t cell = 0; cell < cells; ++cell)
+        {
+            if (!m_navFloor[cell])
+            {
+                areaCost[cell] *= 1000.f;
             }
         }
     }
@@ -2234,14 +2355,62 @@ void Swarm::update(float dt, const Matrix4& world, PhysicsWorld* physics)
         m_emptyBakes = 0;
         m_bakeNeeded = false;
         m_flowNeeded = true;
+        // The navigation's floor is read again on the new map.
+        m_navFloor.clear();
+        m_navRead = nullptr;
+        m_navLookIn = 0.f;
     }
     else if (m_patchNeeded && physics)
     {
         m_patchNeeded = false;
+        const vector3 low = boxMin();
+        const int x0 = static_cast<int>(std::floor((m_patch[0] - low.x) / m_mapCell)) - 1;
+        const int z0 = static_cast<int>(std::floor((m_patch[1] - low.z) / m_mapCell)) - 1;
+        const int x1 = static_cast<int>(std::floor((m_patch[2] - low.x) / m_mapCell)) + 1;
+        const int z1 = static_cast<int>(std::floor((m_patch[3] - low.z) / m_mapCell)) + 1;
         bakePatch(*physics);
+        // The ground of that part changed: so may what of it is the navigation's floor.
+        if (m_navMesh && !m_navFloor.empty())
+        {
+            readNavigation(findNavigation(), x0, z0, x1, z1);
+        }
         if (!m_flowNeeded)
         {
             startFlows();
+        }
+    }
+    if (m_navMesh)
+    {
+        // The scene's navigation, looked for about once a second: read once it is baked,
+        // and again when its floor has changed or another has taken its place.
+        m_navLookIn -= std::max(dt, 0.f);
+        if (m_navLookIn <= 0.f)
+        {
+            m_navLookIn = 1.f;
+            const Navigation* navigation = findNavigation();
+            const bool usable = navigation && navigation->baked();
+            if (usable && (navigation != m_navRead || navigation->revision() != m_navSeen || m_navFloor.empty()))
+            {
+                if (readNavigation(navigation, 0, 0, m_mapWidth - 1, m_mapDepth - 1))
+                {
+                    m_navRead = navigation;
+                    m_navSeen = navigation->revision();
+                    if (!m_flowNeeded)
+                    {
+                        startFlows();
+                    }
+                }
+            }
+            else if (!usable && !m_navFloor.empty())
+            {
+                // It is gone: the way is the swarm's own again.
+                m_navFloor.clear();
+                m_navRead = nullptr;
+                if (!m_flowNeeded)
+                {
+                    startFlows();
+                }
+            }
         }
     }
     if (m_flowNeeded)

@@ -2400,6 +2400,7 @@ Damage, shots, queries and events have no MCP command: they are for behaviours (
 | `climbSpeed` | number | The speed at which they climb over each other at a wall. 0: they never pile up. |
 | `pileSlope` | number | The slope of the pile: height for each metre from the wall. Low is a long ramp. |
 | `navAreas` | bool, default `true` | Nodes named `NavArea <cost> ...` with a trigger box make the ground inside cost that many times more on the crowd's way to its goal (0: avoided). They are the same nodes a navigation mesh reads. |
+| `navMesh` | bool, default `false` | The crowd's way keeps to the floor of the scene's Navigation node. Ground that is not its floor costs a thousand times more, so it is crossed only where there is no other way. See `guide(topic="swarm")`, "The navigation's floor". |
 | `spawn` | list of objects | Replaces the batches there at the start: `[{"center": [x, y, z], "halfSize": [x, y, z], "count": n}]`. |
 
 The static colliders inside the box are the ground and the walls. Give the floor and every wall a collider, or the agents walk at the bottom of the box and through the scenery.

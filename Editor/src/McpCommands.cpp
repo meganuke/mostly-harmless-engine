@@ -5501,6 +5501,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             swarm->setStatusTypes(std::move(types));
         }
         if (flag("navAreas", on)) { swarm->setNavAreas(on); }
+        if (flag("navMesh", on)) { swarm->setNavMesh(on); }
         if (number("acceleration", value)) { swarm->setAcceleration(value); }
         if (number("stepHeight", value)) { swarm->setStepHeight(value); }
         if (number("climbSpeed", value)) { swarm->setClimbSpeed(value); }
@@ -5569,6 +5570,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"statuses", statusesJson},
              {"sceneStatusZones", swarm->sceneStatusZones()},
              {"navAreas", swarm->navAreas()},
+             {"navMesh", swarm->navMesh()},
              {"acceleration", swarm->acceleration()},
              {"stepHeight", swarm->stepHeight()},
              {"climbSpeed", swarm->climbSpeed()},

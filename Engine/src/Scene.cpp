@@ -3001,6 +3001,7 @@ MH_SCENE_NOINLINE bool loadSwarmObject(
         swarm->setStatusTypes(std::move(types));
     }
     swarm->setNavAreas(json.value("navAreas", true));
+    swarm->setNavMesh(json.contains("navMesh") && json["navMesh"].is_boolean() && json["navMesh"].get<bool>());
     swarm->setAgentDamage(json.value("agentDamage", swarm->agentDamage()));
     swarm->setAttackReach(json.value("attackReach", swarm->attackReach()));
     swarm->setAttackSeconds(json.value("attackSeconds", 0.f));
@@ -7197,6 +7198,10 @@ nlohmann::json writeNodeObject(
         if (!swarm->navAreas())
         {
             json["navAreas"] = false;
+        }
+        if (swarm->navMesh())
+        {
+            json["navMesh"] = true;
         }
         if (swarm->patience() > 0.f)
         {

@@ -23,6 +23,7 @@ namespace mh
 struct AnimationClip;
 class GpuCompute;
 class Material;
+class Navigation;
 class PhysicsWorld;
 class RenderSystem;
 
@@ -411,6 +412,25 @@ public:
         m_navAreas = read;
     }
     bool navAreas() const { return m_navAreas; }
+    // The way to the goal keeps to the floor of the scene's Navigation: off unless set. On,
+    // ground that the navigation does not have as floor costs a thousand times more to
+    // cross, as inside a "NavArea 0": the strip beside every wall that is narrower than the
+    // agents the navigation was baked for, a gap they do not fit through, what lies under a
+    // low ceiling, a slope too steep. So the crowd goes where a NavAgent would while there is
+    // such a way, and crosses the rest only where there is none: no ground is closed, or
+    // whoever is shoved off the floor would have no way back.
+    //
+    // The navigation is the one of the scene made for the narrowest agents at least as wide
+    // as agentRadius (else the widest), a mesh or a grid, on the XZ plane. It is looked for
+    // when the map is made and about once a second after; the floor is read from it once it
+    // is baked, and again whenever it changes (Navigation::revision), and the ways are then
+    // worked out again a little each frame. With no navigation, or one not baked yet, the
+    // way is as with this off. Its links are not read.
+    void setNavMesh(bool follow);
+    bool navMesh() const { return m_navMesh; }
+    // How many cells of the map are on the navigation's floor, as it was last read. -1
+    // while none has been read.
+    int navFloorCells() const;
     // The way an agent standing at a place is told to walk to reach the goal: a unit vector
     // on XZ, zero at the goal, outside the box and before the first update.
     vector3 flowAt(const vector3& world) const;
@@ -974,6 +994,19 @@ private:
     Mesh m_mesh;
     bool m_meshDirty = true;
     bool m_meshMade = false;
+
+    // Appended. setNavMesh: for each cell of the map, 1 when its ground is floor of the
+    // navigation that was read; which navigation that was (only compared) and its
+    // revision then; and how long until it is looked for again.
+    bool m_navMesh = false;
+    std::vector<std::uint8_t> m_navFloor;
+    const Navigation* m_navRead = nullptr;
+    std::uint64_t m_navSeen = 0;
+    float m_navLookIn = 0.f;
+    const Navigation* findNavigation() const;
+    // Reads the navigation's floor under the cells of a part of the map. False when there
+    // is none to read.
+    bool readNavigation(const Navigation* navigation, int x0, int z0, int x1, int z1);
 };
 
 // Where agents come into a swarm, a few at a time: a node under the swarm's node (at any

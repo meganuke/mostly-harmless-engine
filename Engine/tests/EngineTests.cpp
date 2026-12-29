@@ -43971,6 +43971,123 @@ void testNavMesh()
 }
 
 // A swarm's way to its goal minds the scene's "NavArea" boxes, as a navigation mesh does.
+// A swarm that keeps to the floor of the scene's navigation (Swarm::setNavMesh): a wall
+// with a gap too narrow for the navigation's agents, and a wide one farther along.
+void testSwarmNavFloor()
+{
+    mh::Scene scene;
+    scene.physics().setSingleThreaded(true);
+    mh::Node* ground = scene.createEmptyNode(&scene.root(), "Floor");
+    ground->setPosition({0.f, -0.5f, 0.f});
+    scene.addCollider(ground)->setHalfExtents({20.f, 0.5f, 20.f});
+    // A wall across the middle, 3 m tall and 1 m thick: a gap of 0.8 m at x 0, and one of
+    // 4 m from x 10 to x 14.
+    const auto wall = [&](const char* name, float from, float to) {
+        mh::Node* piece = scene.createEmptyNode(&scene.root(), name);
+        piece->setPosition({(from + to) * 0.5f, 1.5f, 0.f});
+        scene.addCollider(piece)->setHalfExtents({(to - from) * 0.5f, 1.5f, 0.5f});
+        return piece;
+    };
+    wall("Wall A", -20.f, -0.4f);
+    wall("Wall B", 0.4f, 10.f);
+    wall("Wall C", 14.f, 20.f);
+    // The navigation, for agents 0.6 m wide either side: they do not fit through 0.8 m.
+    mh::Node* navNode = scene.createNavigationNode(&scene.root(), "Navigation");
+    mh::Navigation* navigation = navNode->objects().front()->asNavigation();
+    navigation->setMethod(mh::NavMethod::Grid);
+    navigation->setSize({40.f, 40.f});
+    navigation->setAgentRadius(0.6f);
+    navigation->setCellSize(0.4f);
+    mh::Node* node = scene.createSwarmNode(&scene.root(), "Horde");
+    node->setPosition({0.f, 2.f, 0.f});
+    mh::Swarm* swarm = nullptr;
+    for (const auto& object : node->objects())
+    {
+        swarm = object && object->asSwarm() ? object->asSwarm() : swarm;
+    }
+    CHECK(swarm != nullptr && navigation != nullptr);
+    if (!swarm || !navigation)
+    {
+        return;
+    }
+    swarm->setExtents({20.f, 4.f, 20.f});
+    swarm->setCellSize(0.5f);
+    swarm->setAgentRadius(0.3f);
+    swarm->setClimbCost(40.f);
+    swarm->setGoal({0.f, 0.f, 10.f});
+    CHECK(!swarm->navMesh() && swarm->navFloorCells() == -1);
+    const auto run = [&](int frames) {
+        for (int i = 0; i < frames; ++i)
+        {
+            scene.update(1.f / 60.f);
+        }
+    };
+    run(40);
+    CHECK(navigation->baked());
+    const mh::vector3 start{0.f, 0.f, -10.f};
+    // By itself the swarm goes straight at the narrow gap, which is the short way.
+    CHECK(swarm->flowAt(start).z > 0.9f && swarm->navFloorCells() == -1);
+    // Keeping to the navigation's floor it goes for the wide gap.
+    swarm->setNavMesh(true);
+    run(3);
+    const int cells = 80 * 80;
+    const int onFloor = swarm->navFloorCells();
+    CHECK(swarm->navMesh() && onFloor > cells / 2 && onFloor < cells);
+    CHECK(swarm->flowAt(start).x > 0.5f && swarm->flowAt(start).z > 0.f);
+    // Whoever is in the narrow gap, or against the wall, is still told a way.
+    CHECK(swarm->flowAt({0.f, 0.f, 0.f}).length() > 0.9f && swarm->flowAt({5.f, 0.f, -0.8f}).length() > 0.9f);
+    // In the scene's file, and off by default there.
+    {
+        const nlohmann::json saved = scene.exportNode(*node);
+        CHECK(saved["objects"][0].value("navMesh", false) == true);
+    }
+    // Off: straight again.
+    swarm->setNavMesh(false);
+    run(3);
+    CHECK(swarm->flowAt(start).z > 0.9f && swarm->navFloorCells() == -1);
+    {
+        const nlohmann::json saved = scene.exportNode(*node);
+        CHECK(!saved["objects"][0].contains("navMesh"));
+    }
+    swarm->setNavMesh(true);
+    run(3);
+    CHECK(swarm->flowAt(start).x > 0.5f);
+
+    // The wide gap is walled up, and both are told: the navigation bakes that part again, and
+    // the swarm looks at its ground there. With no way left on the floor the swarm crosses
+    // what is not floor where it is narrowest: the gap it could always walk through.
+    wall("Wall D", 10.f, 14.f);
+    run(2);
+    navigation->requestBake({9.f, -1.f, -2.f}, {15.f, 4.f, 2.f});
+    swarm->rebake({9.f, -1.f, -2.f}, {15.f, 4.f, 2.f});
+    // The navigation is looked at about once a second, and the way is worked out a little each frame.
+    run(150);
+    CHECK(!swarm->rebaking() && swarm->flowAt(start).z > 0.9f);
+    CHECK(swarm->navFloorCells() > 0 && swarm->navFloorCells() < onFloor);
+
+    // The same floor as a mesh of polygons: read again when the navigation changes its method.
+    scene.root().find("Wall D")->setActive(false);
+    run(2);
+    navigation->setMethod(mh::NavMethod::Mesh);
+    navigation->setCellSize(0.2f);
+    navigation->bake(scene.physics(), navNode->worldMatrix());
+    swarm->rebake({9.f, -1.f, -2.f}, {15.f, 4.f, 2.f});
+    run(150);
+    CHECK(navigation->baked() && navigation->usesMesh() && navigation->mesh().polygonCount() > 0);
+    CHECK(!swarm->rebaking() && swarm->flowAt(start).x > 0.5f);
+    CHECK(swarm->navFloorCells() > cells / 2 && swarm->navFloorCells() < cells);
+
+    // The navigation switched off: the way is the swarm's own again, a second later at most.
+    navNode->setActive(false);
+    run(150);
+    CHECK(swarm->flowAt(start).z > 0.9f && swarm->navFloorCells() == -1);
+    // A scene read from a file: the option comes back on.
+    {
+        nlohmann::json object = scene.exportNode(*node)["objects"][0];
+        CHECK(object.value("navMesh", false) == true);
+    }
+}
+
 void testSwarmNavAreas()
 {
     mh::Scene scene;
@@ -48666,6 +48783,7 @@ int main()
     testNavMesh();
     testNavMeshLinks();
     testSwarmNavAreas();
+    testSwarmNavFloor();
     testDungeonBuilder();
     testDungeonTiles();
     testDungeonCaves();
