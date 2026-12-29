@@ -524,7 +524,7 @@ bool VulkanRenderSystem::recreateSwapchain(int width, int height)
         return false;
     }
 
-    vkWaitDevice(m_device.device(), "vkDeviceWaitIdle(swapchain)");
+    m_device.waitIdle("vkDeviceWaitIdle(swapchain)");
     m_targets.destroyTargets(m_device.device());
     m_normalCopyImage.fill(VK_NULL_HANDLE);
     for (TemporalHistory& history : m_temporal)
@@ -712,7 +712,7 @@ void VulkanRenderSystem::beginFrame()
     // drawn anew. It is rare, so the GPU finishes first, as it does for a resize.
     if (m_shadowAtlas.quality() != shadowQuality())
     {
-        vkWaitDevice(m_device.device(), "vkDeviceWaitIdle(shadow quality)");
+        m_device.waitIdle("vkDeviceWaitIdle(shadow quality)");
         m_shadowAtlas.setQuality(shadowQuality());
         if (m_targets.createShadows(m_device, m_shadowAtlas.layout().width, m_shadowAtlas.layout().height))
         {
@@ -1240,12 +1240,22 @@ std::unique_ptr<Texture> VulkanRenderSystem::createCompressedTextureWith(const C
 
 void VulkanRenderSystem::waitIdle()
 {
-    if (m_device.device())
+    if (!m_device.device())
     {
-        vkWaitDevice(m_device.device(), "vkDeviceWaitIdle");
-        // Nothing is in flight now, so retired textures can go at once.
-        m_device.flushRetiredImages();
+        return;
     }
+    // The thread that loads a scene waits for nothing here and frees nothing. What it lets
+    // go of was in no frame: its scene is not drawn until it is handed over. And the frames
+    // are another thread's, which goes on submitting them: the retired images, freed below
+    // as no longer read, are the ones a frame in flight may still be reading, and freeing
+    // one of those loses the device.
+    if (m_device.workerUploads())
+    {
+        return;
+    }
+    m_device.waitIdle("vkDeviceWaitIdle");
+    // Nothing is in flight now, so retired textures can go at once.
+    m_device.flushRetiredImages();
 }
 
 void VulkanRenderSystem::forgetMesh(const Mesh& mesh)
@@ -8286,7 +8296,7 @@ void VulkanRenderSystem::shutdown()
         return;
     }
 
-    vkWaitDevice(m_device.device(), "vkDeviceWaitIdle(shutdown)");
+    m_device.waitIdle("vkDeviceWaitIdle(shutdown)");
     destroyWorkerCommands();
     m_fog.destroy();
     m_liquid.destroy();

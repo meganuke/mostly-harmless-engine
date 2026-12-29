@@ -1118,7 +1118,7 @@ private:
     char m_contentFilter[128]{};
     // Asset Library display. The stored vector stays in project.json order.
     char m_libraryNameFilter[128]{};
-    int m_libraryTypeFilter = 0; // 0 all, 1 mesh, 2 texture, 3 audio
+    int m_libraryTypeFilter = 0; // 0 all, 1 mesh, 2 texture, 3 audio, 4 material
     std::string m_libraryPreviewMeshId;
     float m_libraryPreviewYaw = 35.f;
     float m_libraryPreviewPitch = 18.f;

@@ -637,7 +637,7 @@ void VulkanReactiveFog::queue(const ReactiveFogDraw& fog, std::uint32_t frame)
         // still read the old images, so wait before replacing them.
         if (entry.fieldWidth != 0)
         {
-            vkDeviceWaitIdle(m_device->device());
+            m_device->deviceWaitIdle();
             destroyFog(entry);
         }
         if (!buildFog(entry, fog.fieldWidth, fog.fieldHeight))

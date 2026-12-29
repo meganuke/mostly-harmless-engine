@@ -26,6 +26,7 @@
 #include "MostlyHarmless/ParticleEmitter.h"
 #include "MostlyHarmless/Paths.h"
 #include "MostlyHarmless/Scene.h"
+#include "MostlyHarmless/SceneManager.h"
 #include "MostlyHarmless/SkinPalette.h"
 #include "MostlyHarmless/Sprite.h"
 #include "MostlyHarmless/Swarm.h"
@@ -14270,6 +14271,264 @@ CaseResult runT65(Session* session)
         "with the rubble cleared no sheet is left and the ground under the top is the ground: the boxes lie " + num(dropped->position().y - 0.25f) +
             " and " + num(sunk->position().y - 0.25f) + " m up, the character's feet " + num(buried->position().y) + " m");
     session->onDraw = nullptr;
+    fs::remove_all(dir, ec);
+    return result;
+}
+
+// T66: a scene read on the load thread while the frames go on. A level of twelve boxes, each
+// with a picture of its own, is asked for twelve times (SceneManager::loadSceneAsync), each
+// as the one before it is handed over. Meanwhile the frame thread draws a wall whose picture
+// is a new texture in every frame: the one of the frame before is let go of while that
+// frame may still be in flight, every fourth time after waiting for the GPU as the engine's
+// own code does, and the scene that was handed over is destroyed there too. What the load
+// thread asks of the renderer must hurt none of that: it may neither wait for the frames
+// nor free what they read. The first level handed over is drawn, to see its pictures.
+CaseResult runT66(Session* session)
+{
+    CaseResult result;
+    result.id = "T66";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+    constexpr int kPictures = 12;
+    constexpr int kLoads = 12;
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mh-bench-t66";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const auto solid = [](int size, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+        mh::Image image;
+        image.width = size;
+        image.height = size;
+        image.format = mh::PixelFormat::RGBA8Srgb;
+        image.pixels.resize(static_cast<std::size_t>(size) * static_cast<std::size_t>(size) * 4u);
+        for (std::size_t at = 0; at < image.pixels.size(); at += 4)
+        {
+            image.pixels[at] = r;
+            image.pixels[at + 1] = g;
+            image.pixels[at + 2] = b;
+            image.pixels[at + 3] = 255;
+        }
+        return image;
+    };
+    const std::unique_ptr<mh::Mesh> box = makeBox(0.f);
+    bool written = mh::writeMeshBinary(*box, dir / "box.mhmesh");
+    std::string assets = R"({"id": "Box", "type": "mesh", "file": "box.mhmesh"})";
+    std::string nodes;
+    for (int i = 0; i < kPictures; ++i)
+    {
+        // The first is red and before the camera; the others stand behind it.
+        const std::string n = std::to_string(i);
+        written = written && mh::saveImage(
+                                 dir / ("p" + n + ".png"),
+                                 i == 0 ? solid(512, 210, 30, 30) : solid(512, static_cast<std::uint8_t>(40 + i * 10), 40, 200));
+        assets += R"(, {"id": "M)" + n + R"(", "type": "material", "shader": "gbuffer", "albedoColor": [1, 1, 1], "roughness": 1, "textures": {"albedo": "p)" + n + R"(.png"}})";
+        nodes += std::string(i > 0 ? ", " : "") + R"({"name": "B)" + n + R"(", "position": [)" +
+                 (i == 0 ? std::string("0, 0, 0") : std::to_string(i * 3) + ", 0, 40") + R"(], "scale": [)" +
+                 (i == 0 ? "6, 6, 6" : "1, 1, 1") + R"(], "objects": [{"type": "mesh", "id": "Box", "material": "M)" + n + R"("}]})";
+    }
+    const fs::path levelPath = dir / "level.json";
+    {
+        std::ofstream out(levelPath, std::ios::binary | std::ios::trunc);
+        out << R"({"name": "level", "kind": "world3d", "assets": [)" << assets << R"(], "nodes": [)" << nodes << "]}";
+    }
+
+    mh::Scene primary;
+    SceneExit guard{&primary, &renderer};
+    primary.lighting().ambient = {1.f, 1.f, 1.f};
+    mh::Camera* eye = addCamera(primary, {0.f, 0.f, 10.f}, 60.f, 100.f);
+    if (!written || !eye)
+    {
+        result.check(false, "scene", "the level's files or the camera could not be made");
+        return result;
+    }
+    eye->setBackground({0.f, 0.f, 0.f});
+    mh::Material paint;
+    prepareLit(paint);
+    paint.setRoughness(1.f);
+    mh::Node* wall = primary.createEmptyNode(&primary.root(), "Wall");
+    wall->setScale({6.f, 6.f, 6.f});
+    {
+        auto drawn = std::make_unique<mh::GameObject>();
+        drawn->setMesh(box.get());
+        drawn->addMaterial(&paint);
+        wall->attach(std::move(drawn));
+    }
+
+    // The colour that leads in the middle of a frame of `scene`: 'r', 'g', 'b', 'k' or '?'.
+    const auto middle = [&](mh::Scene& scene) {
+        mh::Image shot;
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        if (!wanted || !renderer.takePresentedCapture(shot) || shot.empty())
+        {
+            return '?';
+        }
+        int c[3] = {0, 0, 0};
+        for (int dy = -2; dy <= 2; ++dy)
+        {
+            for (int dx = -2; dx <= 2; ++dx)
+            {
+                const std::uint8_t* pixel = &shot.pixels[(static_cast<std::size_t>(shot.height / 2 + dy) * static_cast<std::size_t>(shot.width) +
+                                                          static_cast<std::size_t>(shot.width / 2 + dx)) * 4u];
+                c[0] += pixel[0];
+                c[1] += pixel[1];
+                c[2] += pixel[2];
+            }
+        }
+        c[0] /= 25;
+        c[1] /= 25;
+        c[2] /= 25;
+        if (c[0] < 40 && c[1] < 40 && c[2] < 40)
+        {
+            return 'k';
+        }
+        return c[1] > 90 && c[1] > c[0] + 50 && c[1] > c[2] + 50 ? 'g'
+            : (c[0] > 90 && c[0] > c[1] + 50 && c[0] > c[2] + 50 ? 'r' : (c[2] > 90 && c[2] > c[0] + 50 && c[2] > c[1] + 50 ? 'b' : '?'));
+    };
+
+    mh::SceneManager scenes(primary, renderer, []() { return 16.f / 9.f; });
+    int asked = 0;
+    int came = 0;
+    int whole = 0;
+    bool refused = false;
+    std::string said;
+    std::unique_ptr<mh::Scene> kept;
+    std::unique_ptr<mh::BehaviourSystem> keptBehaviours;
+    std::function<void(mh::AsyncSceneLoad&)> handed;
+    const auto ask = [&]() {
+        ++asked;
+        return scenes.loadSceneAsync(mh::pathToUtf8(levelPath), handed);
+    };
+    handed = [&](mh::AsyncSceneLoad& load) {
+        ++came;
+        if (!load.ok || !load.scene)
+        {
+            refused = true;
+            said = load.error;
+            return;
+        }
+        int pictures = 0;
+        for (int i = 0; i < kPictures; ++i)
+        {
+            const mh::Material* material = load.scene->material("M" + std::to_string(i));
+            pictures += material && material->albedo() ? 1 : 0;
+        }
+        whole += pictures == kPictures ? 1 : 0;
+        // The next is asked for at once: it is being read while this one is destroyed, on
+        // this thread, when the call returns with the scene still in `load`.
+        if (asked < kLoads)
+        {
+            ask();
+        }
+        if (!kept)
+        {
+            kept = std::move(load.scene);
+            keptBehaviours = std::move(load.behaviours);
+            load.levelScript = nullptr;
+        }
+    };
+
+    // The wall's picture: a new texture every frame, green on the even ones.
+    std::unique_ptr<mh::Texture> shown;
+    int frames = 0;
+    int dropped = 0;
+    int waits = 0;
+    bool pictures = true;
+    const auto paintedFrame = [&]() {
+        std::unique_ptr<mh::Texture> fresh = renderer.createTexture(frames % 2 == 0 ? solid(64, 30, 200, 30) : solid(64, 30, 30, 210));
+        pictures = pictures && fresh != nullptr;
+        paint.setAlbedo(fresh.get());
+        if (shown)
+        {
+            // The frame before this one read it and may not have finished.
+            if (frames % 4 == 0)
+            {
+                renderer.waitIdle();
+                ++waits;
+            }
+            renderer.forgetTexture(shown.get());
+            shown.reset();
+            ++dropped;
+        }
+        shown = std::move(fresh);
+        session->frame(primary, kDt, true, nullptr);
+        ++frames;
+    };
+
+    const double start = seconds();
+    const bool queued = ask();
+    while (queued && !refused && came < kLoads && seconds() - start < 60.0)
+    {
+        paintedFrame();
+        scenes.dispatchAsyncCallbacks();
+    }
+    const float tookMs = static_cast<float>((seconds() - start) * 1000.0);
+    result.extra["loadsMs"] = tookMs;
+    result.extra["frames"] = static_cast<float>(frames);
+
+    if (refused && whole == 0)
+    {
+        // A renderer that uploads on the frame thread only says so, and reads nothing here.
+        result.check(
+            !said.empty() && !kept,
+            "load thread",
+            "this renderer does not read a scene on another thread, and says so: " + said);
+    }
+    else
+    {
+        result.check(
+            queued && came == kLoads && whole == kLoads && !refused,
+            "loads",
+            std::to_string(came) + " of " + std::to_string(kLoads) + " levels were handed over, " + std::to_string(whole) +
+                " of them with their " + std::to_string(kPictures) + " pictures, in " + num(tookMs) + " ms");
+        result.check(
+            pictures && frames >= kLoads && dropped >= frames - 1,
+            "frames",
+            std::to_string(frames) + " frames were drawn meanwhile, each with a texture of its own; " + std::to_string(dropped) +
+                " were let go of with the frame that read them maybe in flight, " + std::to_string(waits) + " of them after a wait for the GPU");
+        // Still drawing right: the wall with the last picture, then the level that was kept.
+        paintedFrame();
+        const char wallSeen = middle(primary);
+        const char wallWant = (frames - 1) % 2 == 0 ? 'g' : 'b';
+        char levelSeen = '?';
+        if (kept)
+        {
+            kept->lighting().ambient = {1.f, 1.f, 1.f};
+            if (mh::Camera* levelEye = addCamera(*kept, {0.f, 0.f, 10.f}, 60.f, 100.f))
+            {
+                levelEye->setBackground({0.f, 0.f, 0.f});
+                for (int i = 0; i < 3; ++i)
+                {
+                    session->frame(*kept, kDt, true, nullptr);
+                }
+                levelSeen = middle(*kept);
+            }
+        }
+        result.check(
+            wallSeen == wallWant && levelSeen == 'r',
+            "pictures",
+            std::string("the wall shows its last picture: ") + wallSeen + " (" + wallWant + "); the first level handed over, drawn, shows its own: " +
+                levelSeen + " (r)");
+    }
+
+    paint.setAlbedo(nullptr);
+    if (shown)
+    {
+        renderer.waitIdle();
+        renderer.forgetTexture(shown.get());
+        shown.reset();
+    }
+    if (kept)
+    {
+        kept->destroyGpu(renderer);
+        kept.reset();
+    }
+    keptBehaviours.reset();
     fs::remove_all(dir, ec);
     return result;
 }

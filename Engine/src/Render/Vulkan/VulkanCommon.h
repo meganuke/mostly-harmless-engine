@@ -23,13 +23,4 @@ inline bool vkCheck(VkResult result, const char* what)
     return false;
 }
 
-inline void vkWaitDevice(VkDevice device, const char* what)
-{
-    const VkResult result = vkDeviceWaitIdle(device);
-    if (result != VK_SUCCESS)
-    {
-        gpuLost(what, static_cast<int>(result));
-    }
-}
-
 } // namespace mh

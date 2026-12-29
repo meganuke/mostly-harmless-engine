@@ -61,6 +61,14 @@ public:
     // Load thread. submitImmediate on that thread waits its own fence, not the frame queue.
     void beginWorkerUploads();
     void endWorkerUploads();
+    // True on a thread between those two calls: the one that loads a scene.
+    bool workerUploads() const;
+    // Frame thread. Waits until the device has finished everything submitted to it, with the
+    // load thread's submits held off meanwhile: vkDeviceWaitIdle may not run while another
+    // thread submits to a queue of the device. deviceWaitIdle gives the result; waitIdle
+    // takes a failure as the GPU lost, and does not return then.
+    VkResult deviceWaitIdle() const;
+    void waitIdle(const char* what) const;
     bool occlusionQueryPrecise() const { return m_occlusionQueryPrecise; }
     bool samplerAnisotropy() const { return m_samplerAnisotropy; }
     // BC7 and the other BC formats can be sampled. Desktop GPUs do. Mobile ones may not.
@@ -96,7 +104,8 @@ public:
     void retireImage(VkImageView view, VkImageView sampleView, VkImage image, VmaAllocation allocation);
     // Frame thread, once per frame, after that frame slot's fence wait.
     void collectRetiredImages();
-    // Frees everything now. Only when the device is idle.
+    // Frees everything now. Only when the device is idle, and so only on the frame thread
+    // after waitIdle: on another thread the frame thread goes on submitting.
     void flushRetiredImages();
 
 private:
@@ -128,7 +137,8 @@ private:
     void savePipelineCache();
     void writePipelineCacheFile();
     bool submitTransfer(const std::function<void(VkCommandBuffer)>& record) const;
-    // Locks only when uploads share m_graphicsQueue. Empty lock otherwise.
+    // Locks only when uploads share m_graphicsQueue. Empty lock otherwise. For the frame
+    // thread's submits; the load thread's take the mutex always (submitTransfer).
     std::unique_lock<std::mutex> lockSharedQueue() const;
 
     VkInstance m_instance = VK_NULL_HANDLE;
@@ -147,6 +157,8 @@ private:
     uint32_t m_graphicsQueueCount = 1;
     // True when the device only exposed one graphics queue. Submits then share a mutex.
     bool m_transferSharesGraphics = true;
+    // Held by a submit to a queue two threads use, by every submit of the load thread, and
+    // by the frame thread while it waits for the whole device.
     mutable std::mutex m_queueMutex;
     bool m_occlusionQueryPrecise = false;
     bool m_samplerAnisotropy = false;

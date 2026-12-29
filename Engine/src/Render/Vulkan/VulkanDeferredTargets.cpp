@@ -335,7 +335,7 @@ bool VulkanDeferredTargets::ensureTaaHistory(
     // A frame in flight may still read the old pair. The textures free themselves a few
     // frames late (VulkanDevice); a framebuffer has no such queue, and this runs only on
     // the first frame of temporal anti-aliasing or after a resize, which already waited.
-    vkWaitDevice(device.device(), "vkDeviceWaitIdle(taa history)");
+    device.waitIdle("vkDeviceWaitIdle(taa history)");
     destroyTaaHistory(device.device());
     bool ok = true;
     for (int slot = 0; slot < 2 && ok; ++slot)

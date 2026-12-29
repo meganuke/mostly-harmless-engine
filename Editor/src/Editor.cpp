@@ -3367,7 +3367,7 @@ void Editor::drawInspector()
         {
             const std::string& assetType =
                 m_library.assets()[static_cast<std::size_t>(m_selectedLibrary)].type;
-            if (assetType == "mesh" || assetType == "texture" || assetType == "audio")
+            if (assetType == "mesh" || assetType == "texture" || assetType == "audio" || assetType == "material")
             {
                 m_nameEditNode = nullptr;
                 drawLibraryAssetInspector();
@@ -10195,6 +10195,55 @@ void Editor::drawLibraryAssetInspector()
         return;
     }
     const LibraryAsset& asset = m_library.assets()[static_cast<std::size_t>(m_selectedLibrary)];
+    if (asset.type == "material")
+    {
+        // What the library holds of it, to read.
+        if (!drawElementTitleBar("Material", false).open)
+        {
+            return;
+        }
+        ImGui::Text("Id: %s", asset.id.c_str());
+        ImGui::Text("Type: %s", asset.type.c_str());
+        ImGui::Text("Shader: %s", asset.shader.empty() ? "gbuffer" : asset.shader.c_str());
+        if (asset.textures.empty())
+        {
+            ImGui::TextDisabled("No textures");
+        }
+        for (const auto& [slot, textureFile] : asset.textures)
+        {
+            ImGui::TextWrapped("%s: %s", slot.c_str(), textureFile.c_str());
+        }
+        ImGui::ColorButton(
+            "Colour##libraryMaterial",
+            ImVec4(asset.albedoColor[0], asset.albedoColor[1], asset.albedoColor[2], 1.f),
+            ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_NoDragDrop);
+        ImGui::SameLine();
+        ImGui::TextUnformatted("Colour");
+        if (asset.emissiveIntensity > 0.f)
+        {
+            ImGui::ColorButton(
+                "Emission##libraryMaterial",
+                ImVec4(asset.emissiveColor[0], asset.emissiveColor[1], asset.emissiveColor[2], 1.f),
+                ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_NoDragDrop);
+            ImGui::SameLine();
+            ImGui::Text("Emission x %.2f", asset.emissiveIntensity);
+        }
+        ImGui::Text("Metallic: %.2f   Roughness: %.2f", asset.metallic, asset.roughness);
+        if (asset.transparent)
+        {
+            ImGui::Text("Transparent, opacity %.2f", asset.opacity);
+        }
+        if (asset.cutout)
+        {
+            ImGui::Text("Cutout, below %.2f", asset.alphaCutoff);
+        }
+        if (asset.doubleSided)
+        {
+            ImGui::TextUnformatted("Double-sided");
+        }
+        ImGui::TextDisabled("Delete removes it when no node, mesh or prefab uses it.");
+        return;
+    }
     const bool isMesh = asset.type == "mesh";
     const bool isAudio = asset.type == "audio";
     const std::string id = asset.id;
@@ -10541,16 +10590,15 @@ void Editor::drawAssetLibrary()
         ImGui::SetWindowFocus();
         m_focusAssetLibrary = false;
     }
-    // What Delete takes: a row of the list, or a material, which has no row and is the
-    // selected asset while the inspector shows it.
-    const auto deletableType = [](const std::string& type) {
+    // What the list shows and Delete takes: what is imported, and the materials.
+    const auto listedType = [](const std::string& type) {
         return isLibraryBrowserType(type) || type == "material";
     };
     if (m_openDeleteAssetPopup)
     {
         const bool assetSelected =
             m_selectedLibrary >= 0 && m_selectedLibrary < static_cast<int>(m_library.assets().size())
-            && deletableType(m_library.assets()[static_cast<std::size_t>(m_selectedLibrary)].type);
+            && listedType(m_library.assets()[static_cast<std::size_t>(m_selectedLibrary)].type);
         if (assetSelected)
         {
             ImGui::OpenPopup("Delete Asset");
@@ -10577,7 +10625,7 @@ void Editor::drawAssetLibrary()
         const LibraryAsset& selected = m_library.assets()[static_cast<std::size_t>(m_selectedLibrary)];
         meshSelection = selected.type == "mesh";
         rowSelection = isLibraryBrowserType(selected.type);
-        deletableSelection = deletableType(selected.type);
+        deletableSelection = listedType(selected.type);
         canReimport = rowSelection && !selected.source.empty() && !m_prefabEdit;
     }
     ImGui::BeginDisabled(m_prefabEdit);
@@ -10640,7 +10688,7 @@ void Editor::drawAssetLibrary()
     {
         const bool valid =
             m_selectedLibrary >= 0 && m_selectedLibrary < static_cast<int>(m_library.assets().size())
-            && deletableType(m_library.assets()[static_cast<std::size_t>(m_selectedLibrary)].type);
+            && listedType(m_library.assets()[static_cast<std::size_t>(m_selectedLibrary)].type);
         const LibraryAsset* selected =
             valid ? &m_library.assets()[static_cast<std::size_t>(m_selectedLibrary)] : nullptr;
         const std::string id = selected ? selected->id : "";
@@ -10694,7 +10742,7 @@ void Editor::drawAssetLibrary()
         ImGui::EndPopup();
     }
     ImGui::Separator();
-    if (m_libraryTypeFilter < 0 || m_libraryTypeFilter > 3)
+    if (m_libraryTypeFilter < 0 || m_libraryTypeFilter > 4)
     {
         m_libraryTypeFilter = 0;
     }
@@ -10711,7 +10759,7 @@ void Editor::drawAssetLibrary()
         ImGui::SameLine();
     }
     ImGui::SetNextItemWidth(typeWidth);
-    ImGui::Combo("##libraryType", &m_libraryTypeFilter, "All\0Mesh\0Texture\0Audio\0");
+    ImGui::Combo("##libraryType", &m_libraryTypeFilter, "All\0Mesh\0Texture\0Audio\0Material\0");
     ImGui::Separator();
     drawLibrarySelectionPreview();
     ImGui::Separator();
@@ -10729,6 +10777,10 @@ void Editor::drawAssetLibrary()
     {
         typeWant = "audio";
     }
+    else if (m_libraryTypeFilter == 4)
+    {
+        typeWant = "material";
+    }
     const std::string nameFilter = asciiLower(m_libraryNameFilter);
     bool anyBrowser = false;
     struct ListedAsset
@@ -10741,7 +10793,7 @@ void Editor::drawAssetLibrary()
     for (int i = 0; i < static_cast<int>(m_library.assets().size()); ++i)
     {
         const LibraryAsset& asset = m_library.assets()[static_cast<std::size_t>(i)];
-        if (!isLibraryBrowserType(asset.type))
+        if (!listedType(asset.type))
         {
             continue;
         }
@@ -10770,7 +10822,7 @@ void Editor::drawAssetLibrary()
 
     if (listed.empty())
     {
-        ImGui::TextUnformatted(anyBrowser ? "No assets match the filter." : "No imported assets.");
+        ImGui::TextUnformatted(anyBrowser ? "No assets match the filter." : "No assets.");
     }
     else
     {
@@ -10789,11 +10841,12 @@ void Editor::drawAssetLibrary()
             const LibraryAsset& asset = m_library.assets()[static_cast<std::size_t>(i)];
             const bool isMesh = asset.type == "mesh";
             const bool isAudio = asset.type == "audio";
+            const bool isMaterial = asset.type == "material";
             const bool hasSource = !asset.source.empty();
             std::string label = asset.id;
             if (!isMesh)
             {
-                label += isAudio ? "    [audio]" : "    [texture]";
+                label += isAudio ? "    [audio]" : (isMaterial ? "    [material]" : "    [texture]");
             }
             const bool selected = (i == m_selectedLibrary);
             const float rowH = 40.f;
@@ -10840,17 +10893,21 @@ void Editor::drawAssetLibrary()
                 {
                     addLibraryAssetToScene();
                 }
-                if (ImGui::MenuItem("Reimport", nullptr, false, hasSource && !m_prefabEdit))
+                // A material is not imported from a file, and is not renamed here.
+                if (!isMaterial)
                 {
-                    reimportSelectedLibraryAsset();
-                }
-                if (!hasSource)
-                {
-                    ImGui::TextDisabled("No source file; this asset is cooked only");
-                }
-                if (ImGui::MenuItem("Rename...", nullptr, false, !m_prefabEdit))
-                {
-                    beginRenameSelectedLibraryAsset();
+                    if (ImGui::MenuItem("Reimport", nullptr, false, hasSource && !m_prefabEdit))
+                    {
+                        reimportSelectedLibraryAsset();
+                    }
+                    if (!hasSource)
+                    {
+                        ImGui::TextDisabled("No source file; this asset is cooked only");
+                    }
+                    if (ImGui::MenuItem("Rename...", nullptr, false, !m_prefabEdit))
+                    {
+                        beginRenameSelectedLibraryAsset();
+                    }
                 }
                 if (ImGui::MenuItem("Delete", nullptr, false, !m_prefabEdit))
                 {
@@ -10864,18 +10921,39 @@ void Editor::drawAssetLibrary()
             const ImVec2 thumbMin(rowPos.x + 4.f, rowPos.y + 4.f);
             const ImVec2 thumbMax(thumbMin.x + 32.f, thumbMin.y + 32.f);
             bool drewThumb = false;
-            if (asset.type == "texture" && !asset.file.empty() && listShown
-                && ImGui::IsRectVisible(thumbMin, thumbMax)
-                && (pictureSeconds < kPictureSeconds || g_libraryThumbs.count(asset.file) != 0))
+            // The picture of a texture is its image; a material's is its colour texture. Looked
+            // for only on a row in view.
+            const std::string* pictureFile = nullptr;
+            if (listShown && ImGui::IsRectVisible(thumbMin, thumbMax))
             {
-                std::filesystem::path path = pathFromUtf8(asset.file);
+                if (asset.type == "texture")
+                {
+                    pictureFile = &asset.file;
+                }
+                else if (isMaterial)
+                {
+                    for (const char* slot : {"baseColor", "albedo", "diffuse"})
+                    {
+                        const auto found = asset.textures.find(slot);
+                        if (found != asset.textures.end() && !found->second.empty())
+                        {
+                            pictureFile = &found->second;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (pictureFile && !pictureFile->empty()
+                && (pictureSeconds < kPictureSeconds || g_libraryThumbs.count(*pictureFile) != 0))
+            {
+                std::filesystem::path path = pathFromUtf8(*pictureFile);
                 if (path.is_relative())
                 {
                     path = scene().sourcePath().parent_path() / path;
                 }
                 const auto pictureStart = std::chrono::steady_clock::now();
-                const LibraryThumbView thumb =
-                    libraryTextureThumb(asset.file, path, colorSpaceFromJsonId(asset.colorSpace));
+                const LibraryThumbView thumb = libraryTextureThumb(
+                    *pictureFile, path, isMaterial ? mh::ColorSpace::sRGB : colorSpaceFromJsonId(asset.colorSpace));
                 pictureSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - pictureStart).count();
                 if (thumb.texture != 0)
                 {
@@ -10892,6 +10970,20 @@ void Editor::drawAssetLibrary()
             {
                 drawList->AddRectFilled(thumbMin, thumbMax, IM_COL32(32, 36, 42, 255), 3.f);
                 drawList->AddImage(static_cast<ImTextureID>(g_helperIconTex[1]), thumbMin, thumbMax);
+                drewThumb = true;
+            }
+            if (!drewThumb && isMaterial)
+            {
+                // No picture: a square of the material's own colour.
+                const auto channel = [](float value) {
+                    return static_cast<int>(std::clamp(value, 0.f, 1.f) * 255.f + 0.5f);
+                };
+                drawList->AddRectFilled(
+                    thumbMin,
+                    thumbMax,
+                    IM_COL32(channel(asset.albedoColor[0]), channel(asset.albedoColor[1]), channel(asset.albedoColor[2]), 255),
+                    3.f);
+                drawList->AddRect(thumbMin, thumbMax, IM_COL32(20, 20, 24, 255), 3.f);
                 drewThumb = true;
             }
             if (!drewThumb)
@@ -17483,7 +17575,9 @@ bool Editor::createLibraryMaterial(
         }
     }
     clearUiSelection();
-    m_inspectAsset = true;
+    // The new material is the library's selected row. The Inspector stays on the scene: this
+    // is a command's doing, and nobody clicked on the material.
+    m_inspectAsset = false;
     setStatus("Created material " + id, 3.0);
     out = {
         {"id", id},

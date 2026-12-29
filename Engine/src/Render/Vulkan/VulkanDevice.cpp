@@ -879,6 +879,32 @@ void VulkanDevice::endWorkerUploads()
     g_workerUploads = false;
 }
 
+bool VulkanDevice::workerUploads() const
+{
+    return g_workerUploads;
+}
+
+VkResult VulkanDevice::deviceWaitIdle() const
+{
+    if (!m_device)
+    {
+        return VK_SUCCESS;
+    }
+    // The frames are submitted and presented on this thread. The load thread submits its
+    // uploads on its own queue or on this one, and waits here until the device has finished.
+    const std::lock_guard<std::mutex> lock(m_queueMutex);
+    return vkDeviceWaitIdle(m_device);
+}
+
+void VulkanDevice::waitIdle(const char* what) const
+{
+    const VkResult result = deviceWaitIdle();
+    if (result != VK_SUCCESS)
+    {
+        gpuLost(what, static_cast<int>(result));
+    }
+}
+
 VkResult VulkanDevice::submitGraphics(const VkSubmitInfo& submit, VkFence fence) const
 {
     const auto lock = lockSharedQueue();
@@ -936,7 +962,9 @@ bool VulkanDevice::submitTransfer(const std::function<void(VkCommandBuffer)>& re
     submit.pCommandBuffers = &cmd;
     bool ok = false;
     {
-        const auto lock = lockSharedQueue();
+        // Always, and not only when the queue is the frames': the frame thread holds this
+        // while it waits for the whole device (deviceWaitIdle), which no submit may cross.
+        const std::lock_guard<std::mutex> lock(m_queueMutex);
         ok = vkCheck(vkQueueSubmit(m_transferQueue, 1, &submit, fence), "vkQueueSubmit(transfer)");
     }
     if (ok)
