@@ -10044,6 +10044,34 @@ void rollbackAppendedChildren(Scene& scene, Node& parent, std::size_t before)
     }
 }
 
+// Starts the behaviours of the nodes of something just built, whose starts were held
+// back while it was. False when one of them destroyed it as it started.
+bool startBuiltNodes(Scene& scene, BehaviourSystem& behaviours, Node* made)
+{
+    std::vector<std::pair<Node*, std::uint32_t>> built;
+    const std::function<void(Node&)> list = [&](Node& node) {
+        built.emplace_back(&node, node.generation());
+        for (const auto& child : node.children())
+        {
+            if (child)
+            {
+                list(*child);
+            }
+        }
+    };
+    list(*made);
+    const std::uint32_t generation = made->generation();
+    for (const auto& entry : built)
+    {
+        // A behaviour that starts may destroy a node of what was built, or all of it.
+        if (scene.isLive(entry.first, entry.second))
+        {
+            behaviours.startNode(entry.first);
+        }
+    }
+    return scene.isLive(made, generation);
+}
+
 } // namespace
 
 Node* Scene::instantiatePrefab(
@@ -10140,6 +10168,34 @@ Node* Scene::instantiatePrefabNamed(
     catalog.materials = m_prefabMaterials;
     catalog.coarseMesh = [this](const std::string& meshId) { return colliderMesh(meshId, true); };
 
+    // In a scene loaded on demand, what is made away from the named nodes has what it draws
+    // brought once it is made (below). Its behaviours start after that, when a mesh object
+    // of it has its mesh, and not as each node is read.
+    struct HoldStarts
+    {
+        bool held = false;
+        bool before = false;
+        explicit HoldStarts(bool hold)
+            : held(hold)
+        {
+            if (held)
+            {
+                before = BehaviourSystem::exchangeDeferNodeStarts(true);
+            }
+        }
+        ~HoldStarts() { release(); }
+        void release()
+        {
+            if (held)
+            {
+                BehaviourSystem::exchangeDeferNodeStarts(before);
+                held = false;
+            }
+        }
+    } holdStarts(m_onDemand != nullptr && !below);
+    // Unless what called this holds the starts back itself.
+    const bool startAfter = holdStarts.held && !holdStarts.before;
+
     const std::size_t before = parent->children().size();
     Node* created = nullptr;
     try
@@ -10211,6 +10267,11 @@ Node* Scene::instantiatePrefabNamed(
         {
             logError("Scene: '%s' draws what the scene left on disk, and there is no renderer to read it with", created->name().c_str());
         }
+    }
+    holdStarts.release();
+    if (startAfter && created && m_behaviourSystem && !startBuiltNodes(*this, *m_behaviourSystem, created))
+    {
+        return nullptr;
     }
     return created;
 }
@@ -14459,9 +14520,10 @@ void Scene::update(float dt)
         m_rubbleSystem->settleHeap(m_physicsEnabled ? &physics() : nullptr, m_root.get());
         // Where the heap's ground went lower or away, the chunks of a destructible that lie
         // on it fall again: they lie as part of a body that stands still, which no waking
-        // reaches.
+        // reaches. Only while the scene's physics is on: with it off nothing falls. A
+        // destructible whose node is off keeps the box for when it is on again.
         std::vector<std::pair<vector3, vector3>> lowered;
-        if (m_rubbleSystem->takeHeapLowered(lowered) && m_root)
+        if (m_rubbleSystem->takeHeapLowered(lowered) && m_root && m_physicsEnabled)
         {
             const std::function<void(Node&)> wake = [&](Node& node) {
                 for (const auto& object : node.objects())

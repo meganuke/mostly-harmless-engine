@@ -176,11 +176,11 @@ This mode ignores the colour, the alpha, the shading, the texture, the shader, t
 
 `inheritVelocity` (0 to 1) adds that share of the particle's velocity to the launches of the copy. `inheritColor` multiplies the copy's start colour by the particle's colour. Both apply to birth, collision and death.
 
-A copy can fire one more generation, and the chain stops there. When all the emitters of a copy are stopped and have no particles, the copy is deleted.
+A copy can fire one more generation, and the chain stops there. When all the emitters of a copy are stopped and have no particles, the copy is deleted. An emitter of the copy that is fed on `collision` or `death` (the emitter tree, below) still counts as running while one of its sources waits for its `startDelay` or emits.
 
 The copies come from the scene's pool, and the same node comes back on the next event. The depth is rewritten each time a copy leaves the pool, so a copy that already reached the limit can fire its death event again when an emitter at depth 0 asks for it.
 
-An emitter has at most `subEmitterLimit` copies out at once, of the three events together: 256 unless set, from 1 to 4096. An event that comes while that many are out makes no copy, and is not kept for later. Each copy is a whole instance of the prefab, a node with its own emitters and its own draws, so this is for tens of effects, not thousands. For one effect on each of thousands of particles, rain that splashes, use the emitter tree with `emitOn`: one emitter draws them all.
+An emitter has at most `subEmitterLimit` copies out at once, of the three events together: 256 unless set, from 1 to 4096. An event that comes while that many are out makes no copy, and is not kept for later. The same when the scene's pool of the prefab has a `limit` and every instance of it is out: the next event after one is back makes a copy again. Each copy is a whole instance of the prefab, a node with its own emitters and its own draws, so this is for tens of effects, not thousands. For one effect on each of thousands of particles, rain that splashes, use the emitter tree with `emitOn`: one emitter draws them all.
 
 The editor creates these copies too. Physics stays paused there, so a dynamic body holds its birth pose.
 
@@ -485,7 +485,7 @@ Error: `bad_parent_particles`.
 
 With `collision` or `death` a source is not a particle but what happened to one:
 
-- It begins where that happened, with what the particle was then (its velocity, colour, scale and angle), and stays there. `always` is the same as `birth`, and `dieWithParent` does nothing.
+- It begins where that happened, with what the particle was then (its velocity, colour, scale and angle, as far through its life as it was), and stays there. The first frame of the two emitters counts like any other. `always` is the same as `birth`, and `dieWithParent` does nothing.
 - It runs the emitter's emission once: `startDelay`, then `rate` and `bursts` for `duration`, whatever `playMode` says. An emitter of one burst and a `duration` of 0 fires that burst and is done.
 - A collision is where the particle's middle was when it touched, half its size off the surface. `inheritVelocity` takes the velocity it leaves with, after the bounce.
 - Every source of the emitter is drawn by that one emitter. Its `maxParticles` is the limit: when it is full, a source emits nothing.

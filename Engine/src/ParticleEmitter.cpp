@@ -77,6 +77,14 @@ bool emittersIdle(Node& node)
     return any && !busy;
 }
 
+// Every node of a prefab's pool is out and the pool makes no more: what Scene::acquire
+// says by giving none, as it does of a prefab it cannot make.
+bool poolFull(const Scene& scene, const std::string& prefabId)
+{
+    const int limit = scene.poolLimit(prefabId);
+    return limit > 0 && scene.poolLive(prefabId) + scene.poolFree(prefabId) >= limit;
+}
+
 // Distortion stems pick the blend themselves. The shading dropdown must not
 // send them down the opaque forward path.
 struct ParticleSubmit
@@ -1900,7 +1908,12 @@ void ParticleEmitter::syncPrefabInstances(const Matrix4& world)
             Node* created = scene->acquire(m_prefabId, owner, worldPos);
             if (!created)
             {
-                m_prefabMiss = m_prefabId;
+                // A pool with every node out gives one again later: only a prefab that
+                // cannot be made is not asked for again.
+                if (!poolFull(*scene, m_prefabId))
+                {
+                    m_prefabMiss = m_prefabId;
+                }
                 return;
             }
             scene->noteRuntimeNode(created);
@@ -1959,7 +1972,12 @@ Node* ParticleEmitter::spawnSubEmitterAt(
     Node* created = scene->acquire(prefabId, owner, worldPos);
     if (!created)
     {
-        miss = prefabId;
+        // A pool with every node out gives one again later: only a prefab that cannot be
+        // made is not asked for again.
+        if (!poolFull(*scene, prefabId))
+        {
+            miss = prefabId;
+        }
         return nullptr;
     }
     scene->noteRuntimeNode(created);
@@ -2084,6 +2102,8 @@ void ParticleEmitter::restart()
     m_sources.clear();
     m_sourceFree.clear();
     m_sourceOf.clear();
+    // What the particles it had did is not for the emitters it feeds to begin from.
+    m_treeEvents.clear();
     resetBurstSchedule();
     m_playElapsed = 0.f;
     m_stepRemainder = 0.f;
@@ -2767,9 +2787,8 @@ void ParticleEmitter::simulate(float dt, const Matrix4& world)
         m_killRule.shape != KillShape::None && !m_killRule.worldSpace && !m_localSpace;
     const Matrix4 killInverse = killNeedsInverse ? world.inverse() : Matrix4::identity();
     forcesInSim(world, m_forcesInSim);
-    // The collisions and deaths of this step, for the emitters fed by them that asked.
-    const unsigned eventsWanted = m_treeEventsWanted;
-    m_treeEventsWanted = 0;
+    // The collisions and deaths of this step, for the emitters fed by them.
+    const unsigned eventsWanted = eventsFedOn();
     if (eventsWanted != 0 || !m_treeEvents.empty())
     {
         m_treeEvents.clear();
@@ -2918,14 +2937,14 @@ void ParticleEmitter::simulate(float dt, const Matrix4& world)
             spawnSubEmitterAt(m_collisionPrefab, effectPos, m_collisionMiss, &particle, world);
             if ((eventsWanted & (1u << static_cast<unsigned>(Feed::Collision))) != 0)
             {
-                noteTreeEvent(Feed::Collision, particle, touchedAt, world);
+                noteTreeEvent(Feed::Collision, particle, touchedAt, world, t);
             }
         }
         particle.contact = hit;
         if (hit && m_dieOnCollision)
         {
-            // Where it touched is where it dies: taken as a kill rule takes one.
-            particle.age = particle.lifetime;
+            // Where it touched is where it dies, as old as it is: what begins at its
+            // death takes its colour and size of now, not those of the end of its life.
             particle.killed = true;
             effectPos = touchedAt;
         }
@@ -2938,7 +2957,9 @@ void ParticleEmitter::simulate(float dt, const Matrix4& world)
         {
             if ((eventsWanted & (1u << static_cast<unsigned>(Feed::Death))) != 0)
             {
-                noteTreeEvent(Feed::Death, m_particles[i], effectPos, world);
+                // How far through its life it was in this step: a kill rule above set
+                // its age to the end.
+                noteTreeEvent(Feed::Death, m_particles[i], effectPos, world, t);
             }
             endBirthEffect(m_particles[i]);
             spawnSubEmitterAt(m_deathPrefab, effectPos, m_deathMiss, &m_particles[i], world);
@@ -3397,14 +3418,14 @@ void ParticleEmitter::setSubEmitterLimit(int copies)
     m_subEmitterLimit = std::max(1, std::min(copies, kMaxSubEmitterLimit));
 }
 
-void ParticleEmitter::noteTreeEvent(Feed kind, const Particle& from, const vector3& worldPos, const Matrix4& world)
+void ParticleEmitter::noteTreeEvent(Feed kind, const Particle& from, const vector3& worldPos, const Matrix4& world, float lived)
 {
     // The particle as a fed emitter reads a live one (emitFromSources).
     TreeEvent event;
     event.kind = kind;
     event.position = worldPos;
     event.velocity = m_localSpace ? transformVector(world, from.velocity) : from.velocity;
-    const float t = std::min(1.f, from.age / std::max(from.lifetime, 0.001f));
+    const float t = std::clamp(lived, 0.f, 1.f);
     particleColor(from, t, event.color, event.alpha);
     const float sizeMul = m_sizeOverLifetime.enabled ? m_sizeOverLifetime.curve.evaluate(t, modulePick(from, 0)) : 1.f;
     event.scale = sizeMul * from.noiseSize * sourceGrowth(from);
@@ -3453,6 +3474,35 @@ ParticleEmitter* ParticleEmitter::parentEmitter() const
     return nullptr;
 }
 
+unsigned ParticleEmitter::eventsFedOn() const
+{
+    // The emitters on the nodes right under this one's that begin a source at a collision
+    // or a death of a particle of this one. Looked for at each step: what a particle does
+    // in the first step of a tree counts like any other.
+    const Node* owner = node();
+    if (!owner)
+    {
+        return 0;
+    }
+    unsigned fed = 0;
+    for (const auto& child : owner->children())
+    {
+        if (!child || !child->activeInHierarchy())
+        {
+            continue;
+        }
+        for (const auto& object : child->objects())
+        {
+            const ParticleEmitter* emitter = object ? object->asParticleEmitter() : nullptr;
+            if (emitter && emitter->m_link.enabled && emitter->m_link.emitOn != Feed::Life && emitter->parentEmitter() == this)
+            {
+                fed |= 1u << static_cast<unsigned>(emitter->m_link.emitOn);
+            }
+        }
+    }
+    return fed;
+}
+
 int ParticleEmitter::sourceCount() const
 {
     return static_cast<int>(m_sources.size() - m_sourceFree.size());
@@ -3468,9 +3518,34 @@ bool ParticleEmitter::busy() const
     {
         return false;
     }
-    // A fed emitter gives nothing more once the one that feeds it is done.
     if (const ParticleEmitter* feeder = parentEmitter())
     {
+        if (m_link.emitOn != Feed::Life)
+        {
+            // A source of an event emits by itself, after the particle it began at is
+            // gone: one that waits for its start delay or has not emitted for its duration.
+            for (const Source& source : m_sources)
+            {
+                if (source.used && source.event && source.alive && source.playing)
+                {
+                    return true;
+                }
+            }
+            // And what the feeder's last step left that this one has still to read, when
+            // it is updated at all.
+            const Node* owner = node();
+            if (feeder->m_treeEventStamp != m_treeEventSeen && owner && owner->activeInHierarchy())
+            {
+                for (const TreeEvent& event : feeder->m_treeEvents)
+                {
+                    if (event.kind == m_link.emitOn)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        // A fed emitter gives nothing more once the one that feeds it is done.
         return feeder->busy();
     }
     return true;
@@ -3569,12 +3644,11 @@ void ParticleEmitter::emitFromSources(float dt, ParticleEmitter& parent, const M
         }
     }
 
-    // Sources of events: one for each collision or death of the parent's last step. The
-    // parent is asked for them again each time, and a step's list is read once.
+    // Sources of events: one for each collision or death of the parent's last step. A
+    // step's list is read once.
     const bool byEvent = m_link.emitOn != Feed::Life;
     if (byEvent)
     {
-        parent.m_treeEventsWanted |= 1u << static_cast<unsigned>(m_link.emitOn);
         if (parent.m_treeEventStamp != m_treeEventSeen)
         {
             m_treeEventSeen = parent.m_treeEventStamp;

@@ -1040,7 +1040,8 @@ public:
     // still have particles of ours. Runtime.
     int sourceCount() const;
     // False once it will draw nothing more: no particle alive, and stopped (a fed emitter:
-    // the one that feeds it has nothing more to give).
+    // the one that feeds it has nothing more to give, and no source of an event of its
+    // own waits for its start delay or is still emitting).
     bool busy() const;
 
     void setTextureFile(std::string file) { m_textureFile = std::move(file); }
@@ -1297,7 +1298,10 @@ private:
         bool spatial = false;
         quaternion rotation;
     };
-    void noteTreeEvent(Feed kind, const Particle& particle, const vector3& worldPos, const Matrix4& world);
+    // lived: how far through its life the particle was, 0 to 1.
+    void noteTreeEvent(Feed kind, const Particle& particle, const vector3& worldPos, const Matrix4& world, float lived);
+    // A bit for each Feed that an emitter fed by this one begins its sources at.
+    unsigned eventsFedOn() const;
     void dropSources();
     void carryWithSource(Particle& particle);
     Matrix4 sourceFrame(const Source& source, const Matrix4& parentWorld, const Matrix4& local, const Matrix4& world) const;
@@ -1616,12 +1620,10 @@ private:
     int m_subEmitterLimit = kDefaultSubEmitterLimit;
     bool m_dieOnCollision = false;
     // The collisions and deaths of the last step, kept only while an emitter this one
-    // feeds asks for them (m_treeEventsWanted, a bit for each Feed, set by that emitter
-    // each time it updates and taken at the next step). The stamp counts the steps that
+    // feeds begins its sources at them (eventsFedOn). The stamp counts the steps that
     // wrote the list; a fed emitter keeps the stamp of the list it last read, so the list
     // of one step is read once whichever of the two updates first.
     std::vector<TreeEvent> m_treeEvents;
-    unsigned m_treeEventsWanted = 0;
     std::uint32_t m_treeEventStamp = 0;
     std::uint32_t m_treeEventSeen = 0;
 };

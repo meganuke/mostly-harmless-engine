@@ -2296,7 +2296,8 @@ void testParticlePrefabsAndSubEmitters()
             {"id":"Ball","type":"prefab","file":"prefabs/Ball.json"},
             {"id":"Puff","type":"prefab","file":"prefabs/Puff.json"},
             {"id":"Loop","type":"prefab","file":"prefabs/Loop.json"},
-            {"id":"Drop","type":"prefab","file":"prefabs/Drop.json"}
+            {"id":"Drop","type":"prefab","file":"prefabs/Drop.json"},
+            {"id":"Spark","type":"prefab","file":"prefabs/Spark.json"}
         ]})";
     }
     {
@@ -2314,6 +2315,10 @@ void testParticlePrefabsAndSubEmitters()
     {
         std::ofstream out(dir / "prefabs" / "Drop.json", std::ios::trunc);
         out << R"({"name":"Drop","objects":[{"type":"collider","shape":"sphere","motion":"dynamic","radius":0.5}]})";
+    }
+    {
+        std::ofstream out(dir / "prefabs" / "Spark.json", std::ios::trunc);
+        out << R"({"name":"Spark","objects":[{"type":"particles","rate":0,"playMode":"once","duration":0.05,"lifetime":0.05,"lifetimeMin":0.05,"lifetimeMax":0.05,"playing":true,"gravityEnabled":false,"maxParticles":4,"spread":0,"speedMin":0,"speedMax":0,"bursts":[{"time":0,"count":1}]}]})";
     }
 
     const bool hadContent = mh::contentDirOverridden();
@@ -2522,6 +2527,50 @@ void testParticlePrefabsAndSubEmitters()
         scene.update(0.1f);
         CHECK(more->children().size() == 100);
         CHECK(!scene.exportNode(*more)["objects"][0]["subEmitters"].contains("limit"));
+    }
+
+    {
+        // A pool with every node out gives no copy now and gives one again later: the
+        // prefab is not taken for one that cannot be made.
+        mh::Scene scene;
+        scene.setPoolLimit("Spark", 2);
+        mh::Node* node = scene.createParticleNode(&scene.root(), "Few");
+        mh::ParticleEmitter* emitter = onlyEmitter(node);
+        emitter->setPlaying(false);
+        emitter->setRate(0.f);
+        emitter->setSpread(0.f);
+        emitter->setGravityEnabled(false);
+        emitter->setLifetime(0.05f);
+        emitter->setDeathPrefab("Spark");
+        CHECK(emitter->emitBurst(5) == 5);
+        scene.update(0.1f);
+        CHECK(node->children().size() == 2 && scene.poolLive("Spark") == 2);
+        for (int i = 0; i < 8; ++i)
+        {
+            scene.update(0.1f);
+        }
+        scene.flushDestroyed();
+        CHECK(node->children().empty() && scene.poolFree("Spark") == 2);
+        CHECK(emitter->emitBurst(1) == 1);
+        scene.update(0.1f);
+        CHECK(node->children().size() == 1);
+        // The same for particles drawn as a prefab.
+        scene.setPoolLimit("Ball", 2);
+        mh::Node* drawnNode = scene.createParticleNode(&scene.root(), "Drawn");
+        mh::ParticleEmitter* drawn = onlyEmitter(drawnNode);
+        drawn->setPlaying(false);
+        drawn->setRate(0.f);
+        drawn->setSpread(0.f);
+        drawn->setGravityEnabled(false);
+        drawn->setPrefabId("Ball");
+        CHECK(drawn->emitBurst(3) == 3);
+        scene.update(0.1f);
+        CHECK(drawnNode->children().size() == 2);
+        drawn->clearParticles();
+        CHECK(drawnNode->children().empty());
+        CHECK(drawn->emitBurst(1) == 1);
+        scene.update(0.1f);
+        CHECK(drawnNode->children().size() == 1);
     }
 
     {
@@ -2975,6 +3024,9 @@ void testAnimatorClip()
     }
     CHECK(beside != nullptr);
     beside->setClip("beside.mhclip");
+    // The clip's path begins at a bone beside the Animator: it poses from their parent,
+    // where one that names a node under its own poses from itself.
+    CHECK(beside->poseRoot() == character && animator->poseRoot() == rig);
     beside->setLoop(false);
     beside->play();
     beside->update(0.f);
@@ -9992,6 +10044,34 @@ void testSceneOnDemandFaults()
 // no node named, a collider made of a mesh that waits, an instantiate that fails while a
 // piece is out of the tree, a piece moved to another node, and an Animator out of the tree
 // when a skinned mesh goes.
+int g_lookerStarts = 0;
+int g_lookerMeshes = 0;
+
+// Counts, as it starts, whether the mesh object of its node has its mesh.
+struct OnDemandLooker : mh::Behaviour
+{
+    void onStart() override
+    {
+        ++g_lookerStarts;
+        const mh::Node* owner = node();
+        if (!owner)
+        {
+            return;
+        }
+        for (const auto& object : owner->objects())
+        {
+            const mh::GameObject* drawn = object ? object->asGameObject() : nullptr;
+            g_lookerMeshes += drawn && drawn->mesh() ? 1 : 0;
+        }
+    }
+    void onUpdate(float) override {}
+};
+
+mh::Behaviour* createOnDemandLooker(const mh::BehaviourCreateContext&)
+{
+    return new OnDemandLooker();
+}
+
 void testSceneOnDemandPrefabs()
 {
     class Counting : public NullRenderSystem
@@ -10096,9 +10176,11 @@ void testSceneOnDemandPrefabs()
         {"name": "Broken", "objects": [{"type": "mesh", "id": "Nowhere"}]}]})");
     // Something that is not a mesh object names the wool.
     write("prefabs/Tagged.json", R"({"name": "Tagged", "tag": "Wool"})");
+    write("prefabs/Looker.json", R"({"name": "Looker", "objects": [{"type": "mesh", "id": "Hat", "material": "Stone"}], "behaviours": [{"type": "mh.ondemand.looker"}]})");
     write("project.json", R"({"assets": [{"id": "Drop", "type": "prefab", "file": "prefabs/Drop.json"},
         {"id": "Cap", "type": "prefab", "file": "prefabs/Cap.json"}, {"id": "Wall", "type": "prefab", "file": "prefabs/Wall.json"},
-        {"id": "Bad", "type": "prefab", "file": "prefabs/Bad.json"}, {"id": "Tagged", "type": "prefab", "file": "prefabs/Tagged.json"}]})");
+        {"id": "Bad", "type": "prefab", "file": "prefabs/Bad.json"}, {"id": "Tagged", "type": "prefab", "file": "prefabs/Tagged.json"},
+        {"id": "Looker", "type": "prefab", "file": "prefabs/Looker.json"}]})");
 
     ContentDirGuard content(dir);
     for (const bool referencedOnly : {false, true})
@@ -10219,6 +10301,36 @@ void testSceneOnDemandPrefabs()
         CHECK(scene.instantiate("Tagged", &scene.root(), {0.f, 0.f, 0.f}) != nullptr && wool->albedo() != nullptr);
         const int kept = renderer.forgotten;
         CHECK(scene.releaseMeshes({}, renderer) == 0 && wool->albedo() != nullptr && renderer.forgotten == kept);
+        scene.destroyGpu(renderer);
+    }
+
+    // ---- A behaviour of what is made away from the named nodes starts when the mesh object
+    // beside it has its mesh, which is brought once the node is made.
+    {
+        if (!mh::BehaviourRegistry::instance().find("mh.ondemand.looker"))
+        {
+            mh::BehaviourDesc desc;
+            desc.typeId = "mh.ondemand.looker";
+            desc.displayName = "On Demand Looker";
+            desc.create = createOnDemandLooker;
+            mh::BehaviourRegistry::instance().registerType(desc);
+        }
+        g_lookerStarts = 0;
+        g_lookerMeshes = 0;
+        Counting renderer;
+        mh::Scene scene;
+        mh::BehaviourSystem behaviours;
+        scene.setBehaviourSystem(&behaviours);
+        DetachBehaviours detachBehaviours{scene};
+        mh::BehaviourCreateContext ctx;
+        ctx.scene = &scene;
+        scene.setBehaviourCreateContext(ctx);
+        scene.setOnDemandNodes({"Hero"});
+        CHECK(scene.load(dir / "made.json", renderer, 1.f));
+        mh::Node* looker = scene.instantiate("Looker", &scene.root(), {0.f, 0.f, 0.f});
+        mh::GameObject* looked = first(looker);
+        CHECK(looked && looked->mesh() != nullptr);
+        CHECK(g_lookerStarts == 1 && g_lookerMeshes == 1);
         scene.destroyGpu(renderer);
     }
     fs::remove_all(dir, ec);
@@ -10442,6 +10554,151 @@ void testOverlapMovers()
     CHECK(!has(ground));
     CHECK(!has(far));
     CHECK(found.size() == 3);
+}
+
+// A sheet of water, a volume of liquid and a horde over a floor of many triangles meet what
+// moves there and nothing else, and what the floor is made of costs them nothing.
+void testMoversOverMeshGround()
+{
+    mh::Scene scene;
+    scene.physics().setGravity({0.f, 0.f, 0.f});
+    scene.physics().setSingleThreaded(true);
+    // An uneven floor of 51 200 triangles, 60 m a side.
+    const int side = 160;
+    const float span = 60.f;
+    auto floorMesh = std::make_unique<mh::Mesh>();
+    std::vector<mh::Vertex> vertices(static_cast<std::size_t>(side + 1) * static_cast<std::size_t>(side + 1));
+    for (int z = 0; z <= side; ++z)
+    {
+        for (int x = 0; x <= side; ++x)
+        {
+            const float px = (static_cast<float>(x) / static_cast<float>(side) - 0.5f) * span;
+            const float pz = (static_cast<float>(z) / static_cast<float>(side) - 0.5f) * span;
+            vertices[static_cast<std::size_t>(z) * static_cast<std::size_t>(side + 1) + static_cast<std::size_t>(x)].position =
+                {px, 0.15f * std::sin(px * 0.7f) * std::cos(pz * 0.9f), pz};
+        }
+    }
+    std::vector<std::uint32_t> indices;
+    indices.reserve(static_cast<std::size_t>(side) * static_cast<std::size_t>(side) * 6);
+    for (int z = 0; z < side; ++z)
+    {
+        for (int x = 0; x < side; ++x)
+        {
+            const std::uint32_t a = static_cast<std::uint32_t>(z * (side + 1) + x);
+            const std::uint32_t b = a + static_cast<std::uint32_t>(side + 1);
+            indices.insert(indices.end(), {a, b, b + 1, a, b + 1, a + 1});
+        }
+    }
+    floorMesh->setVertices(std::move(vertices));
+    floorMesh->setIndices(std::move(indices));
+    mh::Node* ground = scene.createEmptyNode(&scene.root(), "Ground");
+    mh::Collider* floor = scene.addCollider(ground);
+    floor->setCollisionMesh("floor", floorMesh.get());
+    CHECK(floor->shape() == mh::ColliderShape::Mesh && floor->motionType() == mh::MotionType::Static);
+
+    // What moves: a character, a ball the game moves and a crate.
+    mh::Node* player = scene.createEmptyNode(&scene.root(), "Player");
+    player->setPosition({0.f, 0.6f, 3.f});
+    CHECK(scene.addCharacter(player) != nullptr);
+    auto addBall = [&scene](const char* name, const mh::vector3& at, float radius) {
+        mh::Node* node = scene.createEmptyNode(&scene.root(), name);
+        node->setPosition(at);
+        mh::Collider* body = scene.addCollider(node);
+        body->setShape(mh::ColliderShape::Sphere);
+        body->setRadius(radius);
+        body->setMotionType(mh::MotionType::Kinematic);
+        return body;
+    };
+    addBall("Ball", {2.f, 1.f, 0.f}, 0.3f);
+    mh::Node* crate = scene.createEmptyNode(&scene.root(), "Crate");
+    crate->setPosition({-2.f, 1.f, 1.f});
+    scene.addCollider(crate)->setMotionType(mh::MotionType::Dynamic);
+    // What does not: a prop that stands still, a trigger, and a ball out of reach.
+    mh::Node* prop = scene.createEmptyNode(&scene.root(), "Prop");
+    prop->setPosition({4.f, 0.6f, -3.f});
+    scene.addCollider(prop)->setHalfExtents({0.3f, 0.4f, 0.3f});
+    addBall("Zone", {0.f, 1.f, -2.f}, 1.f)->setTrigger(true);
+    addBall("FarBall", {300.f, 1.f, 0.f}, 0.3f);
+
+    mh::Node* lakeNode = scene.createLiquidSurfaceNode(&scene.root(), "Lake");
+    lakeNode->setPosition({0.f, 1.f, 0.f});
+    mh::LiquidSurface* lake = nullptr;
+    for (const auto& object : lakeNode->objects())
+    {
+        lake = object && object->asLiquidSurface() ? object->asLiquidSurface() : lake;
+    }
+    mh::Node* poolNode = scene.createLiquidVolumeNode(&scene.root(), "Pool");
+    poolNode->setPosition({0.f, 2.f, 0.f});
+    mh::LiquidVolume* pool = nullptr;
+    for (const auto& object : poolNode->objects())
+    {
+        pool = object && object->asLiquidVolume() ? object->asLiquidVolume() : pool;
+    }
+    mh::Node* hordeNode = scene.createSwarmNode(&scene.root(), "Horde");
+    hordeNode->setPosition({0.f, 4.f, 0.f});
+    mh::Swarm* horde = nullptr;
+    for (const auto& object : hordeNode->objects())
+    {
+        horde = object && object->asSwarm() ? object->asSwarm() : horde;
+    }
+    CHECK(lake != nullptr && pool != nullptr && horde != nullptr);
+    if (!lake || !pool || !horde)
+    {
+        return;
+    }
+    const float lakeHalf = 15.f;
+    const mh::vector3 poolHalf{5.f, 2.5f, 5.f};
+    const mh::vector3 hordeHalf{20.f, 5.f, 20.f};
+    lake->setExtents(lakeHalf, lakeHalf);
+    pool->setExtents(poolHalf);
+    horde->setExtents(hordeHalf);
+    horde->setCapacity(100);
+    const float stepDt = mh::PhysicsWorld::kStepDt;
+    for (int i = 0; i < 40; ++i)
+    {
+        scene.update(stepDt);
+    }
+    for (int i = 0; i < 5000 && horde->rebaking(); ++i)
+    {
+        scene.update(stepDt);
+    }
+    CHECK(lake->started() && pool->started() && horde->started());
+    // The floor was found as ground.
+    CHECK(near(lake->depthAt(10.f, 10.f), 1.f, 0.2f));
+    CHECK(near(pool->groundHeight(3.f, 3.f), 0.f, 0.2f));
+    CHECK(near(horde->groundHeight(10.f, 10.f), 0.f, 0.2f));
+    // The three that move, and the crate floats.
+    CHECK(lake->moverCount() == 3 && lake->floatingCount() == 1);
+    CHECK(pool->moverCount() == 3 && pool->moversLeftOut() == 0);
+    CHECK(horde->moverCount() == 3);
+
+    // Each gathers them in a small part of the time it takes to try the triangles of the
+    // floor within the same reach.
+    const auto least = [](int rounds, const std::function<void()>& work) {
+        double best = 1.0e30;
+        for (int window = 0; window < 3; ++window)
+        {
+            const auto begin = std::chrono::steady_clock::now();
+            for (int i = 0; i < rounds; ++i)
+            {
+                work();
+            }
+            best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count());
+        }
+        return best / static_cast<double>(rounds);
+    };
+    std::vector<mh::Node*> touched;
+    const auto floorTouched = [&] { return std::find(touched.begin(), touched.end(), ground) != touched.end(); };
+    const double lakeTook = least(40, [&] { lake->update(stepDt, lakeNode->worldMatrix(), &scene.physics()); });
+    const double lakeTried = least(1, [&] { scene.physics().overlapSphere({0.f, 1.f, 0.f}, lakeHalf * std::sqrt(2.f) + 2.f, touched); });
+    CHECK(floorTouched() && lakeTook * 4.0 < lakeTried);
+    const double poolTook = least(40, [&] { pool->update(stepDt, poolNode->worldMatrix(), &scene.physics()); });
+    const double poolTried = least(1, [&] { scene.physics().overlapSphere({0.f, 2.f, 0.f}, poolHalf.length() + 1.f, touched); });
+    CHECK(floorTouched() && poolTook * 4.0 < poolTried);
+    const double hordeTook = least(40, [&] { horde->update(stepDt, hordeNode->worldMatrix(), &scene.physics()); });
+    const double hordeTried = least(1, [&] { scene.physics().overlapSphere({0.f, 4.f, 0.f}, hordeHalf.length() + 1.f, touched); });
+    CHECK(floorTouched() && hordeTook * 4.0 < hordeTried);
+    CHECK(lake->moverCount() == 3 && pool->moverCount() == 3 && horde->moverCount() == 3);
 }
 
 void testReactiveFogTrail()
@@ -13841,6 +14098,262 @@ void testRubbleHeapEdges()
             CHECK(asked == 25 && met == asked && onHill);
         }
     }
+}
+
+// A scene whose rubble's heap is ground, half a metre deep about the middle of the map, with
+// a chunk of a destructible lying on it.
+struct HeapWithChunk
+{
+    RubbleHeapDrawer renderer;
+    mh::Scene scene;
+    mh::Material stone;
+    mh::PhysicsWorld* own = nullptr;
+    mh::Rubble* rubble = nullptr;
+    mh::Node* node = nullptr;
+    mh::Destructible* post = nullptr;
+    int shape = -1;
+    int sheets = 0;
+    bool lying = false;
+    mh::Matrix4 lay;
+
+    static float middleOf(int cell) { return -16.f + (static_cast<float>(cell) + 0.5f) * 0.5f; }
+    void frames(int count)
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            scene.update(1.f / 60.f);
+            rubble->submit(renderer, own, [this](const std::string&) -> const mh::Material* { return &stone; });
+        }
+    }
+    void piece() { rubble->spawn(shape, mh::Matrix4::translation({0.f, 5.f, 0.f}), {}, {}); }
+    void heap(float metres)
+    {
+        RubbleHeapGpu& gpu = renderer.gpu;
+        const std::uint32_t counts = static_cast<std::uint32_t>(metres * 1000.f + 0.5f);
+        for (int z = 30; z <= 34 && gpu.heap != 0; ++z)
+        {
+            for (int x = 30; x <= 34; ++x)
+            {
+                std::memcpy(gpu.buffers[gpu.heap - 1].data() + (static_cast<std::size_t>(z) * 64 + static_cast<std::size_t>(x)) * 4, &counts, 4);
+            }
+        }
+    }
+    // Until the chunk has fallen and lies again: false when it never fell or never came to rest.
+    bool falls()
+    {
+        bool fell = false;
+        int waited = 0;
+        while (waited < 900 && post && post->chunkCount() == 1 && (!fell || post->chunkMoving(0)))
+        {
+            frames(1);
+            ++waited;
+            fell = fell || post->chunkMoving(0);
+        }
+        return fell && waited < 900 && post && post->chunkCount() == 1 && !post->chunkMoving(0);
+    }
+
+    HeapWithChunk()
+    {
+        own = &scene.physics();
+        own->setGravity({0.f, -10.f, 0.f});
+        mh::Node* floorNode = scene.createEmptyNode(&scene.root(), "Floor");
+        floorNode->setPosition({0.f, -0.5f, 0.f});
+        scene.addCollider(floorNode)->setHalfExtents({40.f, 0.5f, 40.f});
+        mh::RubbleShape form;
+        form.mesh = std::make_shared<mh::Mesh>();
+        mh::Vertex vertex{};
+        form.mesh->setVertices({vertex, vertex, vertex});
+        form.mesh->setIndices({0, 1, 2});
+        form.ranges = {{0, 3}};
+        form.materialIds = {"Stone"};
+        form.halfExtents = {0.2f, 0.1f, 0.3f};
+        form.volume = 0.02f;
+        rubble = &scene.rubble();
+        rubble->setMaxFlight(1.f);
+        rubble->setRegion({-12.f, -1.f, -12.f}, {12.f, 6.f, 12.f});
+        shape = rubble->addShape(form);
+        scene.setRubbleSolid(true);
+        piece();
+        frames(3);
+        heap(0.5f);
+        frames(40);
+        sheets = rubble->heapSheets();
+        node = scene.createDestructibleNode(&scene.root(), "Post");
+        node->setPosition({middleOf(32), 0.f, middleOf(32)});
+        for (const auto& object : node->objects())
+        {
+            post = object && object->asDestructible() ? object->asDestructible() : post;
+        }
+        if (!post)
+        {
+            return;
+        }
+        std::vector<mh::DestructibleBlock> blocks(2);
+        blocks[0].position = {0.f, 0.75f, 0.f};
+        blocks[0].halfExtents = {0.3f, 0.75f, 0.3f};
+        blocks[1].position = {0.f, 2.f, 0.f};
+        blocks[1].halfExtents = {0.3f, 0.5f, 0.3f};
+        post->setBlocks(blocks);
+        post->setWarning(0.f);
+        frames(2);
+        if (!post->breakBlock(0) || post->chunkCount() != 1)
+        {
+            return;
+        }
+        int waited = 0;
+        while (post->chunkCount() == 1 && post->chunkMoving(0) && waited < 900)
+        {
+            frames(1);
+            ++waited;
+        }
+        lying = sheets >= 1 && waited < 900 && post->chunkCount() == 1 && !post->chunkMoving(0) && post->chunkPlace(0, lay);
+    }
+};
+
+// The heap as ground, where it went wrong again: a body a little sunk into what holds it or
+// leaning on a wall, one downhill of the nearest height on a hillside of large cells, a
+// chunk that lies on the heap when the scene's physics goes off or the scene leaves a world
+// for a step, and a destructible whose node is off when the heap under its chunk goes.
+void testRubbleHeapReview()
+{
+    {
+        mh::Scene scene;
+        mh::PhysicsWorld& world = scene.physics();
+        world.setGravity({0.f, -10.f, 0.f});
+        mh::Node* floorNode = scene.createEmptyNode(&scene.root(), "Floor");
+        floorNode->setPosition({0.f, -0.5f, 0.f});
+        scene.addCollider(floorNode)->setHalfExtents({60.f, 0.5f, 60.f});
+        // A wall whose face is at z = 29.5.
+        mh::Node* wallNode = scene.createEmptyNode(&scene.root(), "Wall");
+        wallNode->setPosition({20.f, 1.f, 30.f});
+        scene.addCollider(wallNode)->setHalfExtents({20.f, 1.f, 0.5f});
+        const auto box = [&](const char* name, const mh::vector3& middle) {
+            mh::Node* node = scene.createEmptyNode(&scene.root(), name);
+            node->setPosition(middle);
+            mh::Collider* collider = scene.addCollider(node);
+            collider->setHalfExtents({0.25f, 0.25f, 0.25f});
+            collider->setMotionType(mh::MotionType::Dynamic);
+            return node;
+        };
+        // Three centimetres into the floor, one that only touches it, two centimetres into
+        // the wall, and one that leans on the wall turned, a corner in the floor. One under
+        // another, both where they touch.
+        mh::Node* sunk = box("Sunk", {21.5f, 0.22f, 21.5f});
+        mh::Node* touching = box("Touching", {30.5f, 0.25f, 25.f});
+        mh::Node* leaning = box("Leaning", {21.5f, 0.25f, 29.27f});
+        mh::Node* turned = box("Turned", {29.f, 0.3f, 29.25f});
+        turned->setEulerDegrees({25.f, 0.f, 10.f});
+        mh::Node* under = box("Under", {25.5f, 0.25f, 25.5f});
+        mh::Node* over = box("Over", {25.5f, 0.75f, 25.5f});
+        scene.update(0.f);
+        const std::vector<float> level(16 * 16, 0.4f);
+        mh::HeightSheetDesc desc;
+        desc.origin = {20.f, 0.f, 20.f};
+        desc.spacing = 1.f;
+        desc.heights = level.data();
+        desc.side = 16;
+        desc.owner = &scene.root();
+        const std::uint32_t flat = world.createHeightSheet(desc);
+        CHECK(flat != 0);
+        // The four are put on the sheet: what they are sunk into or lean on is not in the
+        // way up. The one with another on it stays under it.
+        CHECK(world.liftOntoHeightSheet(flat) == 4);
+        CHECK(near(sunk->position().y, 0.66f, 0.02f) && near(touching->position().y, 0.66f, 0.02f) && near(leaning->position().y, 0.66f, 0.02f));
+        CHECK(near(turned->position().y, 0.69f, 0.03f));
+        CHECK(near(under->position().y, 0.25f, 0.001f) && near(over->position().y, 0.75f, 0.001f));
+        world.destroyCompound(flat);
+
+        // ---- A hillside of cells two metres wide that rises a metre from one to the next.
+        // A body 0.9 m downhill of the nearest height has its underside more than half a
+        // metre under that height's floor, and is on the hill all the same.
+        const int side = 4;
+        std::vector<float> ground(static_cast<std::size_t>(side * side));
+        std::vector<float> heap(ground.size());
+        for (int j = 0; j < side; ++j)
+        {
+            for (int i = 0; i < side; ++i)
+            {
+                ground[static_cast<std::size_t>(j * side + i)] = 10.f + static_cast<float>(i);
+                heap[static_cast<std::size_t>(j * side + i)] = 10.4f + static_cast<float>(i);
+            }
+        }
+        mh::HeightSheetDesc hillDesc;
+        hillDesc.origin = {40.f, 0.f, 40.f};
+        hillDesc.spacing = 2.f;
+        hillDesc.heights = heap.data();
+        hillDesc.side = side;
+        hillDesc.owner = &scene.root();
+        // The hill is 11.55 up at x = 43.1; the body's underside is a tenth under that.
+        mh::Node* downhill = box("Downhill", {43.1f, 11.7f, 43.f});
+        // One a storey under the hill is not in the heap.
+        mh::Node* below = box("Below", {43.1f, 8.f, 45.f});
+        const std::uint32_t hill = world.createHeightSheet(hillDesc);
+        CHECK(hill != 0);
+        CHECK(world.liftOntoHeightSheet(hill, ground.data()) == 1);
+        CHECK(downhill->position().y > 12.15f && downhill->position().y < 12.4f && near(below->position().y, 8.f, 0.001f));
+        world.destroyCompound(hill);
+    }
+
+    const int limit = mh::Destructible::maxMovingChunks();
+    mh::Destructible::setMaxMovingChunks(8);
+    // ---- The scene's physics off and on: the heap leaves the world and comes back, and the
+    // chunk that lies on it stays as it lies.
+    {
+        HeapWithChunk stage;
+        CHECK(stage.lying);
+        if (stage.lying)
+        {
+            stage.scene.setPhysicsEnabled(false);
+            stage.frames(3);
+            CHECK(stage.rubble->heapSheets() == 0 && !stage.post->chunkMoving(0));
+            stage.scene.setPhysicsEnabled(true);
+            stage.frames(30);
+            mh::Matrix4 after;
+            CHECK(stage.rubble->heapSheets() == stage.sheets && !stage.post->chunkMoving(0) && stage.post->chunkPlace(0, after));
+            CHECK(near(after.m[13], stage.lay.m[13], 0.01f));
+        }
+    }
+    // ---- In a world shared with another scene, the scene's bodies out of it for a step.
+    {
+        HeapWithChunk stage;
+        CHECK(stage.lying);
+        if (stage.lying)
+        {
+            mh::Scene host;
+            mh::PhysicsWorld& shared = host.localPhysics();
+            stage.scene.attachToSharedPhysics(shared);
+            stage.frames(3);
+            const bool movingBefore = stage.post->chunkMoving(0);
+            stage.scene.dropJoinedBodies();
+            CHECK(stage.rubble->heapSheets() == 0);
+            stage.frames(3);
+            CHECK(stage.rubble->heapSheets() == stage.sheets && stage.post->chunkMoving(0) == movingBefore && !movingBefore);
+            stage.scene.detachFromSharedPhysics();
+            stage.frames(3);
+        }
+    }
+    // ---- A destructible whose node is off when the heap under its chunk goes: the chunk
+    // is not woken while nothing would lay it down again, and falls once the node is on.
+    {
+        HeapWithChunk stage;
+        CHECK(stage.lying);
+        if (stage.lying)
+        {
+            stage.node->setActive(false);
+            stage.frames(2);
+            stage.piece();
+            stage.frames(2);
+            stage.heap(0.f);
+            stage.frames(60);
+            CHECK(!stage.post->chunkMoving(0));
+            stage.node->setActive(true);
+            const bool fell = stage.falls();
+            mh::Matrix4 lies;
+            CHECK(fell && stage.post->chunkPlace(0, lies) && lies.m[13] < stage.lay.m[13] - 0.3f);
+        }
+    }
+    mh::Destructible::setMaxMovingChunks(limit);
+    CHECK(mh::Destructible::movingChunks() == 0);
 }
 
 // What is seen and heard when a destructible breaks: prefabs taken from the scene's pools
@@ -39172,6 +39685,181 @@ void testParticleTreeEvents()
     }
 }
 
+// The emitter tree's events where they went wrong: the first step of a tree, an effect
+// taken for done before its last stage shows, and what a particle that is killed before its
+// time hands on.
+void testParticleTreeReview()
+{
+    using Emitter = mh::ParticleEmitter;
+    const auto still = [](Emitter& emitter) {
+        quietEmitter(emitter);
+        emitter.setGravityEnabled(false);
+        emitter.setVelocity({0.f, 0.f, 0.f});
+        emitter.setSpeedMin(0.f);
+        emitter.setSpeedMax(0.f);
+        emitter.setMaxParticles(256);
+    };
+    Emitter::Burst three;
+    three.countMin = 3;
+    three.countMax = 3;
+
+    // ---- The first step of a tree: nothing was updated before the particle dies.
+    {
+        mh::Scene scene;
+        mh::Node* rocketNode = scene.createParticleNode(&scene.root(), "Rocket");
+        Emitter* rocket = onlyEmitter(rocketNode);
+        still(*rocket);
+        rocket->setLifetime(0.05f);
+        mh::Node* smokeNode = scene.createParticleNode(rocketNode, "Smoke");
+        Emitter* smoke = onlyEmitter(smokeNode);
+        still(*smoke);
+        smoke->setBursts({three});
+        Emitter::ParentParticles link;
+        link.enabled = true;
+        link.emitOn = Emitter::Feed::Death;
+        smoke->setParentParticles(link);
+        smoke->restart();
+        CHECK(rocket->emitBurst(1) == 1);
+        rocket->update(0.1f, rocketNode->worldMatrix());
+        smoke->update(0.1f, smokeNode->worldMatrix());
+        CHECK(rocket->particleCount() == 0 && smoke->sourceCount() == 1 && smoke->particleCount() == 3);
+    }
+    // ---- And before it touches: a drop that meets the floor in the first step.
+    {
+        mh::Scene scene;
+        scene.physics().setGravity({0.f, 0.f, 0.f});
+        mh::Node* floor = scene.createEmptyNode(&scene.root(), "Floor");
+        mh::Collider* box = scene.addCollider(floor);
+        CHECK(box != nullptr);
+        if (box)
+        {
+            box->setHalfExtents({2.f, 0.5f, 2.f});
+        }
+        mh::Node* rainNode = scene.createParticleNode(&scene.root(), "Rain");
+        rainNode->setPosition({0.f, 3.f, 0.f});
+        Emitter* rain = onlyEmitter(rainNode);
+        quietEmitter(*rain);
+        rain->setCollide(true);
+        rain->setVelocity({0.f, -1.f, 0.f});
+        rain->setSpeedMin(32.f);
+        rain->setSpeedMax(32.f);
+        mh::Node* splashNode = scene.createParticleNode(rainNode, "Splash");
+        Emitter* splash = onlyEmitter(splashNode);
+        still(*splash);
+        splash->setBursts({three});
+        Emitter::ParentParticles link;
+        link.enabled = true;
+        link.emitOn = Emitter::Feed::Collision;
+        splash->setParentParticles(link);
+        splash->restart();
+        CHECK(rain->emitBurst(1) == 1);
+        rain->update(0.1f, rainNode->worldMatrix());
+        splash->update(0.1f, splashNode->worldMatrix());
+        CHECK(splash->sourceCount() == 1 && splash->particleCount() == 3);
+        CHECK(near(splash->particlePosition(0).y, 0.6f, 0.02f));
+
+        // ---- A drop that dies where it touches hands on what it was then, not what it
+        // would have been at the end of its life: it shrinks to nothing over ten seconds
+        // and dies a tenth of a second old. The splash's node is a metre over the drop, by
+        // the drop's size.
+        mh::AnimCurve::Key born;
+        born.t = 0.f;
+        born.v = 1.f;
+        mh::AnimCurve::Key gone;
+        gone.t = 1.f;
+        gone.v = 0.f;
+        rain->sizeOverLifetime().enabled = true;
+        rain->sizeOverLifetime().curve.mode = mh::CurveMode::Curve;
+        rain->sizeOverLifetime().curve.curve.keys = {born, gone};
+        rain->setDieOnCollision(true);
+        splashNode->setPosition({0.f, 1.f, 0.f});
+        link.emitOn = Emitter::Feed::Death;
+        link.scale = Emitter::Inherit::Always;
+        splash->setParentParticles(link);
+        splash->restart();
+        rain->restart();
+        rain->setPlaying(false);
+        CHECK(rain->emitBurst(1) == 1);
+        rain->update(0.1f, rainNode->worldMatrix());
+        splash->update(0.1f, splashNode->worldMatrix());
+        CHECK(rain->particleCount() == 0 && splash->particleCount() == 3);
+        CHECK(near(splash->particlePosition(0).y, 0.6f + 0.99f, 0.03f));
+    }
+
+    // ---- An effect of one shot whose last stage waits: the emitter fed by a death has a
+    // start delay. It is not done while its source waits, nor while a death is still to be
+    // read.
+    {
+        mh::Scene scene;
+        mh::Node* rocketNode = scene.createParticleNode(&scene.root(), "Rocket");
+        Emitter* rocket = onlyEmitter(rocketNode);
+        still(*rocket);
+        rocket->setLifetime(0.25f);
+        mh::Node* blastNode = scene.createParticleNode(rocketNode, "Blast");
+        Emitter* blast = onlyEmitter(blastNode);
+        still(*blast);
+        blast->setBursts({three});
+        blast->setLifetime(0.2f);
+        blast->setStartDelay(0.25f);
+        blast->setPlayMode(mh::ParticlePlayMode::Once);
+        blast->setDuration(0.1f);
+        Emitter::ParentParticles link;
+        link.enabled = true;
+        link.emitOn = Emitter::Feed::Death;
+        blast->setParentParticles(link);
+        blast->restart();
+        const auto step = [&]() {
+            rocket->update(0.1f, rocketNode->worldMatrix());
+            blast->update(0.1f, blastNode->worldMatrix());
+        };
+        CHECK(rocket->emitBurst(1) == 1);
+        step();
+        step();
+        CHECK(rocket->busy() && blast->busy());
+        step();
+        // The rocket is gone and done; the blast has nothing to show yet, and is not done.
+        CHECK(rocket->particleCount() == 0 && !rocket->busy());
+        CHECK(blast->particleCount() == 0 && blast->sourceCount() == 1 && blast->busy());
+        step();
+        CHECK(blast->particleCount() == 0 && blast->busy());
+        step();
+        CHECK(blast->particleCount() == 3 && blast->busy());
+        for (int i = 0; i < 6; ++i)
+        {
+            step();
+        }
+        CHECK(blast->particleCount() == 0 && blast->sourceCount() == 0 && !blast->busy());
+
+        // The fed one updated before the one that feeds it: the death is read a frame
+        // later, and it is not done in between.
+        blast->restart();
+        rocket->restart();
+        rocket->setPlaying(false);
+        const auto reversed = [&]() {
+            blast->update(0.1f, blastNode->worldMatrix());
+            rocket->update(0.1f, rocketNode->worldMatrix());
+        };
+        CHECK(rocket->emitBurst(1) == 1);
+        reversed();
+        reversed();
+        reversed();
+        CHECK(rocket->particleCount() == 0 && !rocket->busy() && blast->sourceCount() == 0 && blast->busy());
+        reversed();
+        CHECK(blast->sourceCount() == 1 && blast->busy());
+        // A fed emitter whose node is off is never updated: a death it will not read does
+        // not keep it from being done.
+        blast->restart();
+        rocket->restart();
+        rocket->setPlaying(false);
+        CHECK(rocket->emitBurst(1) == 1);
+        reversed();
+        reversed();
+        blastNode->setActive(false);
+        rocket->update(0.1f, rocketNode->worldMatrix());
+        CHECK(rocket->particleCount() == 0 && !blast->busy());
+    }
+}
+
 // An Effekseer effect read into our emitters: the text form and the packed one.
 namespace
 {
@@ -46687,6 +47375,7 @@ int main()
     testRubble();
     testRubbleHeapGround();
     testRubbleHeapEdges();
+    testRubbleHeapReview();
     testDestructibleEffects();
     testDrawToFarPlane();
     testLightShafts();
@@ -46804,6 +47493,7 @@ int main()
     testParticleRing();
     testParticleTree();
     testParticleTreeEvents();
+    testParticleTreeReview();
     testEffekseerImport();
     testParticleRotation3D();
     testPrefabPool();
@@ -46852,6 +47542,7 @@ int main()
     testFogFluid();
     testReactiveFog();
     testOverlapMovers();
+    testMoversOverMeshGround();
     testReactiveFogTrail();
     testPhysicsBlock();
     testPlanarBodies();

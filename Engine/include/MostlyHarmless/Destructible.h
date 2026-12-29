@@ -309,7 +309,8 @@ public:
     // The chunks that lie and reach into a box of the world fall again: what they lay on
     // there went lower or away (the heap of the scene's rubble, when it is ground). One
     // that had nothing taken from under it comes to rest again where it was. Returns how
-    // many fell; none past the limit of moving chunks.
+    // many fell; none past the limit of moving chunks. While its node is not active none
+    // falls: the box is kept, and asked again at the first update once it is.
     int wakeChunks(const vector3& low, const vector3& high, Node* by = nullptr);
     // The pieces a block breaks into (Fracture.h), in the space of the block's mesh: its
     // piece's own, or the cut mesh's. They are worked out the first time they are asked
@@ -559,6 +560,8 @@ private:
     bool m_chunkDamage = false;
     // Appended. Whether m_effectScene is still there.
     std::weak_ptr<void> m_effectSceneAlive;
+    // Appended. The boxes wakeChunks was given while the node was not active.
+    std::vector<std::pair<vector3, vector3>> m_wakeLater;
 };
 
 } // namespace mh

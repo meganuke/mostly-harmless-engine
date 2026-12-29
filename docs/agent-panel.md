@@ -1,0 +1,230 @@
+# Agent panel
+
+The editor has a window for working with a coding agent without leaving it: the agent runs in the project's folder, uses the editor's MCP tools, and its conversation is a panel beside the Inspector. This file says how the panel is used, which agents it starts and how, and how the code behind it is built.
+
+The editor talks to an agent over the Agent Client Protocol, version 1. Any agent that speaks it can be used. The agent is a program of the user's: the editor starts it and ends it, and the agent works with the account the user signed in with in the agent's own program.
+
+## Using it
+
+### The agents
+
+Settings → Agents... is where the user says which agents there are.
+
+- **Add** offers the agents the editor knows how to start (the table below) and "Another agent...", which is empty.
+- An agent has a name, a command, arguments and variables:
+
+| Field | Meaning |
+| --- | --- |
+| Name | What the panel shows. No two agents have the same name. |
+| Command | The agent's program: its path, or its name when its folder is in `PATH`. |
+| Arguments | With blanks between them. One with a blank in it goes between double quotes. |
+| Environment | Variables for the program, one `NAME=value` a line, set over the editor's own. |
+
+- Under the fields the window says where the command was found, or that it was not.
+- The agents are kept for the user on the computer, in `agents.json` beside the editor's list of projects, and not in the project:
+
+| System | Folder |
+| --- | --- |
+| Windows | `%APPDATA%\MostlyHarmless` |
+| macOS | `~/Library/Application Support/MostlyHarmless` |
+| Linux | `$XDG_CONFIG_HOME/MostlyHarmless`, or `~/.config/MostlyHarmless` |
+
+The agents the editor knows how to start, each by the command its makers give:
+
+| Name | Command |
+| --- | --- |
+| Claude | `npx -y @agentclientprotocol/claude-agent-acp` |
+| Codex | `npx -y @agentclientprotocol/codex-acp` |
+| Gemini CLI | `gemini --acp` |
+| GitHub Copilot CLI | `copilot --acp` |
+| Cursor | `cursor-agent acp` |
+| OpenCode | `opencode acp` |
+| Goose | `goose acp` |
+| Kiro | `kiro-cli acp` |
+| Junie | `junie --acp true` |
+| Mistral Vibe | `vibe-acp` |
+
+- The first two are adapters that `npx` fetches the first time they are asked for, so they need Node.js and the first start takes a while. The others are the agent's own program, which has to be installed.
+- A command changes with an agent's versions. The user's copy of an agent can be changed, and the editor installs and updates nothing.
+
+### The window
+
+View → Agent shows the panel. The first time it goes beside the Inspector; where the user puts it afterwards is kept with the rest of the layout. The agent goes on working while the panel is not shown, and ends when the editor closes.
+
+- **The agent and Start.** The list at the top chooses the agent that Start runs. Writing a message while no agent runs starts the chosen one, and the message goes to it when it is ready. "Stop agent" ends the agent's program; the conversation stays to be read, and Start begins a new one.
+- **Options.** Under the agent's name are the options the agent offers for the session, such as its mode, its model and how much it thinks: a list each, or a switch. They are the agent's, so they differ from one agent to another.
+- **Writing.** Enter sends, and Ctrl+Enter begins a new line. While the agent answers, the button is Stop, which asks it to stop what it is doing and keeps the agent. A message that begins with `/` lists the agent's commands that begin the same way.
+- **"Tell it what is selected".** With it on, a message goes with a line that says which scene is open and which node is selected, marked as context and not as a request. The line is not shown in the conversation.
+- **Tokens.** Once the agent tells, the bottom right shows how much of its context the session uses.
+
+### What the agent is given
+
+- The project's folder, where its program starts and its session works.
+- The editor's MCP server, the same one the project's `.mcp.json` names, on the port this editor listens on. The panel says so when the session has no tools of the editor's, and why: the editor's MCP server is off, `tools/mh_editor_mcp` of the engine's folder is not found, or `uv` is not found in `PATH`.
+- None of the editor's files and no terminal: the agent reads, writes and runs with its own tools.
+
+### The conversation
+
+| What | How it is shown |
+| --- | --- |
+| The user's messages | On a ground of their own. |
+| The agent's answer | Its Markdown as far as one letter of one weight goes: headings, lists, blocks of code and paragraphs. The marks of bold are left out; tables and links are shown as written. |
+| The agent's reasoning | Folded under "Thinking". |
+| A tool the agent uses | A line with its title and its state (waiting, running, done, failed, cancelled). Unfolded: the files it touches, what it gave back, a change as the lines taken out and put in, and its arguments. |
+| The agent's plan | A list of steps: done, in hand, to do. |
+| Notices | What the agent tells of itself, a turn that ended early, a message the agent could not take. |
+
+- A right click on a piece copies its text.
+- A change shows the lines that differ with two lines either side, and no more than 80 lines of each kind. A tool's output shows its first 6000 letters, and a line its first 16 000.
+
+### Leave
+
+When the agent asks before it uses a tool, the tool is shown unfolded with what it would do, and under it a button for each answer the agent offers, such as Allow, Always allow and Reject. The panel answers nothing by itself: the agent waits until the user chooses or stops the turn. What "always" covers is the agent's to remember.
+
+### Signing in
+
+An agent that wants a sign-in before it opens a session says so in the panel. A way to sign in that the agent carries out by itself is a button. Any other way is done in the agent's own program, after which the agent is started again.
+
+### When the agent ends
+
+The panel shows why: the program's exit code and the last line it wrote to its error stream, with the rest of what it wrote folded under it, and "Start again". A message that was waiting for the agent goes back to where it is written.
+
+## Inside
+
+| File in `Editor/src` | What it is |
+| --- | --- |
+| `AgentProcess` | Starts a program and holds its three pipes. |
+| `AgentClient` | Speaks the protocol and keeps the conversation. |
+| `AgentSettings` | The user's agents and how they are written to a file. |
+| `AgentPanel` | The two windows. It draws what the client keeps. |
+| `EditorAgent.cpp` | The editor's side: what the panel is told each frame, the font of the conversation, the file of the agents. |
+
+The first four depend on nothing of the editor's or the engine's. `AgentTests` checks the first three without a window (`docs/testing.md`).
+
+### AgentProcess
+
+`AgentProcess` starts a program with its standard input, output and error as pipes the editor holds. It knows nothing of what is said over them.
+
+`start` takes a `Launch`: the `program`, its `arguments` (each reaches the program whole), an `environment` set over the editor's own, and the `directory` it starts in.
+
+- A name alone is looked for in the folders of `PATH`: the `PATH` of `environment` when it has one, else the editor's. The folder the editor is in is not looked in.
+- A name with a folder in it is taken from `directory`.
+- On Windows the ending may be left out. `.com`, `.exe`, `.bat` and `.cmd` are tried in that order, so `npx` finds `npx.cmd`.
+- `findProgram` gives the file a name stands for by the same rules.
+- `start` returns false with the reason when the program is not found, the folder is not there or the system refuses.
+
+On Windows a `.bat` or `.cmd` file is run by `cmd.exe`, with every argument between quotes. An argument with a quote, a percent sign or a line break is refused, because `cmd.exe` would read it by its own rules; `start` then fails and nothing runs.
+
+What the program gets:
+
+- Its three standard streams, and no other handle of the editor's.
+- No window. On Windows the programs it starts share its hidden console, so they open none either.
+- On Windows, a job: the programs it starts end with it, and all of them end when the editor does, however the editor ends.
+- On Linux and macOS, a process group of its own, which `kill` ends. A program that leaves the group is not reached.
+
+| Call | What it does |
+| --- | --- |
+| `readOutput`, `readError` | Wait for bytes. They give 0 at the end of the stream, once the program is gone, and after `kill`. |
+| `write` | Waits until all of it is written. False when the program no longer reads. |
+| `closeInput` | Ends the program's standard input, which is how a program is asked to leave. |
+| `wait`, `exited` | Whether the program has ended, and its exit code. |
+| `kill` | Ends the program and what it started, and ends the reads and the write that wait. |
+| `close` | Lets go of the pipes and the program, ending it first if it still runs. |
+
+One thread may read the output, another the error stream and a third write and close the input, all at once. `start`, `kill` and `close` belong to the thread that owns the object, and `close` comes after the other threads are done with it. A write to a program that has gone fails; on Linux and macOS the `SIGPIPE` it raises is held back for the writing thread, so it does not end the editor.
+
+### AgentClient
+
+`AgentClient` is the editor's side of the protocol: JSON-RPC messages, one a line, on the program's standard input and output. It opens one session in the project's folder. Every call belongs to one thread. Three threads of its own read the output, read the error stream and write; `update()` takes what they read, so nothing the client holds changes between two calls of it.
+
+`start` takes `Settings`: the agent's `launch`, the `project` folder, the `mcpServers` the agent is told to start, and the editor's version. It returns false with the reason when the project folder is not there, an MCP server's program is not found or the agent's program cannot be started. Then, as `update()` is called:
+
+1. The client sends `initialize` with protocol version 1, its name (`mostly-harmless-editor`) and what it can do: switches among the options (`session.configOptions.boolean`) and notices (`session.notices`).
+2. An agent that answers with another version ends the conversation: the state is `Failed` and `error()` names both versions.
+3. The client sends `session/new` with the project's folder as `cwd` and the MCP servers. Each server is given by the full path of its program (`findProgram`), its arguments and its variables.
+4. With the session's id the state is `Ready`.
+
+| State | Meaning |
+| --- | --- |
+| `Stopped` | No program. |
+| `Starting` | The program runs and the session is not open yet. |
+| `SignIn` | The agent answered `session/new` or a prompt with "authentication required" (-32000) and offers ways to sign in. |
+| `Ready` | Waits for a prompt. |
+| `Working` | Answers a prompt. |
+| `Failed` | The program ended or the session did not open. `error()` says why. |
+
+What it keeps, with `revision()` going up at every change:
+
+| Call | What it gives |
+| --- | --- |
+| `items()` | The pieces of the conversation, in the order they began: `User`, `Agent`, `Thought`, `Tool`, `Plan`, `Notice`. A piece changes in place while the agent goes on with it. |
+| `permissions()` | What the agent waits for the user's word on, each with its choices (`allow_once`, `allow_always`, `reject_once`, `reject_always`) and the id of the tool it is about. |
+| `options()` | What the agent lets the user set: a choice among values, which may come in groups, or a switch. `category` is the agent's hint of what it is for (`mode`, `model`, `model_config`, `speed`, `thought_level`). |
+| `commands()` | The commands the agent takes as a prompt that begins with `/name`. |
+| `signInMethods()` | The ways to sign in the agent offers. |
+| `log()` | The last 200 lines of the program's error stream, and of what it wrote to its output that was no message. |
+| `stopReason()` | How the last turn ended. |
+| `usedTokens()`, `contextTokens()` | The session's context in use and its size, once the agent tells. |
+| `agentName()`, `agentVersion()`, `sessionId()` | What the agent said of itself, and the session. |
+
+- Pieces of one message are one `Agent` item; another message id, or anything in between, begins a new one.
+- An update of a tool changes only what it names, and a list it names takes the place of the one before.
+- A turn has one `Plan`: the agent sends the whole list again when a step changes.
+- The agent's modes of the older kind (`modes` in the answer to `session/new`) are one option with the id `mode`, set with `session/set_mode`. An agent that gives `configOptions` is taken by those.
+- An option of a kind the client does not know is left out.
+- A content block that is no text is kept as text: a link for a resource, `[image]`, `[audio]`.
+
+| Call | What it does |
+| --- | --- |
+| `prompt(text, error, note)` | Sends the user's text. Only when `Ready`. `note` goes to the agent before the text, as a piece of its own, and is not kept among the items. |
+| `cancel()` | Sends `session/cancel`, answers every permission the agent waits for as cancelled and marks the tools that were running as cancelled. The state stays `Working` until the agent ends the turn; what it still tells of a tool is taken. |
+| `answerPermission(key, choice)` | The user's answer: one of the permission's choices. |
+| `setOption(id, value)`, `setSwitch(id, on)` | Ask the agent to change an option. `options()` changes when the agent answers with the whole list. |
+| `signIn(method)` | Asks the agent to sign in by one of its methods. Only a method of type `agent` can be carried out. |
+| `stop(grace)` | Closes the program's input, gives it that many milliseconds to leave, then ends it and what it started. The conversation stays to be read. |
+
+A permission is never answered by the client on its own with a choice. It answers "cancelled" for the user in four cases: `cancel()`, a turn that ended with the question open, a question asked while no turn runs, and a question that names no tool or offers no choice.
+
+What does not belong to the conversation:
+
+- A request for anything but a permission is answered with "method not found" (-32601).
+- An update of a kind the client does not know, an update that names another session, a notification it does not know and an answer to nothing it asked are left alone.
+- A line of the output that is no JSON object goes to `log()`.
+- A line of more than 64 MB ends the conversation.
+- The user's own words that the agent sends back (`user_message_chunk`) are not shown a second time.
+
+When the program ends:
+
+- The end of the program's output ends the conversation: the state is `Failed`, and `error()` gives the exit code and the last line of the error stream.
+- A program that has ended while its output stays open, held by a program it started, is taken as ended 250 ms later.
+- A write the program does not take ends it the same way.
+- In each case the client ends what the program started and joins its threads before the state changes, so a `Failed` client holds no program.
+
+### AgentSettings
+
+`AgentSettings` is the list of `AgentProfile` (name, command, arguments, environment) and the name of the chosen one. `current()` gives the chosen agent, or the first when the chosen one is gone.
+
+- `agentSettingsToJson` and `agentSettingsFromJson` are the file's form: `{ "agents": [ { "name", "command", "arguments": [...], "environment": { "NAME": "value" } } ], "chosen": "name" }`. Reading takes what is well formed and leaves the rest out: an agent with no name or no command, a second agent of a name, a value of another kind.
+- `knownAgents()` is the table above.
+- `splitArguments` and `joinArguments` turn the Arguments field into a list and back. Inside double quotes a backslash keeps the quote or the backslash after it; anywhere else it is a backslash, as in a Windows path.
+- `splitEnvironment` and `joinEnvironment` do the same for the Environment field. A line with no `=` or no name is left out, and a name given twice keeps the last value.
+
+### AgentPanel
+
+`AgentPanel` owns the client and the settings and draws two windows, "Agent" and "Agents". The editor calls `draw(context)` once a frame whether the panel is shown or not, which is also where the client's `update()` is called.
+
+`AgentPanelContext` is what the editor tells it: the project's folder, the editor's version, the line about the selection, the font of the conversation, and a function that gives the MCP servers of a session when an agent is started.
+
+- `load` and `save` read and write the user's agents; the editor sets them to the `agents.json` file.
+- A message sent while no agent runs starts the chosen agent and waits in the panel until the state is `Ready`. If the agent does not start, the message goes back to the field.
+- A piece of the conversation that is off the window and has not changed keeps its height and is not laid out again.
+- The conversation stays at its end while the user is there, and is brought to it by a message sent and by a change of state.
+
+### The editor's side
+
+`EditorAgent.cpp` holds what ties the panel to the editor:
+
+- `setUpAgentPanel` runs once, after the interface is made. It sets the panel's `load` and `save`, and adds a second font, DejaVu Sans at 15 pixels, for the conversation: the interface's own font has only Latin-1, and an agent writes arrows, dashes and ticks. The font is the player's `ui/fonts/DejaVuSans.ttf`, looked for beside the game the editor packages and in the engine's `Content` folder. Without the file the conversation uses the interface's font.
+- `agentSelectionNote` writes the line about the open scene and the selected node, with the node's path as the MCP tools take it.
+- `agentMcpServers` gives the editor's server as `.mcp.json` does (`uv run --directory <engine>/tools/mh_editor_mcp python -m mh_editor_mcp`, with `MH_EDITOR_HOST` and `MH_EDITOR_PORT`), or says why not.
+- The panel is closed with the editor: `onShutDown` stops the agent before the interface is taken down.

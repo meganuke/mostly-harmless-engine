@@ -305,11 +305,13 @@ private:
     // or an edge, though it rises more than a step: as `slopes` of rubble_step.
     bool heapSlopes(int x, int z, int dx, int dz) const;
     // The heap's ground went lower or away in a box: the bodies there wake, and the box is
-    // kept for takeHeapLowered.
-    void heapWentDown(const vector3& low, const vector3& high);
+    // kept for takeHeapLowered unless keep is false.
+    void heapWentDown(const vector3& low, const vector3& high, bool keep = true);
     void levelHeap();
     void makeHeapSheet(std::size_t index);
-    void dropHeapSheets();
+    // lowered false: the sheets go with the world they were in (leaveWorld), the heap
+    // itself has not gone lower, and no box is kept for takeHeapLowered.
+    void dropHeapSheets(bool lowered = true);
     void heapStartsAgain();
     void takeHeap(GpuCompute* compute);
     bool m_heapSolid = false;

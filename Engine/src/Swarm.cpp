@@ -2175,7 +2175,8 @@ void Swarm::gatherMovers(PhysicsWorld& physics)
 {
     m_movers.clear();
     std::vector<Node*> nodes;
-    physics.overlapSphere(m_center, m_extents.length() + 1.f, nodes);
+    // The bounds of what moves: the ground of the map is not looked at.
+    physics.overlapMovers(m_center, m_extents.length() + 1.f, nodes);
     for (Node* node : nodes)
     {
         if (!node || static_cast<int>(m_movers.size()) >= kMaxMovers)

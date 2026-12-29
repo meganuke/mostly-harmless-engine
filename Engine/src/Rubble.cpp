@@ -211,7 +211,7 @@ int Rubble::heapSheets() const
     return count;
 }
 
-void Rubble::dropHeapSheets()
+void Rubble::dropHeapSheets(bool lowered)
 {
     const bool world = m_world && !m_worldAlive.expired();
     for (HeapSheet& sheet : m_heapSheets)
@@ -220,14 +220,14 @@ void Rubble::dropHeapSheets()
         {
             m_world->destroyCompound(sheet.compound);
             // What rested on it has nothing under it now.
-            heapWentDown(sheet.low, sheet.high);
+            heapWentDown(sheet.low, sheet.high, lowered);
         }
         sheet = HeapSheet{};
     }
     std::fill(m_heapMadeOf.begin(), m_heapMadeOf.end(), 0.f);
 }
 
-void Rubble::heapWentDown(const vector3& low, const vector3& high)
+void Rubble::heapWentDown(const vector3& low, const vector3& high, bool keep)
 {
     const vector3 margin{std::max(m_cell, 0.5f), 0.5f, std::max(m_cell, 0.5f)};
     const vector3 from = low - margin;
@@ -235,6 +235,10 @@ void Rubble::heapWentDown(const vector3& low, const vector3& high)
     if (m_world && !m_worldAlive.expired())
     {
         m_world->wakeBodiesInBox(from, to);
+    }
+    if (!keep)
+    {
+        return;
     }
     // Nobody may ever ask: past a few, one box round them all.
     if (m_heapLowered.size() >= 32)
@@ -261,7 +265,9 @@ void Rubble::leaveWorld()
 {
     if (heapSheets() > 0)
     {
-        dropHeapSheets();
+        // The heap is as high as it was and is ground again with the world: the chunks of
+        // a destructible that lie on it stay as they lie, and no box is kept for them.
+        dropHeapSheets(false);
         // Every sheet, from the heap as it was last read, when there is a world again.
         m_heapAll = true;
         m_heapPending = m_heapSolid && !m_heapRead.empty();

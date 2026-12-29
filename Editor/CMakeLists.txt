@@ -71,6 +71,7 @@ set(EDITOR_SOURCES
     src/EditorViewport.cpp
     src/EditorUi.cpp
     src/EditorContentBrowser.cpp
+    src/EditorAgent.cpp
     src/Editor.h
     src/ProjectLibrary.cpp
     src/ProjectLibrary.h
@@ -95,6 +96,14 @@ set(EDITOR_SOURCES
     src/McpHost.cpp
     src/McpHost.h
     src/McpCommands.cpp
+    src/AgentProcess.cpp
+    src/AgentProcess.h
+    src/AgentClient.cpp
+    src/AgentClient.h
+    src/AgentSettings.cpp
+    src/AgentSettings.h
+    src/AgentPanel.cpp
+    src/AgentPanel.h
     src/EditorRemoteDebug.cpp
     src/EditorRemoteDebug.h
     src/UiAtlasPack.cpp
@@ -149,6 +158,15 @@ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES
     src/McpHost.cpp
     src/McpHost.h
     src/McpCommands.cpp
+    src/AgentProcess.cpp
+    src/AgentProcess.h
+    src/AgentClient.cpp
+    src/AgentClient.h
+    src/AgentSettings.cpp
+    src/AgentSettings.h
+    src/AgentPanel.cpp
+    src/AgentPanel.h
+    src/EditorAgent.cpp
     src/EditorRemoteDebug.cpp
     src/EditorRemoteDebug.h
     src/UiAtlasPack.cpp
@@ -294,6 +312,30 @@ set_target_properties(BlendCook PROPERTIES
     FOLDER Editor
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin/Editor
 )
+
+# The tests of what the agent panel is built on (AgentProcess, AgentClient, AgentSettings). The
+# program plays the agent on the other side too, so they need none installed; they open no
+# window and do not link the editor.
+add_executable(AgentTests
+    tests/AgentTests.cpp
+    src/AgentProcess.cpp
+    src/AgentProcess.h
+    src/AgentClient.cpp
+    src/AgentClient.h
+    src/AgentSettings.cpp
+    src/AgentSettings.h
+)
+target_include_directories(AgentTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(AgentTests PRIVATE nlohmann_json::nlohmann_json)
+if (UNIX)
+    find_package(Threads REQUIRED)
+    target_link_libraries(AgentTests PRIVATE Threads::Threads)
+endif()
+if (MSVC)
+    target_compile_options(AgentTests PRIVATE /W4 /utf-8)
+endif()
+set_target_properties(AgentTests PROPERTIES FOLDER Editor)
+add_test(NAME AgentTests COMMAND AgentTests)
 
 # The launcher a distribution has in its base folder (tools/make_release.cmake copies it
 # there): the editor's icon, and it starts build/bin/Editor/<config>/Editor.exe beside it.

@@ -2174,6 +2174,24 @@ bool Destructible::chunkMoving(int index) const
 int Destructible::wakeChunks(const vector3& low, const vector3& high, Node* by)
 {
     Node* owner = node();
+    if (owner && !owner->activeInHierarchy())
+    {
+        // It is not updated while its node is off: a chunk woken now would never be laid
+        // down again. The box is kept for the update that comes when the node is on, a
+        // few of them and then one round them all.
+        if (m_wakeLater.size() >= 8)
+        {
+            std::pair<vector3, vector3> all = m_wakeLater.front();
+            for (const auto& box : m_wakeLater)
+            {
+                all.first = {std::min(all.first.x, box.first.x), std::min(all.first.y, box.first.y), std::min(all.first.z, box.first.z)};
+                all.second = {std::max(all.second.x, box.second.x), std::max(all.second.y, box.second.y), std::max(all.second.z, box.second.z)};
+            }
+            m_wakeLater.assign(1, all);
+        }
+        m_wakeLater.emplace_back(low, high);
+        return 0;
+    }
     if (!owner || !m_world || m_worldAlive.expired())
     {
         return 0;
@@ -2581,6 +2599,16 @@ void Destructible::update(Scene& scene, float dt, bool stepping)
         }
     }
     syncBody(scene, stepping);
+    // The boxes wakeChunks was given while the node was off, once it has a world to fall in.
+    if (!m_wakeLater.empty() && m_world && !m_worldAlive.expired())
+    {
+        std::vector<std::pair<vector3, vector3>> boxes;
+        boxes.swap(m_wakeLater);
+        for (const auto& box : boxes)
+        {
+            wakeChunks(box.first, box.second);
+        }
+    }
     // What was condemned comes off when its warning has run out.
     for (std::size_t i = 0; i < m_doomed.size();)
     {

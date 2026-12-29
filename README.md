@@ -57,6 +57,8 @@ the editor's MCP server, and the agent's first call is the `guide` tool.
 - An editor with undo and redo, copy and paste, prefabs, a 2D view, a content browser, a live
   preview that reloads the running game when the scene is saved, and editors for scenes, UI, materials,
   particles and 2D puppets.
+- A panel in the editor for working with a coding agent of the user's choice, which runs in the
+  project's folder with the editor's tools (`docs/agent-panel.md`).
 - An MCP server with more than a hundred tools, so an agent builds a game in the editor, and a
   guide it reads one topic at a time.
 - Packaging from the editor or from the command line: a development or an optimized package,
@@ -253,6 +255,10 @@ What is not built yet. Nothing here is scheduled.
 
 ### Editor
 
+- The agent panel: a conversation kept from one run of the editor to the next, the second
+  version of the protocol, pictures in a message, a change the user takes or refuses piece by
+  piece, an agent that works in a copy of the project, a sign-in of the kind done in a
+  terminal, and the panel shown again by itself when the editor starts.
 - An MCP tool to change projects.
 - Plugins.
 - The content browser: thumbnails, moving and renaming files, and a watch on the folder (it

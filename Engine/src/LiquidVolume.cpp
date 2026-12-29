@@ -332,7 +332,8 @@ void LiquidVolume::gatherMovers(PhysicsWorld& physics, float dt)
     const vector3 boxLow = boxMin();
     const vector3 boxHigh = boxMax();
     std::vector<Node*> nodes;
-    physics.overlapSphere(m_center, m_extents.length() + 1.f, nodes);
+    // The bounds of what moves: the ground in the box is not looked at.
+    physics.overlapMovers(m_center, m_extents.length() + 1.f, nodes);
     std::unordered_map<const Node*, vector3> seen;
     std::unordered_map<const Collider*, Seen> boxes;
     const float speed = speedToCells();

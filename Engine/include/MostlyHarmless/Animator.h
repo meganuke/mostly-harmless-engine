@@ -109,6 +109,11 @@ public:
     bool onEvent(const std::string& event);
 
     const AnimationClip* loadedClip() const { return m_loaded ? m_clipData.get() : nullptr; }
+    // The node the clip's paths begin at, whose nodes below it the clip poses: this
+    // Animator's node, or its parent when the Animator is a node beside the bones it moves
+    // and the clip's first path names one of the parent's children. The Animator's node
+    // while it has no clip. Reads the clip if it was not read yet.
+    Node* poseRoot();
 
     // Samples this clip onto the mesh skin. A missing clip leaves the bind pose.
     bool buildSkinPalette(const Mesh& mesh, std::vector<Matrix4>& palette);

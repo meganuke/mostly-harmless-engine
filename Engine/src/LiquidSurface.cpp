@@ -191,7 +191,8 @@ void LiquidSurface::gatherMovers(PhysicsWorld& physics, float dt)
     m_shapes.clear();
     m_floating = 0;
     std::vector<Node*> nodes;
-    physics.overlapSphere(m_center, std::sqrt(m_halfX * m_halfX + m_halfZ * m_halfZ) + 2.f, nodes);
+    // The bounds of what moves: the ground under the sheet is not looked at.
+    physics.overlapMovers(m_center, std::sqrt(m_halfX * m_halfX + m_halfZ * m_halfZ) + 2.f, nodes);
     std::unordered_map<const Node*, vector3> seen;
     for (Node* node : nodes)
     {

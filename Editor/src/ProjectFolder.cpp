@@ -721,6 +721,31 @@ bool readEditorHub(std::filesystem::path& lastProject, std::vector<std::filesyst
     return !lastProject.empty() || !recent.empty();
 }
 
+nlohmann::json readEditorUserFile(const char* name)
+{
+    std::ifstream file(editorHubFile().parent_path() / name);
+    if (!file)
+    {
+        return nlohmann::json::object();
+    }
+    nlohmann::json json = nlohmann::json::parse(file, nullptr, false);
+    return json.is_object() ? json : nlohmann::json::object();
+}
+
+bool writeEditorUserFile(const char* name, const nlohmann::json& json)
+{
+    const std::filesystem::path path = editorHubFile().parent_path() / name;
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    std::ofstream file(path, std::ios::trunc | std::ios::binary);
+    if (!file)
+    {
+        return false;
+    }
+    file << json.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) << '\n';
+    return static_cast<bool>(file);
+}
+
 bool relaunchEditor(
     const std::filesystem::path& projectRoot,
     unsigned short mcpPort,

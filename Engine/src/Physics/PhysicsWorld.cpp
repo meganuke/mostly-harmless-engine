@@ -2467,7 +2467,9 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
         return true;
     }
 
-    // The floor given for the height nearest a point: far below when none was given.
+    // The lowest of the floors given for the four heights round a point: far below when
+    // none was given. The lowest and not the nearest: on a hillside the nearest height
+    // stands over the ground of what is downhill of it, by more the larger the cells.
     static float sheetFloor(const CompoundRecord& record, const float* floors, float x, float z)
     {
         if (!floors || record.sheetSide <= 0)
@@ -2475,9 +2477,17 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
             return -1.0e30f;
         }
         const int last = record.sheetSide - 1;
-        const int column = std::clamp(static_cast<int>(std::floor((x - record.sheetOrigin.x) / record.sheetSpacing + 0.5f)), 0, last);
-        const int row = std::clamp(static_cast<int>(std::floor((z - record.sheetOrigin.z) / record.sheetSpacing + 0.5f)), 0, last);
-        return floors[static_cast<std::size_t>(row) * static_cast<std::size_t>(record.sheetSide) + static_cast<std::size_t>(column)];
+        const int column = std::clamp(static_cast<int>(std::floor((x - record.sheetOrigin.x) / record.sheetSpacing)), 0, std::max(last - 1, 0));
+        const int row = std::clamp(static_cast<int>(std::floor((z - record.sheetOrigin.z) / record.sheetSpacing)), 0, std::max(last - 1, 0));
+        float lowest = 1.0e30f;
+        for (int j = row; j <= std::min(row + 1, last); ++j)
+        {
+            for (int i = column; i <= std::min(column + 1, last); ++i)
+            {
+                lowest = std::min(lowest, floors[static_cast<std::size_t>(j) * static_cast<std::size_t>(record.sheetSide) + static_cast<std::size_t>(i)]);
+            }
+        }
+        return lowest;
     }
 
     int liftOntoSheet(std::uint32_t id, const float* floors)
@@ -2513,6 +2523,27 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
             bool ShouldCollideLocked(const JPH::Body& candidate) const override
             {
                 return !candidate.IsSensor() && !world->sheetFromUser(candidate.GetUserData());
+            }
+        };
+        // What the way up goes into: something over the body. What it rests on, a little
+        // sunk into it as a body at rest is, and what it leans against are met where the
+        // way begins and are not in it. The places are given from the body's middle.
+        class Over final : public JPH::CastShapeCollector
+        {
+        public:
+            bool met = false;
+            void AddHit(const JPH::ShapeCastResult& hit) override
+            {
+                // The axis is the way the other body leaves this one by: up, for one over
+                // it. Of two that only touch that way is not known and the cast's own is
+                // given: there, over it is what it touches above its middle.
+                const float length = hit.mPenetrationAxis.Length();
+                const bool upward = length > 1.0e-6f && hit.mPenetrationAxis.GetY() > 0.2f * length;
+                if (upward && (hit.mFraction > 0.f || hit.mContactPointOn2.GetY() > 0.f))
+                {
+                    met = true;
+                    ForceEarlyOut();
+                }
             }
         };
         // What a joint holds stays where the joint has it: a door on its hinge.
@@ -2622,13 +2653,16 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
                 const JPH::ObjectLayer layer = body->GetObjectLayer();
                 const JPH::RShapeCast cast = JPH::RShapeCast::sFromWorldTransform(
                     body->GetShape(), JPH::Vec3::sReplicate(1.f), body->GetCenterOfMassTransform(), JPH::Vec3(0.f, up, 0.f));
-                // What it rests on is behind the way up, and is not met.
-                const JPH::ShapeCastSettings settings;
-                JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> blocked;
+                // Of what it is sunk into at the start the way out is asked for: without
+                // it that is given as the way of the cast, and what holds the body up
+                // would be taken for something over it.
+                JPH::ShapeCastSettings settings;
+                settings.mReturnDeepestPoint = true;
+                Over blocked;
                 m_system.GetNarrowPhaseQueryNoLock().CastShape(
                     cast, settings, cast.mCenterOfMassStart.GetTranslation(), blocked,
                     m_system.GetDefaultBroadPhaseLayerFilter(layer), m_system.GetDefaultLayerFilter(layer), above);
-                if (blocked.HadHit())
+                if (blocked.met)
                 {
                     continue;
                 }

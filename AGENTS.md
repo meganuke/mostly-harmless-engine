@@ -11,7 +11,7 @@ engine works in a project folder, which has its own `AGENTS.md`, and reads the g
 | --- | --- |
 | `Engine/` | `MostlyHarmless` (the engine DLL). Public API in `Engine/include/MostlyHarmless/`, sources in `Engine/src/`, shaders in `Engine/shaders/`, tests in `Engine/tests/` |
 | `Engine/src/Render/` | The three render backends: `OpenGL/`, `Vulkan/`, `WebGpu/` |
-| `Editor/` | `Editor.exe`. ImGui interface; its MCP commands are in `Editor/src/Mcp*.cpp` |
+| `Editor/` | `Editor.exe`. ImGui interface; its MCP commands are in `Editor/src/Mcp*.cpp`, its agent panel in `Editor/src/Agent*.cpp` and `EditorAgent.cpp`, its tests in `Editor/tests/` |
 | `Game/` | `Game.exe`, the player: loads a project and runs it |
 | `Web/` | The browser player (Emscripten, WebGPU) |
 | `Bench/` | `Bench`, timed and correctness scenes that need a GPU |
@@ -35,12 +35,13 @@ cmake --build --preset debug --target Editor Game
 ```
 
 - Always name the targets: `MostlyHarmless`, `EngineTests`, `Editor`, `Game`, `Bench`,
-  `BlendCook`, `MostlyHarmlessWebGpu`, `EditorLauncher`.
+  `BlendCook`, `MostlyHarmlessWebGpu`, `EditorLauncher`, `AgentTests`.
 - Do not build everything in Release. That runs the `EngineRelease` step, which also builds
   Debug, compiles the engine for the browser and replaces the content of `../MHEngineRelease`
   (`docs/release.md`).
-- Output is under `build/bin/`: `build/bin/<Config>/` for the engine DLL and `EngineTests`,
-  `build/bin/Editor/<Config>/`, `build/bin/Game/<Config>/`, `build/bin/Bench/<Config>/`.
+- Output is under `build/bin/`: `build/bin/<Config>/` for the engine DLL, `EngineTests` and
+  `AgentTests`, `build/bin/Editor/<Config>/`, `build/bin/Game/<Config>/`,
+  `build/bin/Bench/<Config>/`.
 - A running editor or game keeps its executable and DLLs locked. If a link fails because a file
   is in use, say so; do not close the user's programs.
 - Do not edit engine sources while a web build (`Editor.exe --build-web`) is compiling: a build
@@ -57,7 +58,14 @@ build/bin/Debug/EngineTests.exe
 
 It prints `EngineTests passed` or the checks that failed. Add a test to
 `Engine/tests/EngineTests.cpp` for what you change when it can be checked without a window.
-`docs/testing.md` covers `EngineTests` and `Bench`.
+
+`build/bin/Debug/AgentTests.exe` does the same for what the editor's agent panel is built on
+(`AgentProcess`, `AgentClient` and `AgentSettings` in `Editor/src`, `docs/agent-panel.md`): it
+prints `AgentTests passed`, and its tests are in `Editor/tests/AgentTests.cpp`. It links neither
+the engine nor the editor, so it builds and runs while an editor is open. The panel's windows
+(`AgentPanel`) are not checked by it.
+
+`docs/testing.md` covers `EngineTests`, `AgentTests` and `Bench`.
 
 To try a change in a running program:
 

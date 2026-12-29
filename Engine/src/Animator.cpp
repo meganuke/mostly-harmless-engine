@@ -571,6 +571,16 @@ void Animator::stop()
     m_fireAtCursor = false;
 }
 
+Node* Animator::poseRoot()
+{
+    Node* owner = node();
+    if (!owner || !ensureLoaded() || !m_clipData)
+    {
+        return owner;
+    }
+    return poseRootForClip(*owner, *m_clipData);
+}
+
 bool Animator::ensureLoaded()
 {
     if (m_loaded)

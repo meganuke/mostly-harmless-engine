@@ -117,6 +117,8 @@ public:
     void gridSize(int& x, int& z) const;
     // How many dynamic bodies the water pushed at the last update.
     int floatingCount() const { return m_floating; }
+    // How many characters and moving bodies it met at the last update.
+    int moverCount() const { return static_cast<int>(m_shapes.size()); }
 
     // Asks for every cell's height as it is now; they arrive some frames later. False when
     // the last request has not arrived yet or nothing is simulated.

@@ -147,8 +147,8 @@ Each event has `by`, the node given with the damage that caused it. `docs/destru
 
 - There is ground only where rubble lies 10 cm deep or more, with a foot one cell of the heap's map (half a metre or more) out. Nothing is added to the world anywhere else.
 - The ground follows the heap as the pieces come to rest, a few times a second, and what the heap rises round is put on top of it, unless something is over it or a joint holds it. What is under the heap passes up through it.
-- Where the heap goes lower or away, what lay on it comes down, the chunks of a destructible that lie there as well.
-- The heap is in the world with the scene's bodies: not while the scene's physics is off, and not while the scene is stopped in a world it shares.
+- Where the heap goes lower or away, what lay on it comes down, the chunks of a destructible that lie there as well. Those of a destructible whose node is not active come down when the node is active again.
+- The heap is in the world with the scene's bodies: not while the scene's physics is off, and not while the scene is stopped in a world it shares. The chunks that lie on it stay as they lie meanwhile.
 - A behaviour tells the heap from the rest with `scene.rubble().isHeap(hit.compound)` on a ray's `PhysicsHit`; the hit's node is the scene's root.
 - `scene.rubble().clear()` and loading another scene take the ground away with the pieces.
 - Check it in the running game: `play_game`, break something, then `get_game_state` or a picture. `get_scene_state` answers `rubble`: `solid` and `layer`.

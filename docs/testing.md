@@ -1,6 +1,6 @@
 # Testing
 
-This file covers the two automatic test programs of the engine: `EngineTests`, which checks that the engine is correct, and `Bench`, which builds scenes in code, measures them and checks them against a bar. It says what each one covers, how to run it and what it writes.
+This file covers the three automatic test programs of the engine: `EngineTests`, which checks that the engine is correct, `AgentTests`, which checks what the editor's agent panel is built on, and `Bench`, which builds scenes in code, measures them and checks them against a bar. It says what each one covers, how to run it and what it writes.
 
 ## EngineTests
 
@@ -28,7 +28,7 @@ This file covers the two automatic test programs of the engine: `EngineTests`, w
 | Characters with expressions | Expression rigs, their deformers, clips and voice, puppet assets, layers, shapes and wrap. |
 | Particles | Colliders, prefabs and sub-emitters, curves, forces, ribbons, rings, the emitter tree, render modes, materials, noise and trails, the Effekseer importer. |
 | Physics | Collision layers, interpolation, the fixed step, joints, rag dolls, planar bodies, one-way platforms, overlap of moving bodies. |
-| Swarm and liquids | The swarm map, swarm rag doll rigs and meshes, navigation areas of the swarm, liquid ground, the shore of a liquid surface. |
+| Swarm and liquids | The swarm map, swarm rag doll rigs and meshes, navigation areas of the swarm, liquid ground, the shore of a liquid surface, what moves over a floor of many triangles. |
 | Navigation and dungeons | Navigation, avoidance, the navigation mesh and its links, the dungeon builder (rooms, tiles, caves, missions, doors, pieces, learned levels, floors, populate), the city builder. |
 | 2D | `world2d` scenes, tilemap grids, large tile maps in parts, terrains, animated tiles, tiles laid another way in their cell, maps of several layers, a layer's name and a layer that is not drawn, slopes (their shapes as a cell lays them, the collider's outline with a rise as one face, a ball let go down a long rise in the physics world, a slope laid, turned over and taken away after the body was made, a box moved over rises, slabs and ceilings without it, one two tiles wide, one pushed at an upright side from a map anywhere in the world, upright or too steep faces inside a cell met slow and fast by boxes of several widths, and the meshes of a map changed a tile at a time against those of a map made anew from the same cells), tile collision (boxes, a body in the physics world, the boxes of a large map in pieces, a body sliding over the pieces' edges, a map that grows into pieces, the pieces cooked when a tile changes, a collider made of a mesh in pieces, a box moved without it), sprite clips, a sprite's pivot and the events of its clips, sprite effects, filled sprites. |
 | UI | Sliders, tweens, clipping, text shaping with HarfBuzz, modal documents, toggle groups, UI colour effects, localized widgets, anchors against a parent and layouts. |
@@ -54,6 +54,45 @@ An environment variable makes `EngineTests` do one job and exit, without running
 | `MH_PIECES_DUMP="seed width height rooms emptyWeight"` | Prints a level made of the road pieces of the tests. |
 | `MH_CAVE_DUMP="seed width height rooms fill smooth tunnel"` | Prints a cave level. |
 | `MH_LEARN_DUMP="seed width height rooms"` | Prints a level learned from the example of the tests. |
+
+## AgentTests
+
+`AgentTests` is one executable built from `Editor/tests/AgentTests.cpp` and what it checks of the agent panel (`docs/agent-panel.md`): `AgentProcess`, `AgentClient` and `AgentSettings`. It links neither the editor nor the engine, opens no window and needs no agent installed: the same program, started again by the tests, plays the agent on the other side of the pipes and answers by a script. The panel's windows are not checked by it.
+
+### Run it
+
+- Run the executable with no arguments, or run `ctest` in the build folder: the test is registered there as `AgentTests`.
+- When every check passes it prints `AgentTests passed` and exits with 0.
+- When a check fails it prints the line of each failed check and their count, and exits with 1.
+- It makes and removes the folder `mh-agent-tests` in the temporary folder.
+
+### What it covers
+
+| Area | What is checked |
+| --- | --- |
+| The user's agents | A line of arguments split and joined back (blanks, quotes, an empty one, the backslashes of a path); variables a line each; the agents the editor knows; the settings written and read back; a file that is not well formed, of which the rest is taken; a chosen agent that is gone; a name no other agent has. |
+| Starting a program | A program that is not there and a folder that is not there; what is written comes back and the error stream is its own; the end of the input makes the program leave, with its exit code; thirteen arguments (spaces, quotes, backslashes, an empty one, signs a shell reads, letters outside ASCII) reach the program as they are, with its folder and its variables; a program that does not leave is ended and the read that waited ends with it; a name alone found in `PATH`. On Windows also a name without its ending, a batch file found by its name with nine arguments through `cmd.exe`, and the three kinds of argument a batch file is refused. |
+| A conversation | The greeting and the session; the agent's name; options (a choice, a choice in groups, one that depends on another, a switch, a kind left out) and commands told before the session's id; a turn whose pieces make one message and a second message; a prompt refused while one runs and an empty one. |
+| Tools and permissions | A tool with its place in a file, its arguments and the diff that came with the question; a choice that is not offered; leave given, and the tool's result and the plan changed in place; leave refused; a second turn's own plan. |
+| Cancelling | While the agent waits for leave (it is told the turn was cancelled and answered that the question was) and while a tool runs (what the agent tells of the tool afterwards is taken); a question left open at the end of a turn and one asked with no turn running. |
+| What the agent is started with | Its folder, the session's folder, its arguments, the client's name, version and what it says it can do; an MCP server given by its name alone and told by its full path, with its arguments and variables; lines that end with a carriage return; what the editor tells with a message, sent before the user's words and not shown. |
+| What is not of the conversation | A line that is no message, an array, an update of an unknown kind, an update of another session, an unknown notification, an answer to nothing asked and a request the client does not offer; a notice and the session's use of its context; a message of three million letters on one line. |
+| Turns that go wrong | An error in place of an answer, a turn ended at its limit, and the turn after them. |
+| Options | Values that are not offered; a choice set, with the option that depended on it gone; a switch; an option the agent changes by itself; the agent's modes of the older kind as one option. |
+| Ends | A program that ends in a turn (the code, its last line, and a new start with nothing kept); one that ends while a program it started holds its output open, and that program ended too; a stop that lets the agent leave by itself and ends what it started; a program that neither answers nor leaves; a client let go of while its program runs; another version of the protocol; a program that is no agent. |
+| Signing in | The ways offered; one that is done in a terminal; a try that does not go through and one that does; an agent that wants a sign-in and offers no way. |
+
+### Other modes
+
+The tests start the program again with one of these, to have something to talk to. They are of no use by hand.
+
+| Argument | What the program does |
+| --- | --- |
+| `--agent <script>` | Plays an agent: `basic`, `crlf` (lines that end with a carriage return), `auth`, `auth-none`, `modes`, `v2` (answers with version 2), `silent` (never answers, and stays when its input ends). |
+| `--echo` | Writes back each line it reads and ends with code 7 when its input ends. |
+| `--arguments ...` | Prints its arguments, its folder and the variable `MH_AGENT_TEST` as JSON. |
+| `--say <text>` | Prints the text and ends with code 5. |
+| `--sleep` | Waits a minute. |
 
 ## Bench
 

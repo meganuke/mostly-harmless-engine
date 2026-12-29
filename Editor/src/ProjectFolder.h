@@ -1,5 +1,7 @@
 #pragma once
 
+#include <nlohmann/json_fwd.hpp>
+
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -85,6 +87,11 @@ bool pathIsInsideDirectory(const std::filesystem::path& child, const std::filesy
 // Reads the editor hub. Missing file → false. Drops entries whose folder is gone.
 bool readEditorHub(std::filesystem::path& lastProject, std::vector<std::filesystem::path>& recent);
 void rememberProject(const std::filesystem::path& root);
+
+// A file of the user's that the editor keeps beside its list of projects, outside every
+// project. Reading gives an empty object when the file is missing or is no JSON object.
+nlohmann::json readEditorUserFile(const char* name);
+bool writeEditorUserFile(const char* name, const nlohmann::json& json);
 
 // Starts another Editor.exe on projectRoot. The child gets --wait-pid for this process,
 // and --mcp-port when mcpPort is not 0; with 0 it takes the port from the project's

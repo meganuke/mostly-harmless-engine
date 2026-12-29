@@ -1,0 +1,142 @@
+// The editor's side of the agent panel (AgentPanel): what the panel is told of the project,
+// the font the conversation is written in, and where the user's agents are kept.
+
+#include "Editor.h"
+
+#include "ProjectFolder.h"
+
+#include "MostlyHarmless/Log.h"
+#include "MostlyHarmless/Node.h"
+#include "MostlyHarmless/Paths.h"
+
+#include <imgui.h>
+
+#include <system_error>
+
+namespace
+{
+// Beside the editor's list of projects, outside every project.
+const char* const kAgentSettingsFile = "agents.json";
+
+std::string nodePathOf(const mh::Node& node)
+{
+    std::vector<const mh::Node*> chain;
+    for (const mh::Node* current = &node; current; current = current->parent())
+    {
+        chain.push_back(current);
+    }
+    std::string path;
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it)
+    {
+        if (!path.empty())
+        {
+            path.push_back('/');
+        }
+        path += (*it)->name();
+    }
+    return path;
+}
+} // namespace
+
+void Editor::setUpAgentPanel()
+{
+    m_agentPanel.load = []() { return agentSettingsFromJson(readEditorUserFile(kAgentSettingsFile)); };
+    m_agentPanel.save = [](const AgentSettings& settings) {
+        if (!writeEditorUserFile(kAgentSettingsFile, agentSettingsToJson(settings)))
+        {
+            mh::logError("Could not write the agents' settings (%s)", kAgentSettingsFile);
+        }
+    };
+
+    // The interface's own font stays the first: everything but the conversation is drawn
+    // with it. The second has the signs an agent writes with that the first lacks (arrows,
+    // dashes, ticks, letters beyond Latin-1); without its file the conversation uses the first.
+    ImGuiIO& io = ImGui::GetIO();
+    io.Fonts->AddFontDefault();
+    static const ImWchar kRanges[] = {0x0020, 0x024F, 0x0370, 0x03FF, 0x0400, 0x04FF, 0x2000, 0x206F, 0x20A0,
+                                      0x20BF, 0x2100, 0x214F, 0x2190, 0x21FF, 0x2200, 0x22FF, 0x2300, 0x23FF,
+                                      0x2500, 0x25FF, 0x2600, 0x26FF, 0x2700, 0x27BF, 0};
+    std::vector<std::filesystem::path> places;
+    // The font the player ships with: beside the game the editor packages, and in the sample
+    // project of a checkout.
+    const std::filesystem::path editorDir = BehaviourModule::editorExecutableDirectory();
+    if (!editorDir.empty())
+    {
+        places.push_back(
+            editorDir.parent_path().parent_path() / "Game" / editorDir.filename() / "ui" / "fonts" / "DejaVuSans.ttf");
+    }
+    if (const std::filesystem::path engine = engineRepoRoot(); !engine.empty())
+    {
+        places.push_back(engine / "Content" / "ui" / "fonts" / "DejaVuSans.ttf");
+    }
+    for (const std::filesystem::path& place : places)
+    {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(place, ec))
+        {
+            m_agentFont = io.Fonts->AddFontFromFileTTF(pathToUtf8(place).c_str(), 15.f, nullptr, kRanges);
+            break;
+        }
+    }
+}
+
+std::string Editor::agentSelectionNote()
+{
+    std::string scene = pathToUtf8(m_scenePath.filename());
+    if (scene.empty())
+    {
+        scene = "scene.json";
+    }
+    std::string note = "From the editor, for context (this is not a request): ";
+    note += m_prefabEdit ? "a prefab is open for editing" : ("the open scene is " + scene);
+    if (m_selected)
+    {
+        note += "; the selected node is " + nodePathOf(*m_selected) + ".";
+    }
+    else
+    {
+        note += "; no node is selected.";
+    }
+    return note;
+}
+
+std::vector<AgentClient::McpServer> Editor::agentMcpServers(std::string& note)
+{
+    note.clear();
+    if (!m_mcp.listening())
+    {
+        note = "The editor's MCP server is off, so this session has none of the editor's tools.";
+        return {};
+    }
+    const std::filesystem::path engine = engineRepoRoot();
+    const std::filesystem::path sidecar = engine / "tools" / "mh_editor_mcp";
+    std::error_code ec;
+    if (engine.empty() || !std::filesystem::is_directory(sidecar, ec))
+    {
+        note = "This session has none of the editor's tools: tools/mh_editor_mcp of the engine's folder is not found.";
+        return {};
+    }
+    if (AgentProcess::findProgram("uv").empty())
+    {
+        note = "This session has none of the editor's tools: uv, which runs them, is not found in PATH.";
+        return {};
+    }
+    // The same server the project's .mcp.json names, on the port this editor listens on.
+    AgentClient::McpServer server;
+    server.name = kProjectMcpServerName;
+    server.command = "uv";
+    server.arguments = {"run", "--directory", sidecar.generic_u8string(), "python", "-m", "mh_editor_mcp"};
+    server.environment = {{"MH_EDITOR_HOST", "127.0.0.1"}, {"MH_EDITOR_PORT", std::to_string(m_mcp.port())}};
+    return {server};
+}
+
+void Editor::drawAgentPanel()
+{
+    AgentPanelContext context;
+    std::error_code ec;
+    context.project = std::filesystem::absolute(mh::contentDir(), ec);
+    context.selection = agentSelectionNote();
+    context.textFont = m_agentFont;
+    context.mcpServers = [this](std::string& note) { return agentMcpServers(note); };
+    m_agentPanel.draw(context);
+}

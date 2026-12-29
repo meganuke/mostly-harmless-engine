@@ -9,6 +9,7 @@
 #include "MostlyHarmless/Image.h"
 #include "MostlyHarmless/Matrix4.h"
 #include "MostlyHarmless/Vector3.h"
+#include "AgentPanel.h"
 #include "BehaviourModule.h"
 #include "McpHost.h"
 #include "PrimitiveMesh.h"
@@ -313,6 +314,14 @@ private:
     // files of one folder. Off until View, Content browser turns it on.
     void drawContentBrowser();
     void refreshContentBrowser();
+    // The agent panel (EditorAgent.cpp, AgentPanel): a conversation with a coding agent that
+    // works in the project's folder. Off until View, Agent turns it on.
+    void setUpAgentPanel();
+    void drawAgentPanel();
+    // What the agent is told of the editor with a message: the open scene and the selection.
+    std::string agentSelectionNote();
+    // The editor's own MCP server as a session of the agent is given it; note says why not.
+    std::vector<AgentClient::McpServer> agentMcpServers(std::string& note);
     // Opens a world scene of the project by its file, as File, Open Scene does after the dialog.
     void openScenePath(const std::filesystem::path& path);
     void drawPrefabsPanel();
@@ -609,7 +618,7 @@ private:
     // number of its own.
     void closeHistoryStep();
     // The inspector wrote the pose of this Animator's clip in this frame, which is no edit.
-    void notePreviewPose(const mh::Animator& animator);
+    void notePreviewPose(mh::Animator& animator);
     // What an MCP command answers as dirty. What the frame's earlier commands changed is
     // made a step of the history first: the history is what tells a moved node from one
     // that playback moves.
@@ -966,6 +975,10 @@ private:
     bool m_behavioursDockPlaced = false;
     bool m_prefabsDockPlaced = false;
     bool m_uiAtlasDockPlaced = false;
+    bool m_agentDockPlaced = false;
+    AgentPanel m_agentPanel;
+    // The font of the conversation; null when its file is not found.
+    ImFont* m_agentFont = nullptr;
     int m_newSceneKind = 0; // 0=world3d, 1=world2d, 2=ui
     // Inspector brush for the open tilemap. Not saved.
     int m_tilemapBrush = 0;

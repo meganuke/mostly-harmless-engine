@@ -2237,6 +2237,7 @@ bool Editor::onStart()
     io.ConfigWindowsMoveFromTitleBarOnly = true;
     io.IniFilename = "editor.ini";
     ImGui::StyleColorsDark();
+    setUpAgentPanel();
     ImGui_ImplSDL2_InitForOpenGL(window().native(), SDL_GL_GetCurrentContext());
     if (!ImGui_ImplOpenGL3_Init("#version 330"))
     {
@@ -2417,6 +2418,7 @@ bool Editor::onUpdate()
     drawBehaviourLibrary();
     drawInspector();
     drawRemoteDebugWindow();
+    drawAgentPanel();
     drawViewport();
     flushHierarchyEdits();
     flushUiEdits();
@@ -2609,6 +2611,15 @@ void Editor::drawDockspace()
             {
                 m_openSceneSettings = true;
             }
+            if (ImGui::MenuItem("Agents..."))
+            {
+                m_agentPanel.openSettings();
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("The coding agents you work with and how each is started. Kept for you on this\n"
+                                  "computer, not in the project.");
+            }
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("UI"))
@@ -2699,6 +2710,12 @@ void Editor::drawDockspace()
             {
                 ImGui::SetTooltip("The project's folder as a tree, and the files of a folder: open a scene, add a prefab,\n"
                                   "select what the library holds, reveal a file.");
+            }
+            ImGui::MenuItem("Agent", nullptr, &m_agentPanel.open);
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("A conversation with a coding agent that works in the project's folder and uses the\n"
+                                  "editor's tools. Settings, Agents says which agents there are.");
             }
             ImGui::MenuItem("Live preview", nullptr, &remoteDebugLivePreview());
             if (ImGui::IsItemHovered())
@@ -3027,6 +3044,18 @@ void Editor::drawDockspace()
                 }
                 m_prefabsDockPlaced = true;
             }
+        }
+    }
+    // The first time the agent panel is shown it goes beside the Inspector. Where the user
+    // put it since is kept with the rest of the layout.
+    if (!m_agentDockPlaced && m_agentPanel.open)
+    {
+        m_agentDockPlaced = true;
+        const ImGuiWindow* inspector = ImGui::FindWindowByName("Inspector");
+        if (inspector && inspector->DockId != 0 && !ImGui::FindWindowByName("Agent") &&
+            !ImGui::FindWindowSettingsByID(ImHashStr("Agent")))
+        {
+            ImGui::DockBuilderDockWindow("Agent", inspector->DockId);
         }
     }
     if (!m_uiAtlasDockPlaced)
@@ -14459,14 +14488,16 @@ bool Editor::uncommittedNodeEdit(const nlohmann::json& nodes) const
     return !historyNodesSame(held, before, reader);
 }
 
-void Editor::notePreviewPose(const mh::Animator& animator)
+void Editor::notePreviewPose(mh::Animator& animator)
 {
     m_historyPoseWrite = true;
     m_historyPoseChain.clear();
-    // From the Animator's node up to the root, then down: at each step, which of the
-    // children the scene's export writes (Scene::exportNode leaves the runtime ones out).
+    // From the node the clip poses from up to the root, then down: at each step, which of
+    // the children the scene's export writes (Scene::exportNode leaves the runtime ones
+    // out). That node is the Animator's, or its parent when the Animator was made beside
+    // the bones it moves: the bones are then its siblings, not under it.
     std::vector<const mh::Node*> up;
-    for (const mh::Node* node = animator.node(); node && node->parent(); node = node->parent())
+    for (const mh::Node* node = animator.poseRoot(); node && node->parent(); node = node->parent())
     {
         up.push_back(node);
     }
@@ -19068,6 +19099,7 @@ void Editor::onEvent(const void* nativeEvent)
 
 void Editor::onShutDown()
 {
+    m_agentPanel.shutdown();
     shutdownRemoteDebug();
     waitTextureCompression();
     if (m_buildGamePackage && m_buildGamePackage->thread.joinable())
