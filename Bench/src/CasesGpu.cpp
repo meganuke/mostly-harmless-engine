@@ -14517,7 +14517,12 @@ CaseResult runT66(Session* session)
         }
     };
     const int framesBeforeBroken = frames;
-    if (!(refused && whole == 0))
+    // Only a renderer that uploads on the frame thread alone refuses to read a scene on
+    // another, and it says that and nothing else. A load that fails for any other reason,
+    // or on a renderer that does read on another thread, is a load that failed.
+    const bool frameThreadOnly = session->type() == mh::RendererType::WebGPU && refused && whole == 0 && came == 1 &&
+                                 said == "this renderer cannot upload off the main thread";
+    if (!frameThreadOnly)
     {
         const double brokenStart = seconds();
         const bool brokenQueued = askBroken();
@@ -14528,11 +14533,11 @@ CaseResult runT66(Session* session)
         }
     }
 
-    if (refused && whole == 0)
+    if (frameThreadOnly)
     {
         // A renderer that uploads on the frame thread only says so, and reads nothing here.
         result.check(
-            !said.empty() && !kept,
+            !kept,
             "load thread",
             "this renderer does not read a scene on another thread, and says so: " + said);
     }
@@ -14542,7 +14547,8 @@ CaseResult runT66(Session* session)
             queued && came == kLoads && whole == kLoads && !refused,
             "loads",
             std::to_string(came) + " of " + std::to_string(kLoads) + " levels were handed over, " + std::to_string(whole) +
-                " of them with their " + std::to_string(kPictures) + " pictures, in " + num(tookMs) + " ms");
+                " of them with their " + std::to_string(kPictures) + " pictures, in " + num(tookMs) + " ms" +
+                (refused ? "; one was handed over as failed: " + (said.empty() ? std::string("with no reason given") : said) : std::string()));
         result.check(
             pictures && frames >= kLoads && dropped >= frames - 1,
             "frames",

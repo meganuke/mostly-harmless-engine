@@ -3862,7 +3862,7 @@ The command types are `ping`, `stats`, `log`, `frame`, `set_frame`, `list_nodes`
 - `{"type": "log", "after": n}` reads the log.
 - `{"type": "input", ...}` replaces the next device sample.
 
-The editor does not draw while it waits for the answer. A game that does not answer in `timeoutMs` is busy: the command answers `debug_timeout`, the connection stays, and the game is waited for from then on. The command may still run when the game is back; its answer is not returned. The editor waits up to 35 s for `game_command` and the sidecar 40 s.
+The editor does not draw while it waits for the answer. A game that does not answer in `timeoutMs` is busy: the command answers `debug_timeout`, the connection stays, and the game is waited for from then on. The command may still run when the game is back; its answer is not returned. The game's own port gives a command up when its game has not taken it in 7 s: with a longer `timeoutMs` the answer is `debug_timeout` too, the game is waited for in the same way, and that command does not run. A `reload_scene` that answered `debug_timeout` is carried out either way: by the game when it gets to it, or told again by the editor once the game answers. The editor waits up to 35 s for `game_command` and the sidecar 40 s.
 
 After `reload_scene` the game answers nothing until the scene is loaded. A command sent then, or while a busy game is waited for, waits for the game up to `timeoutMs` and answers `game_loading` if it has not answered yet; the connection stays. `get_game_state` has `loading` true until the game is back.
 

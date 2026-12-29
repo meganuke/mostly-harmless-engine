@@ -269,6 +269,12 @@ What is not built yet. Nothing here is scheduled.
 - Release of GPU meshes before shutdown.
 - Packaging: an optimized package cannot see a file whose name the code builds at run time; the
   project has to list it in `build.keep`.
+- Settings for each platform: the `graphics` block of `project.json` is one for every platform
+  the project is built for. Texture compression is where it costs: with `bc7` the images leave
+  the project and the web package carries the BC7 copies, which the browser player cannot
+  sample, so it downloads them and decodes each one whole, four bytes a texel where the copy
+  had one. A value of its own for Windows and for the web: texture compression and the size
+  of the textures first, then the renderer, the resolution and the quality settings.
 
 ## License
 

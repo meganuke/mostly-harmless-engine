@@ -110,6 +110,8 @@ set(EDITOR_SOURCES
     src/EditorRemoteDebug.h
     src/RemoteDebugLink.cpp
     src/RemoteDebugLink.h
+    src/RemoteDebugView.cpp
+    src/RemoteDebugView.h
     src/UiAtlasPack.cpp
     src/PuppetEdit.cpp
     src/EditorPuppet.cpp
@@ -177,6 +179,8 @@ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES
     src/EditorRemoteDebug.h
     src/RemoteDebugLink.cpp
     src/RemoteDebugLink.h
+    src/RemoteDebugView.cpp
+    src/RemoteDebugView.h
     src/UiAtlasPack.cpp
     src/PuppetEdit.cpp
     src/EditorPuppet.cpp
@@ -347,7 +351,8 @@ add_test(NAME AgentTests COMMAND AgentTests)
 
 # The tests of the editor's own pieces that need neither its window nor the engine: who uses
 # a material or a mesh (AssetUse, which reads the library's types from their header), the connection
-# to a running game (RemoteDebugLink) and the agent panel (AgentPanel), drawn by ImGui with
+# to a running game and what the Remote debugger panel asks over it (RemoteDebugLink,
+# RemoteDebugView), and the agent panel (AgentPanel), drawn by ImGui with
 # no window and no GPU behind it (tests/UiHarness). ImGui is compiled here a second time,
 # with tests/TestImConfig.h: its assertions fail a test, and it tells of the items it lays
 # out. The panel is drawn against the simulated agent, which is AgentTests beside it.
@@ -368,6 +373,8 @@ add_executable(EditorTests
     src/AssetUse.h
     src/RemoteDebugLink.cpp
     src/RemoteDebugLink.h
+    src/RemoteDebugView.cpp
+    src/RemoteDebugView.h
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
     ${imgui_SOURCE_DIR}/imgui_tables.cpp

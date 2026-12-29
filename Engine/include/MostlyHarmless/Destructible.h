@@ -328,16 +328,18 @@ public:
 
     // What has broken, as a line of text for a game to keep (a saved game, SaveData.h) and
     // to give back: the blocks that have gone, what each of the others has left to take
-    // when that is not blockHealth, and the chunks that came off, each where it is. Empty
-    // while nothing has broken. A scene writes it with the destructible, so a scene saved
-    // while it runs is loaded as broken as it was. The rubble is not in it.
+    // when that is not what it was built with, and the chunks that came off, each where it
+    // is. Empty while nothing has broken. A scene writes it with the destructible, so a
+    // scene saved while it runs is loaded as broken as it was. The rubble is not in it.
     std::string brokenState() const;
     // Breaks it as that text says, and tells nothing of it: no event, no effect and no
     // rubble. For a building that stands whole, as its scene has just been loaded: given
-    // before it is built, it is kept and put when it is. A chunk that was falling falls
-    // again from where it was, from rest. False, with the reason in the log, when the text
-    // is not such a state, when it is of a building of another number of blocks, or when
-    // something has broken already. An empty text asks for nothing.
+    // before it is built, or before it has a node, it is kept and put at its next update.
+    // A chunk that was falling falls again from where it was, from rest; so does one that
+    // lay, in a scene whose heap of rubble is ground (Scene::setRubbleSolid): the heap it
+    // may have lain on is not in the text. False, with the reason in the log, when the
+    // text is not such a state, when it is of a building of another number of blocks, or
+    // when something has broken already. An empty text asks for nothing.
     bool setBrokenState(const std::string& state);
     // Whether it switched that node off when it was built from pieces: one of the nodes
     // whose mesh it draws itself from then on. A scene writes such a node as it was.
@@ -420,6 +422,10 @@ private:
         std::vector<std::uint32_t> counts;
         // `moved` as it is drawn: between two ticks while it falls (placeChunksForDraw).
         Matrix4 drawn = Matrix4::identity();
+        // Put by a state (setBrokenState) and still to fall again, once one more chunk may:
+        // 2 for one that was falling, 1 for one that lay where a heap of rubble may have
+        // held it. 0 for any other.
+        std::uint8_t fallAgain = 0;
     };
 
     void finishBlocks();
@@ -598,6 +604,16 @@ private:
     std::unordered_set<const Node*> m_taken;
     // Appended. Puts the copies of a chunk's blocks where `moved` has the chunk.
     void placeCopies(const Chunk& chunk, const Matrix4& moved);
+    // Appended. What each block had to take when it was built: blockHealth, or its own.
+    std::vector<float> m_builtHealth;
+    // Appended. A state was put, and the next update has not looked at its scene yet: where
+    // the heap of rubble is ground, the chunks that lie fall again.
+    bool m_restoredLying = false;
+    // Appended. Some chunk may still be to fall again (Chunk::fallAgain).
+    bool m_fallAgain = false;
+    // Appended. Makes the chunks that are to fall again fall, as many as may: those that
+    // were falling first, then those that lay, the lowest first.
+    void wakeRestored();
 };
 
 } // namespace mh

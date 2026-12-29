@@ -421,7 +421,10 @@ void AgentPanel::storeSettings()
     {
         save(m_settings);
     }
-    m_synced = m_settings;
+    // What the file gives back of what was just written: an agent that has no command yet
+    // is not read from it. Kept as written, such an agent would be missing from the file at
+    // the next reading and be taken for one another editor took out.
+    m_synced = agentSettingsFromJson(agentSettingsToJson(m_settings));
 }
 
 void AgentPanel::openSettings()

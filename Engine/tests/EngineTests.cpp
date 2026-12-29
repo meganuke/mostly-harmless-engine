@@ -12761,16 +12761,17 @@ void testDestructibleKept()
         mh::Node* node = nullptr;
         mh::Destructible* frame = nullptr;
     };
-    const auto make = [&](World& world) {
+    const auto makeOf = [&](World& world, std::vector<mh::DestructibleBlock> blocks) {
         world.scene.physics().setSingleThreaded(true);
         world.ground = world.scene.createEmptyNode(&world.scene.root(), "Ground");
         world.ground->setPosition({0.f, -0.5f, 0.f});
         world.scene.addCollider(world.ground)->setHalfExtents({30.f, 0.5f, 30.f});
         world.node = world.scene.createDestructibleNode(&world.scene.root(), "Frame");
         world.frame = objectOf(world.node);
-        world.frame->setBlocks(frame());
+        world.frame->setBlocks(std::move(blocks));
         world.scene.update(1.f / 60.f);
     };
+    const auto make = [&](World& world) { makeOf(world, frame()); };
     CHECK(mh::Destructible::movingChunks() == 0);
 
     // ---- A dynamic compound is drawn between where it was before the last tick and where
@@ -13000,6 +13001,153 @@ void testDestructibleKept()
         mh::PhysicsHit hit;
         CHECK(other.scene.physics().raycast({lay.m[12], 2.f, lay.m[14]}, {0.f, -1.f, 0.f}, 5.f, hit) && hit.node == other.node);
         CHECK(other.frame->chunkCount() == built->chunkCount() && mh::Destructible::movingChunks() == 0);
+    }
+
+    // ---- Blocks with a health of their own, and one that cannot be broken: what is kept
+    // is what each has left of what it was built with, in numbers a text can hold.
+    {
+        const auto own = [&]() {
+            std::vector<mh::DestructibleBlock> blocks = frame();
+            blocks[0].health = 500.f;
+            blocks[2].health = std::numeric_limits<float>::infinity();
+            return blocks;
+        };
+        World world;
+        makeOf(world, own());
+        mh::Destructible* built = world.frame;
+        // Whole: nothing to keep, whatever each block was built with.
+        CHECK(near(built->block(0).health, 500.f) && std::isinf(built->block(2).health) && built->brokenState().empty());
+        // The slab that cannot be broken takes anything, and is as it was.
+        CHECK(built->damageBlock(2, 1.0e9f) && built->block(2).standing && built->brokenState().empty());
+        // The column of 500 is hit down to what the other blocks are built with.
+        CHECK(built->damageBlock(0, 400.f) && near(built->block(0).health, 100.f));
+        const std::string kept = built->brokenState();
+        const nlohmann::json state = nlohmann::json::parse(kept, nullptr, false);
+        CHECK(state.is_object() && state.contains("health") && state["health"].size() == 2 && state["health"][0] == 0 &&
+              near(state["health"][1].get<float>(), 100.f));
+        CHECK(kept.find("null") == std::string::npos && state.is_object() && !state.contains("gone") && !state.contains("chunks"));
+        World other;
+        makeOf(other, own());
+        CHECK(other.frame->setBrokenState(kept) && near(other.frame->block(0).health, 100.f) && std::isinf(other.frame->block(2).health));
+        CHECK(other.frame->brokenState() == kept);
+        // A text written with a number it could not hold: that block is as it was built,
+        // and the rest of the text is put.
+        World third;
+        makeOf(third, own());
+        CHECK(third.frame->setBrokenState(R"({"blocks": 9, "health": [2, null, 0, 70]})"));
+        CHECK(near(third.frame->block(0).health, 70.f) && std::isinf(third.frame->block(2).health));
+        // What is no number at all is still no state.
+        CHECK(!third.frame->setBrokenState(R"({"blocks": 9, "health": [0, "70"]})") && !third.frame->setBrokenState(R"({"blocks": 9, "health": [99, null]})"));
+    }
+
+    // ---- Given to a destructible that has its blocks and no node yet: kept, and put by
+    // its first update on a node.
+    {
+        World world;
+        make(world);
+        CHECK(world.frame->breakBlock(1));
+        const std::string kept = world.frame->brokenState();
+        mh::Scene scene;
+        scene.physics().setSingleThreaded(true);
+        auto loose = std::make_unique<mh::Destructible>();
+        mh::Destructible* put = loose.get();
+        put->setBlocks(frame());
+        CHECK(!kept.empty() && put->setBrokenState(kept) && put->brokenState() == kept && put->standingCount() == 9);
+        mh::Node* node = scene.createEmptyNode(&scene.root(), "Frame");
+        node->attach(std::move(loose));
+        CHECK(put->brokenState() == kept && put->standingCount() == 9);
+        scene.update(1.f / 60.f);
+        CHECK(put->standingCount() == 8 && !put->block(1).standing && put->brokenState() == kept);
+    }
+
+    // The matrix of a chunk moved by that much from where its blocks stood.
+    const auto movedBy = [](float x, float y) {
+        return "[1,0,0,0, 0,1,0,0, 0,0,1,0, " + std::to_string(x) + "," + std::to_string(y) + ",0,1]";
+    };
+    struct Limit
+    {
+        int allowed = mh::Destructible::maxMovingChunks();
+        ~Limit() { mh::Destructible::setMaxMovingChunks(allowed); }
+    };
+
+    // ---- A state with a chunk that was falling right over one that lay, and room for one
+    // chunk to fall: the one that was falling falls, and the one that lay stays.
+    {
+        Limit limit;
+        mh::Destructible::setMaxMovingChunks(1);
+        const std::string text = R"({"blocks": 9, "gone": [1], "chunks": [{"blocks": [6, 7], "at": )" + movedBy(0.f, -3.f) +
+                                 R"(}, {"blocks": [8], "at": )" + movedBy(-1.f, -2.2f) + R"(, "falling": true}]})";
+        World world;
+        make(world);
+        mh::Destructible* put = world.frame;
+        CHECK(put->setBrokenState(text) && put->chunkCount() == 2 && mh::Destructible::movingChunks() == 0);
+        mh::Matrix4 place;
+        CHECK(put->chunkPlace(1, place) && near(place.m[13], 0.9f, 1.0e-3f));
+        world.scene.update(1.f / 60.f);
+        CHECK(put->chunkMoving(1) && !put->chunkMoving(0) && mh::Destructible::movingChunks() == 1);
+        bool lyingMoved = false;
+        for (int i = 0; i < 900 && mh::Destructible::movingChunks() > 0; ++i)
+        {
+            world.scene.update(1.f / 60.f);
+            lyingMoved = lyingMoved || put->chunkMoving(0);
+        }
+        // Down on the one that lay, which never moved.
+        CHECK(!lyingMoved && mh::Destructible::movingChunks() == 0 && put->chunkPlace(1, place) && place.m[13] < 0.6f);
+        CHECK(put->chunkPlace(0, place) && near(place.m[13], 0.1f, 1.0e-3f));
+        // What it gives back is of chunks that lie.
+        const nlohmann::json after = nlohmann::json::parse(put->brokenState(), nullptr, false);
+        CHECK(after.is_object() && after["chunks"].size() == 2 && !after["chunks"][0].contains("falling") && !after["chunks"][1].contains("falling"));
+    }
+
+    // ---- Chunks that lay in the air, as on a heap of rubble: no state holds the heap.
+    {
+        const std::string text = R"({"blocks": 9, "gone": [1], "chunks": [{"blocks": [6, 7], "at": )" + movedBy(0.f, -2.f) +
+                                 R"(}, {"blocks": [8], "at": )" + movedBy(-1.f, -1.5f) + "}]}";
+        mh::Matrix4 place;
+        {
+            // In a scene whose heap is no ground nothing lay on it: each lies where it lay.
+            World world;
+            make(world);
+            CHECK(world.frame->setBrokenState(text));
+            bool moved = false;
+            for (int i = 0; i < 40; ++i)
+            {
+                world.scene.update(1.f / 60.f);
+                moved = moved || mh::Destructible::movingChunks() > 0;
+            }
+            CHECK(!moved && world.frame->chunkPlace(0, place) && near(place.m[13], 1.1f, 1.0e-3f));
+            CHECK(world.frame->chunkPlace(1, place) && near(place.m[13], 1.6f, 1.0e-3f));
+        }
+        {
+            // Where the heap is ground they fall again and come to rest on what is there:
+            // one at a time when one may fall, the lowest first.
+            Limit limit;
+            mh::Destructible::setMaxMovingChunks(1);
+            World world;
+            world.scene.setRubbleSolid(true);
+            make(world);
+            mh::Destructible* put = world.frame;
+            CHECK(put->setBrokenState(text) && mh::Destructible::movingChunks() == 0);
+            world.scene.update(1.f / 60.f);
+            CHECK(put->chunkMoving(0) && !put->chunkMoving(1));
+            int most = 0;
+            bool down = false;
+            for (int i = 0; i < 1500 && !down; ++i)
+            {
+                world.scene.update(1.f / 60.f);
+                most = std::max(most, mh::Destructible::movingChunks());
+                down = mh::Destructible::movingChunks() == 0 && put->chunkPlace(1, place) && place.m[13] < 1.f;
+            }
+            CHECK(down && most == 1);
+            CHECK(put->chunkPlace(0, place) && near(place.m[13], 0.1f, 0.05f));
+            CHECK(put->chunkPlace(1, place) && place.m[13] < 0.6f && place.m[13] > 0.f);
+            // And they stay there.
+            for (int i = 0; i < 40; ++i)
+            {
+                world.scene.update(1.f / 60.f);
+            }
+            CHECK(mh::Destructible::movingChunks() == 0 && put->standingCount() == 5);
+        }
     }
     CHECK(mh::Destructible::movingChunks() == 0);
 }

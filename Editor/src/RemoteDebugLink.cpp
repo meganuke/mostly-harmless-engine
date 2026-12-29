@@ -138,6 +138,23 @@ bool saysGameBusy(const nlohmann::json& answer)
            answer["message"].get<std::string>() == "debug_timeout";
 }
 
+bool isReload(const nlohmann::json& asked)
+{
+    return asked.is_object() && asked.contains("type") && asked["type"].is_string() && asked["type"].get<std::string>() == "reload_scene";
+}
+
+std::string textOf(const nlohmann::json& object, const char* key)
+{
+    return object.is_object() && object.contains(key) && object[key].is_string() ? object[key].get<std::string>() : std::string();
+}
+
+// The game took a reload_scene: it reads the scene right after this answer, and is silent
+// until it is done.
+bool tookReload(const nlohmann::json& answer)
+{
+    return answer.is_object() && !(answer.contains("status") && answer["status"] == "error") && !answer.contains("error");
+}
+
 } // namespace
 
 RemoteDebugLink::~RemoteDebugLink()
@@ -159,6 +176,20 @@ void RemoteDebugLink::closeSocket()
     gameCameBack = false;
     reloadQueued = false;
     reloadQueuedScene.clear();
+    m_awaited = nullptr;
+    m_posted = false;
+    m_answered = false;
+    m_answeredAsked = nullptr;
+    m_answer = nullptr;
+}
+
+void RemoteDebugLink::gaveUp(const nlohmann::json& asked)
+{
+    if (isReload(asked))
+    {
+        reloadQueued = true;
+        reloadQueuedScene = textOf(asked, "scene");
+    }
 }
 
 // False when the line could not be sent whole by the deadline.
@@ -193,7 +224,7 @@ void RemoteDebugLink::beginAwaitGame()
         return;
     }
     const nlohmann::json probe = {{"type", "ping"}, {"id", requestId++}};
-    if (!sendLine(probe.dump() + "\n", std::chrono::steady_clock::now() + std::chrono::milliseconds(750)))
+    if (!sendLine(probe.dump() + "\n", std::chrono::steady_clock::now() + std::chrono::milliseconds(kRequestWaitMs)))
     {
         status = "debug_timeout";
         closeSocket();
@@ -202,6 +233,127 @@ void RemoteDebugLink::beginAwaitGame()
     awaitingGame = true;
     awaitBuffer.clear();
     gameCameBack = false;
+    m_awaited = nullptr;
+    m_posted = false;
+}
+
+bool RemoteDebugLink::post(const nlohmann::json& body)
+{
+    if (m_socket == kNoSocket || awaitingGame)
+    {
+        return false;
+    }
+    nlohmann::json payload = body;
+    payload["id"] = requestId++;
+    const auto now = std::chrono::steady_clock::now();
+    if (!sendLine(payload.dump() + "\n", now + std::chrono::milliseconds(kRequestWaitMs)))
+    {
+        status = "debug_timeout";
+        closeSocket();
+        return false;
+    }
+    awaitingGame = true;
+    gameBusy = false;
+    awaitBuffer.clear();
+    m_awaited = body;
+    m_posted = true;
+    m_postedAt = now;
+    return true;
+}
+
+bool RemoteDebugLink::takeAnswer(nlohmann::json& asked, nlohmann::json& answer)
+{
+    if (!m_answered)
+    {
+        return false;
+    }
+    m_answered = false;
+    asked = std::move(m_answeredAsked);
+    answer = std::move(m_answer);
+    m_answeredAsked = nullptr;
+    m_answer = nullptr;
+    return true;
+}
+
+bool RemoteDebugLink::reloadScene(const std::string& sceneFile, int timeoutMs)
+{
+    if (m_socket == kNoSocket)
+    {
+        return false;
+    }
+    if (awaitingGame)
+    {
+        // An answer that is on its way is given what is left of the time a request waits.
+        const auto now = std::chrono::steady_clock::now();
+        const auto whenLate = m_postedAt + std::chrono::milliseconds(kRequestWaitMs);
+        pumpAwaitGame(m_posted && whenLate > now ? whenLate : now);
+        if (m_socket == kNoSocket)
+        {
+            return false;
+        }
+    }
+    // Still loading the scene it was told before, or busy: this one goes when it is back.
+    if (awaitingGame)
+    {
+        reloadQueued = true;
+        reloadQueuedScene = sceneFile;
+        return true;
+    }
+    nlohmann::json body = {{"type", "reload_scene"}};
+    if (!sceneFile.empty())
+    {
+        body["scene"] = sceneFile;
+    }
+    nlohmann::json response;
+    std::string error;
+    if (!request(body, response, error, timeoutMs))
+    {
+        if (m_socket != kNoSocket && error == "debug_timeout")
+        {
+            // The game is busy. Either the request is with it, and it reads the scene when
+            // it gets to it, or its port gave the request up, and it is told again when it
+            // is back (reloadQueued).
+            return true;
+        }
+        status = error;
+        return false;
+    }
+    if (response.contains("error"))
+    {
+        status = "Reload scene: " + response["error"].dump();
+        return false;
+    }
+    const std::string named = textOf(response, "reloading");
+    status = "Reloading " + (named.empty() ? sceneFile : named);
+    return true;
+}
+
+bool RemoteDebugLink::tick()
+{
+    if (awaitingGame)
+    {
+        pumpAwaitGame(std::chrono::steady_clock::now());
+    }
+    if (!reloadQueued || awaitingGame || m_socket == kNoSocket)
+    {
+        return false;
+    }
+    // Posted, not waited for: a game that is slow again does not stop the editor. Its
+    // answer is read as any other that comes late: the game then reads the scene, its port
+    // gives the request up and it is queued again, or the game refuses and takeAnswer
+    // gives what it said.
+    nlohmann::json body = {{"type", "reload_scene"}};
+    if (!reloadQueuedScene.empty())
+    {
+        body["scene"] = reloadQueuedScene;
+    }
+    if (!post(body))
+    {
+        return false;
+    }
+    reloadQueued = false;
+    reloadQueuedScene.clear();
+    return true;
 }
 
 bool RemoteDebugLink::pumpAwaitGame(std::chrono::steady_clock::time_point deadline)
@@ -229,6 +381,12 @@ bool RemoteDebugLink::pumpAwaitGame(std::chrono::steady_clock::time_point deadli
                 return false;
             }
             const auto now = std::chrono::steady_clock::now();
+            if (m_posted && now - m_postedAt >= std::chrono::milliseconds(kRequestWaitMs))
+            {
+                // On its way for as long as a request waits: the game is not answering.
+                m_posted = false;
+                gameBusy = true;
+            }
             if (now >= deadline)
             {
                 return false;
@@ -237,18 +395,40 @@ bool RemoteDebugLink::pumpAwaitGame(std::chrono::steady_clock::time_point deadli
             waitSocket(socket, false, static_cast<int>(std::min<long long>(50, std::max<long long>(1, left))));
             continue;
         }
-        const nlohmann::json answer = nlohmann::json::parse(awaitBuffer.substr(0, end), nullptr, false);
+        nlohmann::json answer = nlohmann::json::parse(awaitBuffer.substr(0, end), nullptr, false);
+        nlohmann::json asked = std::move(m_awaited);
+        // It was not answering, and not only an answer on its way.
+        const bool wasSilent = !m_posted;
         awaitingGame = false;
         awaitBuffer.clear();
+        m_awaited = nullptr;
+        m_posted = false;
         // The game's port gives up on a command its game has not taken in a few seconds, and
-        // says so: the game is still busy. Asked again.
+        // says so: the game is still busy, and nothing of the command is with it. Asked
+        // again whether it is there.
         if (saysGameBusy(answer))
         {
+            gaveUp(asked);
+            beginAwaitGame();
+            continue;
+        }
+        // A reload_scene the game took late: it reads the scene now, and is silent until it
+        // is done. Waited for as after one it took in time.
+        if (isReload(asked) && tookReload(answer))
+        {
+            gameBusy = false;
+            status = "Reloading " + (textOf(answer, "reloading").empty() ? textOf(asked, "scene") : textOf(answer, "reloading"));
             beginAwaitGame();
             continue;
         }
         gameBusy = false;
-        gameCameBack = true;
+        gameCameBack = gameCameBack || wasSilent;
+        if (!asked.is_null())
+        {
+            m_answered = true;
+            m_answeredAsked = std::move(asked);
+            m_answer = std::move(answer);
+        }
         return true;
     }
     return !awaitingGame && m_socket != kNoSocket;
@@ -308,6 +488,8 @@ bool RemoteDebugLink::exchange(
             gameBusy = true;
             awaitBuffer = buffer;
             gameCameBack = false;
+            m_awaited = body;
+            m_posted = false;
             return false;
         }
         const int n = static_cast<int>(::recv(socket, chunk, sizeof(chunk), 0));
@@ -338,15 +520,31 @@ bool RemoteDebugLink::exchange(
         error = ex.what();
         return false;
     }
+    if (saysGameBusy(response))
+    {
+        // The game's port waited its few seconds for the game and gave the request up: the
+        // game is busy, as when this end gives up first, and nothing of the request is with
+        // it. Asked whether it is there, and waited for.
+        error = "debug_timeout";
+        if (!keepOnTimeout)
+        {
+            closeSocket();
+            return false;
+        }
+        gaveUp(body);
+        beginAwaitGame();
+        gameBusy = awaitingGame;
+        return false;
+    }
     if (response.contains("status") && response["status"] == "error")
     {
-        error = response.value("message", "error");
+        error = textOf(response, "message").empty() ? std::string("error") : textOf(response, "message");
         return false;
     }
     // The game loads the scene right after this answer, and is silent until it is done.
-    if (body.contains("type") && body["type"].is_string() && body["type"].get<std::string>() == "reload_scene" &&
-        !response.contains("error"))
+    if (isReload(body) && !response.contains("error"))
     {
+        gameBusy = false;
         beginAwaitGame();
     }
     return true;

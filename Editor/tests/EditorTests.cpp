@@ -10,6 +10,7 @@
 #include "AssetUse.h"
 #include "ProjectLibrary.h"
 #include "RemoteDebugLink.h"
+#include "RemoteDebugView.h"
 #include "UiHarness.h"
 
 #include <imgui.h>
@@ -541,9 +542,11 @@ private:
         const std::vector<Step> steps = answer ? answer(request) : std::vector<Step>{Step{0, ok(request), false}};
         for (const Step& step : steps)
         {
-            for (int waited = 0; waited < step.waitMs && !m_stop; waited += 5)
+            // By the clock: a sleep of a few milliseconds may last three times as long.
+            const Clock::time_point from = Clock::now();
+            while (since(from) < step.waitMs && !m_stop)
             {
-                sleepFor(5);
+                sleepFor(1);
             }
             if (!step.send.empty())
             {
@@ -612,9 +615,43 @@ void testRemoteDebugLink()
 {
     using Step = FakeGame::Step;
     FakeGame game;
-    game.answer = [](const json& request) {
+    // A game that takes a while to say it is there, as one that reads a scene does.
+    std::atomic<bool> slowPing{false};
+    // How many times it was told to read dropped.json.
+    std::atomic<int> droppedAsked{0};
+    game.answer = [&slowPing, &droppedAsked](const json& request) {
         const std::string type = request.value("type", std::string());
         const std::string ok = FakeGame::ok(request);
+        const std::string givenUp = json{{"status", "error"}, {"message", "debug_timeout"}, {"id", request.value("id", 0)}}.dump() + "\n";
+        if (type == "ping" && slowPing)
+        {
+            return std::vector<Step>{Step{300, ok, false}};
+        }
+        if (type == "slower")
+        {
+            // Busy for longer than a request waits.
+            return std::vector<Step>{Step{1100, ok, false}};
+        }
+        if (type == "reload_scene")
+        {
+            const std::string scene = request.value("scene", std::string("level.json"));
+            const std::string reloading = json{{"status", "ok"}, {"reloading", scene}}.dump() + "\n";
+            if (scene == "late.json")
+            {
+                // Taken late: busy first, then the scene is read.
+                return std::vector<Step>{Step{400, reloading, false}};
+            }
+            if (scene == "dropped.json" && droppedAsked++ == 0)
+            {
+                // Not taken the first time: its port gives the request up.
+                return std::vector<Step>{Step{400, givenUp, false}};
+            }
+            if (scene == "missing.json")
+            {
+                return std::vector<Step>{Step{0, json{{"status", "ok"}, {"error", "scene_not_found"}}.dump() + "\n", false}};
+            }
+            return std::vector<Step>{Step{0, reloading, false}};
+        }
         if (type == "slow")
         {
             // Busy for a while with something of its own, then the answer.
@@ -648,10 +685,6 @@ void testRemoteDebugLink()
         if (type == "refuse")
         {
             return std::vector<Step>{Step{0, json{{"status", "error"}, {"message", "bad_thing"}, {"id", request.value("id", 0)}}.dump() + "\n", false}};
-        }
-        if (type == "reload_scene")
-        {
-            return std::vector<Step>{Step{0, json{{"status", "ok"}, {"reloading", "level.json"}}.dump() + "\n", false}};
         }
         return std::vector<Step>{Step{0, ok, false}};
     };
@@ -746,6 +779,295 @@ void testRemoteDebugLink()
         link.reloadQueuedScene = "level.json";
         link.closeSocket();
         CHECK(!link.connected && !link.awaitingGame && !link.gameBusy && !link.reloadQueued && link.reloadQueuedScene.empty());
+    }
+    {
+        // ---- A request that is posted is not waited for: its answer is taken when it has come.
+        RemoteDebugLink link;
+        json asked;
+        json answer;
+        // The game may still be busy with the last request of the connection that was
+        // closed: it takes this one when it is done with that.
+        bool taken = false;
+        for (int tries = 0; tries < 8 && !taken; ++tries)
+        {
+            taken = link.connectTo(game.port(), 1000);
+        }
+        CHECK(taken);
+        CHECK(!link.takeAnswer(asked, answer));
+        Clock::time_point from = Clock::now();
+        CHECK(link.post(stats));
+        CHECK(since(from) < 100 && link.awaitingGame && !link.notAnswering() && !link.gameBusy);
+        // One at a time.
+        CHECK(!link.post({{"type", "frame"}}));
+        CHECK(waitForGame(link) && !link.gameCameBack && !link.gameBusy);
+        CHECK(link.takeAnswer(asked, answer) && asked == stats && answer.value("type", std::string()) == "stats");
+        CHECK(!link.takeAnswer(asked, answer));
+        // A request made while a posted one is on its way has its own answer, and the
+        // posted one's is still given.
+        CHECK(link.post(stats));
+        CHECK(link.request({{"type", "frame"}}, response, error) && response.value("type", std::string()) == "frame");
+        CHECK(link.takeAnswer(asked, answer) && asked == stats && answer.value("type", std::string()) == "stats" && !link.gameCameBack);
+
+        // Posted to a game slow to answer: nothing is stopped. Once it has been on its way
+        // for as long as a request waits, the game is one that does not answer; and its
+        // answer, when it comes, is given.
+        from = Clock::now();
+        CHECK(link.post({{"type", "slower"}}));
+        int longest = 0;
+        while (link.awaitingGame && !link.gameBusy && since(from) < 3000)
+        {
+            const Clock::time_point before = Clock::now();
+            link.pumpAwaitGame(Clock::now());
+            longest = std::max(longest, since(before));
+            sleepFor(5);
+        }
+        CHECK(link.gameBusy && link.notAnswering() && since(from) >= 700 && since(from) < 1050 && longest < 100);
+        CHECK(waitForGame(link) && link.gameCameBack && !link.gameBusy);
+        link.gameCameBack = false;
+        CHECK(link.takeAnswer(asked, answer) && asked.value("type", std::string()) == "slower" && answer.value("type", std::string()) == "slower");
+        // So is the answer to a request that was waited for and came too late for it.
+        CHECK(!link.request({{"type", "slow"}}, response, error, 150) && error == "debug_timeout" && link.notAnswering());
+        CHECK(waitForGame(link) && link.gameCameBack);
+        link.gameCameBack = false;
+        CHECK(link.takeAnswer(asked, answer) && asked.value("type", std::string()) == "slow" && answer.value("type", std::string()) == "slow");
+
+        // ---- The game's port gives a request up before this end does: the game is busy,
+        // as when this end gives up first, and that is not the game's answer to the request.
+        int pings = game.count("ping");
+        from = Clock::now();
+        CHECK(!link.request({{"type", "stuck"}}, response, error, 3000) && error == "debug_timeout");
+        CHECK(since(from) < 1500 && link.connected && link.awaitingGame && link.gameBusy && link.notAnswering());
+        CHECK(waitForGame(link) && link.gameCameBack && !link.gameBusy && game.count("ping") == pings + 1);
+        link.gameCameBack = false;
+        CHECK(!link.takeAnswer(asked, answer));
+        CHECK(link.request(stats, response, error) && response.value("type", std::string()) == "stats");
+
+        // ---- A reload_scene the game takes late: it reads the scene from then on, and is
+        // not back until it has.
+        slowPing = true;
+        pings = game.count("ping");
+        CHECK(!link.request({{"type", "reload_scene"}, {"scene", "late.json"}}, response, error, 150) && error == "debug_timeout" && link.gameBusy);
+        from = Clock::now();
+        while (game.count("ping") == pings && since(from) < 3000)
+        {
+            link.pumpAwaitGame(Clock::now());
+            sleepFor(5);
+        }
+        link.pumpAwaitGame(Clock::now());
+        CHECK(game.count("ping") == pings + 1 && link.awaitingGame && link.notAnswering() && !link.gameBusy && !link.gameCameBack);
+        CHECK(link.status == "Reloading late.json" && !link.takeAnswer(asked, answer));
+        CHECK(waitForGame(link) && link.gameCameBack);
+        link.gameCameBack = false;
+
+        // ---- Telling the game to read a scene again (reloadScene). One the game takes
+        // late: it is told once, and reads it.
+        const auto tickUntil = [&](const std::function<bool()>& until, int milliseconds = 5000) {
+            const Clock::time_point began = Clock::now();
+            while (!until() && since(began) < milliseconds)
+            {
+                link.tick();
+                sleepFor(5);
+            }
+            return until();
+        };
+        int reloads = game.count("reload_scene");
+        from = Clock::now();
+        CHECK(link.reloadScene("late.json", 150) && since(from) < 400);
+        CHECK(link.connected && link.notAnswering() && link.gameBusy && !link.reloadQueued);
+        CHECK(tickUntil([&]() { return link.gameCameBack; }));
+        CHECK(game.count("reload_scene") == reloads + 1 && !link.reloadQueued && link.status == "Reloading late.json");
+        link.gameCameBack = false;
+        slowPing = false;
+        // One the game's port gives up: kept, and told again once the game answers.
+        reloads = game.count("reload_scene");
+        droppedAsked = 0;
+        CHECK(link.reloadScene("dropped.json", 150) && link.notAnswering());
+        bool kept = false;
+        CHECK(tickUntil([&]() {
+            kept = kept || (link.reloadQueued && link.reloadQueuedScene == "dropped.json");
+            return game.count("reload_scene") == reloads + 2 && !link.awaitingGame;
+        }));
+        CHECK(kept && !link.reloadQueued && link.connected && link.status == "Reloading dropped.json");
+        link.gameCameBack = false;
+        link.takeAnswer(asked, answer);
+        // One asked for while the game reads another: kept, without a wait, and told when
+        // the game is back.
+        slowPing = true;
+        reloads = game.count("reload_scene");
+        CHECK(link.reloadScene("level.json") && link.awaitingGame && !link.gameBusy && link.status == "Reloading level.json");
+        from = Clock::now();
+        CHECK(link.reloadScene("next.json") && since(from) < 100 && link.reloadQueued && link.reloadQueuedScene == "next.json");
+        CHECK(game.count("reload_scene") == reloads + 1);
+        CHECK(tickUntil([&]() { return game.count("reload_scene") == reloads + 2 && !link.awaitingGame; }));
+        CHECK(!link.reloadQueued && link.status == "Reloading next.json");
+        slowPing = false;
+        link.gameCameBack = false;
+        // One the game refuses: said, and nothing is waited for.
+        CHECK(!link.reloadScene("missing.json") && link.status == "Reload scene: \"scene_not_found\"" && !link.awaitingGame && link.connected);
+        // And refused when it was told from the queue: what the game said is given.
+        slowPing = true;
+        CHECK(link.reloadScene("level.json") && link.reloadScene("missing.json") && link.reloadQueued);
+        CHECK(tickUntil([&]() { return !link.awaitingGame && !link.reloadQueued; }));
+        slowPing = false;
+        CHECK(link.takeAnswer(asked, answer) && asked.value("scene", std::string()) == "missing.json" && answer.value("error", std::string()) == "scene_not_found");
+    }
+    {
+        // ---- What the panel knows of the game (RemoteDebugView), against a game that
+        // answers what the panel asks.
+        std::atomic<int> delay{0};
+        FakeGame played;
+        played.answer = [&delay](const json& request) {
+            const std::string type = request.value("type", std::string());
+            json said = {{"status", "ok"}, {"id", request.value("id", 0)}};
+            if (type == "stats")
+            {
+                said["text"] = "fps 60";
+                said["paused"] = false;
+            }
+            else if (type == "log")
+            {
+                said["lines"] = request.value("after", 0) == 0 ? json::array({{{"level", "info"}, {"text", "hello"}}}) : json::array();
+                said["next"] = 1;
+            }
+            else if (type == "frame")
+            {
+                said["renderer"] = "vulkan";
+            }
+            else if (type == "replay")
+            {
+                said["mode"] = "idle";
+            }
+            else if (type == "list_nodes")
+            {
+                said["nodes"] = json::array(
+                    {{{"scene", "level.json"}, {"path", "Root/A"}, {"index", 0}, {"name", "A"}},
+                     {{"scene", "level.json"}, {"path", "Root/B"}, {"index", 0}, {"name", "B"}}});
+            }
+            else if (type == "behaviours")
+            {
+                said["behaviours"] = json::array({{{"type", "Mover"}, {"of", request.value("path", std::string("session"))}, {"fields", {{"speed", 2.0}}}}});
+            }
+            else if (type == "set_field")
+            {
+                said["fields"] = {{"speed", request.value("value", 0.0)}};
+            }
+            return std::vector<Step>{Step{delay.load(), said.dump() + "\n", false}};
+        };
+        CHECK(played.start());
+
+        RemoteDebugView view;
+        view.port = played.port();
+        view.connect(1000);
+        CHECK(view.connected && view.nodes.size() == 2 && view.status == "Connected to 127.0.0.1:" + std::to_string(played.port()));
+        // The editor's frames: update and poll, as the panel calls them while it is shown.
+        // The longest that one frame's calls took is kept.
+        const Clock::time_point began = Clock::now();
+        int longest = 0;
+        bool held = false;
+        const auto frames = [&](const std::function<bool()>& until, int milliseconds = 5000) {
+            const Clock::time_point from = Clock::now();
+            while (since(from) < milliseconds)
+            {
+                const Clock::time_point before = Clock::now();
+                view.update(held);
+                view.poll(since(began) / 1000.0);
+                longest = std::max(longest, since(before));
+                if (until())
+                {
+                    return true;
+                }
+                sleepFor(5);
+            }
+            return false;
+        };
+        const auto shown = [&]() {
+            return view.stats == "fps 60" && view.runState == "Running" && view.logText == "[info] hello\n" &&
+                   view.frame.value("renderer", std::string()) == "vulkan" && view.replay.value("mode", std::string()) == "idle";
+        };
+        // A round of what the panel shows, an answer at a time and none waited for.
+        CHECK(frames(shown) && longest < 100);
+        // The nodes are the last of the round: read at the connection, and now again.
+        CHECK(frames([&]() { return played.count("list_nodes") >= 2; }, 2000));
+        CHECK(played.count("stats") >= 1 && played.count("frame") >= 1 && played.count("replay") >= 1 && view.nodes.size() == 2);
+        // And another a quarter of a second later, not before.
+        const int rounds = played.count("stats");
+        CHECK(frames([&]() { return played.count("stats") > rounds; }, 2000));
+        CHECK(view.logText == "[info] hello\n" && view.logCursor == 1);
+
+        // A node is selected: its behaviours come a frame or two later. Another chosen
+        // before they came is the one whose behaviours are shown.
+        view.selectNode(0);
+        CHECK(view.selected == 0 && view.selectedPath == "Root/A" && view.behaviours.empty());
+        view.update(false);
+        view.selectNode(1);
+        bool others = false;
+        CHECK(frames([&]() {
+            others = others || (!view.behaviours.empty() && view.behaviours[0].value("of", std::string()) != "Root/B");
+            return view.behaviours.size() == 1;
+        }));
+        CHECK(!others && view.behaviours[0].value("of", std::string()) == "Root/B" && view.selected == 1);
+        // A field set in the game, and the session's behaviours.
+        view.behaviours[0]["fields"]["speed"] = 7.5;
+        view.sendField(0, "speed");
+        CHECK(played.count("set_field") == 1 && view.behaviours[0]["fields"]["speed"] == 7.5);
+        view.selectSession();
+        CHECK(frames([&]() { return view.behaviours.size() == 1 && view.behaviours[0].value("of", std::string()) == "session"; }));
+        view.selectNode(1);
+        CHECK(frames([&]() { return view.behaviours.size() == 1 && view.behaviours[0].value("of", std::string()) == "Root/B"; }));
+        // While the user holds a widget the nodes are not asked for.
+        CHECK(frames([&]() { return !view.awaitingGame; }));
+        held = true;
+        const int listed = played.count("list_nodes");
+        const int logged = played.count("log");
+        CHECK(frames([&]() { return played.count("log") >= logged + 2; }, 3000) && played.count("list_nodes") == listed);
+        held = false;
+
+        // ---- A game that takes longer to answer than a request waits, every time. No
+        // frame of the editor is stopped for it, the panel says the game is waited for, and
+        // what the game answers is still shown.
+        CHECK(frames([&]() { return !view.awaitingGame; }));
+        delay = 900;
+        view.stats.clear();
+        view.frame = json::object();
+        longest = 0;
+        bool waited = false;
+        CHECK(frames(
+            [&]() {
+                waited = waited || (view.notAnswering() && view.status == "Waiting for the game to answer");
+                return view.stats == "fps 60" && view.frame.value("renderer", std::string()) == "vulkan";
+            },
+            9000));
+        CHECK(longest < 150 && waited && view.connected);
+        // What the user does is not asked of a game that is not answering, and takes no
+        // time: the buttons, the nodes read again (which leaves the behaviours shown), a
+        // field.
+        CHECK(frames([&]() { return view.notAnswering(); }, 4000));
+        const int controls = played.count("pause") + played.count("reload_behaviours") + played.count("set_field") + played.count("set_node");
+        const Clock::time_point from = Clock::now();
+        view.sendControl("pause");
+        view.reloadBehaviours();
+        view.refreshNodes();
+        view.sendField(0, "speed");
+        view.sendNode("active", false);
+        view.sendFrame("gbuffer", true);
+        view.sendReplay("record");
+        CHECK(since(from) < 100 && view.connected && view.behaviours.size() == 1 && view.nodes.size() == 2);
+        CHECK(played.count("pause") + played.count("reload_behaviours") + played.count("set_field") + played.count("set_node") == controls);
+        CHECK(played.count("set_frame") == 0 && view.status == "Waiting for the game to answer");
+        // The game is quick again: the panel says it is connected, and the buttons ask.
+        delay = 0;
+        CHECK(frames([&]() { return !view.notAnswering() && view.status == "Connected to 127.0.0.1:" + std::to_string(played.port()); }, 4000));
+        CHECK(frames([&]() { return !view.awaitingGame; }));
+        view.sendControl("pause");
+        CHECK(played.count("pause") == 1 && view.connected);
+        CHECK(frames([&]() { return view.behaviours.size() == 1 && view.behaviours[0].value("of", std::string()) == "Root/B"; }));
+
+        // Let go of: nothing is kept of the game.
+        view.disconnect("Disconnected");
+        CHECK(!view.connected && view.nodes.empty() && view.behaviours.empty() && view.selected == -1 && view.status == "Disconnected");
+        view.update(false);
+        view.poll(1.0e9);
+        CHECK(!view.awaitingGame);
     }
     {
         // A game that takes the connection and does not answer the first question is not
@@ -976,7 +1298,8 @@ void testAgentPanel()
     float panelHeight = 800.f;
     AgentPanel panel;
     panel.open = true;
-    panel.load = [&]() { return onDisk; };
+    // Read as the file is: what a reader takes of what was written.
+    panel.load = [&]() { return agentSettingsFromJson(agentSettingsToJson(onDisk)); };
     panel.save = [&](const AgentSettings& settings) {
         onDisk = settings;
         ++saves;
@@ -1111,6 +1434,58 @@ void testAgentPanel()
         CHECK(onDisk.find("Simulated two") != nullptr && onDisk.find("Simulated") == nullptr && onDisk.find("Simulated two  ") == nullptr);
         CHECK(onDisk.chosen == "Simulated two" && onDisk.find("Added elsewhere") != nullptr);
         keepPicture(ui, "agents-window");
+    }
+    else
+    {
+        CHECK(false);
+    }
+
+    // An agent added empty has no command yet, and the file gives no such agent back: it
+    // stays in the window all the same, through the window closed and opened again and
+    // through a second one added, and is in the file once it has its command.
+    const auto pick = [&](const char* label, const char* inWindow) {
+        const UiHarness::Item* item = ui.find(label, inWindow);
+        CHECK(item != nullptr);
+        if (item)
+        {
+            ui.click(*item);
+            ui.frames(3);
+        }
+    };
+    pick("Add", "Agents");
+    pick("Another agent...", "");
+    CHECK(panel.settings().find("Agent") != nullptr && panel.settings().find("Agent")->command.empty());
+    // Closed by the cross of its title and opened again: the agents are read from the file.
+    if (const UiHarness::Item* agents = ui.findWindow("Agents"))
+    {
+        const float half = ImGui::GetFontSize() * 0.5f;
+        ui.click(ImVec2(agents->max.x - ImGui::GetStyle().FramePadding.x - half, agents->min.y + ImGui::GetStyle().FramePadding.y + half));
+        ui.frames(3);
+    }
+    CHECK(ui.findWindow("Agents") == nullptr);
+    panel.openSettings();
+    ui.frames(4);
+    CHECK(ui.findWindow("Agents") != nullptr && panel.settings().find("Agent") != nullptr);
+    CHECK(ui.find("Agent", "Agents") != nullptr);
+    pick("Add", "Agents");
+    pick("Another agent...", "");
+    CHECK(panel.settings().find("Agent") != nullptr && panel.settings().find("Agent 2") != nullptr);
+    CHECK(agentSettingsFromJson(agentSettingsToJson(onDisk)).find("Agent") == nullptr);
+    if (const UiHarness::Item* first = ui.find("Agent", "Agents"))
+    {
+        ui.click(*first);
+        ui.frames(3);
+    }
+    if (const UiHarness::Item* command = ui.find("Command", "Agents"))
+    {
+        ui.click(ImVec2(command->min.x + 20.f, command->middle().y));
+        ui.type("the-agent");
+        ui.press(ImGuiKey_Tab);
+        ui.frames(3);
+        AgentSettings read = agentSettingsFromJson(agentSettingsToJson(onDisk));
+        CHECK(read.find("Agent") != nullptr && read.find("Agent")->command == "the-agent");
+        CHECK(panel.settings().find("Agent 2") != nullptr && panel.settings().find("Simulated two") != nullptr &&
+              panel.settings().find("Added elsewhere") != nullptr);
     }
     else
     {

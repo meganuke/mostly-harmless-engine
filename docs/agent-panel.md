@@ -217,7 +217,7 @@ When the program ends:
 
 `AgentPanelContext` is what the editor tells it: the project's folder, the editor's version, the line about the selection, the font of the conversation, and a function that gives the MCP servers of a session when an agent is started.
 
-- `load` and `save` read and write the user's agents; the editor sets them to the `agents.json` file. The panel reads the file again when the Agents window is opened and before every write, and writes what `mergeAgentSettings` gives: the file may have been written by another editor that is open.
+- `load` and `save` read and write the user's agents; the editor sets them to the `agents.json` file. The panel reads the file again when the Agents window is opened and before every write, and writes what `mergeAgentSettings` gives: the file may have been written by another editor that is open. What it takes as last written is what a reading of the file gives back, so an agent added empty, which has no command yet and is not read from the file, stays in the window until it has one.
 - A message sent while no agent runs starts the chosen agent and waits in the panel until the state is `Ready`. If the agent does not start, the message goes back to the field.
 - A piece of the conversation that is off the window and has not changed keeps its height and is not laid out again.
 - The conversation stays at its end while the user is there, and is brought to it by a message sent and by a change of state.

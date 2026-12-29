@@ -601,7 +601,9 @@ def game_command(command: dict[str, Any], timeoutMs: int | None = None) -> str:
     draw while it waits. A game that does not answer in that time is busy: the command answers
     debug_timeout, the connection stays, and until the game answers again get_game_state has
     loading true and a command answers game_loading. The command that was not answered may still
-    run when the game is back.
+    run when the game is back. The game's port gives a command up after 7 s: a longer timeoutMs
+    answers debug_timeout too, and that command does not run. A reload_scene that answered
+    debug_timeout is carried out either way: late by the game, or told again once it answers.
     Returns response, the game's answer. Errors: game_not_connected, bad_command_type,
     command_required, debug_timeout, game_loading, or the game's own error.
     """

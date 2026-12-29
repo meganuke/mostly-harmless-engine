@@ -58,7 +58,7 @@ Examples of `game_command`:
 
 The command types are `ping`, `stats`, `log`, `frame`, `set_frame`, `list_nodes`, `behaviours`, `set_node`, `set_field`, `pause`, `resume`, `step`, `input`, `screenshot`, `language`, `cutscene`, `video`, `ragdoll`, `replay`, `reload_behaviours` and `reload_scene`.
 
-`game_command` waits for the answer up to `timeoutMs` (3000 by default; from 100 to 30000). The editor is stopped while it waits. A game that does not answer in that time is busy: the command answers `debug_timeout` and the connection stays. The editor then waits for the game without stopping, as after a `reload_scene`: `get_game_state` has `loading` true, and a command sent meanwhile answers `game_loading`. The command that was not answered may still run when the game is back; its answer is not returned. With no game connected it answers `game_not_connected`.
+`game_command` waits for the answer up to `timeoutMs` (3000 by default; from 100 to 30000). The editor is stopped while it waits. A game that does not answer in that time is busy: the command answers `debug_timeout` and the connection stays. The editor then waits for the game without stopping, as after a `reload_scene`: `get_game_state` has `loading` true, and a command sent meanwhile answers `game_loading`. The command that was not answered may still run when the game is back; its answer is not returned. The game's own port waits 7 s for its game to take a command and then gives the command up: with a longer `timeoutMs` the answer is `debug_timeout` all the same, the game is waited for in the same way, and that command does not run. A `reload_scene` that got `debug_timeout` is carried out either way: by the game when it gets to it, or told again by the editor once the game answers. With no game connected it answers `game_not_connected`.
 
 ## The debug port
 
@@ -108,12 +108,16 @@ The viewport keeps drawing the open scene. Saving writes that scene, not the gam
 
 Reload scene makes the game read the scene it shows again from its file and start it over, with the project's prefabs and library read again too. With Live preview ticked, the editor asks for it each time the scene is saved.
 
-While the game loads the scene the panel shows `Reloading` and asks it nothing; it goes on when the game answers again.
+While the game loads the scene the panel shows `Reloading` and asks it nothing; it goes on when the game answers again. A reload asked for meanwhile, by the button or by a save, is kept, the last one asked for, and the game is told when it answers again.
 
 ### A game that does not answer
 
-The panel asks the game for its state four times a second and waits 750 ms for each answer. A game that answers nothing for longer for a reason of its own, such as loading its next scene from a behaviour, stays connected. The panel shows `Waiting for the game to answer`, asks it nothing more and does not stop the editor, and goes on when the game answers again. `get_game_state` has `loading` true meanwhile, and a scene saved with live preview on is reloaded when the game is back.
+Four times a second the panel asks the game for what it shows: the stats, the log, the frame, the tape and the nodes, one request after the other, and none of them stops the editor for its answer. A game that has not answered for 750 ms for a reason of its own, such as loading its next scene from a behaviour, stays connected. The panel shows `Waiting for the game to answer`, asks it nothing more, and goes on when the game answers again, with what it answered late shown too.
 
+- Meanwhile the buttons that ask the game, the inspector's fields and the Frame and Replay sections are greyed: nothing is asked of a game that is not answering. Reload scene is not: the game is told once it answers.
+- `get_game_state` has `loading` true meanwhile. A scene saved with live preview on is reloaded when the game is back, also when that save was what the game did not answer.
+- With a game that answers every request late, the editor keeps running: the panel goes between waiting and connected, and shows what the game says as it comes.
+- What the user does in the panel waits for its answer: a button or a field up to 750 ms, Reload scene up to 3 s and Reload behaviours up to 8 s.
 - If the game's process ends, the panel says that the game closed the connection.
 - Disconnect in the panel lets go of a game that does not come back.
 - A game that takes the connection and does not answer the first question is still starting: that connection is not kept. In the 20 s after Play the panel tries again by itself; later, press Connect in the panel.

@@ -1,5 +1,5 @@
 #include "EditorRemoteDebug.h"
-#include "RemoteDebugLink.h"
+#include "RemoteDebugView.h"
 #include "TextureCompress.h"
 
 #include "BehaviourModule.h"
@@ -90,8 +90,9 @@ void TerminateProcess(HANDLE process, int)
 
 #if MH_REMOTE_DEBUG
 
-// The panel's state over its connection to the game (RemoteDebugLink).
-struct Client : RemoteDebugLink
+// The Remote debugger panel: what it knows of the game and how it asks for it
+// (RemoteDebugView), the game it starts, and its drawing.
+struct Client : RemoteDebugView
 {
     Client()
     {
@@ -99,25 +100,10 @@ struct Client : RemoteDebugLink
     }
 
     bool open = false;
-    int port = 1314;
     // The game reads a scene again each time the editor saves it.
     bool livePreview = false;
     // Play started a texture compression and starts the game when it ends.
     bool waitingForTextures = false;
-    std::string runState;
-    std::string stats;
-    nlohmann::json frame = nlohmann::json::object();
-    nlohmann::json replay = nlohmann::json::object();
-    std::string logText;
-    std::uint64_t logCursor = 0;
-    nlohmann::json nodes = nlohmann::json::array();
-    int selected = -1;
-    bool sessionSelected = false;
-    std::string selectedScene;
-    std::string selectedPath;
-    int selectedNodeIndex = 0;
-    nlohmann::json behaviours = nlohmann::json::array();
-    double nextPoll = 0.0;
     HANDLE gameProcess = nullptr;
     double connectUntil = 0.0;
     double nextConnectTry = 0.0;
@@ -135,289 +121,6 @@ struct Client : RemoteDebugLink
         CloseHandle(gameProcess);
         gameProcess = nullptr;
         return false;
-    }
-
-    void connect(int timeoutMs)
-    {
-        closeSocket();
-        behaviours = nlohmann::json::array();
-        nodes = nlohmann::json::array();
-        selected = -1;
-        logText.clear();
-        logCursor = 0;
-        if (!connectTo(port, timeoutMs))
-        {
-            return;
-        }
-        refreshNodes();
-        poll(true);
-    }
-
-    void refreshNodesPreservingSelection()
-    {
-        nlohmann::json response;
-        std::string error;
-        if (!request({{"type", "list_nodes"}}, response, error))
-        {
-            status = error;
-            return;
-        }
-        const bool session = sessionSelected;
-        const std::string scene = selectedScene;
-        const std::string path = selectedPath;
-        const int index = selectedNodeIndex;
-        const int previous = selected;
-        nodes = response.value("nodes", nlohmann::json::array());
-        if (!nodes.is_array())
-        {
-            nodes = nlohmann::json::array();
-        }
-        if (session)
-        {
-            selected = -1;
-            return;
-        }
-        selected = -1;
-        for (int i = 0; i < static_cast<int>(nodes.size()); ++i)
-        {
-            const nlohmann::json& node = nodes[static_cast<std::size_t>(i)];
-            if (node.value("scene", "") == scene && node.value("path", "") == path && node.value("index", 0) == index)
-            {
-                selected = i;
-                break;
-            }
-        }
-        if (selected < 0 && previous >= 0)
-        {
-            behaviours = nlohmann::json::array();
-        }
-    }
-
-    void refreshNodes()
-    {
-        refreshNodesPreservingSelection();
-        if (connected)
-        {
-            loadSelection();
-        }
-    }
-
-    void loadSelection()
-    {
-        behaviours = nlohmann::json::array();
-        if (!connected)
-        {
-            return;
-        }
-        nlohmann::json body = nlohmann::json::object();
-        body["type"] = "behaviours";
-        if (sessionSelected)
-        {
-            body["session"] = true;
-        }
-        else if (selected >= 0 && selected < static_cast<int>(nodes.size()))
-        {
-            body["scene"] = selectedScene;
-            body["path"] = selectedPath;
-            body["nodeIndex"] = selectedNodeIndex;
-        }
-        else
-        {
-            return;
-        }
-        nlohmann::json response;
-        std::string error;
-        if (!request(body, response, error))
-        {
-            status = error;
-            return;
-        }
-        behaviours = response.value("behaviours", nlohmann::json::array());
-    }
-
-    void poll(bool force)
-    {
-        // Nothing is asked of a game that is loading: tickGame reads its answer when it comes.
-        if (!connected || awaitingGame)
-        {
-            return;
-        }
-        const double now = ImGui::GetTime();
-        if (!force && now < nextPoll)
-        {
-            return;
-        }
-        nextPoll = now + 0.25;
-        nlohmann::json response;
-        std::string error;
-        if (!request({{"type", "stats"}}, response, error))
-        {
-            status = error;
-            return;
-        }
-        stats = response.value("text", "");
-        if (response.value("paused", false))
-        {
-            runState = response.value("step", 0) > 0 ? "Stepping" : "Paused";
-        }
-        else
-        {
-            runState = "Running";
-        }
-        if (!request({{"type", "log"}, {"after", logCursor}}, response, error))
-        {
-            status = error;
-            return;
-        }
-        if (response.value("gap", false))
-        {
-            logText += "...\n";
-        }
-        if (response.contains("lines") && response["lines"].is_array())
-        {
-            for (const nlohmann::json& line : response["lines"])
-            {
-                logText += "[";
-                logText += line.value("level", "info");
-                logText += "] ";
-                logText += line.value("text", "");
-                logText += "\n";
-            }
-        }
-        if (response.contains("next") && response["next"].is_number())
-        {
-            logCursor = response["next"].get<std::uint64_t>();
-        }
-        constexpr std::size_t kMaxLog = 48u * 1024u;
-        if (logText.size() > kMaxLog)
-        {
-            logText.erase(0, logText.size() - kMaxLog);
-            const std::size_t cut = logText.find('\n');
-            if (cut != std::string::npos)
-            {
-                logText.erase(0, cut + 1);
-            }
-        }
-        if (!ImGui::IsAnyItemActive())
-        {
-            if (request({{"type", "frame"}}, response, error))
-            {
-                frame = std::move(response);
-            }
-            else
-            {
-                status = error;
-                return;
-            }
-            if (request({{"type", "replay"}, {"action", "status"}}, response, error))
-            {
-                replay = std::move(response);
-            }
-            else
-            {
-                status = error;
-                return;
-            }
-            refreshNodesPreservingSelection();
-        }
-    }
-
-    void sendReplay(const char* action)
-    {
-        nlohmann::json response;
-        std::string error;
-        if (!request({{"type", "replay"}, {"action", action}}, response, error))
-        {
-            status = std::string("Replay: ") + error;
-            return;
-        }
-        replay = std::move(response);
-        status = std::string("Replay ") + action;
-    }
-
-    void sendFrame(const char* field, bool value)
-    {
-        nlohmann::json body = nlohmann::json::object();
-        body["type"] = "set_frame";
-        body[field] = value;
-        nlohmann::json response;
-        std::string error;
-        if (!request(body, response, error))
-        {
-            status = error;
-            return;
-        }
-        frame = std::move(response);
-    }
-
-    void sendControl(const char* command)
-    {
-        nlohmann::json response;
-        std::string error;
-        if (!request({{"type", command}}, response, error))
-        {
-            status = error;
-            return;
-        }
-        poll(true);
-    }
-
-    bool reloadScene(const std::string& sceneFile)
-    {
-        // Still loading the scene it was told before: this one goes when it is back.
-        if (awaitingGame && !pumpAwaitGame(std::chrono::steady_clock::now()))
-        {
-            if (!hasSocket())
-            {
-                return false;
-            }
-            reloadQueued = true;
-            reloadQueuedScene = sceneFile;
-            return true;
-        }
-        nlohmann::json body = {{"type", "reload_scene"}};
-        if (!sceneFile.empty())
-        {
-            body["scene"] = sceneFile;
-        }
-        nlohmann::json response;
-        std::string error;
-        if (!request(body, response, error, 3000))
-        {
-            status = error;
-            return false;
-        }
-        if (response.contains("error"))
-        {
-            status = "Reload scene: " + response["error"].dump();
-            return false;
-        }
-        status = "Reloading " + response.value("reloading", sceneFile);
-        return true;
-    }
-
-    void reloadBehaviours()
-    {
-        nlohmann::json response;
-        std::string error;
-        if (!request({{"type", "reload_behaviours"}}, response, error, 8000))
-        {
-            status = error;
-            return;
-        }
-        poll(true);
-        if (!connected)
-        {
-            return;
-        }
-        const int created = response.value("created", 0);
-        const int skipped = response.value("skipped", 0);
-        status = "Reloaded behaviours (" + std::to_string(created) + " created";
-        if (skipped > 0)
-        {
-            status += ", " + std::to_string(skipped) + " skipped";
-        }
-        status += "). Runtime state was reset.";
     }
 
     void drawFields(nlohmann::json& behaviour, int behaviourIndex)
@@ -545,41 +248,7 @@ struct Client : RemoteDebugLink
             }
             if (edited)
             {
-                nlohmann::json body = nlohmann::json::object();
-                int typeIndex = 0;
-                const std::string behaviourType = behaviour.value("type", "");
-                for (int earlier = 0; earlier < behaviourIndex; ++earlier)
-                {
-                    if (behaviours[static_cast<std::size_t>(earlier)].value("type", "") == behaviourType)
-                    {
-                        ++typeIndex;
-                    }
-                }
-                body["type"] = "set_field";
-                body["behaviour"] = behaviourType;
-                body["index"] = typeIndex;
-                body["field"] = name;
-                body["value"] = fields[name];
-                if (sessionSelected)
-                {
-                    body["session"] = true;
-                }
-                else
-                {
-                    body["scene"] = selectedScene;
-                    body["path"] = selectedPath;
-                    body["nodeIndex"] = selectedNodeIndex;
-                }
-                nlohmann::json response;
-                std::string error;
-                if (!request(body, response, error))
-                {
-                    status = error;
-                }
-                else if (response.contains("fields"))
-                {
-                    behaviour["fields"] = response["fields"];
-                }
+                sendField(behaviourIndex, name);
             }
             ImGui::PopID();
         }
@@ -595,35 +264,6 @@ struct Client : RemoteDebugLink
             {
                 drawFields(behaviour, i);
                 ImGui::TreePop();
-            }
-        }
-    }
-
-    void sendNode(const char* field, const nlohmann::json& value)
-    {
-        nlohmann::json body = nlohmann::json::object();
-        body["type"] = "set_node";
-        body["scene"] = selectedScene;
-        body["path"] = selectedPath;
-        body["nodeIndex"] = selectedNodeIndex;
-        body[field] = value;
-        nlohmann::json response;
-        std::string error;
-        if (!request(body, response, error))
-        {
-            status = error;
-            return;
-        }
-        if (selected < 0 || selected >= static_cast<int>(nodes.size()))
-        {
-            return;
-        }
-        nlohmann::json& node = nodes[static_cast<std::size_t>(selected)];
-        for (const char* key : {"active", "activeInHierarchy", "position", "rotation", "scale"})
-        {
-            if (response.contains(key))
-            {
-                node[key] = response[key];
             }
         }
     }
@@ -667,20 +307,13 @@ struct Client : RemoteDebugLink
         ImGui::SameLine();
         if (ImGui::SmallButton("Disconnect"))
         {
-            closeSocket();
-            status = "Disconnected";
-            nodes = nlohmann::json::array();
-            behaviours = nlohmann::json::array();
-            selected = -1;
-            sessionSelected = false;
+            disconnect("Disconnected");
             return;
         }
         ImGui::Separator();
         if (ImGui::Selectable("(session)", sessionSelected))
         {
-            sessionSelected = true;
-            selected = -1;
-            loadSelection();
+            selectSession();
         }
 
         std::vector<std::string> sceneOrder;
@@ -750,12 +383,7 @@ struct Client : RemoteDebugLink
             }
             if (ImGui::IsItemClicked())
             {
-                sessionSelected = false;
-                selected = i;
-                selectedScene = scene;
-                selectedPath = path;
-                selectedNodeIndex = index;
-                loadSelection();
+                selectNode(i);
             }
             if (open && hasChildren)
             {
@@ -797,6 +425,15 @@ struct Client : RemoteDebugLink
     }
 
     void drawGameInspector()
+    {
+        // Nothing is set in a game that is not answering: shown, and not to be changed.
+        const bool silent = notAnswering();
+        ImGui::BeginDisabled(silent);
+        drawGameInspectorFields();
+        ImGui::EndDisabled();
+    }
+
+    void drawGameInspectorFields()
     {
         if (sessionSelected)
         {
@@ -865,33 +502,9 @@ struct Client : RemoteDebugLink
 
     void tickGame()
     {
-        // Every frame, whether the panel is shown or not: has the game answered after loading.
-        if (awaitingGame)
-        {
-            pumpAwaitGame(std::chrono::steady_clock::now());
-        }
-        // A game that stopped answering by itself: said for as long as it lasts, over the
-        // error a request made meanwhile left there.
-        if (awaitingGame && gameBusy)
-        {
-            status = "Waiting for the game to answer";
-        }
-        if (gameCameBack)
-        {
-            gameCameBack = false;
-            nextPoll = 0.0;
-            if (reloadQueued)
-            {
-                reloadQueued = false;
-                const std::string queued = std::move(reloadQueuedScene);
-                reloadQueuedScene.clear();
-                reloadScene(queued);
-            }
-            else if (connected)
-            {
-                status = "Connected to 127.0.0.1:" + std::to_string(port);
-            }
-        }
+        // Every frame, whether the panel is shown or not: what the game has answered, and
+        // what is asked of it next.
+        update(ImGui::IsAnyItemActive());
         if (waitingForTextures)
         {
             TextureCompressReport textures;
@@ -1057,12 +670,8 @@ struct Client : RemoteDebugLink
     void stopGame()
     {
         connectUntil = 0.0;
-        closeSocket();
+        disconnect("Game stopped");
         runState.clear();
-        nodes = nlohmann::json::array();
-        behaviours = nlohmann::json::array();
-        selected = -1;
-        sessionSelected = false;
         if (gameProcess)
         {
             TerminateProcess(gameProcess, 1);
@@ -1144,7 +753,10 @@ void drawRemoteDebugWindow()
         ImGui::SameLine();
     }
     ImGui::TextUnformatted(remote.status.c_str());
-    ImGui::BeginDisabled(!remote.connected);
+    // A game that is not answering is asked nothing: each of these would stop the editor
+    // for as long as its request waits.
+    const bool silent = remote.notAnswering();
+    ImGui::BeginDisabled(!remote.connected || silent);
     if (ImGui::Button("Pause"))
     {
         remote.sendControl("pause");
@@ -1169,7 +781,10 @@ void drawRemoteDebugWindow()
     {
         remote.reloadBehaviours();
     }
+    ImGui::EndDisabled();
     ImGui::SameLine();
+    // This one waits for nothing then: the game is told once it answers.
+    ImGui::BeginDisabled(!remote.connected);
     if (ImGui::Button("Reload scene"))
     {
         remote.reloadScene("");
@@ -1201,6 +816,7 @@ void drawRemoteDebugWindow()
     if (remote.connected && ImGui::CollapsingHeader("Frame", ImGuiTreeNodeFlags_DefaultOpen))
     {
         const nlohmann::json& frame = remote.frame;
+        ImGui::BeginDisabled(silent);
         ImGui::Text("Renderer: %s", frame.value("renderer", "").c_str());
         std::string order;
         if (frame.contains("passes") && frame["passes"].is_array())
@@ -1265,9 +881,11 @@ void drawRemoteDebugWindow()
             remote.sendFrame("overdraw", overdraw);
         }
         ImGui::TextUnformatted("The game window shows that view.");
+        ImGui::EndDisabled();
     }
     if (remote.connected && ImGui::CollapsingHeader("Replay", ImGuiTreeNodeFlags_DefaultOpen))
     {
+        ImGui::BeginDisabled(silent);
         if (ImGui::Button("Record"))
         {
             remote.sendReplay("record");
@@ -1292,6 +910,7 @@ void drawRemoteDebugWindow()
             remote.replay.value("capped", false) ? "   full" : "");
         ImGui::TextWrapped(
             "Record and Play reload the startup scene. Each taped frame is one 1/60 s step. Play ignores the device. Physics uses one thread for the tape. A full tape stops at 3600 frames.");
+        ImGui::EndDisabled();
     }
     if (ImGui::CollapsingHeader("Log", ImGuiTreeNodeFlags_DefaultOpen))
     {
@@ -1303,7 +922,7 @@ void drawRemoteDebugWindow()
         }
         ImGui::EndChild();
     }
-    remote.poll(false);
+    remote.poll(ImGui::GetTime());
     ImGui::End();
 #else
     (void)0;
@@ -1400,7 +1019,7 @@ nlohmann::json remoteDebugState()
     return {{"supported", true},
             {"livePreview", remote.livePreview},
             {"connected", remote.connected},
-            {"loading", remote.connected && remote.awaitingGame},
+            {"loading", remote.connected && remote.notAnswering()},
             {"startedByEditor", running},
             {"starting", !remote.connected && (remote.waitingForTextures || remote.connectUntil > 0.0)},
             {"port", remote.port},

@@ -97,13 +97,15 @@ Blocks that lose their supports, and touch each other, come down together.
 | --- | --- |
 | `blocks` | How many blocks the building has. |
 | `gone` | The blocks that are gone, by their index. |
-| `health` | A block's index and what it has left to take, one after the other, for each block that is not gone and has not `blockHealth` left. |
+| `health` | A block's index and what it has left to take, one after the other, for each block that is not gone and has not what it was built with: `blockHealth`, or the health of its own that `setBlocks` gave it. A block that cannot be broken, one given a health without end, is never there. |
 | `chunks` | For each chunk that came off: `blocks`, its blocks; `at`, the sixteen numbers of the matrix that takes them from where they stood to where the chunk is, in the world; and `falling`, when it was. |
 
 - The text is empty while nothing has broken. Blocks that stand condemned, their warning running, are written as standing.
-- `setBrokenState` is for a building that stands whole, as its scene has just been loaded. Given before the destructible is built, it is kept and put when it is built. It answers false, and the log says why, for a text that is not such a state, for one of a building of another number of blocks, and when something has broken already. An empty text asks for nothing.
+- `setBrokenState` is for a building that stands whole, as its scene has just been loaded. Given before the destructible is built, or before it is on a node, it is kept and put at its next update; `brokenState()` gives that text back meanwhile. It answers false, and the log says why, for a text that is not such a state, for one of a building of another number of blocks, and when something has broken already. An empty text asks for nothing.
 - Nothing is told of what is put: no event, no effect and no rubble. A chunk lies where it lay, as a part of the static body when it is a heavy one. One that was falling falls again from where it was, from rest. What stood condemned is condemned again, with its `CollapseWarning`, and comes off after the warning.
-- The rubble is not in the text, nor the ground its heap made.
+- The rubble is not in the text, nor the ground its heap made. In a scene whose heap is ground (`rubbleSolid`) a chunk that lay may have lain on the heap, so every chunk that lay falls again too, from rest, and comes to rest on what is there.
+- The chunks that fall again count for the limit of moving chunks. When more are to fall than may, those that were falling go first, then those that lay, the lowest first, each as soon as one more may fall. None falls while the destructible's node is not active.
+- A chunk the physics lost, with a place that is no number, is written as blocks that are gone. A `health` written as `null`, by a text that could not hold the number, leaves the block with what it was built with.
 - A game keeps the text with its saved game (`SaveData.h`) and gives it back when it loads the level.
 - A scene written while it runs (`Scene::save`) has the text in the destructible's object, under `broken`, and the pieces the destructible switched off when it was built are written as they were: the scene read again is built from them and broken as it was. A scene that is never run, as in the editor, keeps a `broken` it read and writes it again.
 

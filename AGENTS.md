@@ -65,8 +65,9 @@ prints `AgentTests passed`, and its tests are in `Editor/tests/AgentTests.cpp`.
 
 `build/bin/Debug/EditorTests.exe` does the same for the editor's own pieces that need neither
 its window nor the engine: who uses a material or a mesh (`AssetUse`), the connection to a running
-game (`RemoteDebugLink`) and the agent panel's two windows (`AgentPanel`), which it draws with
-no window and no GPU (`Editor/tests/UiHarness`) against the simulated agent of `AgentTests`.
+game and what the Remote debugger panel asks over it (`RemoteDebugLink`, `RemoteDebugView`) and
+the agent panel's two windows (`AgentPanel`), which it draws with no window and no GPU
+(`Editor/tests/UiHarness`) against the simulated agent of `AgentTests`.
 It prints `EditorTests passed`, and its tests are in `Editor/tests/EditorTests.cpp`.
 `EditorTests.exe --pictures <folder>` also writes there a PNG of each window it drew: look at
 them after changing one. Add a test there for what you change in the editor when it can be

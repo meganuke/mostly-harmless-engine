@@ -159,7 +159,8 @@ tower->setBrokenState(broken.value("Tower", std::string()));
 ```
 
 - The text has the blocks that have gone, what the others have left to take, and the chunks that came off, each where it lies. It is empty while nothing has broken.
-- Putting it back tells nothing: no event, no dust or sound, no rubble. A chunk that was falling falls again from where it was.
+- Putting it back tells nothing: no event, no dust or sound, no rubble. A chunk that was falling falls again from where it was. In a scene whose heap of rubble is ground (`rubbleSolid`) the chunks that lay fall again too: the heap is not in the text.
+- Given to a destructible that is not built yet, or not on a node yet, it is kept and put at the next update.
 - It is for the same building as it is loaded: one with another number of blocks refuses it, and so does one of which something has broken already. `setBrokenState` answers false and the log says why.
 - The rubble is not kept: the pieces that lay about are gone, and the ground their heap made with them.
 - A scene saved while it runs (`Scene::save`) writes the text with the destructible, and a scene loaded from that file is broken as it was once it runs. The editor shows such a building whole, and keeps the text when it saves the scene.

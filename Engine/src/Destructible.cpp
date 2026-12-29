@@ -361,6 +361,7 @@ void Destructible::setBlocks(std::vector<DestructibleBlock> blocks)
     m_placed.clear();
     m_taken.clear();
     m_settleRestored = false;
+    m_restoredLying = false;
     // What had gone and was waiting to be thrown was of the blocks there were.
     m_scattered.clear();
     for (Kind& kind : m_kinds)
@@ -416,6 +417,7 @@ void Destructible::finishBlocks()
     m_mass = 0.f;
     m_floors = 0;
     m_baseY = 0.f;
+    m_builtHealth.assign(count, m_blockHealth);
     if (count == 0)
     {
         m_standingMass = 0.f;
@@ -441,6 +443,7 @@ void Destructible::finishBlocks()
         {
             block.health = m_blockHealth;
         }
+        m_builtHealth[i] = block.health;
         block.standing = true;
         bounds[i] = boundsOf(block);
         base = std::min(base, bounds[i].low.y);
@@ -1285,6 +1288,8 @@ void Destructible::wakeChunk(Chunk& chunk, Node* by)
     chunk.moving = true;
     chunk.still = 0;
     chunk.shatter = false;
+    // It falls: a state that left it to fall again asks no more of it.
+    chunk.fallAgain = 0;
     // This fall is the doing of whoever broke the block, not of whoever felled the chunk
     // the first time, who may be long gone: its impacts name the one of now.
     chunk.by = by;
@@ -2314,12 +2319,70 @@ void Destructible::dropChunks()
         }
     }
     m_chunks.clear();
+    m_fallAgain = false;
     if (m_rubble != 0 && m_world && !m_worldAlive.expired())
     {
         m_world->destroyCompound(m_rubble);
     }
     m_rubble = 0;
     m_rubbleStale = false;
+}
+
+void Destructible::wakeRestored()
+{
+    Node* owner = node();
+    if (!m_fallAgain || !owner || !m_world || m_worldAlive.expired())
+    {
+        return;
+    }
+    const Matrix4 placed = owner->worldMatrix();
+    bool left = false;
+    // Those that were falling hang in the air until they do: they go first. Then those
+    // that lay, from the lowest up, so that one comes to rest before what lies on it falls.
+    for (const std::uint8_t wanted : {std::uint8_t{2}, std::uint8_t{1}})
+    {
+        for (;;)
+        {
+            Chunk* next = nullptr;
+            float lowest = 0.f;
+            for (Chunk& chunk : m_chunks)
+            {
+                if (chunk.fallAgain != 0 && (chunk.moving || chunk.blocks.empty()))
+                {
+                    // Woken by something else, or all of it gone, since the state was put.
+                    chunk.fallAgain = 0;
+                }
+                if (chunk.fallAgain != wanted)
+                {
+                    continue;
+                }
+                const float height = transformed(chunk.moved * placed, chunk.centre).y;
+                if (!next || height < lowest)
+                {
+                    next = &chunk;
+                    lowest = height;
+                }
+            }
+            if (!next)
+            {
+                break;
+            }
+            if (g_movingChunks >= g_maxMovingChunks)
+            {
+                // One more may not fall now: asked again at the next update.
+                left = true;
+                break;
+            }
+            // One that cannot be given a body stays as it lies, and is not asked again.
+            next->fallAgain = 0;
+            wakeChunk(*next, nullptr);
+        }
+        if (left)
+        {
+            break;
+        }
+    }
+    m_fallAgain = left;
 }
 
 void Destructible::updateChunks()
@@ -2608,7 +2671,7 @@ void Destructible::update(Scene& scene, float dt, bool stepping)
     }
     // A state it was given before it was built (a scene saved while it ran, a saved game)
     // is put now, before its body is made: the body is of what stands.
-    if (m_built && !m_brokenPending.empty())
+    if (m_built && node() && !m_brokenPending.empty())
     {
         const std::string pending = std::move(m_brokenPending);
         m_brokenPending.clear();
@@ -2621,6 +2684,25 @@ void Destructible::update(Scene& scene, float dt, bool stepping)
         m_settleRestored = false;
         settle(nullptr);
     }
+    if (m_restoredLying)
+    {
+        // The rubble is not in a state, nor the ground its heap made: where the heap is
+        // ground, a chunk the state put as it lay may have lain on it, and falls again.
+        m_restoredLying = false;
+        if (scene.rubbleSolid())
+        {
+            for (Chunk& chunk : m_chunks)
+            {
+                if (!chunk.moving && !chunk.blocks.empty() && chunk.fallAgain == 0)
+                {
+                    chunk.fallAgain = 1;
+                    m_fallAgain = true;
+                }
+            }
+        }
+    }
+    // The chunks a state left to fall again, once there is a world to fall in.
+    wakeRestored();
     // The boxes wakeChunks was given while the node was off, once it has a world to fall in.
     if (!m_wakeLater.empty() && m_world && !m_worldAlive.expired())
     {
@@ -2877,9 +2959,10 @@ bool Destructible::tookPiece(const Node& node) const
 
 std::string Destructible::brokenState() const
 {
-    if (!m_built)
+    if (!m_built || !m_brokenPending.empty())
     {
-        // Not built yet, and in the editor never: what it was given is still to be put.
+        // Not built yet, and in the editor never, or built and not updated since: what it
+        // was given is still to be put.
         return m_brokenPending;
     }
     nlohmann::json gone = nlohmann::json::array();
@@ -2889,11 +2972,16 @@ std::string Destructible::brokenState() const
         if (m_state[i] == kGone)
         {
             gone.push_back(static_cast<int>(i));
+            continue;
         }
-        else if (std::fabs(m_blocks[i].health - m_blockHealth) > 1.0e-4f * std::max(m_blockHealth, 1.f))
+        // What it has left, when that is not what it was built with. A text holds no
+        // number without end: a block that cannot be broken has all of it left.
+        const float left = m_blocks[i].health;
+        const float whole = i < m_builtHealth.size() ? m_builtHealth[i] : m_blockHealth;
+        if (std::isfinite(left) && (!std::isfinite(whole) || std::fabs(left - whole) > 1.0e-4f * std::max(whole, 1.f)))
         {
             health.push_back(static_cast<int>(i));
-            health.push_back(m_blocks[i].health);
+            health.push_back(left);
         }
     }
     nlohmann::json chunks = nlohmann::json::array();
@@ -2901,6 +2989,15 @@ std::string Destructible::brokenState() const
     {
         if (chunk.blocks.empty())
         {
+            continue;
+        }
+        if (!std::all_of(std::begin(chunk.moved.m), std::end(chunk.moved.m), [](float value) { return std::isfinite(value); }))
+        {
+            // A chunk the physics has lost is nowhere a text can say: its blocks are gone.
+            for (const int index : chunk.blocks)
+            {
+                gone.push_back(index);
+            }
             continue;
         }
         nlohmann::json came = nlohmann::json::object();
@@ -2951,11 +3048,13 @@ bool Destructible::setBrokenState(const std::string& state)
         logError("Destructible '%s': what it was given is not a state of what has broken", node() ? node()->name().c_str() : "");
         return false;
     }
-    if (!m_built)
+    if (!m_built || !node())
     {
+        // Put by the first update it has as a built destructible on a node.
         m_brokenPending = state;
         return true;
     }
+    m_brokenPending.clear();
     return applyBroken(state);
 }
 
@@ -3056,6 +3155,11 @@ bool Destructible::applyBroken(const std::string& text)
         for (std::size_t i = 0; sound && i + 1 < list.size(); i += 2)
         {
             int index = 0;
+            if (blockOf(list[i], index) && list[i + 1].is_null())
+            {
+                // A number a text could not hold: the block is left with what it was built with.
+                continue;
+            }
             sound = blockOf(list[i], index) && list[i + 1].is_number() && std::isfinite(list[i + 1].get<double>()) && list[i + 1].get<float>() > 0.f;
             healths.emplace_back(index, sound ? list[i + 1].get<float>() : 0.f);
         }
@@ -3077,7 +3181,6 @@ bool Destructible::applyBroken(const std::string& text)
     }
     const Matrix4 placed = owner->worldMatrix();
     const MeshInstance pose = meshInstanceFrom(placed);
-    const float size = lengthScale(placed);
     for (const Came& one : came)
     {
         // As comeOff makes a chunk, with no body: it lies where it was.
@@ -3104,27 +3207,15 @@ bool Destructible::applyBroken(const std::string& text)
         placeCopies(chunk, chunk.moved);
         if (one.falling)
         {
-            // It falls again once there is a world to fall in: asked as wakeChunks is.
-            const Matrix4 lies = chunk.moved * placed;
-            vector3 low;
-            vector3 high;
-            bool any = false;
-            for (const int index : chunk.blocks)
-            {
-                const DestructibleBlock& block = m_blocks[static_cast<std::size_t>(index)];
-                const vector3 middle = transformed(lies, block.position);
-                const float reach = block.halfExtents.length() * size;
-                const vector3 from = middle - vector3{reach, reach, reach};
-                const vector3 to = middle + vector3{reach, reach, reach};
-                low = any ? vector3{std::min(low.x, from.x), std::min(low.y, from.y), std::min(low.z, from.z)} : from;
-                high = any ? vector3{std::max(high.x, to.x), std::max(high.y, to.y), std::max(high.z, to.z)} : to;
-                any = true;
-            }
-            m_wakeLater.emplace_back(low, high);
+            // It falls again once there is a world to fall in, and room for one more to
+            // fall: itself, and not whatever lies beside it.
+            chunk.fallAgain = 2;
+            m_fallAgain = true;
         }
         m_chunks.push_back(std::move(chunk));
     }
     m_restoring = false;
+    m_restoredLying = !m_chunks.empty();
     m_cutStale = m_cutBuilt;
     // The storeys that fell and the end of the building were told when they happened.
     for (std::size_t floor = 0; floor < m_floorFell.size(); ++floor)
