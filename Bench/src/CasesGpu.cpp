@@ -8,6 +8,7 @@
 #include "MostlyHarmless/Camera.h"
 #include "MostlyHarmless/Terrain.h"
 #include "MostlyHarmless/CharacterController.h"
+#include "MostlyHarmless/ColorGrade.h"
 #include "MostlyHarmless/Collider.h"
 #include "MostlyHarmless/ReactiveFog.h"
 #include "MostlyHarmless/Asset.h"
@@ -14283,6 +14284,10 @@ CaseResult runT65(Session* session)
 // own code does, and the scene that was handed over is destroyed there too. What the load
 // thread asks of the renderer must hurt none of that: it may neither wait for the frames
 // nor free what they read. The first level handed over is drawn, to see its pictures.
+// The scene on screen has a colour grade: the renderer holds its table from one frame to
+// the next, and a level read meanwhile, which has none, must not take it away. Then a level
+// that cannot be read is asked for six times: its file has its pictures and no nodes, so
+// the load thread makes the textures, fails, and lets go of them there.
 CaseResult runT66(Session* session)
 {
     CaseResult result;
@@ -14295,6 +14300,7 @@ CaseResult runT66(Session* session)
     constexpr float kDt = 1.f / 60.f;
     constexpr int kPictures = 12;
     constexpr int kLoads = 12;
+    constexpr int kBroken = 6;
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / "mh-bench-t66";
     std::error_code ec;
@@ -14336,10 +14342,21 @@ CaseResult runT66(Session* session)
         std::ofstream out(levelPath, std::ios::binary | std::ios::trunc);
         out << R"({"name": "level", "kind": "world3d", "assets": [)" << assets << R"(], "nodes": [)" << nodes << "]}";
     }
+    // The same pictures and no nodes: read as far as its textures, then refused.
+    const fs::path brokenPath = dir / "broken.json";
+    {
+        std::ofstream out(brokenPath, std::ios::binary | std::ios::trunc);
+        out << R"({"name": "broken", "kind": "world3d", "assets": [)" << assets << "]}";
+    }
+    // A table that changes no colour.
+    const fs::path tablePath = dir / "table.png";
+    written = written && mh::saveImage(tablePath, mh::makeNeutralGradeLut(16));
 
     mh::Scene primary;
     SceneExit guard{&primary, &renderer};
     primary.lighting().ambient = {1.f, 1.f, 1.f};
+    primary.lighting().grade.lut = mh::pathToUtf8(tablePath);
+    primary.lighting().grade.strength = 1.f;
     mh::Camera* eye = addCamera(primary, {0.f, 0.f, 10.f}, 60.f, 100.f);
     if (!written || !eye)
     {
@@ -14439,6 +14456,10 @@ CaseResult runT66(Session* session)
     int dropped = 0;
     int waits = 0;
     bool pictures = true;
+    // Frames after which the renderer held the scene's table, and frames after which it
+    // did not: the frame gives it the table, and nothing on this thread takes it back.
+    int graded = 0;
+    int ungraded = 0;
     const auto paintedFrame = [&]() {
         std::unique_ptr<mh::Texture> fresh = renderer.createTexture(frames % 2 == 0 ? solid(64, 30, 200, 30) : solid(64, 30, 30, 210));
         pictures = pictures && fresh != nullptr;
@@ -14458,6 +14479,7 @@ CaseResult runT66(Session* session)
         shown = std::move(fresh);
         session->frame(primary, kDt, true, nullptr);
         ++frames;
+        (renderer.colorGradeLut() != nullptr ? graded : ungraded) += 1;
     };
 
     const double start = seconds();
@@ -14470,6 +14492,40 @@ CaseResult runT66(Session* session)
     const float tookMs = static_cast<float>((seconds() - start) * 1000.0);
     result.extra["loadsMs"] = tookMs;
     result.extra["frames"] = static_cast<float>(frames);
+
+    // The level that cannot be read, each time as the one before is handed over.
+    int brokenAsked = 0;
+    int brokenCame = 0;
+    int brokenRefused = 0;
+    std::string brokenSaid;
+    std::function<void(mh::AsyncSceneLoad&)> handedBroken;
+    const auto askBroken = [&]() {
+        ++brokenAsked;
+        return scenes.loadSceneAsync(mh::pathToUtf8(brokenPath), handedBroken);
+    };
+    handedBroken = [&](mh::AsyncSceneLoad& load) {
+        ++brokenCame;
+        if (!load.ok && !load.scene && !load.error.empty())
+        {
+            ++brokenRefused;
+            brokenSaid = load.error;
+        }
+        if (brokenAsked < kBroken)
+        {
+            askBroken();
+        }
+    };
+    const int framesBeforeBroken = frames;
+    if (!(refused && whole == 0))
+    {
+        const double brokenStart = seconds();
+        const bool brokenQueued = askBroken();
+        while (brokenQueued && brokenCame < kBroken && seconds() - brokenStart < 60.0)
+        {
+            paintedFrame();
+            scenes.dispatchAsyncCallbacks();
+        }
+    }
 
     if (refused && whole == 0)
     {
@@ -14491,6 +14547,17 @@ CaseResult runT66(Session* session)
             "frames",
             std::to_string(frames) + " frames were drawn meanwhile, each with a texture of its own; " + std::to_string(dropped) +
                 " were let go of with the frame that read them maybe in flight, " + std::to_string(waits) + " of them after a wait for the GPU");
+        result.check(
+            brokenCame == kBroken && brokenRefused == kBroken,
+            "a level that cannot be read",
+            std::to_string(brokenCame) + " of " + std::to_string(kBroken) + " loads of a level with its pictures and no nodes were handed over, " +
+                std::to_string(brokenRefused) + " of them as failed and with no scene (" + brokenSaid + "), in " +
+                std::to_string(frames - framesBeforeBroken) + " frames");
+        result.check(
+            graded > 0 && ungraded == 0,
+            "the frame's grade",
+            "the renderer held the table of the scene on screen after " + std::to_string(graded) + " of " + std::to_string(frames) +
+                " frames, and had lost it after " + std::to_string(ungraded));
         // Still drawing right: the wall with the last picture, then the level that was kept.
         paintedFrame();
         const char wallSeen = middle(primary);

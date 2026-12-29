@@ -18174,6 +18174,135 @@ void testColorGrade()
     std::filesystem::remove(stripPath, ec);
 }
 
+// What a scene lets go of with its GPU objects is its own (Scene::destroyGpu). The renderer
+// holds the grade's tables and the sky's picture of the frame it draws. A scene that gave it
+// neither leaves them there: a scene read on the load thread while another is drawn would
+// otherwise take that frame's grade and sky away. The scene that gave them takes them back.
+void testSceneLeavesFrameState()
+{
+    // Makes tables and cubes with no image, and does nothing of its own when one is let go.
+    class Plain : public NullRenderSystem
+    {
+    public:
+        bool supportsSkyImage() const override { return true; }
+        std::unique_ptr<mh::Texture> createTexture(const mh::Image&, mh::GpuSamplerMode) override
+        {
+            return std::make_unique<mh::Texture>();
+        }
+        std::unique_ptr<mh::Texture> createSkyCube(const mh::SkyImageInfo&, const std::uint8_t*, std::size_t) override
+        {
+            return std::make_unique<mh::Texture>();
+        }
+    };
+    const auto dir = std::filesystem::temp_directory_path() / "mh-engine-tests-frame-state";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+    CHECK(mh::saveImage(dir / "table.png", mh::makeNeutralGradeLut(16)));
+    {
+        mh::Image panorama;
+        panorama.width = 256;
+        panorama.height = 128;
+        panorama.format = mh::PixelFormat::RGBA8Srgb;
+        panorama.pixels.assign(256u * 128u * 4u, 200);
+        CHECK(mh::saveImage(dir / "sky.png", panorama));
+    }
+    const nlohmann::json bare = nlohmann::json::parse(R"({ "name": "bare", "kind": "world3d", "nodes": [] })");
+    {
+        std::ofstream out(dir / "bare.json", std::ios::binary | std::ios::trunc);
+        out << bare.dump();
+    }
+
+    Plain renderer;
+    mh::Texture table;
+    mh::Texture second;
+    mh::Texture cube;
+    mh::SkyImageInfo info;
+    info.size = 64;
+    info.levels = 7;
+    // What the frame of the scene on screen gave the renderer.
+    const auto drawn = [&]() {
+        renderer.setColorGrade(&table, 1.f);
+        renderer.setColorGradeBlend(&second, 0.5f, 1.f);
+        renderer.setSkyImage(&cube, info);
+    };
+    const auto kept = [&]() {
+        return renderer.colorGradeLut() == &table && renderer.colorGradeStrength() == 1.f &&
+               renderer.colorGradeBlendLut() == &second && near(renderer.colorGradeBlend(), 0.5f) &&
+               renderer.skyCube() == &cube && renderer.skyImage().size == 64;
+    };
+    drawn();
+
+    // A scene with neither: read, read again over itself, let go of and destroyed.
+    {
+        mh::Scene other;
+        CHECK(other.load(bare, dir / "bare.json", renderer, 1.6f));
+        CHECK(kept());
+        CHECK(other.load(bare, dir / "bare.json", renderer, 1.6f));
+        CHECK(kept());
+        other.destroyGpu(renderer);
+        CHECK(kept());
+    }
+    CHECK(kept());
+
+    // The same scene read on the load thread, handed over and not taken.
+    {
+        renderer.allowWorkerUploads = true;
+        mh::Scene primary;
+        mh::SceneManager scenes(primary, renderer, []() { return 1.6f; });
+        std::atomic<int> came{0};
+        bool whole = false;
+        CHECK(scenes.loadSceneAsync(mh::pathToUtf8(dir / "bare.json"), [&](mh::AsyncSceneLoad& load) {
+            whole = load.ok && load.scene != nullptr;
+            came.fetch_add(1);
+        }));
+        for (int i = 0; i < 2000 && came.load() == 0; ++i)
+        {
+            // The frame thread's part of the load never takes the frame's state either.
+            CHECK(kept());
+            scenes.dispatchAsyncCallbacks();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(came.load() == 1 && whole);
+        CHECK(kept());
+        renderer.allowWorkerUploads = false;
+    }
+    CHECK(kept());
+
+    // A scene that gave its grade's table takes the tables away, and leaves the sky.
+    {
+        mh::Scene graded;
+        CHECK(graded.load(bare, dir / "graded.json", renderer, 1.6f));
+        graded.lighting().grade.lut = mh::pathToUtf8(dir / "table.png");
+        mh::Texture* own = graded.gradeTexture(renderer);
+        CHECK(own != nullptr);
+        renderer.setColorGrade(own, 1.f);
+        graded.destroyGpu(renderer);
+        CHECK(renderer.colorGradeLut() == nullptr && renderer.colorGradeStrength() == 0.f);
+        CHECK(renderer.colorGradeBlendLut() == nullptr);
+        CHECK(renderer.skyCube() == &cube);
+    }
+
+    // And a scene that gave its sky's picture takes that away, and leaves the tables.
+    drawn();
+    {
+        const nlohmann::json withSky = nlohmann::json::parse(R"({ "name": "skied", "kind": "world3d", "nodes": [],
+            "globalLighting": { "sky": { "enabled": true, "panorama": "sky.png" } } })");
+        mh::Scene skied;
+        CHECK(skied.load(withSky, dir / "skied.json", renderer, 1.6f));
+        CHECK(kept());
+        skied.applySkyImage(renderer);
+        CHECK(renderer.skyCube() != nullptr && renderer.skyCube() != &cube);
+        skied.destroyGpu(renderer);
+        CHECK(renderer.skyCube() == nullptr && renderer.skyImage().size == 0);
+        CHECK(renderer.colorGradeLut() == &table && renderer.colorGradeBlendLut() == &second);
+    }
+    renderer.setColorGrade(nullptr, 0.f);
+    renderer.setColorGradeBlend(nullptr, 0.f, 0.f);
+    renderer.setSkyImage(nullptr, mh::SkyImageInfo{});
+    std::filesystem::remove_all(dir, ec);
+}
+
 // The camera's lens passes: depth of field and vignette. Their limits, the two numbers
 // that turn a depth into metres, and how a scene keeps them and hands them to a frame.
 void testLensPasses()
@@ -47433,6 +47562,7 @@ int main()
     testWatercolorSettings();
     testSceneIndirectBounces();
     testColorGrade();
+    testSceneLeavesFrameState();
     testMeshBasisKeepsFileNormals();
     testMeshVertexColor();
     testLensPasses();

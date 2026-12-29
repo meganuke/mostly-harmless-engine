@@ -1,4 +1,5 @@
 #include "EditorRemoteDebug.h"
+#include "RemoteDebugLink.h"
 #include "TextureCompress.h"
 
 #include "BehaviourModule.h"
@@ -46,32 +47,10 @@ namespace
 {
 
 #if defined(__linux__) || defined(__APPLE__)
-// The names the code below was written with, over what Linux has: a socket is a file
-// descriptor, and the game's process is its process id kept in a handle.
-using SOCKET = int;
-constexpr SOCKET INVALID_SOCKET = -1;
+// The names the code below was written with, over what Linux has: the game's process is
+// its process id kept in a handle.
 using HANDLE = void*;
 constexpr unsigned WAIT_TIMEOUT = 258;
-constexpr int WSAEWOULDBLOCK = EWOULDBLOCK;
-constexpr int WSAEINPROGRESS = EINPROGRESS;
-constexpr int WSAEINVAL = EINVAL;
-// A game that closed its end must not end the editor with SIGPIPE.
-#if defined(__APPLE__)
-// macOS has no such flag for send: the socket itself is told (SO_NOSIGPIPE, where it is made).
-constexpr int kSendFlags = 0;
-#else
-constexpr int kSendFlags = MSG_NOSIGNAL;
-#endif
-
-int closesocket(SOCKET socket)
-{
-    return ::close(socket);
-}
-
-int WSAGetLastError()
-{
-    return errno;
-}
 
 pid_t processId(HANDLE process)
 {
@@ -107,84 +86,24 @@ void TerminateProcess(HANDLE process, int)
     }
 }
 
-struct WinsockLifetime
-{
-    bool m_ok = true;
-};
-
-WinsockLifetime& winsockLifetime()
-{
-    static WinsockLifetime lifetime;
-    return lifetime;
-}
-
-bool setNonBlocking(SOCKET socket)
-{
-    const int flags = fcntl(socket, F_GETFL, 0);
-    return flags >= 0 && fcntl(socket, F_SETFL, flags | O_NONBLOCK) == 0;
-}
-#endif
-
-#if defined(_WIN32)
-constexpr int kSendFlags = 0;
-
-struct WinsockLifetime
-{
-    WinsockLifetime()
-    {
-        WSADATA data{};
-        m_ok = WSAStartup(MAKEWORD(2, 2), &data) == 0;
-    }
-    ~WinsockLifetime()
-    {
-        if (m_ok)
-        {
-            WSACleanup();
-        }
-    }
-    bool m_ok = false;
-};
-
-WinsockLifetime& winsockLifetime()
-{
-    static WinsockLifetime lifetime;
-    return lifetime;
-}
-
-bool setNonBlocking(SOCKET socket)
-{
-    u_long mode = 1;
-    return ioctlsocket(socket, FIONBIO, &mode) == 0;
-}
 #endif
 
 #if MH_REMOTE_DEBUG
 
-bool waitSocket(SOCKET socket, bool write, int timeoutMs)
+// The panel's state over its connection to the game (RemoteDebugLink).
+struct Client : RemoteDebugLink
 {
-    fd_set set;
-    FD_ZERO(&set);
-    FD_SET(socket, &set);
-    timeval timeout{};
-    timeout.tv_sec = timeoutMs / 1000;
-    timeout.tv_usec = (timeoutMs % 1000) * 1000;
-    // The first argument is ignored on Windows and is the highest descriptor plus one elsewhere.
-    const int ready = ::select(
-        static_cast<int>(socket) + 1, write ? nullptr : &set, write ? &set : nullptr, nullptr, &timeout);
-    return ready > 0;
-}
+    Client()
+    {
+        status = "Start the game with --debug-port 1314";
+    }
 
-struct Client
-{
     bool open = false;
     int port = 1314;
-    SOCKET socket = INVALID_SOCKET;
-    bool connected = false;
     // The game reads a scene again each time the editor saves it.
     bool livePreview = false;
     // Play started a texture compression and starts the game when it ends.
     bool waitingForTextures = false;
-    std::string status = "Start the game with --debug-port 1314";
     std::string runState;
     std::string stats;
     nlohmann::json frame = nlohmann::json::object();
@@ -199,207 +118,9 @@ struct Client
     int selectedNodeIndex = 0;
     nlohmann::json behaviours = nlohmann::json::array();
     double nextPoll = 0.0;
-    int requestId = 1;
     HANDLE gameProcess = nullptr;
     double connectUntil = 0.0;
     double nextConnectTry = 0.0;
-    // The game was told to read a scene again and answers nothing while it loads it. A ping
-    // went after that command, and its answer, which comes when the game is back, is waited
-    // for without stopping the editor. A request made meanwhile answers game_loading.
-    bool awaitingGame = false;
-    std::string awaitBuffer;
-    // The game answered that ping: tickGame takes it from there.
-    bool gameCameBack = false;
-    // A scene to reload that was asked for while the game was still loading the last one.
-    bool reloadQueued = false;
-    std::string reloadQueuedScene;
-
-    void closeSocket()
-    {
-        if (socket != INVALID_SOCKET)
-        {
-            closesocket(socket);
-            socket = INVALID_SOCKET;
-        }
-        connected = false;
-        awaitingGame = false;
-        awaitBuffer.clear();
-        gameCameBack = false;
-        reloadQueued = false;
-        reloadQueuedScene.clear();
-    }
-
-    // False when the line could not be sent whole by the deadline.
-    bool sendLine(const std::string& line, std::chrono::steady_clock::time_point deadline)
-    {
-        int sent = 0;
-        while (sent < static_cast<int>(line.size()))
-        {
-            if (std::chrono::steady_clock::now() > deadline)
-            {
-                return false;
-            }
-            const int n = ::send(socket, line.data() + sent, static_cast<int>(line.size()) - sent, kSendFlags);
-            if (n > 0)
-            {
-                sent += n;
-                continue;
-            }
-            if (!waitSocket(socket, true, 50))
-            {
-                continue;
-            }
-        }
-        return true;
-    }
-
-    // Asks the game whether it is there. It answers once it has loaded its scene.
-    void beginAwaitGame()
-    {
-        if (socket == INVALID_SOCKET)
-        {
-            return;
-        }
-        const nlohmann::json probe = {{"type", "ping"}, {"id", requestId++}};
-        if (!sendLine(probe.dump() + "\n", std::chrono::steady_clock::now() + std::chrono::milliseconds(750)))
-        {
-            status = "debug_timeout";
-            closeSocket();
-            return;
-        }
-        awaitingGame = true;
-        awaitBuffer.clear();
-        gameCameBack = false;
-    }
-
-    // Reads what has come of that answer, waiting until the deadline at most. True when
-    // the game is back, or was not waited for.
-    bool pumpAwaitGame(std::chrono::steady_clock::time_point deadline)
-    {
-        while (awaitingGame && socket != INVALID_SOCKET)
-        {
-            char chunk[2048];
-            const int n = ::recv(socket, chunk, sizeof(chunk), 0);
-            if (n > 0)
-            {
-                awaitBuffer.append(chunk, chunk + n);
-                const std::size_t end = awaitBuffer.find('\n');
-                if (end == std::string::npos)
-                {
-                    continue;
-                }
-                const nlohmann::json answer = nlohmann::json::parse(awaitBuffer.substr(0, end), nullptr, false);
-                awaitingGame = false;
-                awaitBuffer.clear();
-                // The game's port gives up on a command its game has not taken in a few
-                // seconds, and says so: the scene is still loading. Asked again.
-                if (answer.is_object() && answer.contains("message") && answer["message"].is_string() &&
-                    answer["message"].get<std::string>() == "debug_timeout")
-                {
-                    beginAwaitGame();
-                    continue;
-                }
-                gameCameBack = true;
-                return true;
-            }
-            const int code = n < 0 ? WSAGetLastError() : 0;
-#if defined(_WIN32)
-            const bool later = n < 0 && code == WSAEWOULDBLOCK;
-#else
-            const bool later = n < 0 && (code == EWOULDBLOCK || code == EAGAIN || code == EINTR);
-#endif
-            if (!later)
-            {
-                // The game closed its end, or is gone.
-                closeSocket();
-                status = "The game closed the connection";
-                return false;
-            }
-            const auto now = std::chrono::steady_clock::now();
-            if (now >= deadline)
-            {
-                return false;
-            }
-            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
-            waitSocket(socket, false, static_cast<int>(std::min<long long>(50, std::max<long long>(1, left))));
-        }
-        return !awaitingGame && socket != INVALID_SOCKET;
-    }
-
-    bool request(const nlohmann::json& body, nlohmann::json& response, std::string& error, int timeoutMs = 750)
-    {
-        if (socket == INVALID_SOCKET)
-        {
-            error = "not_connected";
-            return false;
-        }
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-        if (awaitingGame && !pumpAwaitGame(deadline))
-        {
-            // Still loading: the connection stays, with the answer that is waited for to come.
-            error = socket == INVALID_SOCKET ? "not_connected" : "game_loading";
-            return false;
-        }
-        nlohmann::json payload = body;
-        payload["id"] = requestId++;
-        const std::string line = payload.dump() + "\n";
-        if (!sendLine(line, deadline))
-        {
-            error = "debug_timeout";
-            closeSocket();
-            return false;
-        }
-
-        std::string buffer;
-        char chunk[2048];
-        while (buffer.find('\n') == std::string::npos)
-        {
-            if (std::chrono::steady_clock::now() > deadline)
-            {
-                error = "debug_timeout";
-                closeSocket();
-                return false;
-            }
-            const int n = ::recv(socket, chunk, sizeof(chunk), 0);
-            if (n > 0)
-            {
-                buffer.append(chunk, chunk + n);
-                continue;
-            }
-            if (n == 0)
-            {
-                error = "not_connected";
-                closeSocket();
-                return false;
-            }
-            if (!waitSocket(socket, false, 50))
-            {
-                continue;
-            }
-        }
-        const std::string one = buffer.substr(0, buffer.find('\n'));
-        try
-        {
-            response = nlohmann::json::parse(one);
-        }
-        catch (const std::exception& ex)
-        {
-            error = ex.what();
-            return false;
-        }
-        if (response.contains("status") && response["status"] == "error")
-        {
-            error = response.value("message", "error");
-            return false;
-        }
-        // The game loads the scene right after this answer, and is silent until it is done.
-        if (body.contains("type") && body["type"].is_string() && body["type"].get<std::string>() == "reload_scene" &&
-            !response.contains("error"))
-        {
-            beginAwaitGame();
-        }
-        return true;
-    }
 
     bool gameRunning()
     {
@@ -424,71 +145,8 @@ struct Client
         selected = -1;
         logText.clear();
         logCursor = 0;
-        if (!winsockLifetime().m_ok)
+        if (!connectTo(port, timeoutMs))
         {
-            status = "WSAStartup failed";
-            return;
-        }
-        if (port < 1 || port > 65535)
-        {
-            status = "Port is 1 to 65535";
-            return;
-        }
-        socket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (socket == INVALID_SOCKET || !setNonBlocking(socket))
-        {
-            closeSocket();
-            status = "socket() failed";
-            return;
-        }
-#if defined(__APPLE__)
-        {
-            // A game that closed its end must not end the editor with SIGPIPE.
-            const int on = 1;
-            setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
-        }
-#endif
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(static_cast<unsigned short>(port));
-        ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-        const int result = ::connect(socket, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
-        if (result != 0)
-        {
-            const int code = WSAGetLastError();
-            if (code != WSAEWOULDBLOCK && code != WSAEINPROGRESS && code != WSAEINVAL)
-            {
-                closeSocket();
-                status = "Could not connect to 127.0.0.1:" + std::to_string(port);
-                return;
-            }
-            if (!waitSocket(socket, true, timeoutMs))
-            {
-                closeSocket();
-                status = "Could not connect to 127.0.0.1:" + std::to_string(port);
-                return;
-            }
-            int soError = 0;
-#if defined(_WIN32)
-            int soLen = sizeof(soError);
-#else
-            socklen_t soLen = sizeof(soError);
-#endif
-            ::getsockopt(socket, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soError), &soLen);
-            if (soError != 0)
-            {
-                closeSocket();
-                status = "Could not connect to 127.0.0.1:" + std::to_string(port);
-                return;
-            }
-        }
-        connected = true;
-        status = "Connected to 127.0.0.1:" + std::to_string(port);
-        nlohmann::json response;
-        std::string error;
-        if (!request({{"type", "ping"}}, response, error))
-        {
-            status = error;
             return;
         }
         refreshNodes();
@@ -709,7 +367,7 @@ struct Client
         // Still loading the scene it was told before: this one goes when it is back.
         if (awaitingGame && !pumpAwaitGame(std::chrono::steady_clock::now()))
         {
-            if (socket == INVALID_SOCKET)
+            if (!hasSocket())
             {
                 return false;
             }
@@ -1211,6 +869,12 @@ struct Client
         if (awaitingGame)
         {
             pumpAwaitGame(std::chrono::steady_clock::now());
+        }
+        // A game that stopped answering by itself: said for as long as it lasts, over the
+        // error a request made meanwhile left there.
+        if (awaitingGame && gameBusy)
+        {
+            status = "Waiting for the game to answer";
         }
         if (gameCameBack)
         {

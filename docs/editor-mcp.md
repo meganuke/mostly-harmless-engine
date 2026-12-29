@@ -3830,7 +3830,7 @@ Returns where Play is. It takes no arguments.
 | Field | Meaning |
 | --- | --- |
 | `connected` | The editor talks to a running game. |
-| `loading` | The game is loading a scene it was told to reload, and answers nothing until it is done. |
+| `loading` | The game answers nothing for now and the editor waits for it: it is loading a scene it was told to reload, or is busy with something of its own, such as loading its next scene. |
 | `livePreview` | Saving the scene reloads it in the running game. |
 | `starting` | The game is starting. |
 | `startedByEditor` | The game's process is the editor's. |
@@ -3853,9 +3853,9 @@ The command types are `ping`, `stats`, `log`, `frame`, `set_frame`, `list_nodes`
 - `{"type": "log", "after": n}` reads the log.
 - `{"type": "input", ...}` replaces the next device sample.
 
-The editor does not draw while it waits for the answer. A timeout drops the connection. The editor waits up to 35 s for `game_command` and the sidecar 40 s.
+The editor does not draw while it waits for the answer. A game that does not answer in `timeoutMs` is busy: the command answers `debug_timeout`, the connection stays, and the game is waited for from then on. The command may still run when the game is back; its answer is not returned. The editor waits up to 35 s for `game_command` and the sidecar 40 s.
 
-After `reload_scene` the game answers nothing until the scene is loaded. A command sent then waits for the game up to `timeoutMs` and answers `game_loading` if it is still loading; the connection stays. `get_game_state` has `loading` true until the game is back.
+After `reload_scene` the game answers nothing until the scene is loaded. A command sent then, or while a busy game is waited for, waits for the game up to `timeoutMs` and answers `game_loading` if it has not answered yet; the connection stays. `get_game_state` has `loading` true until the game is back.
 
 Returns `response`, the game's answer.
 

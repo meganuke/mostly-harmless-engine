@@ -20,7 +20,8 @@ nlohmann::json remoteDebugState();
 void remoteDebugPlay(int port);
 void remoteDebugStop();
 // One request to the running game over the panel's connection, which is the only one the
-// game takes. Blocks until the answer or the timeout; a timeout drops the connection.
+// game takes. Blocks until the answer or the timeout. A timeout keeps the connection: the
+// game is waited for from then on, and a request made meanwhile answers game_loading.
 bool remoteDebugRequest(const nlohmann::json& body, nlohmann::json& response, std::string& error, int timeoutMs);
 // Live preview: with it on, the editor asks the running game to read a scene again each
 // time that scene is saved. Off by default.

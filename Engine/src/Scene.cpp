@@ -16173,13 +16173,24 @@ void Scene::destroyGpu(RenderSystem& renderSystem)
     }
     m_fileTextures.clear();
     m_crispFileTextures.clear();
+    // The renderer keeps the pointers of the last frame's tables and of its sky's picture.
+    // It is told to let go of them when they can be this scene's. A scene that has given it
+    // neither leaves them alone: one that is being read on the load thread is such a scene,
+    // and the frame drawn meanwhile is another scene's, with that scene's grade and sky.
+    const bool gaveGrade = !m_gradeTextures.empty();
+    const bool gaveSky = m_skyCube != nullptr;
     m_gradeTextures.clear();
-    // The renderer keeps the pointer of the last frame's table.
-    renderSystem.setColorGrade(nullptr, 0.f);
-    renderSystem.setColorGradeBlend(nullptr, 0.f, 0.f);
-    // And of the sky's picture: forgetTexture lets it go.
+    if (gaveGrade)
+    {
+        renderSystem.setColorGrade(nullptr, 0.f);
+        renderSystem.setColorGradeBlend(nullptr, 0.f, 0.f);
+    }
+    // forgetTexture lets the sky's picture go.
     reloadSkyImage(renderSystem);
-    renderSystem.setSkyImage(nullptr, SkyImageInfo{});
+    if (gaveSky)
+    {
+        renderSystem.setSkyImage(nullptr, SkyImageInfo{});
+    }
     m_particleQuad.reset();
 
     // Atlas and font images are not in m_textures. Drop them while the device

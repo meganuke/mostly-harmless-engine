@@ -99,7 +99,7 @@ The panel shows why: the program's exit code and the last line it wrote to its e
 | `AgentPanel` | The two windows. It draws what the client keeps. |
 | `EditorAgent.cpp` | The editor's side: what the panel is told each frame, the font of the conversation, the file of the agents. |
 
-The first four depend on nothing of the editor's or the engine's. `AgentTests` checks the first three without a window (`docs/testing.md`).
+The first four depend on nothing of the editor's or the engine's. `AgentTests` checks the first three without a window, and `EditorTests` draws the panel's two windows with none and checks them (`docs/testing.md`).
 
 ### AgentProcess
 

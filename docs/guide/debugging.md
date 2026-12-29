@@ -58,7 +58,7 @@ Examples of `game_command`:
 
 The command types are `ping`, `stats`, `log`, `frame`, `set_frame`, `list_nodes`, `behaviours`, `set_node`, `set_field`, `pause`, `resume`, `step`, `input`, `screenshot`, `language`, `cutscene`, `video`, `ragdoll`, `replay`, `reload_behaviours` and `reload_scene`.
 
-`game_command` waits for the answer up to `timeoutMs` (3000 by default; from 100 to 30000). The editor is stopped while it waits. A timeout drops the connection (`debug_timeout`), except while the game loads a scene it was told to reload (`game_loading`). With no game connected it answers `game_not_connected`.
+`game_command` waits for the answer up to `timeoutMs` (3000 by default; from 100 to 30000). The editor is stopped while it waits. A game that does not answer in that time is busy: the command answers `debug_timeout` and the connection stays. The editor then waits for the game without stopping, as after a `reload_scene`: `get_game_state` has `loading` true, and a command sent meanwhile answers `game_loading`. The command that was not answered may still run when the game is back; its answer is not returned. With no game connected it answers `game_not_connected`.
 
 ## The debug port
 
@@ -112,7 +112,11 @@ While the game loads the scene the panel shows `Reloading` and asks it nothing; 
 
 ### A game that does not answer
 
-The panel asks the game for its state four times a second and waits 750 ms for each answer. A game that answers nothing for longer for a reason of its own, such as loading its next scene from a behaviour, is disconnected (`debug_timeout`). In the 20 s after Play the panel connects again by itself; later, press Connect in the panel.
+The panel asks the game for its state four times a second and waits 750 ms for each answer. A game that answers nothing for longer for a reason of its own, such as loading its next scene from a behaviour, stays connected. The panel shows `Waiting for the game to answer`, asks it nothing more and does not stop the editor, and goes on when the game answers again. `get_game_state` has `loading` true meanwhile, and a scene saved with live preview on is reloaded when the game is back.
+
+- If the game's process ends, the panel says that the game closed the connection.
+- Disconnect in the panel lets go of a game that does not come back.
+- A game that takes the connection and does not answer the first question is still starting: that connection is not kept. In the 20 s after Play the panel tries again by itself; later, press Connect in the panel.
 
 ### Reload behaviours
 

@@ -1270,6 +1270,13 @@ void VulkanRenderSystem::forgetMesh(const Mesh& mesh)
 
 void VulkanRenderSystem::forgetTexture(Texture* texture)
 {
+    // On the thread that loads a scene the texture is one that scene made and no frame has
+    // drawn: a load that failed is letting go of what it had read. Nothing below refers to
+    // such a texture, and all of it is the frame thread's, which goes on drawing.
+    if (m_device.workerUploads())
+    {
+        return;
+    }
     // The scene that owned the grade's table is letting it go.
     if (texture && texture == colorGradeLut())
     {

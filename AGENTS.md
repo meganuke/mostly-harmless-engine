@@ -35,12 +35,12 @@ cmake --build --preset debug --target Editor Game
 ```
 
 - Always name the targets: `MostlyHarmless`, `EngineTests`, `Editor`, `Game`, `Bench`,
-  `BlendCook`, `MostlyHarmlessWebGpu`, `EditorLauncher`, `AgentTests`.
+  `BlendCook`, `MostlyHarmlessWebGpu`, `EditorLauncher`, `AgentTests`, `EditorTests`.
 - Do not build everything in Release. That runs the `EngineRelease` step, which also builds
   Debug, compiles the engine for the browser and replaces the content of `../MHEngineRelease`
   (`docs/release.md`).
-- Output is under `build/bin/`: `build/bin/<Config>/` for the engine DLL, `EngineTests` and
-  `AgentTests`, `build/bin/Editor/<Config>/`, `build/bin/Game/<Config>/`,
+- Output is under `build/bin/`: `build/bin/<Config>/` for the engine DLL, `EngineTests`,
+  `AgentTests` and `EditorTests`, `build/bin/Editor/<Config>/`, `build/bin/Game/<Config>/`,
   `build/bin/Bench/<Config>/`.
 - A running editor or game keeps its executable and DLLs locked. If a link fails because a file
   is in use, say so; do not close the user's programs.
@@ -60,13 +60,23 @@ It prints `EngineTests passed` or the checks that failed. Add a test to
 `Engine/tests/EngineTests.cpp` for what you change when it can be checked without a window.
 
 `build/bin/Debug/AgentTests.exe` does the same for what the editor's agent panel is built on
-(`AgentProcess`, `AgentClient` and `AgentSettings` in `Editor/src`, `docs/agent-panel.md`) and
-for the editor's search for who uses a material (`MaterialUse`): it prints `AgentTests passed`,
-and its tests are in `Editor/tests/AgentTests.cpp`. It links neither the engine nor the editor,
-so it builds and runs while an editor is open. The panel's windows (`AgentPanel`) are not
-checked by it.
+(`AgentProcess`, `AgentClient` and `AgentSettings` in `Editor/src`, `docs/agent-panel.md`): it
+prints `AgentTests passed`, and its tests are in `Editor/tests/AgentTests.cpp`.
 
-`docs/testing.md` covers `EngineTests`, `AgentTests` and `Bench`.
+`build/bin/Debug/EditorTests.exe` does the same for the editor's own pieces that need neither
+its window nor the engine: who uses a material (`MaterialUse`), the connection to a running
+game (`RemoteDebugLink`) and the agent panel's two windows (`AgentPanel`), which it draws with
+no window and no GPU (`Editor/tests/UiHarness`) against the simulated agent of `AgentTests`.
+It prints `EditorTests passed`, and its tests are in `Editor/tests/EditorTests.cpp`.
+`EditorTests.exe --pictures <folder>` also writes there a PNG of each window it drew: look at
+them after changing one. Add a test there for what you change in the editor when it can be
+run or drawn without the `Editor` class; a piece taken out of `Editor.cpp` into a file of its
+own, as these were, can be.
+
+Neither links the engine or the editor, so both build and run while an editor is open. The
+editor's other windows, which are drawn by the `Editor` class, are not checked by them.
+
+`docs/testing.md` covers `EngineTests`, `AgentTests`, `EditorTests` and `Bench`.
 
 To try a change in a running program:
 

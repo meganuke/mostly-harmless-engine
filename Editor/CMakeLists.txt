@@ -108,6 +108,8 @@ set(EDITOR_SOURCES
     src/AgentPanel.h
     src/EditorRemoteDebug.cpp
     src/EditorRemoteDebug.h
+    src/RemoteDebugLink.cpp
+    src/RemoteDebugLink.h
     src/UiAtlasPack.cpp
     src/PuppetEdit.cpp
     src/EditorPuppet.cpp
@@ -173,6 +175,8 @@ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES
     src/EditorAgent.cpp
     src/EditorRemoteDebug.cpp
     src/EditorRemoteDebug.h
+    src/RemoteDebugLink.cpp
+    src/RemoteDebugLink.h
     src/UiAtlasPack.cpp
     src/PuppetEdit.cpp
     src/EditorPuppet.cpp
@@ -319,8 +323,7 @@ set_target_properties(BlendCook PROPERTIES
 
 # The tests of what the agent panel is built on (AgentProcess, AgentClient, AgentSettings). The
 # program plays the agent on the other side too, so they need none installed; they open no
-# window and do not link the editor. And those of the editor's search for who uses a material
-# (MaterialUse), which reads the library's types from their header and links no engine.
+# window and do not link the editor.
 add_executable(AgentTests
     tests/AgentTests.cpp
     src/AgentProcess.cpp
@@ -329,21 +332,73 @@ add_executable(AgentTests
     src/AgentClient.h
     src/AgentSettings.cpp
     src/AgentSettings.h
-    src/MaterialUse.cpp
-    src/MaterialUse.h
 )
-target_include_directories(AgentTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/Engine/include)
+target_include_directories(AgentTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(AgentTests PRIVATE nlohmann_json::nlohmann_json)
 if (UNIX)
     find_package(Threads REQUIRED)
     target_link_libraries(AgentTests PRIVATE Threads::Threads)
 endif()
 if (MSVC)
-    # 4251 and 4275 are the engine's headers, read for the library's types: as its other users.
-    target_compile_options(AgentTests PRIVATE /W4 /wd4251 /wd4275 /utf-8)
+    target_compile_options(AgentTests PRIVATE /W4 /utf-8)
 endif()
 set_target_properties(AgentTests PROPERTIES FOLDER Editor)
 add_test(NAME AgentTests COMMAND AgentTests)
+
+# The tests of the editor's own pieces that need neither its window nor the engine: who uses
+# a material (MaterialUse, which reads the library's types from their header), the connection
+# to a running game (RemoteDebugLink) and the agent panel (AgentPanel), drawn by ImGui with
+# no window and no GPU behind it (tests/UiHarness). ImGui is compiled here a second time,
+# with tests/TestImConfig.h: its assertions fail a test, and it tells of the items it lays
+# out. The panel is drawn against the simulated agent, which is AgentTests beside it.
+add_executable(EditorTests
+    tests/EditorTests.cpp
+    tests/UiHarness.cpp
+    tests/UiHarness.h
+    tests/TestImConfig.h
+    src/AgentProcess.cpp
+    src/AgentProcess.h
+    src/AgentClient.cpp
+    src/AgentClient.h
+    src/AgentSettings.cpp
+    src/AgentSettings.h
+    src/AgentPanel.cpp
+    src/AgentPanel.h
+    src/MaterialUse.cpp
+    src/MaterialUse.h
+    src/RemoteDebugLink.cpp
+    src/RemoteDebugLink.h
+    ${imgui_SOURCE_DIR}/imgui.cpp
+    ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+)
+target_include_directories(EditorTests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests
+    ${CMAKE_SOURCE_DIR}/Engine/include
+    ${CMAKE_SOURCE_DIR}/Engine/third_party/stb
+    ${imgui_SOURCE_DIR}
+)
+target_compile_definitions(EditorTests PRIVATE
+    IMGUI_DEFINE_MATH_OPERATORS
+    "IMGUI_USER_CONFIG=\"TestImConfig.h\""
+)
+target_link_libraries(EditorTests PRIVATE nlohmann_json::nlohmann_json)
+if (WIN32)
+    target_link_libraries(EditorTests PRIVATE ws2_32)
+endif()
+if (UNIX)
+    find_package(Threads REQUIRED)
+    target_link_libraries(EditorTests PRIVATE Threads::Threads)
+endif()
+if (MSVC)
+    # 4251 and 4275 are the engine's headers, read for the library's types: as its other users.
+    target_compile_options(EditorTests PRIVATE /W4 /wd4251 /wd4275 /utf-8)
+endif()
+add_dependencies(EditorTests AgentTests)
+set_target_properties(EditorTests PROPERTIES FOLDER Editor)
+add_test(NAME EditorTests COMMAND EditorTests)
 
 # The launcher a distribution has in its base folder (tools/make_release.cmake copies it
 # there): the editor's icon, and it starts build/bin/Editor/<config>/Editor.exe beside it.

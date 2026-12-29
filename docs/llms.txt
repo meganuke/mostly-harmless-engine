@@ -59,7 +59,7 @@ Paths are relative to the engine's folder. An agent making a game works through 
 ## Engine internals
 
 - [Architecture](../ARCHITECTURE.md): how the engine is built inside, subsystem by subsystem
-- [Testing](testing.md): `EngineTests`, `AgentTests` and `Bench`
+- [Testing](testing.md): `EngineTests`, `AgentTests`, `EditorTests` and `Bench`
 - [Distribution](release.md): what a distribution of the engine carries and how it is made
 - [README](../README.md): overview, how to build, and the roadmap of what is not built yet
 - [Third-party software](../THIRD_PARTY.md): the libraries the engine uses and their licenses

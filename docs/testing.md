@@ -1,6 +1,6 @@
 # Testing
 
-This file covers the three automatic test programs of the engine: `EngineTests`, which checks that the engine is correct, `AgentTests`, which checks what the editor's agent panel is built on, and `Bench`, which builds scenes in code, measures them and checks them against a bar. It says what each one covers, how to run it and what it writes.
+This file covers the four automatic test programs of the engine: `EngineTests`, which checks that the engine is correct, `AgentTests`, which checks what the editor's agent panel is built on, `EditorTests`, which checks the editor's own pieces that need neither its window nor the engine, and `Bench`, which builds scenes in code, measures them and checks them against a bar. It says what each one covers, how to run it and what it writes.
 
 ## EngineTests
 
@@ -57,7 +57,7 @@ An environment variable makes `EngineTests` do one job and exit, without running
 
 ## AgentTests
 
-`AgentTests` is one executable built from `Editor/tests/AgentTests.cpp` and what it checks of the agent panel (`docs/agent-panel.md`): `AgentProcess`, `AgentClient` and `AgentSettings`. It also checks the editor's search for who uses a material (`MaterialUse`). It links neither the editor nor the engine, opens no window and needs no agent installed: the same program, started again by the tests, plays the agent on the other side of the pipes and answers by a script. The panel's windows are not checked by it.
+`AgentTests` is one executable built from `Editor/tests/AgentTests.cpp` and what it checks of the agent panel (`docs/agent-panel.md`): `AgentProcess`, `AgentClient` and `AgentSettings`. It links neither the editor nor the engine, opens no window and needs no agent installed: the same program, started again by the tests, plays the agent on the other side of the pipes and answers by a script. The panel's windows are checked by `EditorTests`.
 
 ### Run it
 
@@ -81,7 +81,6 @@ An environment variable makes `EngineTests` do one job and exit, without running
 | Options | Values that are not offered; a choice set, with the option that depended on it gone; a switch; an option the agent changes by itself; the agent's modes of the older kind as one option. |
 | Ends | A program that ends in a turn (the code, its last line, and a new start with nothing kept); one that ends while a program it started holds its output open, and that program ended too; a stop that lets the agent leave by itself and ends what it started; a program that neither answers nor leaves; a client let go of while its program runs; another version of the protocol; a program that is no agent. |
 | Signing in | The ways offered; one that is done in a terminal; a try that does not go through and one that does; an agent that wants a sign-in and offers no way. |
-| Who uses a material | The nodes of a tree that name a material: on a mesh, in a list of materials, inside a component (a swarm's other models, a destructible's inside), under other nodes; what a linked instance of a prefab changed (one material, an entry of a list, a whole list, a component or a node added whole), and what a linked instance inside another changed; a node only named like the material, a behaviour's field and a change taken out, which do not count; and the library's meshes that name it, the one of a mesh that names none among them. |
 
 ### Other modes
 
@@ -94,6 +93,46 @@ The tests start the program again with one of these, to have something to talk t
 | `--arguments ...` | Prints its arguments, its folder and the variable `MH_AGENT_TEST` as JSON. |
 | `--say <text>` | Prints the text and ends with code 5. |
 | `--sleep` | Waits a minute. |
+
+## EditorTests
+
+`EditorTests` is one executable built from `Editor/tests/EditorTests.cpp`. It checks the pieces of the editor that are files of their own and need neither the editor's window nor the engine: `MaterialUse`, `RemoteDebugLink` and `AgentPanel`. It links neither the editor nor the engine, opens no window and uses no GPU. The editor's other windows, which the `Editor` class draws, are not checked by it.
+
+### Run it
+
+- Run the executable with no arguments, or run `ctest` in the build folder: the test is registered there as `EditorTests`.
+- When every check passes it prints `EditorTests passed` and exits with 0.
+- When a check fails it prints the line of each failed check and their count, and exits with 1. An assertion of ImGui's fails the run the same way, in Debug and in Release, with its text.
+- `EditorTests --pictures <folder>` also writes into that folder a PNG of each window as the tests drew it: the harness's own window, the agent panel with a conversation, with a `/` written in a low panel, with a question in a narrow panel and in a wider one, and the Agents window.
+- The agent panel is drawn against the simulated agent, which is `AgentTests` in the same folder: build that target too. Without it that part fails and says so.
+- It makes and removes the folder `mh-editor-tests` in the temporary folder.
+
+### What it covers
+
+| Area | What is checked |
+| --- | --- |
+| Who uses a material | The nodes of a tree that name a material: on a mesh, in a list of materials, inside a component (a swarm's other models, a destructible's inside), under other nodes; what a linked instance of a prefab changed (one material, an entry of a list, a whole list, a component or a node added whole), and what a linked instance inside another changed; a node only named like the material, a behaviour's field and a change taken out, which do not count; and the library's meshes that name it, the one of a mesh that names none among them. |
+| The connection to a running game | Against a game's debug port played by a thread of the test: a connection made and each request given its own answer; the game's own error; a game busy for longer than a request waits, with which the connection stays, a request made meanwhile answers `game_loading` and is not sent, the wait stops the caller for no time, and the late answer is not read as the next request's; half an answer in time and the rest late; a game whose port says it is busy, whole and in two pieces, which is asked again whether it is there; the wait after a `reload_scene`; a game that goes away while it is waited for, and one that goes away with a request unanswered; a connection closed by the editor; a game that takes the connection and does not answer the first question, which is not stayed with; and a port nobody listens on. |
+| The harness | A window, a button, a tick box, a field and the rows of a child found by what they were drawn with; a row cut by its child's edge and one of which nothing shows; a click, a tick, letters written and one taken back; and the frame's picture: a square drawn red, the colour behind the windows, the letters on a button, and the file written. |
+| The agent panel | A first message that starts the agent, with the conversation drawn and the field, Send, the tick box and Stop agent in the window; a message written in the field and sent with Enter; a `/` written in a low panel, with the field and what is under it still in the window and the field where it was; a question with three answers in a panel 150 pixels wide, each answer in reach on a line of its own, and in one 230 wide, where two share a line; the answer given by pressing it; and the Agents window: an agent another editor added to the file there when it is opened, and a name written with blanks round it kept without them, with the chosen agent following it. |
+
+### A window drawn with no window
+
+`UiHarness` (`Editor/tests/UiHarness.h`) is what the tests of a window stand on. ImGui runs with nothing behind it: no window of the system, no renderer, no file of settings, and a clipboard of its own.
+
+| What a test does | With |
+| --- | --- |
+| Says what is drawn each frame | `draw`, a function called between `ImGui::NewFrame` and `ImGui::Render`. |
+| Draws frames, a sixtieth of a second apart | `frames(count)`. |
+| Finds a widget or a window of the last frame | `find(label, window)`, `findAll` and `findWindow(name)`. An item has its label (what follows `##` left out), the window and the child it is in, its rectangle, and the part of its window that shows there: `inView()` says that all of it shows, `partlyInView()` that some does. |
+| Plays the user's hand | `moveMouse`, `click(item)` or `click(point)`, `type(text)` and `press(key)`, which go through ImGui's queue of events and draw the frames it needs to take them. |
+| Reads what a Copy left | `clipboard()`. |
+| Looks at the frame | `picture()`, the frame as RGBA with rows from the top, and `savePicture(file)`, a PNG. |
+
+- ImGui is compiled into the test program a second time, with `Editor/tests/TestImConfig.h`: it tells the harness of every item it lays out, and its assertions end the run as a failure.
+- A widget of which nothing shows is laid out with no label, so it is not found. A widget that tells no label at all, such as a line of text, is not found either: check what is beside it.
+- The picture is made in memory from the triangles ImGui draws. The interface's own font is the only texture: a picture drawn through any other texture comes out as a white rectangle.
+- A window whose code is in the `Editor` class cannot be drawn here. A piece of it that is taken out into a file with no engine and no editor in it can.
 
 ## Bench
 
@@ -324,7 +363,7 @@ These tests draw still particles and tell the pictures apart. They have no time 
 | `T63` | Rubble and the ground it is given, with pieces put where each fault would show. Checks that 100 pieces thrown at level ground at 60 m/s in a frame of a tenth of a second, which ends each a metre under it, lie on it; that 300 pieces dropped on the two cells beside a wall come to rest as a heap some metres wide, and the picture does not change nine frames later; that on a hillside of 20 degrees, under a map whose cells are 2.5 m because the place is 640 m long, a row of pieces lies within a piece's height of the slope; and that pieces thrown along a floor under a roof, at a block as high as the roof that has nothing under it, stay on the floor and do not come out on top. |
 | `T64` | A scene loaded on demand (`Scene::setOnDemandNodes`), on the renderer. Two boxes, each with a picture of its own, the second under the node the load was given. Checks that the frame shows the first box and nothing where the second is; that `bringMeshes` reads two files and the frame then shows both; that `releaseMeshes` lets go of two and the frame shows the first alone; and that six more rounds of bringing and letting go, with frames in between and with none, end with both drawn. Reports what the first `bringMeshes` took. |
 | `T65` | The heap of rubble as ground (`rubbleSolid`). The post of `T60` in a scene whose file says its rubble is ground, with a box and a character at its foot. | No sheet while it stands. Once the pieces lie the mound stands in the physics world in sheets, a ray from above stops between 0.4 and 3 m up, the ray the map of the ground is baked with passes to the ground, fourteen metres away there is the ground alone, and with every piece at rest no sheet is made again; the mound's ground is no more than 0.3 m over the highest of its pieces in the picture, nor more than 0.6 m under it; the box and the character at the foot are each on whatever is under them, not in the mound; a box dropped over the top is stopped at the top and comes to rest on what is under it; a character walks across the mound, a metre and a quarter from its top, up to about the height the mound has there, never more than 12 cm into it, and down to the ground on the far side; with the rubble cleared no sheet is left and everything is on the ground again. On a renderer that does not compute there is no rubble. The cost of the scene's update in the frames that make sheets is reported. |
-| `T66` | A scene read on the load thread while the frames go on (`SceneManager::loadSceneAsync`). A level of twelve boxes with a picture each is asked for twelve times, each as the one before it is handed over and destroyed. Meanwhile the frame thread draws a wall with a new texture in every frame and lets go of the one before while its frame may still be in flight, every fourth time after waiting for the GPU. | The twelve levels are handed over with their twelve pictures; a frame at least was drawn for each, and every texture but the last was let go of; the wall then shows its last picture, and the first level handed over, drawn, shows its own. On a renderer that reads a scene on the frame thread only, that the load says so. The time the loads took and the frames drawn meanwhile are reported. |
+| `T66` | A scene read on the load thread while the frames go on (`SceneManager::loadSceneAsync`). A level of twelve boxes with a picture each is asked for twelve times, each as the one before it is handed over and destroyed. Meanwhile the frame thread draws a wall with a new texture in every frame and lets go of the one before while its frame may still be in flight, every fourth time after waiting for the GPU. The scene on screen has a colour grade. Then a level whose file has its pictures and no nodes is asked for six times: the load thread makes its textures, fails, and lets go of them there. | The twelve levels are handed over with their twelve pictures; a frame at least was drawn for each, and every texture but the last was let go of; the six loads of the level that cannot be read are handed over as failed, with no scene; after every frame the renderer still holds the grade's table of the scene on screen; the wall then shows its last picture, and the first level handed over, drawn, shows its own. On a renderer that reads a scene on the frame thread only, that the load says so. The time the loads took and the frames drawn meanwhile are reported. |
 | `T62` | A terrain painted and sculpted. Flat ground 64 m across whose four layers are plain colours, seen from straight above. Checks that it is all grass before any edit; that a disc of rock, one of dirt and one of snow show their layers, half a coat of dirt shows both it and the grass, the ground past the discs is as it was, and a mound raised 12 m has grass on top (a flat terrain has no blend by height) and rock round its flank (by its slope); that across the hard rim of a disc of snow the colour goes from grass to snow through no other layer; that under a material that is not a terrain's the painted places are of the colour of an unpainted one, and the paint shows again with the terrain's material; that with the edits cleared it is all grass again; and that a slab that is not the terrain's, grey in its vertex colour, shows grass under the terrain's material: its colour is no paint. Reports what a touch of the brush, the collider after a stroke and a frame while painting take on 257 samples a side. |
 | `T61` | A camera on a screen. A monitor six metres from the camera carries a `CameraScreen` of a second camera a kilometre away, which sees a red box up and to the left of the middle of its view against a blue background, while the first camera's background is green. Checks that the screen is given a picture each frame and its material shows it; that in the shot the monitor is blue with the red box in its upper left quarter and what is round it green, with the default anti-aliasing and with temporal anti-aliasing; that the screen's camera draws in the screen's shape and the other in the window's; and reports what a frame takes with the screen drawing every frame, every fourth, and off. Also checks that a readback of the GPU asked for just before a frame drawn for the screen, with no other such frame for a long while after, comes back within 120 frames. |
 | `T60` | Rubble that heaps. A post of 24 blocks, 0.4 m wide, in the middle of one cell of the rubble's map of the ground, broken at once with nothing to throw its 384 pieces. Shot from the side fifteen seconds later: what is red in the picture has to be under 3 m high and over 2 m wide (it comes to about 0.9 m by 5.7 m). A renderer that does not compute passes with nothing to heap. |

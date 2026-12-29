@@ -263,9 +263,6 @@ What is not built yet. Nothing here is scheduled.
 - Plugins.
 - The content browser: thumbnails, moving and renaming files, and a watch on the folder (it
   reads the disk when it is opened, when a folder is chosen and on Refresh).
-- The Remote debugger staying connected to a game that is busy by itself for longer than the
-  750 ms the panel waits, such as one that loads its next scene from its own code (the panel
-  drops the connection then, and connects again by itself only in the 20 s after Play).
 - ImGui on Vulkan, so the viewport can show the Vulkan renderer.
 
 ### Foundation

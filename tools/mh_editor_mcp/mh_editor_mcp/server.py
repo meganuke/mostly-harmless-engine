@@ -575,8 +575,9 @@ def stop_game() -> str:
 
 @mcp.tool()
 def get_game_state() -> str:
-    """Where Play is: connected (the editor talks to a running game), loading (the game is loading a
-    scene it was told to reload, and answers nothing until it is done), starting, startedByEditor
+    """Where Play is: connected (the editor talks to a running game), loading (the game answers
+    nothing for now and the editor waits for it: it is loading a scene it was told to reload, or
+    is busy with something of its own, such as loading its next scene), starting, startedByEditor
     (the game's process is the editor's), port, status (the text the Remote debugger shows, which
     says why a start failed) and runState."""
     return _call("get_game_state")
@@ -597,9 +598,12 @@ def game_command(command: dict[str, Any], timeoutMs: int | None = None) -> str:
     included (a relative path is inside the project). {"type": "log", "after": n} reads the log.
     {"type": "input", ...} replaces the next device sample.
     timeoutMs: how long to wait for the answer (3000 by default, 100 to 30000). The editor does not
-    draw while it waits, and a timeout drops the connection (debug_timeout).
+    draw while it waits. A game that does not answer in that time is busy: the command answers
+    debug_timeout, the connection stays, and until the game answers again get_game_state has
+    loading true and a command answers game_loading. The command that was not answered may still
+    run when the game is back.
     Returns response, the game's answer. Errors: game_not_connected, bad_command_type,
-    command_required, game_loading, or the game's own error.
+    command_required, debug_timeout, game_loading, or the game's own error.
     """
     params: dict[str, Any] = {"command": command}
     if timeoutMs is not None:
