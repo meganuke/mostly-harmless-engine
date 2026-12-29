@@ -4597,12 +4597,24 @@ def capture_viewport(path: str) -> str:
 
 @mcp.tool()
 def delete_asset(id: str) -> str:
-    """Remove a mesh, texture, or prefab from the project library. No dialog.
+    """Remove a mesh, texture, audio clip, prefab or material from the project library. No dialog.
 
     Same as Asset Library → Delete. The id stays out of project.json. Cooked files
     under Content/ and the archived source are kept. A mesh that is used in the open
-    scene is unassigned from those objects. Materials are not deleted this way.
-    Refuses while prefab edit is open.
+    scene is unassigned from those objects.
+
+    A material is removed only when nothing uses it; the open scene's own copy of it
+    goes too (sceneCopyRemoved: save the scene so its file stops listing it). When a
+    node of the open scene, a library mesh or a prefab names it, the answer is
+    material_in_use with usedBy: {"nodes": [paths], "meshes": [ids], "prefabs": [ids]},
+    each key only when it has entries. Free it first: assign_mesh_material on the nodes,
+    delete_asset on the meshes, edit_prefab on the prefabs. A node inside a linked prefab
+    instance is freed in its prefab. A material that only game code asks for by id, or
+    that only another scene uses, counts as unused; that scene keeps its own copy.
+
+    Errors: asset_not_found, asset_not_deletable (not one of the kinds above),
+    material_in_use, scene_not_readable (the open scene could not be looked through),
+    prefab_edit_active (a prefab is open for editing).
     """
     return _call("delete_asset", {"id": id})
 

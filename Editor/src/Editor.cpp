@@ -7,6 +7,7 @@
 #include "BlendImport.h"
 #include "GameBuild.h"
 #include "ImageCook.h"
+#include "MaterialUse.h"
 #include "NativeDialog.h"
 #include "PrimitiveMesh.h"
 #include "ProjectFolder.h"
@@ -2235,7 +2236,16 @@ bool Editor::onStart()
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     io.ConfigWindowsMoveFromTitleBarOnly = true;
-    io.IniFilename = "editor.ini";
+    // Where the windows are is the user's, and is kept with their other editor files: the
+    // folder the editor runs from is replaced whole by each new copy of the editor. The
+    // interface does not make the folder, and writes nothing when it is not there.
+    {
+        const std::filesystem::path layout = editorUserFile("layout.ini");
+        std::error_code ec;
+        std::filesystem::create_directories(layout.parent_path(), ec);
+        m_layoutFile = pathToUtf8(layout);
+    }
+    io.IniFilename = m_layoutFile.c_str();
     ImGui::StyleColorsDark();
     setUpAgentPanel();
     ImGui_ImplSDL2_InitForOpenGL(window().native(), SDL_GL_GetCurrentContext());
@@ -10531,11 +10541,16 @@ void Editor::drawAssetLibrary()
         ImGui::SetWindowFocus();
         m_focusAssetLibrary = false;
     }
+    // What Delete takes: a row of the list, or a material, which has no row and is the
+    // selected asset while the inspector shows it.
+    const auto deletableType = [](const std::string& type) {
+        return isLibraryBrowserType(type) || type == "material";
+    };
     if (m_openDeleteAssetPopup)
     {
         const bool assetSelected =
             m_selectedLibrary >= 0 && m_selectedLibrary < static_cast<int>(m_library.assets().size())
-            && isLibraryBrowserType(m_library.assets()[static_cast<std::size_t>(m_selectedLibrary)].type);
+            && deletableType(m_library.assets()[static_cast<std::size_t>(m_selectedLibrary)].type);
         if (assetSelected)
         {
             ImGui::OpenPopup("Delete Asset");
@@ -10555,12 +10570,14 @@ void Editor::drawAssetLibrary()
     }
     bool meshSelection = false;
     bool rowSelection = false;
+    bool deletableSelection = false;
     bool canReimport = false;
     if (m_selectedLibrary >= 0 && m_selectedLibrary < static_cast<int>(m_library.assets().size()))
     {
         const LibraryAsset& selected = m_library.assets()[static_cast<std::size_t>(m_selectedLibrary)];
         meshSelection = selected.type == "mesh";
         rowSelection = isLibraryBrowserType(selected.type);
+        deletableSelection = deletableType(selected.type);
         canReimport = rowSelection && !selected.source.empty() && !m_prefabEdit;
     }
     ImGui::BeginDisabled(m_prefabEdit);
@@ -10603,7 +10620,9 @@ void Editor::drawAssetLibrary()
     {
         beginRenameSelectedLibraryAsset();
     }
+    ImGui::EndDisabled();
     ImGui::SameLine();
+    ImGui::BeginDisabled(!deletableSelection || m_prefabEdit);
     if (ImGui::Button("Delete##library"))
     {
         m_openDeleteAssetPopup = true;
@@ -10621,7 +10640,7 @@ void Editor::drawAssetLibrary()
     {
         const bool valid =
             m_selectedLibrary >= 0 && m_selectedLibrary < static_cast<int>(m_library.assets().size())
-            && isLibraryBrowserType(m_library.assets()[static_cast<std::size_t>(m_selectedLibrary)].type);
+            && deletableType(m_library.assets()[static_cast<std::size_t>(m_selectedLibrary)].type);
         const LibraryAsset* selected =
             valid ? &m_library.assets()[static_cast<std::size_t>(m_selectedLibrary)] : nullptr;
         const std::string id = selected ? selected->id : "";
@@ -10629,6 +10648,10 @@ void Editor::drawAssetLibrary()
         if (selected && selected->type == "mesh" && scene().hasAsset(id))
         {
             ImGui::TextUnformatted("It is in the open scene. Objects using it will drop the mesh/material.");
+        }
+        if (selected && selected->type == "material")
+        {
+            ImGui::TextUnformatted("A material that a node, a mesh or a prefab uses stays: the status line says who.");
         }
         ImGui::TextUnformatted("Files on disk are kept.");
         if (ImGui::Button("Delete##confirm"))
@@ -16687,7 +16710,7 @@ void Editor::deleteSelectedLibraryAsset()
     }
     const LibraryAsset& selected = m_library.assets()[static_cast<std::size_t>(m_selectedLibrary)];
     if (selected.type != "mesh" && selected.type != "prefab" && selected.type != "texture"
-        && selected.type != "audio")
+        && selected.type != "audio" && selected.type != "material")
     {
         m_selectedLibrary = -1;
         return;
@@ -16697,6 +16720,142 @@ void Editor::deleteSelectedLibraryAsset()
     deleteLibraryAssetById(selected.id, removed, error);
     (void)removed;
     (void)error;
+}
+
+namespace
+{
+
+// "2 nodes (Root/A, Root/B), 1 mesh (rock)": who uses a material, for the status line. Three
+// names of each kind at most.
+std::string materialUsersText(const nlohmann::json& users)
+{
+    std::string text;
+    const auto add = [&](const char* key, const char* one, const char* many) {
+        if (!users.contains(key) || !users[key].is_array() || users[key].empty())
+        {
+            return;
+        }
+        const nlohmann::json& list = users[key];
+        if (!text.empty())
+        {
+            text += ", ";
+        }
+        text += std::to_string(list.size()) + " " + (list.size() == 1 ? one : many) + " (";
+        const std::size_t shown = std::min<std::size_t>(list.size(), 3);
+        for (std::size_t i = 0; i < shown; ++i)
+        {
+            text += (i > 0 ? ", " : "") + (list[i].is_string() ? list[i].get<std::string>() : std::string());
+        }
+        text += list.size() > shown ? ", ...)" : ")";
+    };
+    add("nodes", "node", "nodes");
+    add("meshes", "mesh", "meshes");
+    add("prefabs", "prefab", "prefabs");
+    return text;
+}
+
+// The nodes from `node` down whose mesh or terrain holds the material itself, each added
+// to `users` as its path when it is not there yet. `path` is the path of `node`, written as
+// materialUsersInNodes writes one: names joined by '/', with none before the first.
+void liveMaterialUsers(
+    const mh::Node& node,
+    const mh::Material* material,
+    const std::string& path,
+    std::vector<std::string>& users)
+{
+    bool holds = false;
+    for (const auto& object : node.objects())
+    {
+        if (!object)
+        {
+            continue;
+        }
+        if (const mh::GameObject* mesh = object->asGameObject())
+        {
+            const std::vector<mh::Material*>& slots = mesh->materials();
+            holds = holds || std::find(slots.begin(), slots.end(), material) != slots.end();
+        }
+        if (const mh::Terrain* terrain = object->asTerrain())
+        {
+            holds = holds || terrain->material() == material;
+        }
+    }
+    if (holds && std::find(users.begin(), users.end(), path) == users.end())
+    {
+        users.push_back(path);
+    }
+    for (const auto& child : node.children())
+    {
+        if (child)
+        {
+            liveMaterialUsers(*child, material, path.empty() ? child->name() : path + "/" + child->name(), users);
+        }
+    }
+}
+
+} // namespace
+
+bool Editor::libraryMaterialUsers(const std::string& id, nlohmann::json& users)
+{
+    users = nlohmann::json::object();
+    // The open scene as it would be saved: every component that has a material writes its
+    // id. A linked instance of a prefab writes what it changed; the rest is in its prefab.
+    std::vector<std::string> nodes;
+    for (const auto& child : scene().root().children())
+    {
+        if (!child || isRuntimeHierarchyNode(*child))
+        {
+            continue;
+        }
+        const nlohmann::json written = scene().exportNode(*child);
+        if (!written.is_object())
+        {
+            return false;
+        }
+        materialUsersInNodes(written, id, scene().root().name(), nodes);
+    }
+    // And the nodes as they are now: the nodes of a linked instance are not written above,
+    // and a mesh or a terrain among them holds the material itself.
+    if (const mh::Material* live = scene().material(id))
+    {
+        liveMaterialUsers(scene().root(), live, scene().root().name(), nodes);
+    }
+    if (!nodes.empty())
+    {
+        users["nodes"] = std::move(nodes);
+    }
+    std::vector<std::string> meshes = materialUsersInLibrary(m_library.assets(), id);
+    if (!meshes.empty())
+    {
+        users["meshes"] = std::move(meshes);
+    }
+    // A prefab's file names its materials by id, and the scene it is put in takes them from
+    // the library. Read as the file is now: a file that cannot be read names nothing.
+    std::vector<std::string> prefabs;
+    for (const LibraryAsset& asset : m_library.assets())
+    {
+        if (asset.type != "prefab" || asset.file.empty())
+        {
+            continue;
+        }
+        std::ifstream in(mh::contentDir() / pathFromUtf8(asset.file));
+        if (!in)
+        {
+            continue;
+        }
+        const nlohmann::json file = nlohmann::json::parse(in, nullptr, false);
+        std::vector<std::string> found;
+        materialUsersInNodes(file, id, std::string(), found);
+        if (!found.empty())
+        {
+            prefabs.push_back(asset.id);
+        }
+    }
+    if (!prefabs.empty())
+    {
+        users["prefabs"] = std::move(prefabs);
+    }
+    return true;
 }
 
 bool Editor::deleteLibraryAssetById(const std::string& id, nlohmann::json& out, std::string& error)
@@ -16732,10 +16891,29 @@ bool Editor::deleteLibraryAssetById(const std::string& id, nlohmann::json& out, 
         error = "asset_not_found";
         return false;
     }
-    if (wantType != "mesh" && wantType != "prefab" && wantType != "texture" && wantType != "audio")
+    if (wantType != "mesh" && wantType != "prefab" && wantType != "texture" && wantType != "audio"
+        && wantType != "material")
     {
         error = "asset_not_deletable";
         return false;
+    }
+    if (wantType == "material")
+    {
+        // A material goes only when nothing names it. Who does is the answer.
+        nlohmann::json users;
+        if (!libraryMaterialUsers(id, users))
+        {
+            error = "scene_not_readable";
+            setStatus("Could not look through the open scene for who uses '" + id + "'", 4.0);
+            return false;
+        }
+        if (!users.empty())
+        {
+            error = "material_in_use";
+            setStatus("'" + id + "' is in use: " + materialUsersText(users), 6.0);
+            out["usedBy"] = std::move(users);
+            return false;
+        }
     }
     bool unassigned = false;
     if (wantType == "mesh" && scene().hasAsset(id))
@@ -16759,6 +16937,20 @@ bool Editor::deleteLibraryAssetById(const std::string& id, nlohmann::json& out, 
         // No longer a prefab of the project: a node of the open scene still linked to it is
         // written as a node of its own, and the log says so.
         scene().clearPrefabCatalog();
+    }
+    // The open scene may still list a material nothing names: its copy goes with it.
+    bool sceneCopyRemoved = false;
+    if (wantType == "material")
+    {
+        const std::vector<std::string> listed = scene().materialAssetIds();
+        if (std::find(listed.begin(), listed.end(), id) != listed.end())
+        {
+            sceneCopyRemoved = scene().removeAsset(id, renderer());
+            if (!sceneCopyRemoved)
+            {
+                mh::logError("Failed to take the material '%s' out of the open scene", id.c_str());
+            }
+        }
     }
     // The content browser shows which files the library holds.
     m_contentStale = true;
@@ -16792,6 +16984,10 @@ bool Editor::deleteLibraryAssetById(const std::string& id, nlohmann::json& out, 
     }
     setStatus("Removed " + id + " from the project", 3.0);
     out = {{"id", id}, {"type", wantType}, {"unassigned", unassigned}, {"filesKept", true}};
+    if (wantType == "material")
+    {
+        out["sceneCopyRemoved"] = sceneCopyRemoved;
+    }
     return true;
 }
 

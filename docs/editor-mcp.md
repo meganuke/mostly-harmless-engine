@@ -528,13 +528,31 @@ Returns `min`, `max`, `size` and `empty`.
 
 ### `delete_asset`
 
-Removes a mesh, texture, audio clip or prefab from the library, as Asset Library → Delete does.
+Removes a mesh, texture, audio clip, prefab or material from the library, as Asset Library → Delete does.
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
 | `id` | string | The library id. |
 
-The id leaves `project.json`. The cooked files under `Content/` and the archived source stay on disk. A mesh used in the open scene is unassigned from those objects. Materials are not removed this way. Refuses while a prefab is open for editing.
+The id leaves `project.json`. The cooked files under `Content/` and the archived source stay on disk. A mesh used in the open scene is unassigned from those objects. Refuses while a prefab is open for editing.
+
+A material is removed only when nothing uses it:
+
+- It is in use when a component of a node of the open scene names it (a mesh's slots, particles, a terrain, a liquid, a rope, cloth, a swarm, a destructible, mesh instances, virtual geometry), when a library mesh was cooked with it, or when a prefab's file names it. The scene is looked through as it is in the editor, saved or not.
+- The answer is then `material_in_use`, with `usedBy` beside the message: `nodes` (paths in the open scene), `meshes` and `prefabs` (library ids), each only when it has entries.
+- To free it: `assign_mesh_material` on the nodes, `delete_asset` on the meshes, `edit_prefab` on the prefabs. A node inside a linked instance of a prefab is listed with its prefab, and is freed there.
+- A material nothing uses leaves the open scene's own copy too, and the answer has `sceneCopyRemoved`. Save the scene so its file stops listing it.
+- A material that only game code asks for by its id is not seen as in use. Nor is one that only another scene uses: that scene keeps the copy saved in its file.
+
+Errors:
+
+| Error | Cause |
+| --- | --- |
+| `asset_not_found` | No library asset has that id. |
+| `asset_not_deletable` | The asset is not a mesh, texture, audio clip, prefab or material. |
+| `material_in_use` | A node, a mesh or a prefab names the material. `usedBy` says which. |
+| `scene_not_readable` | The open scene could not be looked through for who uses the material. |
+| `prefab_edit_active` | A prefab is open for editing. |
 
 ### `reimport_asset`
 

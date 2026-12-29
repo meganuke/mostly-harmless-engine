@@ -441,9 +441,15 @@ private:
         std::string& error,
         bool restoreMaterials = false,
         const bool* vertexColors = nullptr);
-    // Removes mesh, texture, audio, or prefab from the library. Files stay on disk.
-    // A mesh that is in the open scene is unassigned first.
+    // Removes mesh, texture, audio, prefab or material from the library. Files stay on disk.
+    // A mesh that is in the open scene is unassigned first. A material goes only when
+    // nothing names it (libraryMaterialUsers), and leaves the open scene's list too;
+    // refused with "material_in_use", `out` has who under "usedBy".
     bool deleteLibraryAssetById(const std::string& id, nlohmann::json& out, std::string& error);
+    // Who names a material of the library, by kind: "nodes" (paths in the open scene),
+    // "meshes" and "prefabs" (library ids), each only when it has some (MaterialUse.h).
+    // False when the open scene could not be written out to look.
+    bool libraryMaterialUsers(const std::string& id, nlohmann::json& users);
     // albedoTexture is a texture library id or a project-relative image path.
     // An empty shader uses the open scene style's first shader. The color map is
     // stored on that shader's color slot (baseColor on Disney, albedo otherwise).
@@ -976,6 +982,8 @@ private:
     bool m_prefabsDockPlaced = false;
     bool m_uiAtlasDockPlaced = false;
     bool m_agentDockPlaced = false;
+    // The file that says where the windows are. The interface keeps a pointer to this text.
+    std::string m_layoutFile;
     AgentPanel m_agentPanel;
     // The font of the conversation; null when its file is not found.
     ImFont* m_agentFont = nullptr;

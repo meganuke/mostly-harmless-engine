@@ -75,6 +75,8 @@ set(EDITOR_SOURCES
     src/Editor.h
     src/ProjectLibrary.cpp
     src/ProjectLibrary.h
+    src/MaterialUse.cpp
+    src/MaterialUse.h
     src/ProjectFolder.cpp
     src/ProjectFolder.h
     src/GameBuild.cpp
@@ -137,6 +139,8 @@ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES
     src/Editor.h
     src/ProjectLibrary.cpp
     src/ProjectLibrary.h
+    src/MaterialUse.cpp
+    src/MaterialUse.h
     src/ProjectFolder.cpp
     src/ProjectFolder.h
     src/GameBuild.cpp

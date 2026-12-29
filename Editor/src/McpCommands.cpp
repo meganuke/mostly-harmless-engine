@@ -14262,7 +14262,13 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         std::string error;
         if (!deleteLibraryAssetById(id, removed, error))
         {
-            return errResult(request, error.empty() ? "delete_failed" : error);
+            nlohmann::json refused = errResult(request, error.empty() ? "delete_failed" : error);
+            // A material in use: who uses it.
+            if (removed.is_object() && removed.contains("usedBy"))
+            {
+                refused["usedBy"] = std::move(removed["usedBy"]);
+            }
+            return refused;
         }
         return okResult(request, std::move(removed));
     }

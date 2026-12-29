@@ -89,7 +89,10 @@ bool readEditorHub(std::filesystem::path& lastProject, std::vector<std::filesyst
 void rememberProject(const std::filesystem::path& root);
 
 // A file of the user's that the editor keeps beside its list of projects, outside every
-// project. Reading gives an empty object when the file is missing or is no JSON object.
+// project and outside the editor's own folder. `editorUserFile` says where one is; its folder
+// may not be made yet. Reading gives an empty object when the file is missing or is no JSON
+// object.
+std::filesystem::path editorUserFile(const char* name);
 nlohmann::json readEditorUserFile(const char* name);
 bool writeEditorUserFile(const char* name, const nlohmann::json& json);
 

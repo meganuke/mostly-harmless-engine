@@ -18,7 +18,7 @@ Content/Behaviours/build/
 tools/mh_editor_mcp/.venv/
 __pycache__/
 *.egg-info/
-# The editor's window layout, written where the editor runs.
+# A window layout left where an editor ran. The editor keeps it in the user's folder.
 editor.ini
 # BC7 copies of material textures. The editor rewrites them on Build Game and Play
 # when graphics.textureCompression is bc7.

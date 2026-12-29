@@ -140,6 +140,7 @@ foreach(program Editor Game)
     foreach(config Release Debug)
     file(COPY "${MH_BUILD}/bin/${program}/${config}" DESTINATION "${MH_DEST}/build/bin/${program}"
          PATTERN "behaviour-hot" EXCLUDE
+         PATTERN "editor.ini" EXCLUDE
          PATTERN "*.log" EXCLUDE
          PATTERN "crash.txt" EXCLUDE
          PATTERN "*.dmp" EXCLUDE

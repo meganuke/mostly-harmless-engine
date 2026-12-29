@@ -71,6 +71,16 @@ The folder carries no project. The first time the editor is opened on a machine 
 named, none open before) it makes `Documents/MostlyHarmless/FirstProject` and starts on it;
 File > New Project and Open Project lead on from there.
 
+What is the user's is kept outside the folder, so a new copy of it opens as the last one was
+left: the projects opened (`editor.json`), where the editor's windows are (`layout.ini`) and
+the agents of its panel (`agents.json`).
+
+| System | Folder |
+| --- | --- |
+| Windows | `%APPDATA%\MostlyHarmless` |
+| macOS | `~/Library/Application Support/MostlyHarmless` |
+| Linux | `$XDG_CONFIG_HOME/MostlyHarmless`, or `~/.config/MostlyHarmless` |
+
 What a user needs installed: Visual Studio 2026 with the C++ workload (its CMake and Ninja
 are used when they are not on the PATH), to compile behaviours and build a game; the editor
 itself opens without it. For Build Game > Web, also emsdk, of the version

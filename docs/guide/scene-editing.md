@@ -117,7 +117,14 @@ A metallic-roughness map is split into two single-channel PNG files:
 - `restoreMaterials` true writes the cooked shading back onto those materials.
 - A material that does not exist yet is created from the file.
 
-`delete_asset` removes a mesh, texture, clip or prefab from the library. The files stay on disk. A mesh used in the open scene is unassigned from those objects. Materials are not deleted this way.
+`delete_asset` removes a mesh, texture, clip, prefab or material from the library. The files stay on disk. A mesh used in the open scene is unassigned from those objects.
+
+A material is removed only when nothing uses it:
+
+- When a node of the open scene, a library mesh or a prefab names it, the answer is `material_in_use` and `usedBy` lists the `nodes`, `meshes` and `prefabs`.
+- Free it first: `assign_mesh_material` on the nodes, `delete_asset` on the meshes, `edit_prefab` on the prefabs. Then call `delete_asset` again.
+- The open scene's own copy of the material goes with it. Save the scene after.
+- A material that only game code asks for by id counts as unused.
 
 ## Import a texture
 
