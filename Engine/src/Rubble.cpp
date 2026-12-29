@@ -112,6 +112,9 @@ void Rubble::startOver()
     m_floor = 0.f;
     m_spawned = 0;
     m_pendingDt = 0.f;
+    // The floors were of what stood in that scene.
+    m_floorBoxes.clear();
+    m_floorTops.clear();
 }
 
 void Rubble::releaseGpu()
@@ -121,7 +124,7 @@ void Rubble::releaseGpu()
     const bool held = m_pieces != 0;
     if (m_compute)
     {
-        for (std::uint32_t* buffer : {&m_pieces, &m_records, &m_newBuffer, &m_heightBuffer, &m_heapBuffer})
+        for (std::uint32_t* buffer : {&m_pieces, &m_records, &m_newBuffer, &m_heightBuffer, &m_heapBuffer, &m_floorBuffer})
         {
             if (*buffer != 0)
             {
@@ -130,7 +133,10 @@ void Rubble::releaseGpu()
             *buffer = 0;
         }
     }
-    m_pieces = m_records = m_newBuffer = m_heightBuffer = m_heapBuffer = 0;
+    m_pieces = m_records = m_newBuffer = m_heightBuffer = m_heapBuffer = m_floorBuffer = 0;
+    // The floors are written again with the buffer that holds them.
+    m_floorCells = 0;
+    m_floorsStale = true;
     m_compute = nullptr;
     m_mapCells = 0;
     m_clearGpu = false;
@@ -1000,6 +1006,64 @@ void Rubble::setFloor(float height)
     }
 }
 
+void Rubble::setFloors(std::vector<RubbleFloor> floors)
+{
+    m_floorBoxes = std::move(floors);
+    m_floorsStale = true;
+}
+
+void Rubble::layFloors()
+{
+    // On the map: kFloors heights for each cell, far under the map where there is none. With
+    // no map, or no floor, one cell of none.
+    const bool mapped = !m_heights.empty() && !m_floorBoxes.empty() && m_mapWidth > 0 && m_mapDepth > 0;
+    const std::size_t cells = mapped ? static_cast<std::size_t>(m_mapWidth) * static_cast<std::size_t>(m_mapDepth) : 1;
+    const float none = (m_heights.empty() ? m_floor : m_low.y) - 2000.f;
+    m_floorTops.assign(cells * static_cast<std::size_t>(kFloors), none);
+    if (!mapped)
+    {
+        return;
+    }
+    // Two tops closer than this are one floor: a wall's top under the slab that lies on it.
+    constexpr float kSame = 0.3f;
+    for (const RubbleFloor& box : m_floorBoxes)
+    {
+        if (!(box.top == box.top) || !(box.lowX <= box.highX) || !(box.lowZ <= box.highZ))
+        {
+            continue;
+        }
+        // The cells whose middle it covers: a wall thinner than a cell is no floor.
+        const int x0 = std::max(static_cast<int>(std::ceil((box.lowX - m_low.x) / m_cell - 0.5f)), 0);
+        const int x1 = std::min(static_cast<int>(std::floor((box.highX - m_low.x) / m_cell - 0.5f)), m_mapWidth - 1);
+        const int z0 = std::max(static_cast<int>(std::ceil((box.lowZ - m_low.z) / m_cell - 0.5f)), 0);
+        const int z1 = std::min(static_cast<int>(std::floor((box.highZ - m_low.z) / m_cell - 0.5f)), m_mapDepth - 1);
+        for (int z = z0; z <= z1; ++z)
+        {
+            for (int x = x0; x <= x1; ++x)
+            {
+                float* tops = &m_floorTops[(static_cast<std::size_t>(z) * static_cast<std::size_t>(m_mapWidth) + static_cast<std::size_t>(x)) *
+                                           static_cast<std::size_t>(kFloors)];
+                int lowest = 0;
+                bool placed = false;
+                for (int i = 0; i < kFloors && !placed; ++i)
+                {
+                    if (tops[i] > none + 1.f && std::fabs(tops[i] - box.top) < kSame)
+                    {
+                        tops[i] = std::max(tops[i], box.top);
+                        placed = true;
+                    }
+                    lowest = tops[i] < tops[lowest] ? i : lowest;
+                }
+                // The highest are kept: a place with none is the lowest there is.
+                if (!placed && box.top > tops[lowest])
+                {
+                    tops[lowest] = box.top;
+                }
+            }
+        }
+    }
+}
+
 void Rubble::update(float dt)
 {
     if (dt > 0.f)
@@ -1054,6 +1118,8 @@ void Rubble::submit(RenderSystem& renderSystem, PhysicsWorld* physics, const std
         bakeGround(*physics);
         // The heap on the map that was is not this map's: its ground goes.
         heapStartsAgain();
+        // The floors are laid out on the new map.
+        m_floorsStale = true;
         // The buffers of the map are made again with it.
         if (m_compute)
         {
@@ -1163,6 +1229,37 @@ void Rubble::submit(RenderSystem& renderSystem, PhysicsWorld* physics, const std
         compute->writeBuffer(m_heightBuffer, 0, level, sizeof(level));
         m_floorWritten = m_floor;
     }
+    // The floors of what still stands, laid out on the map and written when they change.
+    {
+        const std::size_t floorCells = !m_heights.empty() && !m_floorBoxes.empty() ? cells : 1;
+        if (m_floorBuffer == 0 || m_floorCells != floorCells)
+        {
+            if (m_floorBuffer != 0)
+            {
+                compute->destroyBuffer(m_floorBuffer);
+            }
+            m_floorBuffer = compute->createBuffer(floorCells * static_cast<std::size_t>(kFloors) * sizeof(float));
+            m_floorCells = floorCells;
+            m_floorsStale = true;
+            if (m_floorBuffer == 0)
+            {
+                releaseGpu();
+                m_new.clear();
+                m_newTimes.clear();
+                m_newHead = 0;
+                m_emptied.clear();
+                return;
+            }
+        }
+        if (m_floorsStale)
+        {
+            layFloors();
+            compute->writeBuffer(m_floorBuffer, 0, m_floorTops.data(), m_floorTops.size() * sizeof(float));
+            m_floorsStale = false;
+            // The pieces that lie on a floor look, at the next step, whether it is still there.
+            m_floorsChanged = true;
+        }
+    }
     const std::uint32_t spawnProgram = compute->program("rubble_spawn");
     const std::uint32_t stepProgram = compute->program("rubble_step");
     if (spawnProgram == 0 || stepProgram == 0)
@@ -1190,6 +1287,7 @@ void Rubble::submit(RenderSystem& renderSystem, PhysicsWorld* physics, const std
         float counts[4];
         float mapLow[4];
         float mapSize[4];
+        float floors[4];
     } params{};
     const Matrix4 viewProj = renderSystem.instanceViewProjection();
     std::memcpy(params.viewProj, viewProj.m, sizeof(params.viewProj));
@@ -1248,6 +1346,8 @@ void Rubble::submit(RenderSystem& renderSystem, PhysicsWorld* physics, const std
     params.mapSize[0] = static_cast<float>(mapped ? m_mapWidth : 1);
     params.mapSize[1] = static_cast<float>(mapped ? m_mapDepth : 1);
     params.mapSize[2] = kHeapUnit;
+    params.floors[0] = mapped && !m_floorBoxes.empty() ? static_cast<float>(kFloors) : 0.f;
+    params.floors[1] = m_floorsChanged ? 1.f : 0.f;
     if (!m_sending.empty())
     {
         compute->writeBuffer(m_newBuffer, 0, m_sending.data(), m_sending.size() * sizeof(NewPiece));
@@ -1285,11 +1385,13 @@ void Rubble::submit(RenderSystem& renderSystem, PhysicsWorld* physics, const std
     step.buffers[1] = m_records;
     step.buffers[2] = m_heightBuffer;
     step.buffers[3] = m_heapBuffer;
+    step.buffers[4] = m_floorBuffer;
     step.params = &params;
     step.paramBytes = sizeof(params);
     step.groupsX = static_cast<std::uint32_t>((slots + 63) / 64);
     compute->dispatch(step);
     m_pendingDt = 0.f;
+    m_floorsChanged = false;
 
     // Each run is a list of one shape, and so are full runs of one shape in a row with the
     // run after them: a draw for each of the shape's materials. Once every piece has had the

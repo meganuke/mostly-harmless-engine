@@ -23,6 +23,7 @@ namespace mh
 class MeshInstances;
 class PhysicsWorld;
 class Scene;
+struct RubbleFloor;
 
 // Where the blocks of a Destructible come from.
 enum class DestructibleSource
@@ -348,6 +349,14 @@ public:
     // the last two ticks of the physics (PhysicsWorld::compoundDrawPose), as the node of a
     // body is. After `update` and until then it is where the last tick left it.
     void placeChunksForDraw();
+    // The tops of the blocks that stand, added to `floors`: what the scene's rubble comes to
+    // rest on before it reaches the ground (Rubble::setFloors). Each is the box round the
+    // block in the world, seen from above, and the height of its top. What has come off, in
+    // a chunk that falls or lies, is no floor.
+    void standingTops(std::vector<RubbleFloor>& floors) const;
+    // Changes whenever the blocks that stand do: built, built again, or one of them gone or
+    // come off. The scene gives the rubble its floors again when it has changed.
+    std::uint64_t standingRevision() const { return m_standingRevision; }
 
 protected:
     void onDetached() override;
@@ -614,6 +623,8 @@ private:
     // Appended. Makes the chunks that are to fall again fall, as many as may: those that
     // were falling first, then those that lay, the lowest first.
     void wakeRestored();
+    // Appended. standingRevision.
+    std::uint64_t m_standingRevision = 1;
 };
 
 } // namespace mh

@@ -246,7 +246,8 @@ What is not built yet. Nothing here is scheduled.
 - Terrain: level of detail by chunks, holes, streaming, erosion, normals per layer, paint finer
   than the grid of heights, and a brush that sends only the part of the mesh it changed.
 - Tile maps: slopes that are one-way platforms.
-- Destructibles: rubble that knows the floors of a building.
+- Destructibles: rubble that heaps on a floor of a building, and is ground for the physics
+  world there.
 - Networking: multiplayer between players, with reliable and unreliable messages, on the native
   players and in the browser.
 - Messages: ids authored in the editor, and payloads that return a value.

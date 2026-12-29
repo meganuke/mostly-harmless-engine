@@ -14607,6 +14607,222 @@ CaseResult runT66(Session* session)
     return result;
 }
 
+// T68: rubble on the floors of what still stands. A slab on four columns, blocks of a
+// destructible. Pieces dropped on it from above have to come to rest on the slab and not on
+// the ground under it; pieces that begin under it stay on the ground; and when the slab is
+// broken, what lay on it falls to the ground. Seen from the side, level with the slab's top.
+CaseResult runT68(Session* session)
+{
+    CaseResult result;
+    result.id = "T68";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    if (!renderer.compute())
+    {
+        result.check(true, "floors", "this renderer does not compute: there is no rubble");
+        return result;
+    }
+    constexpr float kDt = 1.f / 60.f;
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "mh-bench-t68";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path scenePath = dir / "floors.json";
+    {
+        std::ofstream out(scenePath, std::ios::binary | std::ios::trunc);
+        out << R"({"name": "floors", "kind": "world3d", "assets": [
+            {"id": "Red", "type": "material", "shader": "gbuffer", "albedoColor": [0.8, 0.15, 0.1], "roughness": 0.9}], "nodes": []})";
+    }
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    if (!scene.load(scenePath, renderer, 16.f / 9.f))
+    {
+        result.check(false, "scene", "the scene did not load");
+        return result;
+    }
+    scene.setPhysicsEnabled(true);
+    scene.lighting().ambient = {0.5f, 0.5f, 0.5f};
+    addSun(scene, false);
+    // Level with the slab's top, twenty metres away: a metre is a known share of the picture.
+    constexpr float kTop = 3.2f;
+    constexpr float kAway = 20.f;
+    constexpr float kFov = 60.f;
+    mh::Camera* camera = addCamera(scene, {0.f, kTop, kAway}, kFov, 300.f);
+    if (!camera)
+    {
+        result.check(false, "scene", "the camera could not be made");
+        return result;
+    }
+    camera->setBackground({0.45f, 0.6f, 0.85f});
+    mh::Node* ground = scene.createEmptyNode(&scene.root(), "Ground");
+    ground->setPosition({0.f, -0.5f, 0.f});
+    scene.addCollider(ground)->setHalfExtents({100.f, 0.5f, 100.f});
+    // The table: four columns and a slab of 6 m by 6 m on them, whose top is 3.2 up.
+    mh::Node* tableNode = scene.createDestructibleNode(&scene.root(), "Table");
+    mh::Destructible* table = nullptr;
+    for (const auto& object : tableNode->objects())
+    {
+        table = object && object->asDestructible() ? object->asDestructible() : table;
+    }
+    if (!table)
+    {
+        result.check(false, "scene", "the destructible could not be made");
+        return result;
+    }
+    constexpr int kSlab = 4;
+    {
+        std::vector<mh::DestructibleBlock> blocks;
+        for (int corner = 0; corner < 4; ++corner)
+        {
+            mh::DestructibleBlock column;
+            column.position = {(corner & 1) ? 2.75f : -2.75f, 1.5f, (corner & 2) ? 2.75f : -2.75f};
+            column.halfExtents = {0.25f, 1.5f, 0.25f};
+            blocks.push_back(column);
+        }
+        mh::DestructibleBlock slab;
+        slab.position = {0.f, 3.1f, 0.f};
+        slab.halfExtents = {3.f, 0.1f, 3.f};
+        blocks.push_back(slab);
+        table->setBlocks(std::move(blocks));
+        table->setWarning(0.f);
+    }
+    mh::Material groundMaterial;
+    prepareLit(groundMaterial);
+    groundMaterial.setAlbedoColor({0.2f, 0.3f, 0.2f});
+    mh::Material slabMaterial;
+    prepareLit(slabMaterial);
+    slabMaterial.setAlbedoColor({0.5f, 0.5f, 0.55f});
+    auto box = makeBox(0.f);
+    const mh::Matrix4 groundWorld = mh::Matrix4::translation({0.f, -0.5f, 0.f}) * mh::Matrix4::scale({200.f, 1.f, 200.f});
+    const mh::Matrix4 slabWorld = mh::Matrix4::translation({0.f, 3.1f, 0.f}) * mh::Matrix4::scale({6.f, 0.2f, 6.f});
+    session->onDraw = [&]() {
+        renderer.drawMesh(*box, groundMaterial, groundWorld, 0, box->indexCount());
+        // The slab, for as long as it stands: the blocks given by hand have no mesh of their own.
+        if (table->block(kSlab).standing)
+        {
+            renderer.drawMesh(*box, slabMaterial, slabWorld, 0, box->indexCount());
+        }
+    };
+    // A piece: a cube of 0.3 m, of the scene's red.
+    constexpr float kPiece = 0.3f;
+    mh::Rubble& rubble = scene.rubble();
+    mh::RubbleShape cube;
+    cube.mesh = std::shared_ptr<mh::Mesh>(makeBox(0.f).release());
+    cube.ranges = {{0, cube.mesh->indexCount()}};
+    cube.materialIds = {"Red"};
+    cube.halfExtents = {0.5f, 0.5f, 0.5f};
+    const int shape = rubble.addShape(cube);
+    const auto drop = [&](const mh::vector3& at) {
+        rubble.spawn(shape, mh::Matrix4::translation(at) * mh::Matrix4::scale({kPiece, kPiece, kPiece}), {}, {});
+    };
+    // The scene finds the place and the floors by itself, from its destructible.
+    for (int i = 0; i < 10; ++i)
+    {
+        session->frame(scene, kDt, true, nullptr);
+    }
+    const bool stands = table->standingCount() == 5 && rubble.floorCount() == 5;
+    const auto shoot = [&](mh::Image& shot, const char* name) {
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        const bool taken = wanted && renderer.takePresentedCapture(shot) && !shot.empty();
+        const char* dump = std::getenv("MH_BENCH_DUMP");
+        if (dump && taken)
+        {
+            const fs::path file = fs::path(dump) /
+                (std::string(session->rendererName()) + "-t68-" + name + "-" + std::to_string(shot.width) + "x" + std::to_string(shot.height) + ".rgba");
+            if (std::FILE* out = std::fopen(file.string().c_str(), "wb"))
+            {
+                std::fwrite(shot.pixels.data(), 1, shot.pixels.size(), out);
+                std::fclose(out);
+            }
+        }
+        return taken;
+    };
+    // How many pixels of the pieces' red a part of the picture has: from x0 to x1 metres to
+    // the right of the middle, and from y0 to y1 metres over the slab's top, as they are seen
+    // at the table's distance.
+    const auto reds = [&](const mh::Image& shot, float x0, float x1, float y0, float y1) {
+        const float scale = static_cast<float>(shot.height) * 0.5f / (kAway * std::tan(kFov * 0.5f * 3.14159265f / 180.f));
+        const int left = std::clamp(static_cast<int>(static_cast<float>(shot.width) * 0.5f + x0 * scale), 0, shot.width - 1);
+        const int right = std::clamp(static_cast<int>(static_cast<float>(shot.width) * 0.5f + x1 * scale), 0, shot.width - 1);
+        const int top = std::clamp(static_cast<int>(static_cast<float>(shot.height) * 0.5f - y1 * scale), 0, shot.height - 1);
+        const int bottom = std::clamp(static_cast<int>(static_cast<float>(shot.height) * 0.5f - y0 * scale), 0, shot.height - 1);
+        int count = 0;
+        for (int y = top; y <= bottom; ++y)
+        {
+            for (int x = left; x <= right; ++x)
+            {
+                const std::uint8_t* pixel = &shot.pixels[(static_cast<std::size_t>(y) * shot.width + x) * 4];
+                count += static_cast<int>(pixel[0]) - std::max(static_cast<int>(pixel[1]), static_cast<int>(pixel[2])) > 35 ? 1 : 0;
+            }
+        }
+        return count;
+    };
+    // Just over the slab's top, and at the ground: the pieces are two metres nearer or
+    // farther than the table's middle, so a tenth more or less of these heights.
+    const auto onSlab = [&](const mh::Image& shot, float x0, float x1) { return reds(shot, x0, x1, 0.04f, 0.75f); };
+    const auto onGround = [&](const mh::Image& shot, float x0, float x1) { return reds(shot, x0, x1, -3.65f, -2.5f); };
+
+    // ---- A hundred pieces dropped on the left half of the slab from three metres over it,
+    // and forty that begin under its right half, half way up to it.
+    for (int i = 0; i < 100; ++i)
+    {
+        drop({-2.5f + 0.2f * static_cast<float>(i % 10), 6.f + 0.05f * static_cast<float>(i / 10), -1.8f + 0.4f * static_cast<float>(i / 10)});
+    }
+    for (int i = 0; i < 40; ++i)
+    {
+        drop({0.7f + 0.2f * static_cast<float>(i % 10), 1.5f, -0.6f + 0.4f * static_cast<float>(i / 10)});
+    }
+    for (int i = 0; i < 360; ++i)
+    {
+        session->frame(scene, kDt, true, nullptr);
+    }
+    mh::Image lying;
+    const bool lyingTaken = shoot(lying, "on-the-slab");
+    const int leftOnSlab = lyingTaken ? onSlab(lying, -3.4f, -0.2f) : 0;
+    const int leftOnGround = lyingTaken ? onGround(lying, -3.4f, -0.2f) : 0;
+    const int rightOnSlab = lyingTaken ? onSlab(lying, 0.2f, 3.4f) : 0;
+    const int rightOnGround = lyingTaken ? onGround(lying, 0.2f, 3.4f) : 0;
+    result.extra["leftOnSlab"] = static_cast<float>(leftOnSlab);
+    result.extra["leftOnGround"] = static_cast<float>(leftOnGround);
+    result.extra["rightOnSlab"] = static_cast<float>(rightOnSlab);
+    result.extra["rightOnGround"] = static_cast<float>(rightOnGround);
+    result.check(
+        stands && lyingTaken && rubble.spawned() == 140 && leftOnSlab > 150 && leftOnGround * 20 < leftOnSlab,
+        "on the floor",
+        "100 pieces dropped on a slab that stands on four columns lie on it: " + std::to_string(leftOnSlab) + " pixels of them just over its top, and " +
+            std::to_string(leftOnGround) + " on the ground under it (" + std::to_string(rubble.floorCount()) + " floors given)");
+    result.check(
+        lyingTaken && rightOnGround > 60 && rightOnSlab * 20 < rightOnGround,
+        "under the floor",
+        "40 pieces that began under the slab lie on the ground: " + std::to_string(rightOnGround) + " pixels of them there, and " +
+            std::to_string(rightOnSlab) + " over the slab's top");
+
+    // ---- The slab is broken: what lay on it falls to the ground.
+    const bool broke = table->breakBlock(kSlab);
+    for (int i = 0; i < 300; ++i)
+    {
+        session->frame(scene, kDt, true, nullptr);
+    }
+    mh::Image fallen;
+    const bool fallenTaken = shoot(fallen, "fallen");
+    const int stillOnSlab = fallenTaken ? onSlab(fallen, -3.4f, -0.2f) : 0;
+    const int nowOnGround = fallenTaken ? onGround(fallen, -3.4f, -0.2f) : 0;
+    result.extra["stillOnSlab"] = static_cast<float>(stillOnSlab);
+    result.extra["nowOnGround"] = static_cast<float>(nowOnGround);
+    result.check(
+        broke && fallenTaken && rubble.floorCount() == 4 && nowOnGround > 150 && stillOnSlab * 20 < nowOnGround,
+        "the floor gone",
+        "five seconds after the slab was broken, what lay on it is on the ground: " + std::to_string(nowOnGround) + " pixels of the pieces there, and " +
+            std::to_string(stillOnSlab) + " where the slab's top was");
+    session->onDraw = nullptr;
+    return result;
+}
+
 // T67: a normal map in two channels on the GPU (BC5, TextureCodec.h). A wall lit from one
 // side is drawn with a normal map that leans every normal one way, then the other, each as
 // an image, as BC7 blocks and as BC5 blocks. The two leans must light the wall differently,

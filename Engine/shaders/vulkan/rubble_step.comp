@@ -12,6 +12,11 @@
 // map's ground in a cell that has something under it is under a roof, and lies on the map's
 // second height, what is under the first; one that is under the ground any other way (a long
 // frame, a heap it began inside) has gone through it and is put back on it.
+//
+// Over the ground there may be floors: the tops of what still stands of the scene's
+// destructibles, a few heights a cell. The highest floor that was under a piece holds it
+// before the ground does; nothing heaps there and nothing slides. A piece at rest on a floor
+// keeps its height, and falls again when that floor is no longer in its cell.
 // Rubble is for the eye: it pushes nothing.
 
 layout(local_size_x = 64) in;
@@ -46,6 +51,12 @@ layout(std430, set = 0, binding = 4) buffer Heap
 {
     uint counts[];
 } uHeap;
+
+// The floors: uRubble.floors.x heights for each cell. One far under the map is no floor.
+layout(std430, set = 0, binding = 5) buffer Floors
+{
+    float tops[];
+} uFloors;
 
 ivec2 cellOf(vec2 at)
 {
@@ -85,6 +96,39 @@ float heldBy(ivec2 cell, float base, float stepHigh)
 {
     float lower = underAt(cell);
     return lower > uRubble.mapLow.y - 999.0 && baseAt(cell) - base > stepHigh ? lower : groundAt(cell);
+}
+
+// The highest floor of a cell that is no higher than `limit`: far under the map when the
+// cell has none.
+float floorUnder(ivec2 cell, float limit)
+{
+    int count = int(uRubble.floors.x);
+    int first = (cell.y * int(uRubble.mapSize.x) + cell.x) * count;
+    float best = uRubble.mapLow.y - 1000.0;
+    for (int i = 0; i < count; ++i)
+    {
+        float top = uFloors.tops[first + i];
+        if (top <= limit && top > best)
+        {
+            best = top;
+        }
+    }
+    return best;
+}
+
+// Whether a cell still has a floor at that height.
+bool floorThere(ivec2 cell, float height)
+{
+    int count = int(uRubble.floors.x);
+    int first = (cell.y * int(uRubble.mapSize.x) + cell.x) * count;
+    for (int i = 0; i < count; ++i)
+    {
+        if (abs(uFloors.tops[first + i] - height) < 0.05)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 // On a map whose cells are large a hillside rises more than a step from one cell to the
@@ -159,6 +203,20 @@ void main()
         return;
     }
     float dt = uRubble.step.x;
+    // At rest on a floor, and the floors have changed: when its own is no longer there it
+    // falls again, from rest, with its time to move begun again.
+    if (state > 1.5 && uRubble.floors.y > 0.5 && piece.extra.w > 0.5)
+    {
+        ivec2 lies = cellOf((piece.position.xz - uRubble.mapLow.xz) / uRubble.mapLow.w);
+        if (!floorThere(lies, piece.extra.z))
+        {
+            state = 1.0;
+            piece.position.w = 1.0;
+            piece.spin.w = 0.0;
+            piece.extra.zw = vec2(0.0);
+            uPieces.pieces[index] = piece;
+        }
+    }
     if (state < 1.5 && dt > 0.0)
     {
         vec3 position = piece.position.xyz;
@@ -214,6 +272,19 @@ void main()
             bool through = lower - (position.y - radius) > stepHigh && lower - (before.y - radius) > stepHigh;
             ground = through ? uRubble.mapLow.y - 1000.0 : lower;
         }
+        // A floor of something that still stands, that was under the piece a step ago: it
+        // holds the piece before the ground does. One the piece was under is not in its way:
+        // what comes up from under a floor passes through it.
+        bool onFloor = false;
+        if (uRubble.floors.x > 0.5)
+        {
+            float floorHere = floorUnder(cellNow, before.y - radius + 0.15);
+            if (floorHere > ground)
+            {
+                ground = floorHere;
+                onFloor = true;
+            }
+        }
         if (position.y - radius < ground)
         {
             position.y = ground + radius;
@@ -255,7 +326,7 @@ void main()
                     }
                 }
             }
-            bool slides = steep > 0.7 && !covered;
+            bool slides = steep > 0.7 && !covered && !onFloor;
             if (slides)
             {
                 // Down is toward the lower cells, each by how far it drops; on a peak with
@@ -280,13 +351,15 @@ void main()
                 ivec2 cell = here;
                 // No more than its own height: a piece is not taller for the cell being small.
                 float raised = min(piece.extra.x / (uRubble.mapLow.w * uRubble.mapLow.w), 2.0 * radius);
-                // Under a roof it lies on what is under the heap's ground, and raises nothing.
-                uint added = covered ? 0u : uint(max(raised / uRubble.mapSize.z, 0.0) + 0.5);
+                // Under a roof it lies on what is under the heap's ground, and raises nothing;
+                // nor on a floor, which is no part of the heap.
+                uint added = covered || onFloor ? 0u : uint(max(raised / uRubble.mapSize.z, 0.0) + 0.5);
                 if (added > 0u)
                 {
                     atomicAdd(uHeap.counts[cell.y * int(uRubble.mapSize.x) + cell.x], added);
                 }
                 piece.extra.y = float(added);
+                piece.extra.zw = onFloor ? vec2(ground, 1.0) : vec2(0.0);
             }
         }
         // One that has moved too long lies where it is, if it is on the ground, and goes
@@ -296,6 +369,7 @@ void main()
             state = position.y - radius <= ground + 0.05 ? 2.0 : 0.0;
             velocity = vec3(0.0);
             spin = vec3(0.0);
+            piece.extra.zw = state > 1.5 && onFloor ? vec2(ground, 1.0) : vec2(0.0);
         }
         if (state < 1.5 && position.y < uRubble.mapLow.y - 200.0)
         {

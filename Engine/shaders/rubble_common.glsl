@@ -14,7 +14,8 @@ struct RubblePiece
     // xyz: the middle of its shape in its mesh. w: how many times the mesh's size it is.
     vec4 centre;
     // x: what it holds, cubic metres. y: what it added to the heap of its cell when it came
-    // to rest, in counts. zw: unused.
+    // to rest, in counts. z: the height of the floor it lies on, when w is 1; w is 0 for a
+    // piece that lies on the ground or does not lie.
     vec4 extra;
 };
 
@@ -33,4 +34,7 @@ layout(set = 0, binding = 0) uniform Params
     // x, y: the map's cells across and deep. z: metres a count of the heap. w: where the
     // pass of rubble_spawn begins in the list of new pieces.
     vec4 mapSize;
+    // x: how many floor heights a cell has (Rubble::setFloors), 0 when there are no floors.
+    // y: 1 when the floors changed since the last step. zw: unused.
+    vec4 floors;
 } uRubble;

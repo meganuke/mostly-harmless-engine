@@ -398,6 +398,7 @@ void Destructible::finishBlocks()
 {
     const std::size_t count = m_blocks.size();
     m_built = true;
+    ++m_standingRevision;
     m_kindOf.assign(count, -1);
     for (std::size_t i = 0; i < count && i < m_drawn.size(); ++i)
     {
@@ -694,6 +695,7 @@ void Destructible::removeBlock(int index, bool keepDrawn)
         return;
     }
     block.standing = false;
+    ++m_standingRevision;
     m_state[static_cast<std::size_t>(index)] = keepDrawn ? kInChunk : kGone;
     m_cutStale = m_cutBuilt;
     --m_standing;
@@ -2949,6 +2951,39 @@ void Destructible::placeChunksForDraw()
         }
         chunk.drawn = drawn;
         placeCopies(chunk, chunk.drawn);
+    }
+}
+
+void Destructible::standingTops(std::vector<RubbleFloor>& floors) const
+{
+    if (!node() || !m_built)
+    {
+        return;
+    }
+    for (const DestructibleBlock& block : m_blocks)
+    {
+        if (!block.standing)
+        {
+            continue;
+        }
+        // The box round it in the world: its own box, turned and placed as the node is.
+        const Bounds bounds = boundsOf(block);
+        vector3 low = worldPoint(bounds.low);
+        vector3 high = low;
+        for (int corner = 1; corner < 8; ++corner)
+        {
+            const vector3 at = worldPoint(
+                {(corner & 1) ? bounds.high.x : bounds.low.x, (corner & 2) ? bounds.high.y : bounds.low.y, (corner & 4) ? bounds.high.z : bounds.low.z});
+            low = {std::min(low.x, at.x), std::min(low.y, at.y), std::min(low.z, at.z)};
+            high = {std::max(high.x, at.x), std::max(high.y, at.y), std::max(high.z, at.z)};
+        }
+        RubbleFloor floor;
+        floor.lowX = low.x;
+        floor.lowZ = low.z;
+        floor.highX = high.x;
+        floor.highZ = high.z;
+        floor.top = high.y;
+        floors.push_back(floor);
     }
 }
 

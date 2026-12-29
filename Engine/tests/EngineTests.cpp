@@ -13171,6 +13171,9 @@ void testRubble()
         std::vector<float> counts;
         // mapSize.w of each dispatch: where a pass of rubble_spawn begins in the list.
         std::vector<float> firsts;
+        // floors.x and floors.y of each dispatch: how many floors a cell has, and whether
+        // they changed since the last step.
+        std::vector<float> floors;
         std::uint32_t createBuffer(std::size_t bytes) override
         {
             sizes.push_back(bytes);
@@ -13194,14 +13197,16 @@ void testRubble()
         void dispatch(const mh::ComputeDispatch& run) override
         {
             // counts.x and counts.y of the parameters: how many slots, how many new.
-            float params[32] = {};
-            if (run.params && run.paramBytes >= 32 * sizeof(float))
+            float params[36] = {};
+            if (run.params && run.paramBytes >= 36 * sizeof(float))
             {
                 std::memcpy(params, run.params, sizeof(params));
             }
             counts.push_back(params[20]);
             counts.push_back(params[21]);
             firsts.push_back(params[31]);
+            floors.push_back(params[32]);
+            floors.push_back(params[33]);
             mh::ComputeDispatch kept = run;
             kept.params = nullptr;
             dispatches.push_back(kept);
@@ -13372,8 +13377,10 @@ void testRubble()
         rubble.update(1.f / 60.f);
         rubble.submit(renderer, nullptr, materialOf);
         Gpu& gpu = renderer.gpu;
-        // Pieces, records (one more, the one that is no piece), the new ones, the ground and its heap.
-        CHECK(gpu.made == 5 && gpu.sizes.size() == 5 && gpu.sizes[0] == 1024u * 96u && gpu.sizes[1] == 1025u * sizeof(mh::InstanceMatrices));
+        // Pieces, records (one more, the one that is no piece), the new ones, the ground, its
+        // heap, and the floors: one cell of none while nothing gives any.
+        CHECK(gpu.made == 6 && gpu.sizes.size() == 6 && gpu.sizes[0] == 1024u * 96u && gpu.sizes[1] == 1025u * sizeof(mh::InstanceMatrices));
+        CHECK(gpu.sizes[5] == static_cast<std::size_t>(mh::Rubble::kFloors) * sizeof(float) && gpu.dispatches[1].buffers[4] == 6u);
         CHECK(rubble.waiting() == 0 && gpu.dispatches.size() == 2 && gpu.dispatches[0].program == 11u && gpu.dispatches[1].program == 12u);
         // The step goes over the three runs that hold something: 24 slots; 20 were new.
         CHECK(gpu.counts.size() == 4 && near(gpu.counts[0], 24.f) && near(gpu.counts[1], 20.f) && gpu.dispatches[1].groupsX == 1);
@@ -13578,7 +13585,233 @@ void testRubble()
             mapWrites += write.buffer == 4 ? 1 : 0;
             heapStartedAgain = heapStartedAgain || write.buffer == 5;
         }
-        CHECK(mapWrites == 0 && !heapStartedAgain && renderer.gpu.made == 5);
+        CHECK(mapWrites == 0 && !heapStartedAgain && renderer.gpu.made == 6);
+    }
+
+    // ---- The floors of what still stands: laid out on the map, kFloors heights a cell.
+    {
+        mh::Scene scene;
+        scene.physics().setSingleThreaded(true);
+        mh::Node* ground = scene.createEmptyNode(&scene.root(), "Ground");
+        ground->setPosition({0.f, -0.5f, 0.f});
+        scene.addCollider(ground)->setHalfExtents({40.f, 0.5f, 40.f});
+        scene.update(1.f / 60.f);
+        Drawer renderer;
+        Gpu& gpu = renderer.gpu;
+        mh::Rubble rubble;
+        const int shape = rubble.addShape(shapeOf(0.f));
+        // 64 by 64 cells of half a metre, from -16 on.
+        rubble.setRegion({-8.f, -2.f, -8.f}, {8.f, 10.f, 8.f});
+        rubble.spawn(shape, mh::Matrix4::identity(), {}, {});
+        rubble.submit(renderer, &scene.physics(), materialOf);
+        constexpr int kSide = 64;
+        constexpr int kFloors = mh::Rubble::kFloors;
+        const auto lastFloors = [&]() { return std::make_pair(gpu.floors[gpu.floors.size() - 2], gpu.floors.back()); };
+        // No floor given: one cell of none, and the step is told there are none.
+        CHECK(gpu.made == 6 && gpu.sizes[5] == static_cast<std::size_t>(kFloors) * sizeof(float) && rubble.floorCount() == 0);
+        CHECK(near(lastFloors().first, 0.f) && near(lastFloors().second, 1.f));
+        rubble.submit(renderer, &scene.physics(), materialOf);
+        CHECK(near(lastFloors().first, 0.f) && near(lastFloors().second, 0.f));
+
+        // What the floors' buffer was last written with, a cell's heights sorted from the top.
+        std::vector<float> tops;
+        std::uint32_t floorBuffer = 0;
+        const auto read = [&]() {
+            int writes = 0;
+            floorBuffer = static_cast<std::uint32_t>(gpu.made);
+            for (const Write& write : gpu.writes)
+            {
+                if (write.buffer == floorBuffer)
+                {
+                    tops.resize(write.bytes.size() / sizeof(float));
+                    std::memcpy(tops.data(), write.bytes.data(), tops.size() * sizeof(float));
+                    ++writes;
+                }
+            }
+            gpu.writes.clear();
+            return writes;
+        };
+        const auto of = [&](float x, float z) {
+            const int cx = static_cast<int>(std::floor((x + 16.f) / 0.5f));
+            const int cz = static_cast<int>(std::floor((z + 16.f) / 0.5f));
+            std::vector<float> cell;
+            const std::size_t first = (static_cast<std::size_t>(cz) * kSide + static_cast<std::size_t>(cx)) * kFloors;
+            for (int i = 0; i < kFloors && first + i < tops.size(); ++i)
+            {
+                // Far under the map: no floor.
+                if (tops[first + i] > -500.f)
+                {
+                    cell.push_back(tops[first + i]);
+                }
+            }
+            std::sort(cell.begin(), cell.end(), std::greater<float>());
+            return cell;
+        };
+        // A slab 4 m by 2 m whose top is 3.2 up, a wall thinner than a cell beside it, and a
+        // slab far off the map.
+        gpu.writes.clear();
+        rubble.setFloors({{0.f, 0.f, 4.f, 2.f, 3.2f}, {5.05f, 0.f, 5.2f, 2.f, 6.f}, {100.f, 100.f, 104.f, 104.f, 3.f}});
+        rubble.submit(renderer, &scene.physics(), materialOf);
+        // The buffer is made again for the whole map and written once; the step is told.
+        CHECK(gpu.made == 7 && gpu.sizes.back() == static_cast<std::size_t>(kSide) * kSide * kFloors * sizeof(float) && rubble.floorCount() == 3);
+        CHECK(read() == 1 && tops.size() == static_cast<std::size_t>(kSide) * kSide * kFloors && gpu.dispatches.back().buffers[4] == floorBuffer);
+        CHECK(near(lastFloors().first, static_cast<float>(kFloors)) && near(lastFloors().second, 1.f));
+        // The cells whose middle the slab covers have its top, eight by four of them.
+        int floored = 0;
+        for (std::size_t i = 0; i < tops.size(); i += kFloors)
+        {
+            bool any = false;
+            for (int k = 0; k < kFloors; ++k)
+            {
+                any = any || tops[i + k] > -500.f;
+            }
+            floored += any ? 1 : 0;
+        }
+        CHECK(floored == 32 && of(0.1f, 0.1f) == std::vector<float>{3.2f} && of(3.9f, 1.9f) == std::vector<float>{3.2f});
+        CHECK(of(-0.1f, 0.1f).empty() && of(4.1f, 0.1f).empty() && of(0.1f, 2.1f).empty() && of(5.1f, 1.f).empty());
+        // Nothing changed: nothing is written again, and the step is not told again.
+        rubble.submit(renderer, &scene.physics(), materialOf);
+        CHECK(read() == 0 && near(lastFloors().first, static_cast<float>(kFloors)) && near(lastFloors().second, 0.f));
+
+        // Storeys over one another, a wall's top just under the slab that lies on it, and more
+        // floors in a cell than it has room for: the highest are kept.
+        std::vector<mh::RubbleFloor> storeys;
+        for (int floor = 0; floor < 10; ++floor)
+        {
+            storeys.push_back({0.f, 0.f, 2.f, 2.f, 3.2f * static_cast<float>(floor + 1)});
+        }
+        storeys.push_back({0.f, 0.f, 2.f, 2.f, 3.f});
+        storeys.push_back({4.f, 0.f, 6.f, 2.f, 3.2f});
+        storeys.push_back({4.f, 0.f, 6.f, 2.f, 3.f});
+        storeys.push_back({4.f, 0.f, 6.f, 2.f, 6.4f});
+        rubble.setFloors(storeys);
+        rubble.submit(renderer, &scene.physics(), materialOf);
+        CHECK(read() == 1 && gpu.made == 7 && near(lastFloors().second, 1.f));
+        {
+            const std::vector<float> tall = of(1.f, 1.f);
+            CHECK(tall.size() == static_cast<std::size_t>(kFloors) && near(tall.front(), 32.f, 0.01f) && near(tall.back(), 9.6f, 0.01f));
+            const std::vector<float> two = of(5.f, 1.f);
+            CHECK(two.size() == 2u && near(two[0], 6.4f, 0.01f) && near(two[1], 3.2f, 0.01f));
+        }
+        // A place that grows: the map is baked again, and the floors are laid out on the new one.
+        rubble.setRegion({-8.f, -2.f, -8.f}, {40.f, 10.f, 8.f});
+        rubble.submit(renderer, &scene.physics(), materialOf);
+        {
+            // 64 m across at half a metre a cell: 128 by 64 cells now, from -16.
+            int writes = 0;
+            for (const Write& write : gpu.writes)
+            {
+                if (write.bytes.size() == static_cast<std::size_t>(128) * 64 * kFloors * sizeof(float))
+                {
+                    tops.resize(write.bytes.size() / sizeof(float));
+                    std::memcpy(tops.data(), write.bytes.data(), tops.size() * sizeof(float));
+                    ++writes;
+                }
+            }
+            gpu.writes.clear();
+            const std::size_t cell = (static_cast<std::size_t>((1.f + 16.f) / 0.5f) * 128 + static_cast<std::size_t>((5.f + 16.f) / 0.5f)) * kFloors;
+            float highest = -1.0e9f;
+            for (int k = 0; k < kFloors && cell + k < tops.size(); ++k)
+            {
+                highest = std::max(highest, tops[cell + k]);
+            }
+            CHECK(writes == 1 && near(highest, 6.4f, 0.01f) && near(lastFloors().first, static_cast<float>(kFloors)) && near(lastFloors().second, 1.f));
+        }
+        // No floor any more: one cell of none again, and the step is told, so that what lay on one falls.
+        rubble.setFloors({});
+        rubble.submit(renderer, &scene.physics(), materialOf);
+        CHECK(gpu.sizes.back() == static_cast<std::size_t>(kFloors) * sizeof(float) && near(lastFloors().first, 0.f) && near(lastFloors().second, 1.f));
+        CHECK(rubble.floorCount() == 0);
+        // With no map there are no floors, whatever is given. (The renderer outlives the
+        // rubble, which gives its buffers back when it goes.)
+        Drawer other;
+        mh::Rubble flat;
+        const int flatShape = flat.addShape(shapeOf(0.f));
+        flat.setFloors({{0.f, 0.f, 4.f, 2.f, 3.2f}});
+        flat.spawn(flatShape, mh::Matrix4::identity(), {}, {});
+        flat.submit(other, nullptr, materialOf);
+        CHECK(other.gpu.sizes.back() == static_cast<std::size_t>(kFloors) * sizeof(float) && near(other.gpu.floors[other.gpu.floors.size() - 2], 0.f));
+    }
+
+    // ---- A destructible's standing blocks are the floors the scene gives its rubble.
+    {
+        mh::Scene scene;
+        scene.physics().setSingleThreaded(true);
+        mh::Node* ground = scene.createEmptyNode(&scene.root(), "Ground");
+        ground->setPosition({0.f, -0.5f, 0.f});
+        scene.addCollider(ground)->setHalfExtents({30.f, 0.5f, 30.f});
+        mh::Node* node = scene.createDestructibleNode(&scene.root(), "Frame");
+        mh::Destructible* frame = nullptr;
+        for (const auto& object : node->objects())
+        {
+            frame = object && object->asDestructible() ? object->asDestructible() : frame;
+        }
+        // Two columns 6 m apart and seven slabs across their tops.
+        std::vector<mh::DestructibleBlock> blocks;
+        for (const float x : {0.f, 6.f})
+        {
+            mh::DestructibleBlock column;
+            column.position = {x, 1.5f, 0.f};
+            column.halfExtents = {0.25f, 1.5f, 0.25f};
+            blocks.push_back(column);
+        }
+        for (int i = 0; i < 7; ++i)
+        {
+            mh::DestructibleBlock slab;
+            slab.position = {static_cast<float>(i), 3.1f, 0.f};
+            slab.halfExtents = {0.5f, 0.1f, 0.5f};
+            blocks.push_back(slab);
+        }
+        std::vector<mh::RubbleFloor> tops;
+        frame->standingTops(tops);
+        CHECK(tops.empty());
+        const std::uint64_t unbuilt = frame->standingRevision();
+        frame->setBlocks(blocks);
+        frame->setWarning(0.f);
+        scene.update(1.f / 60.f);
+        CHECK(frame->standingRevision() != unbuilt);
+        frame->standingTops(tops);
+        CHECK(tops.size() == 9u && near(tops[0].top, 3.f) && near(tops[0].lowX, -0.25f) && near(tops[0].highZ, 0.25f));
+        CHECK(tops.size() == 9u && near(tops[4].top, 3.2f) && near(tops[4].lowX, 1.5f) && near(tops[4].highX, 2.5f) && near(tops[4].lowZ, -0.5f));
+        // Moved with its node: the tops are in the world.
+        node->setPosition({10.f, 2.f, -1.f});
+        tops.clear();
+        frame->standingTops(tops);
+        CHECK(tops.size() == 9u && near(tops[4].top, 5.2f) && near(tops[4].lowX, 11.5f) && near(tops[4].highZ, -0.5f));
+        node->setPosition({0.f, 0.f, 0.f});
+        scene.update(1.f / 60.f);
+        // Drawn: the rubble has them.
+        Drawer renderer;
+        scene.draw(renderer);
+        CHECK(scene.rubble().floorCount() == 9);
+        // A column goes, and the three slabs it held come off: what is left standing is the
+        // floors, and the revision says so each time.
+        const std::uint64_t whole = frame->standingRevision();
+        CHECK(frame->breakBlock(1) && frame->standingRevision() != whole && frame->standingCount() == 5);
+        tops.clear();
+        frame->standingTops(tops);
+        CHECK(tops.size() == 5u);
+        scene.update(1.f / 60.f);
+        scene.draw(renderer);
+        CHECK(scene.rubble().floorCount() == 5);
+        // Drawn again with nothing changed: the floors are not given again.
+        std::vector<mh::RubbleFloor> mine{{0.f, 0.f, 1.f, 1.f, 9.f}};
+        scene.rubble().setFloors(mine);
+        scene.draw(renderer);
+        CHECK(scene.rubble().floorCount() == 1);
+        // The node off: nothing of it stands for the rubble.
+        node->setActive(false);
+        scene.update(1.f / 60.f);
+        scene.draw(renderer);
+        CHECK(scene.rubble().floorCount() == 0);
+        node->setActive(true);
+        scene.update(1.f / 60.f);
+        scene.draw(renderer);
+        CHECK(scene.rubble().floorCount() == 5);
+        for (int i = 0; i < 300 && mh::Destructible::movingChunks() > 0; ++i)
+        {
+            scene.update(1.f / 60.f);
+        }
     }
 
     // ---- What a destructible turns into rubble.

@@ -179,7 +179,7 @@ tower->setBrokenState(broken.value("Tower", std::string()));
 
 ## What it does not do
 
-- Rubble is for the eye: nothing collides with a piece, and rubble knows only the ground, not the floors of a building. Its heap is ground for the physics only when the scene says so (Rubble as ground). It needs a renderer that computes on the GPU.
+- Rubble is for the eye: nothing collides with a piece. It lies on the ground, where it heaps, and on the floors of a building that still stands: the tops of its standing blocks, from which it falls again when the block goes. On a floor it does not heap. Its heap is ground for the physics only when the scene says so (Rubble as ground). It needs a renderer that computes on the GPU.
 - Every shape of rubble that has pieces is a draw, and one more in each shadow map while anything moves. A building made of many kinds of piece leaves many shapes: lower `fragments`, or have game code call `scene.rubble().setCastShadows(false)`.
 - The rubble of a block cut from one model is plain pieces of the inside material, not pieces of the model's own surface.
 - Nothing of a destructible shows in the editor's viewport as blocks: the pieces are plain nodes there.

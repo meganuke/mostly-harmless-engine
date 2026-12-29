@@ -14242,6 +14242,12 @@ void Scene::submitEffects(RenderSystem& renderSystem)
         // What broke is still lying there when what it broke off is gone.
         if (m_rubbleSystem)
         {
+            // Nothing stands any more: no floor holds a piece.
+            if (m_rubbleFloorsSeen != 0)
+            {
+                m_rubbleSystem->setFloors({});
+                m_rubbleFloorsSeen = 0;
+            }
             m_rubbleSystem->submit(renderSystem, m_physicsEnabled ? &physics() : nullptr, [this](const std::string& id) { return &softBodyMaterial(*this, id); });
         }
         return;
@@ -14249,6 +14255,10 @@ void Scene::submitEffects(RenderSystem& renderSystem)
     vector3 rubbleLow;
     vector3 rubbleHigh;
     bool rubbleAny = false;
+    // The destructibles that are drawn, and what says whether the blocks that stand of any
+    // of them, or where one is, changed since the rubble was last given its floors.
+    std::vector<const Destructible*> standing;
+    std::uint64_t floorsNow = 0;
     // The lowest ground a destructible stands on: where rubble lies when nothing says more.
     float rubbleFloor = 0.f;
     bool rubbleFloorAny = false;
@@ -14396,6 +14406,10 @@ void Scene::submitEffects(RenderSystem& renderSystem)
           {
               // Its falling chunks, where they are between the last two physics ticks.
               destructible->placeChunksForDraw();
+              standing.push_back(destructible);
+              floorsNow = (floorsNow ^ (destructible->standingRevision() + node->worldRevision() * 0x9E3779B97F4A7C15ull +
+                                        static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(destructible)))) *
+                          0x100000001B3ull + 1u;
               // Where the scene's rubble has to know the ground: round every destructible.
               vector3 middle;
               float reach = 0.f;
@@ -14535,6 +14549,18 @@ void Scene::submitEffects(RenderSystem& renderSystem)
         if (rubbleFloorAny)
         {
             all.setFloor(rubbleFloor);
+        }
+        // The floors of what still stands, given again when what stands has changed: rubble
+        // comes to rest on them, and falls from one that is gone.
+        if (floorsNow != m_rubbleFloorsSeen)
+        {
+            std::vector<RubbleFloor> floors;
+            for (const Destructible* destructible : standing)
+            {
+                destructible->standingTops(floors);
+            }
+            all.setFloors(std::move(floors));
+            m_rubbleFloorsSeen = floorsNow;
         }
         all.submit(renderSystem, m_physicsEnabled ? &physics() : nullptr, [this](const std::string& id) { return &softBodyMaterial(*this, id); });
     }
@@ -15967,6 +15993,8 @@ bool Scene::load(const nlohmann::json& json, const std::filesystem::path& source
     if (m_rubbleSystem)
     {
         m_rubbleSystem->startOver();
+        // Its floors went with it: the next scene's are given when it is drawn.
+        m_rubbleFloorsSeen = 0;
     }
     // Whether its heap is ground is the scene's own, read from its file.
     setRubbleLayer(pending.rubbleLayer);

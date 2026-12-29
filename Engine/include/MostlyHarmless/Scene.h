@@ -928,6 +928,9 @@ private:
     // Appended. setRubbleSolid's and setRubbleLayer's, for the rubble that is not made yet.
     bool m_rubbleSolid = false;
     std::uint32_t m_rubbleLayer = 1u;
+    // Appended. What the destructibles that stood were when the rubble was last given its
+    // floors (Rubble::setFloors): 0 when it has none.
+    std::uint64_t m_rubbleFloorsSeen = 0;
 };
 
 } // namespace mh
