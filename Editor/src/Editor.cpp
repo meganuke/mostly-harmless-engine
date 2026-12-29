@@ -8929,6 +8929,46 @@ void Editor::queueCreateSprite()
     m_pendingOpNode = createParent();
 }
 
+bool Editor::contentThumbnail(const std::string& relative, const std::string& stamp, std::uint64_t& texture, int& width, int& height)
+{
+    texture = 0;
+    width = 0;
+    height = 0;
+    if (relative.empty())
+    {
+        return false;
+    }
+    // Kept with the library's pictures, under the file's name as the content browser has it
+    // and what the file was when it was read.
+    const std::string key = "content:" + relative + "|" + stamp;
+    if (g_libraryThumbs.find(key) == g_libraryThumbs.end())
+    {
+        // Reading an image takes a while: two a frame, so a folder of large ones fills in
+        // over a few frames and does not stop the editor.
+        static int frame = -1;
+        static int made = 0;
+        if (ImGui::GetFrameCount() != frame)
+        {
+            frame = ImGui::GetFrameCount();
+            made = 0;
+        }
+        if (made >= 2)
+        {
+            return false;
+        }
+        ++made;
+    }
+    const LibraryThumbView picture = libraryTextureThumb(key, mh::contentDir() / pathFromUtf8(relative), mh::ColorSpace::sRGB, 128);
+    if (picture.texture == 0 || picture.width <= 0 || picture.height <= 0)
+    {
+        return false;
+    }
+    texture = picture.texture;
+    width = picture.width;
+    height = picture.height;
+    return true;
+}
+
 bool Editor::tileSheetPicture(const std::string& file, std::uint64_t& texture, int& width, int& height)
 {
     texture = 0;

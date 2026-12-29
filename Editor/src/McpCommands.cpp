@@ -3,6 +3,7 @@
 
 #include "ImageCook.h"
 #include "PrimitiveMesh.h"
+#include "ProjectFileMove.h"
 #include "ProjectFolder.h"
 
 #include "MostlyHarmless/Audio.h"
@@ -15802,6 +15803,32 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"webVersion", build.webVersion},
              {"maxTextureSize", graphics.maxTextureSize},
              {"platforms", std::move(platforms)}});
+    }
+
+    if (type == "move_file")
+    {
+        // A file of the project to another place in it, or under another name, with the JSON
+        // files that name it rewritten (ProjectFileMove) and the library and the scene read again.
+        if (!params.contains("file") || !params["file"].is_string() || !params.contains("to") || !params["to"].is_string())
+        {
+            return errResult(request, "file_and_to_required");
+        }
+        const std::string from = params["file"].get<std::string>();
+        const std::string to = params["to"].get<std::string>();
+        ProjectFileMove done;
+        std::string error;
+        if (!moveContentFile(from, to, error, &done))
+        {
+            return errResult(request, error);
+        }
+        return okResult(
+            request,
+            {{"file", from},
+             {"to", to},
+             {"alsoMoved", done.alsoMoved},
+             {"rewritten", done.rewritten},
+             {"references", done.references},
+             {"code", done.code}});
     }
 
     if (type == "get_scene_state")

@@ -4462,6 +4462,32 @@ def set_build_settings(
 
 
 @mcp.tool()
+def move_file(file: str, to: str) -> str:
+    """Move a file of the project to another place in it, or give it another name, and rewrite
+    every JSON file of the project that names it: the library in project.json, the scenes, the
+    prefabs, the UI documents. Use it instead of moving the file by hand, which leaves those names
+    pointing at nothing.
+
+    file and to are paths from the project folder ("Content/stone.png" to "Content/walls/stone.png").
+    The folder of to has to be there, and the name keeps its extension. An image takes its
+    compressed copies with it, and a mesh its virtualized form. The library and the open scene are
+    read again afterwards, so save the scene first: with unsaved changes the call answers
+    scene_dirty, and prefab_edit_open while a prefab is edited.
+
+    Refused with move_refused and the reason, nothing changed: a path outside the project or in
+    Source, Build, Behaviours, a Web folder or a hidden folder; project.json, input.json and the
+    project's scene.json; a file that is not there, or a folder; a place that is taken; another
+    extension; and a JSON file (a scene, a prefab, a UI document) to another folder, since it
+    names its own files from where it is (it can be renamed in its folder).
+
+    Returns alsoMoved (the files that went with it), rewritten (the JSON files that named it),
+    references (how many times they named it), and code: the sources under Behaviours that still
+    have the old path in a string. Those are not changed: change them and compile.
+    """
+    return _call("move_file", {"file": file, "to": to})
+
+
+@mcp.tool()
 def get_scene_state() -> str:
     """Whether the open scene has unsaved changes, plus its path, visual style, level script, and pools.
 

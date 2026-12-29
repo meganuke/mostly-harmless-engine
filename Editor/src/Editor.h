@@ -34,6 +34,8 @@
 #include <utility>
 #include <vector>
 
+struct ProjectFileMove;
+
 namespace mh
 {
 class Animator;
@@ -315,6 +317,19 @@ private:
     // files of one folder. Off until View, Content browser turns it on.
     void drawContentBrowser();
     void refreshContentBrowser();
+    // Moves a file of the project to another place in it, or gives it another name
+    // (ProjectFileMove), and reads again what named it: the library, and the open scene, with
+    // the view left where it was. Refused, with the reason in `error`, while a prefab is
+    // edited and while the open scene has changes that are not saved: the files that name the
+    // file are rewritten on disk, and the scene is read again from its own.
+    bool moveContentFile(const std::string& from, const std::string& to, std::string& error, ProjectFileMove* done = nullptr);
+    // Why such a move would be refused, or empty: asked before anything is changed.
+    std::string contentMoveRefusal(const std::string& from, const std::string& to);
+    // The picture of an image of the project, 128 pixels a side at most, for the content
+    // browser: `stamp` is of the file as it was read (its size and date), so a file written
+    // again gets a picture of its own. Two are made a frame at most; false until this one is,
+    // and for a file that cannot be read as an image.
+    bool contentThumbnail(const std::string& relative, const std::string& stamp, std::uint64_t& texture, int& width, int& height);
     // The agent panel (EditorAgent.cpp, AgentPanel): a conversation with a coding agent that
     // works in the project's folder. Off until View, Agent turns it on.
     void setUpAgentPanel();
@@ -1124,6 +1139,10 @@ private:
         // The id of the library's asset that is this file, or empty. Not its place in the
         // library: that changes when an asset is deleted or added after the folder was read.
         std::string libraryId;
+        // Its size and when it was written, as text: what its picture is kept under.
+        std::string stamp;
+        // An image the editor can read: it has a picture.
+        bool picture = false;
     };
     // The place in the library of the asset with that id now, or -1.
     int contentLibraryIndex(const std::string& id) const;
@@ -1136,6 +1155,16 @@ private:
     std::vector<std::string> m_contentFolders;
     std::vector<ContentFile> m_contentFiles;
     char m_contentFilter[128]{};
+    // Whether the images are shown with their pictures.
+    bool m_contentPictures = true;
+    // The file a window asks about (Rename, Move to), what is written in it, and what the
+    // last try answered.
+    std::string m_contentRenaming;
+    std::string m_contentMoving;
+    char m_contentNewName[256]{};
+    std::string m_contentMoveError;
+    // Moves the file and says how it went in the status line. False when it was refused.
+    bool moveContentFileSaying(const std::string& from, const std::string& to);
     // Asset Library display. The stored vector stays in project.json order.
     char m_libraryNameFilter[128]{};
     int m_libraryTypeFilter = 0; // 0 all, 1 mesh, 2 texture, 3 audio, 4 material

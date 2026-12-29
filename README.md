@@ -262,8 +262,9 @@ What is not built yet. Nothing here is scheduled.
   terminal, and the panel shown again by itself when the editor starts.
 - An MCP tool to change projects.
 - Plugins.
-- The content browser: thumbnails, moving and renaming files, and a watch on the folder (it
-  reads the disk when it is opened, when a folder is chosen and on Refresh).
+- The content browser: pictures of meshes, materials and prefabs; folders made, renamed and
+  deleted, and files deleted; a scene or a prefab moved to another folder; and a watch on the
+  folder (it reads the disk when it is opened, when a folder is chosen and on Refresh).
 - ImGui on Vulkan, so the viewport can show the Vulkan renderer.
 
 ### Foundation

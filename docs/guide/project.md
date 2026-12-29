@@ -32,6 +32,19 @@ When the editor loads a scene it opens the document named by the scene's `uiFile
 
 `set_scene_settings` with `uiFile` (a path from the project folder, for example `"ui/faces_hud.json"`) gives the scene a UI document of its own. A file that does not exist starts empty and is written when the scene is saved. The call does nothing else when `uiFile` is passed, and a bad path answers `bad_ui_file`. The `ui_*` tools work on that document afterwards.
 
+## Move or rename a file
+
+`move_file(file, to)` moves a file of the project to another place in it, or gives it another name, and rewrites every JSON file of the project that names it: the library in `project.json`, the scenes, the prefabs and the UI documents. Do not move or rename a file of the project by hand: the names would point at nothing.
+
+- `file` and `to` are paths from the project folder. The folder of `to` has to be there, and the name keeps its extension.
+- An image takes its compressed copies with it, and a mesh its virtualized form.
+- Save the scene first: the library and the open scene are read again from disk, and with unsaved changes the call answers `scene_dirty`.
+- A JSON file (a scene, a prefab, a UI document) is renamed in its folder but not moved to another: it names its own files from where it is.
+- `project.json`, `input.json` and the project's `scene.json` stay where they are, and so does what is in `Source`, `Build` and `Behaviours`.
+- The answer's `code` lists the sources under `Behaviours` that still have the old path in a string. Change them and compile.
+
+In the editor the same is in View → Content browser: a right click on a file has Rename and Move to, and a file dragged onto a folder of the tree goes there. The content browser shows each image with its picture.
+
 ## Kinds of scene file
 
 There are three kinds of scene file.

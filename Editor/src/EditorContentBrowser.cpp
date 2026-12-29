@@ -1,6 +1,7 @@
 #include "Editor.h"
 
 #include "NativeDialog.h"
+#include "ProjectFileMove.h"
 
 #include "MostlyHarmless/Paths.h"
 #include "MostlyHarmless/Scene.h"
@@ -19,8 +20,9 @@
 #include <unordered_map>
 
 // The content browser: the project's folder as a tree, and the files of one folder with what
-// each is. It reads the disk when it is opened, when a folder is chosen and on Refresh, and
-// keeps what it read in between.
+// each is, the images with their pictures. It reads the disk when it is opened, when a folder
+// is chosen and on Refresh, and keeps what it read in between. A file is renamed, or moved to
+// another folder, with the JSON files that name it rewritten (ProjectFileMove).
 
 namespace
 {
@@ -248,6 +250,14 @@ void Editor::refreshContentBrowser()
         entry.relative = m_contentFolder.empty() ? entry.name : m_contentFolder + "/" + entry.name;
         entry.size = file->file_size(fileError);
         entry.kind = kindOfFile(file->path());
+        {
+            // The images the editor reads: a compressed copy is not one of them.
+            const std::string extension = lowerAscii(mh::pathToUtf8(file->path().extension()));
+            entry.picture = extension == ".png" || extension == ".jpg" || extension == ".jpeg" || extension == ".tga" || extension == ".bmp";
+            std::error_code dateError;
+            const std::filesystem::file_time_type written = file->last_write_time(dateError);
+            entry.stamp = std::to_string(entry.size) + "|" + (dateError ? std::string("0") : std::to_string(written.time_since_epoch().count()));
+        }
         const std::string key = lowerAscii(entry.relative);
         for (std::size_t i = 0; i < m_library.assets().size(); ++i)
         {
@@ -307,6 +317,99 @@ void Editor::openScenePath(const std::filesystem::path& path)
     setStatus("Opened " + path.filename().string(), 3.0);
 }
 
+std::string Editor::contentMoveRefusal(const std::string& from, const std::string& to)
+{
+    if (m_prefabEdit)
+    {
+        return "prefab_edit_open: finish the prefab edit (Save or Close) first";
+    }
+    if (openSceneIsDirty())
+    {
+        return "scene_dirty: save the scene first. The files that name the file are rewritten on disk, and the scene is read again from its own";
+    }
+    const std::string refused = checkProjectFileMove(mh::contentDir(), from, to);
+    return refused.empty() ? std::string() : "move_refused: " + refused;
+}
+
+bool Editor::moveContentFile(const std::string& from, const std::string& to, std::string& error, ProjectFileMove* done)
+{
+    // What was changed and not yet noted counts as a change.
+    commitEditorHistory();
+    error = contentMoveRefusal(from, to);
+    if (!error.empty())
+    {
+        return false;
+    }
+    const std::filesystem::path root = mh::contentDir();
+    // The open scene's own file may be the one that moves: it is read again under its new name.
+    std::filesystem::path scenePath = scene().sourcePath();
+    {
+        std::error_code ec;
+        const std::filesystem::path moving = root / mh::pathFromUtf8(from);
+        if (!scenePath.empty() && std::filesystem::equivalent(scenePath, moving, ec) && !ec)
+        {
+            scenePath = root / mh::pathFromUtf8(to);
+        }
+    }
+    const ProjectFileMove result = moveProjectFile(root, from, to);
+    if (done)
+    {
+        *done = result;
+    }
+    // What is on disk is what counts from here on, whether or not every name was written:
+    // the library and the open scene are read again, and the view stays where it was.
+    if (!m_library.path().empty())
+    {
+        m_library.load(m_library.path());
+    }
+    if (!scenePath.empty())
+    {
+        const mh::vector3 target = m_target;
+        const float distance = m_distance;
+        const float yaw = m_yaw;
+        const float pitch = m_pitch;
+        if (loadWorld3dScene(scenePath))
+        {
+            m_target = target;
+            m_distance = distance;
+            m_yaw = yaw;
+            m_pitch = pitch;
+            resetEditorHistory();
+        }
+    }
+    m_selectedLibrary = -1;
+    m_inspectAsset = false;
+    m_contentSelected = result.ok ? to : std::string();
+    m_contentStale = true;
+    if (!result.ok)
+    {
+        error = "move_failed: " + result.error;
+        return false;
+    }
+    return true;
+}
+
+bool Editor::moveContentFileSaying(const std::string& from, const std::string& to)
+{
+    std::string error;
+    ProjectFileMove done;
+    if (!moveContentFile(from, to, error, &done))
+    {
+        m_contentMoveError = error;
+        setStatus(error, 6.0);
+        return false;
+    }
+    std::string said = "Moved to " + to + ": " + std::to_string(done.references) + " names in " + std::to_string(done.rewritten.size()) + " files rewritten";
+    if (!done.code.empty())
+    {
+        // The behaviours' sources are not changed: whoever wrote them has to.
+        said += ". Still named in " + done.code.front() + (done.code.size() > 1 ? " and " + std::to_string(done.code.size() - 1) + " more" : std::string());
+    }
+    m_contentMoveError.clear();
+    setStatus(said, 6.0);
+    return true;
+}
+
 void Editor::drawContentBrowser()
 {
     if (!m_showContentBrowser)
@@ -343,12 +446,22 @@ void Editor::drawContentBrowser()
     ImGui::SetNextItemWidth(200.f);
     ImGui::InputTextWithHint("##contentFilter", "Filter by name...", m_contentFilter, sizeof(m_contentFilter));
     ImGui::SameLine();
+    ImGui::Checkbox("Pictures", &m_contentPictures);
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("Shows each image with its picture.");
+    }
+    ImGui::SameLine();
     ImGui::TextDisabled("%s", m_contentFolder.empty() ? "(project folder)" : m_contentFolder.c_str());
     if (m_contentStale)
     {
         refreshContentBrowser();
     }
 
+    // A file dropped on a folder of the tree, and where.
+    std::string droppedFile;
+    std::string droppedOn;
+    bool dropped = false;
     const float treeWidth = std::max(160.f, ImGui::GetContentRegionAvail().x * 0.28f);
     ImGui::BeginChild("##contentTree", ImVec2(treeWidth, 0.f), true);
     {
@@ -363,6 +476,20 @@ void Editor::drawContentBrowser()
             m_contentFolder.clear();
             m_contentStale = true;
         }
+        // A file dragged from the list onto a folder goes there. Done after the tree is drawn.
+        const auto takesFile = [&](const std::string& folder) {
+            if (ImGui::BeginDragDropTarget())
+            {
+                if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("MH_CONTENT_FILE"))
+                {
+                    droppedFile.assign(static_cast<const char*>(payload->Data), static_cast<std::size_t>(std::max(payload->DataSize - 1, 0)));
+                    droppedOn = folder;
+                    dropped = true;
+                }
+                ImGui::EndDragDropTarget();
+            }
+        };
+        takesFile(std::string());
         if (rootOpen)
         {
             // The folders are in order, so the children of one follow it: each is drawn under
@@ -403,6 +530,7 @@ void Editor::drawContentBrowser()
                         m_contentFolder = folder;
                         m_contentStale = true;
                     }
+                    takesFile(folder);
                     if (open)
                     {
                         drawChildren(folder);
@@ -428,6 +556,8 @@ void Editor::drawContentBrowser()
     // By id: the library is looked up when the click is acted on, as it is by then.
     std::string instantiate;
     std::string editPrefab;
+    std::string rename;
+    std::string moveTo;
     if (ImGui::BeginTable("##contentTable", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY))
     {
         ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch);
@@ -445,8 +575,34 @@ void Editor::drawContentBrowser()
             ImGui::TableSetColumnIndex(0);
             ImGui::PushID(row++);
             const bool selected = file.relative == m_contentSelected;
+            // An image has its picture before its name, and the row is as tall as the picture.
+            constexpr float kPictureSide = 40.f;
+            std::uint64_t picture = 0;
+            int pictureWidth = 0;
+            int pictureHeight = 0;
+            const bool pictured = m_contentPictures && file.picture;
+            if (pictured)
+            {
+                const float y = ImGui::GetCursorPosY();
+                // Asked for only when the row is in view: a long folder reads what it shows.
+                if (ImGui::IsRectVisible(ImVec2(kPictureSide, kPictureSide)) &&
+                    contentThumbnail(file.relative, file.stamp, picture, pictureWidth, pictureHeight))
+                {
+                    const float scale = kPictureSide / static_cast<float>(std::max(pictureWidth, pictureHeight));
+                    ImGui::Image(
+                        static_cast<ImTextureID>(picture), ImVec2(static_cast<float>(pictureWidth) * scale, static_cast<float>(pictureHeight) * scale),
+                        ImVec2(0.f, 1.f), ImVec2(1.f, 0.f));
+                }
+                else
+                {
+                    ImGui::Dummy(ImVec2(kPictureSide, kPictureSide));
+                }
+                ImGui::SameLine(kPictureSide + 12.f);
+                ImGui::SetCursorPosY(y);
+            }
             if (ImGui::Selectable(
-                    file.name.c_str(), selected, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick))
+                    file.name.c_str(), selected, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick,
+                    ImVec2(0.f, pictured ? kPictureSide : 0.f)))
             {
                 m_contentSelected = file.relative;
                 const int index = contentLibraryIndex(file.libraryId);
@@ -474,6 +630,16 @@ void Editor::drawContentBrowser()
                     openOutside = file.relative;
                 }
             }
+            if (picture != 0 && ImGui::IsItemHovered())
+            {
+                // The picture larger, and how large the image is not known here: the file's size is.
+                ImGui::BeginTooltip();
+                const float scale = 128.f / static_cast<float>(std::max(pictureWidth, pictureHeight));
+                ImGui::Image(
+                    static_cast<ImTextureID>(picture), ImVec2(static_cast<float>(pictureWidth) * scale, static_cast<float>(pictureHeight) * scale),
+                    ImVec2(0.f, 1.f), ImVec2(1.f, 0.f));
+                ImGui::EndTooltip();
+            }
             if (isPrefab && ImGui::BeginDragDropSource())
             {
                 // The same payload as the Prefabs panel: the viewport and the hierarchy take it,
@@ -481,6 +647,13 @@ void Editor::drawContentBrowser()
                 const std::string& id = file.libraryId;
                 ImGui::SetDragDropPayload("MH_PREFAB", id.c_str(), id.size() + 1);
                 ImGui::TextUnformatted(file.name.c_str());
+                ImGui::EndDragDropSource();
+            }
+            else if (!isPrefab && ImGui::BeginDragDropSource())
+            {
+                // Any other file: a folder of the tree takes it, and the file goes there.
+                ImGui::SetDragDropPayload("MH_CONTENT_FILE", file.relative.c_str(), file.relative.size() + 1);
+                ImGui::Text("Move %s", file.name.c_str());
                 ImGui::EndDragDropSource();
             }
             if (ImGui::BeginPopupContextItem("##contentFileMenu"))
@@ -510,6 +683,15 @@ void Editor::drawContentBrowser()
                 {
                     ImGui::SetClipboardText(file.relative.c_str());
                 }
+                ImGui::Separator();
+                if (ImGui::MenuItem("Rename..."))
+                {
+                    rename = file.relative;
+                }
+                if (ImGui::MenuItem("Move to..."))
+                {
+                    moveTo = file.relative;
+                }
                 ImGui::EndPopup();
             }
             ImGui::TableSetColumnIndex(1);
@@ -525,7 +707,128 @@ void Editor::drawContentBrowser()
         ImGui::TextDisabled("No files in this folder.");
     }
     ImGui::EndChild();
+
+    // Rename, and Move to: each a small window that asks, and does it when it is answered.
+    if (!rename.empty())
+    {
+        m_contentRenaming = rename;
+        m_contentMoveError.clear();
+        const std::size_t slash = rename.find_last_of('/');
+        std::snprintf(m_contentNewName, sizeof(m_contentNewName), "%s", (slash == std::string::npos ? rename : rename.substr(slash + 1)).c_str());
+        ImGui::OpenPopup("Rename file");
+    }
+    if (!moveTo.empty())
+    {
+        m_contentMoving = moveTo;
+        m_contentMoveError.clear();
+        ImGui::OpenPopup("Move file");
+    }
+    std::string moveFrom;
+    std::string moveInto;
+    bool moveNow = false;
+    if (ImGui::BeginPopupModal("Rename file", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    {
+        ImGui::TextUnformatted(m_contentRenaming.c_str());
+        ImGui::SetNextItemWidth(360.f);
+        const bool entered = ImGui::InputText("New name", m_contentNewName, sizeof(m_contentNewName), ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::TextDisabled("The name keeps its extension. The JSON files of the project that name the file are\n"
+                            "rewritten; the behaviours' sources are not.");
+        if (!m_contentMoveError.empty())
+        {
+            ImGui::TextWrapped("%s", m_contentMoveError.c_str());
+        }
+        if (ImGui::Button("Rename") || entered)
+        {
+            const std::size_t slash = m_contentRenaming.find_last_of('/');
+            const std::string into = (slash == std::string::npos ? std::string() : m_contentRenaming.substr(0, slash + 1)) + m_contentNewName;
+            // Asked here, so that a name that is refused is said in this window, which stays;
+            // done once the windows are drawn, as reading a scene again takes a frame of its own.
+            m_contentMoveError = contentMoveRefusal(m_contentRenaming, into);
+            if (m_contentMoveError.empty())
+            {
+                moveFrom = m_contentRenaming;
+                moveInto = into;
+                moveNow = true;
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel"))
+        {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    if (ImGui::BeginPopupModal("Move file", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    {
+        ImGui::Text("Move %s to:", m_contentMoving.c_str());
+        const std::size_t slash = m_contentMoving.find_last_of('/');
+        const std::string name = slash == std::string::npos ? m_contentMoving : m_contentMoving.substr(slash + 1);
+        const std::string here = slash == std::string::npos ? std::string() : m_contentMoving.substr(0, slash);
+        std::string chosen;
+        bool choose = false;
+        ImGui::BeginChild("##moveFolders", ImVec2(420.f, 260.f), true);
+        if (!here.empty() && ImGui::Selectable("(project folder)"))
+        {
+            choose = true;
+        }
+        for (const std::string& folder : m_contentFolders)
+        {
+            // Not where it is, and not a folder whose files are not the project's content.
+            if (folder == here || folder == "Source" || folder.rfind("Source/", 0) == 0 || folder == "Build" || folder.rfind("Build/", 0) == 0 ||
+                folder == "Behaviours" || folder.rfind("Behaviours/", 0) == 0)
+            {
+                continue;
+            }
+            if (ImGui::Selectable(folder.c_str()))
+            {
+                chosen = folder;
+                choose = true;
+            }
+        }
+        ImGui::EndChild();
+        if (!m_contentMoveError.empty())
+        {
+            ImGui::TextWrapped("%s", m_contentMoveError.c_str());
+        }
+        if (ImGui::Button("Cancel"))
+        {
+            ImGui::CloseCurrentPopup();
+        }
+        if (choose)
+        {
+            const std::string into = (chosen.empty() ? std::string() : chosen + "/") + name;
+            m_contentMoveError = contentMoveRefusal(m_contentMoving, into);
+            if (m_contentMoveError.empty())
+            {
+                moveFrom = m_contentMoving;
+                moveInto = into;
+                moveNow = true;
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::EndPopup();
+    }
     ImGui::End();
+
+    // A file dropped on a folder of the tree: into that folder, under its own name.
+    if (dropped && !droppedFile.empty())
+    {
+        const std::size_t slash = droppedFile.find_last_of('/');
+        const std::string name = slash == std::string::npos ? droppedFile : droppedFile.substr(slash + 1);
+        const std::string here = slash == std::string::npos ? std::string() : droppedFile.substr(0, slash);
+        if (here != droppedOn)
+        {
+            moveFrom = droppedFile;
+            moveInto = (droppedOn.empty() ? std::string() : droppedOn + "/") + name;
+            moveNow = true;
+        }
+    }
+    // The move a window or a drop asked for, now that the windows are drawn.
+    if (moveNow)
+    {
+        moveContentFileSaying(moveFrom, moveInto);
+    }
 
     const std::filesystem::path root = mh::contentDir();
     if (!openScene.empty())

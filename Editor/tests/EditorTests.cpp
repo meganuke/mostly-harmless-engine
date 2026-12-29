@@ -9,6 +9,7 @@
 #include "AgentPanel.h"
 #include "AssetUse.h"
 #include "ProjectLibrary.h"
+#include "ProjectFileMove.h"
 #include "RemoteDebugLink.h"
 #include "RemoteDebugView.h"
 #include "UiHarness.h"
@@ -21,8 +22,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -384,6 +387,138 @@ void testMeshUse()
     }
     // A prefab's file is a node: read with no path above it.
     CHECK(meshUsers(meshNode("Crate", {{"type", "mesh"}, {"id", "rock"}}), Ids{"rock"}, "") == Paths{"Crate"});
+}
+
+// ---- A file of the project moved or renamed, and the JSON files that name it (ProjectFileMove).
+
+void testProjectFileMove()
+{
+    namespace fs = std::filesystem;
+    const fs::path root = g_project.parent_path() / "moved project";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const auto write = [&](const char* relative, const std::string& text) {
+        const fs::path file = root / fs::u8path(relative);
+        fs::create_directories(file.parent_path(), ec);
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << text;
+    };
+    const auto read = [&](const char* relative) {
+        std::ifstream in(root / fs::u8path(relative), std::ios::binary);
+        std::ostringstream text;
+        text << in.rdbuf();
+        return text.str();
+    };
+    const auto there = [&](const char* relative) { return fs::is_regular_file(root / fs::u8path(relative), ec); };
+    // A library that names the picture with either slash, the original it came from, a scene
+    // beside it, a scene in a folder that names it from there and from the project's folder,
+    // and code that names it.
+    const std::string library = "{\n  \"scenes\": [\"scene.json\", \"levels/two.json\"],\n  \"assets\": [\n"
+                                "    {\"id\": \"Stone\", \"type\": \"texture\", \"file\": \"tex/stone.png\", \"source\": \"Source/stone.tga\"},\n"
+                                "    {\"id\": \"Wall\",   \"type\": \"material\", \"textures\": {\"albedo\": \"tex\\\\stone.png\"}},\n"
+                                "    {\"id\": \"Box\", \"type\": \"mesh\", \"file\": \"meshes/box.mhmesh\"}\n  ]\n}\n";
+    write("project.json", library);
+    write("scene.json", "{\"assets\": [{\"id\": \"S\", \"type\": \"material\", \"textures\": {\"albedo\": \"tex/stone.png\"}}], \"nodes\": [{\"name\": \"stone.png\"}]}");
+    write("levels/two.json", "{\"nodes\": [{\"objects\": [{\"type\": \"sprite\", \"image\": \"../tex/stone.png\"}, {\"type\": \"sprite\", \"image\": \"tex/stone.png\"}]}]}");
+    write("levels/broken.json", "{\"image\": \"tex/stone.png\"");
+    write("ui/menu.json", "{\"widgets\": []}");
+    write("tex/stone.png", "picture");
+    write("tex/stone.png.bc7s.dds", "colour copy");
+    write("tex/stone.png.bc7l.dds", "data copy");
+    write("tex/other.png", "another");
+    write("meshes/box.mhmesh", "mesh");
+    write("meshes/box.mhvmesh", "clusters");
+    write("Source/stone.tga", "original");
+    write("Behaviours/Game.cpp", "auto a = load(\"tex/stone.png\");\n");
+    write("Behaviours/Other.cpp", "auto b = load(\"tex/other.png\");\n");
+    write("Behaviours/build/Made.cpp", "auto c = load(\"tex/stone.png\");\n");
+    write("Build/Windows/scene.json", "{\"image\": \"tex/stone.png\"}");
+    fs::create_directories(root / "art", ec);
+
+    // What is refused, and changes nothing.
+    const auto refused = [&](const char* from, const char* to) {
+        const ProjectFileMove result = moveProjectFile(root, from, to);
+        return !result.ok && !result.error.empty() && result.error == checkProjectFileMove(root, from, to) && result.rewritten.empty();
+    };
+    CHECK(refused("project.json", "library.json") && refused("scene.json", "main.json") && refused("tex/other.png", "project.json"));
+    CHECK(refused("tex/stone.png", "../stone.png") && refused("../x.png", "tex/x.png") && refused("", "tex/x.png") && refused("tex/stone.png", ""));
+    CHECK(refused("tex/stone.png", "Source/stone.png") && refused("Source/stone.tga", "tex/stone.tga") && refused("Build/Windows/scene.json", "Build/Windows/s.json"));
+    CHECK(refused("tex/stone.png", ".hidden/stone.png") && refused("Behaviours/Game.cpp", "Behaviours/Main.cpp"));
+    CHECK(refused("tex/missing.png", "tex/there.png") && refused("tex", "pictures") && refused("tex/stone.png", "tex/other.png"));
+    CHECK(refused("tex/stone.png", "nowhere/stone.png") && refused("tex/stone.png", "tex/stone.jpg") && refused("tex/stone.png", "tex/STONE.png"));
+    // A scene is renamed where it is, and not moved to another folder.
+    CHECK(refused("levels/two.json", "art/two.json") && refused("ui/menu.json", "menu.json"));
+    // The mesh's virtualized form would land on a file that is there.
+    write("meshes/crate.mhvmesh", "taken");
+    CHECK(refused("meshes/box.mhmesh", "meshes/crate.mhmesh"));
+    fs::remove(root / "meshes" / "crate.mhvmesh", ec);
+    CHECK(there("tex/stone.png") && read("project.json") == library && checkProjectFileMove(root, "tex/stone.png", "tex/rock.png").empty());
+
+    // ---- Renamed: the file and its compressed copies go, and every JSON names it anew, from
+    // the folder it named it from, with the rest of each file as it was.
+    {
+        const ProjectFileMove result = moveProjectFile(root, "tex\\stone.png", "tex/rock.png");
+        CHECK(result.ok && result.error.empty() && result.references == 5);
+        CHECK((result.rewritten == std::vector<std::string>{"levels/two.json", "project.json", "scene.json"}));
+        CHECK((result.alsoMoved == std::vector<std::string>{"tex/rock.png.bc7s.dds", "tex/rock.png.bc7l.dds"}));
+        // The code that names it is told of, the built copy and the other file are not.
+        CHECK((result.code == std::vector<std::string>{"Behaviours/Game.cpp"}));
+        CHECK(!there("tex/stone.png") && !there("tex/stone.png.bc7s.dds") && read("tex/rock.png") == "picture" && read("tex/rock.png.bc7l.dds") == "data copy");
+        std::string expected = library;
+        expected.replace(expected.find("\"tex/stone.png\""), 15, "\"tex/rock.png\"");
+        expected.replace(expected.find("\"tex\\\\stone.png\""), 16, "\"tex/rock.png\"");
+        CHECK(read("project.json") == expected);
+        CHECK(read("scene.json") == "{\"assets\": [{\"id\": \"S\", \"type\": \"material\", \"textures\": {\"albedo\": \"tex/rock.png\"}}], \"nodes\": [{\"name\": \"stone.png\"}]}");
+        CHECK(read("levels/two.json") ==
+              "{\"nodes\": [{\"objects\": [{\"type\": \"sprite\", \"image\": \"../tex/rock.png\"}, {\"type\": \"sprite\", \"image\": \"tex/rock.png\"}]}]}");
+        // What is not JSON, what cannot be read as JSON and what is in a built package are as they were.
+        CHECK(read("levels/broken.json") == "{\"image\": \"tex/stone.png\"" && read("Build/Windows/scene.json") == "{\"image\": \"tex/stone.png\"}");
+        CHECK(read("Behaviours/Game.cpp") == "auto a = load(\"tex/stone.png\");\n" && read("Source/stone.tga") == "original");
+    }
+    // ---- Moved to another folder: each JSON names it from where that JSON is.
+    {
+        const ProjectFileMove result = moveProjectFile(root, "tex/rock.png", "art/rock.png");
+        CHECK(result.ok && result.references == 5 && result.alsoMoved.size() == 2u && result.code.empty());
+        CHECK(there("art/rock.png") && there("art/rock.png.bc7s.dds") && !there("tex/rock.png"));
+        CHECK(read("levels/two.json") ==
+              "{\"nodes\": [{\"objects\": [{\"type\": \"sprite\", \"image\": \"../art/rock.png\"}, {\"type\": \"sprite\", \"image\": \"art/rock.png\"}]}]}");
+        const json parsed = json::parse(read("project.json"), nullptr, false);
+        CHECK(parsed.is_object() && parsed["assets"][0]["file"] == "art/rock.png" && parsed["assets"][1]["textures"]["albedo"] == "art/rock.png");
+        CHECK(parsed.is_object() && parsed["assets"][0]["source"] == "Source/stone.tga");
+    }
+    // ---- A mesh takes its virtualized form with it.
+    {
+        const ProjectFileMove result = moveProjectFile(root, "meshes/box.mhmesh", "meshes/crate.mhmesh");
+        CHECK(result.ok && result.references == 1 && (result.alsoMoved == std::vector<std::string>{"meshes/crate.mhvmesh"}));
+        CHECK(there("meshes/crate.mhmesh") && read("meshes/crate.mhvmesh") == "clusters" && !there("meshes/box.mhvmesh"));
+        CHECK(json::parse(read("project.json"), nullptr, false)["assets"][2]["file"] == "meshes/crate.mhmesh");
+    }
+    // ---- A scene renamed in its folder: the project's list of scenes follows.
+    {
+        const ProjectFileMove result = moveProjectFile(root, "levels/two.json", "levels/three.json");
+        CHECK(result.ok && result.references == 1 && (result.rewritten == std::vector<std::string>{"project.json"}));
+        CHECK(there("levels/three.json") && !there("levels/two.json"));
+        CHECK(json::parse(read("project.json"), nullptr, false)["scenes"][1] == "levels/three.json");
+    }
+    // ---- A JSON that writes the name another way (a slash written as \/) is written again
+    // whole, with the name changed all the same; and one that names itself is found by its new name.
+    {
+        write("ui/menu.json", "{\"widgets\": [{\"image\": \"art\\/rock.png\"}], \"self\": \"ui/menu.json\", \"keep\": 1.5}");
+        ProjectFileMove result = moveProjectFile(root, "art/rock.png", "art/slate.png");
+        CHECK(result.ok && result.references == 6);
+        json menu = json::parse(read("ui/menu.json"), nullptr, false);
+        CHECK(menu.is_object() && menu["widgets"][0]["image"] == "art/slate.png" && menu["keep"] == 1.5 && menu["self"] == "ui/menu.json");
+        result = moveProjectFile(root, "ui/menu.json", "ui/main.json");
+        menu = json::parse(read("ui/main.json"), nullptr, false);
+        CHECK(result.ok && (result.rewritten == std::vector<std::string>{"ui/main.json"}) && !there("ui/menu.json") && menu["self"] == "ui/main.json");
+    }
+    // A file nothing names: moved, and nothing is rewritten.
+    {
+        const ProjectFileMove result = moveProjectFile(root, "tex/other.png", "art/other.png");
+        CHECK(result.ok && result.references == 0 && result.rewritten.empty() && result.alsoMoved.empty() &&
+              (result.code == std::vector<std::string>{"Behaviours/Other.cpp"}));
+    }
+    fs::remove_all(root, ec);
 }
 
 // ---- The connection to a running game (RemoteDebugLink), against a game played here.
@@ -1524,6 +1659,7 @@ int runTests(const std::vector<std::string>& arguments)
 
     testMaterialUse();
     testMeshUse();
+    testProjectFileMove();
     testRemoteDebugLink();
     testHarness();
     testAgentPanel();

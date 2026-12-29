@@ -178,6 +178,24 @@ Errors: a refused path returns `icon_invalid: <reason>` or `webIcon_invalid: <re
 
 The file has to be inside the project, so copy it there first. The running editor shows its own icon; the game's icon shows in the Game window and in a build made after the change. The same two icons are in Project Settings → General and in the Build Game window.
 
+### `move_file`
+
+Moves a file of the project to another place in it, or gives it another name, and rewrites every JSON file of the project that names it: the library in `project.json`, the scenes, the prefabs and the UI documents. Moving the file by hand leaves those names pointing at nothing.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `file` | string | The file, as a path from the project folder: `Content/stone.png`. |
+| `to` | string | Where it goes, the same way: `Content/walls/stone.png`. Its folder has to be there, and the name keeps its extension. |
+
+- An image takes its compressed copies with it (`.bc7s.dds`, `.bc7l.dds`), and a mesh its virtualized form (`.mhvmesh`).
+- Each JSON file names the file from its own folder or from the project's, with either slash, and goes on naming it from the same one. Nothing else of those files changes.
+- The library and the open scene are read again afterwards, with the view where it was and the undo history started again. Save the scene first.
+- The sources under `Behaviours` are not changed. `code` lists those that still have the old path in a string.
+
+Returns `alsoMoved` (the files that went with it), `rewritten` (the JSON files that named it), `references` (how many times they named it) and `code`.
+
+Errors: `file_and_to_required`; `scene_dirty` with unsaved changes in the scene; `prefab_edit_open` while a prefab is edited; `move_refused: <reason>`, with nothing changed, for a path outside the project or in `Source`, `Build`, `Behaviours`, a `Web` folder or a hidden folder, for `project.json`, `input.json` and the project's `scene.json`, for a file that is not there or is a folder, for a place that is taken, for another extension, and for a JSON file (a scene, a prefab, a UI document) sent to another folder, which names its own files from where it is and can only be renamed there; `move_failed: <reason>` when the file was moved and a JSON file could not be written.
+
 ### Project settings with no tool
 
 No tool writes `graphics.antiAliasing`, `graphics.renderScale`, `graphics.shadowQuality`, the packaged `executable` stem or `splash`. They are edited in Project Settings → Graphics, General and Splash Screen. Do not edit `project.json` by hand. What one platform has of its own in the graphics is written by `set_build_settings` (`platforms`).

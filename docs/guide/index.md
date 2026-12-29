@@ -24,6 +24,7 @@ Before you call a tool, read its schema, and pass only arguments that the schema
 6. **Save.** `save_scene` writes the file of the open scene. These tools write their file at once and do not wait for `save_scene`:
    - `set_session_scripts`, `set_build_settings`, `set_library_material` and `set_material_shader` write `project.json`.
    - `set_input_action` and `remove_input_action` write `input.json`.
+   - `move_file` moves the file and rewrites, at once, every JSON file of the project that names it. It refuses a scene with unsaved changes; see `guide(topic="project")`.
 
    `set_visual_style` changes only the open scene and leaves it dirty until `save_scene`.
 7. **Do not discard the user's changes.** `load_scene` and `new_scene` refuse a dirty scene. `force` throws those changes away; use it only when the user asked to discard them.
