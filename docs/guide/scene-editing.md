@@ -124,6 +124,7 @@ A material is removed only when nothing uses it:
 - When a node of the open scene, a library mesh or a prefab names it, the answer is `material_in_use` and `usedBy` lists the `nodes`, `meshes` and `prefabs`.
 - Free it first: `assign_mesh_material` on the nodes, `delete_asset` on the meshes, `edit_prefab` on the prefabs. Then call `delete_asset` again.
 - The open scene's own copy of the material goes with it. Save the scene after.
+- `scene_not_readable` names a `node` that cannot be written, such as one whose mesh was deleted. Give it a mesh or delete it, then ask again.
 - A material that only game code asks for by id counts as unused.
 
 ## Import a texture

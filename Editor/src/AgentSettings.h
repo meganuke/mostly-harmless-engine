@@ -32,7 +32,23 @@ struct AgentSettings
     AgentProfile* find(const std::string& name);
     // A name no agent of the list has yet: wanted, or wanted with a number after it.
     std::string freeName(const std::string& wanted) const;
+    // Gives the agent of that name another: `wanted` without the blanks round it, as a name
+    // is read back from the file. Nothing changes when that is empty or is another agent's.
+    // The chosen agent stays the chosen one. Returns the name the agent has after the call.
+    std::string rename(const std::string& name, const std::string& wanted);
 };
+
+// A text of the settings without the blanks round it: how a name and a command are read back.
+std::string trimmedAgentText(const std::string& text);
+bool sameAgent(const AgentProfile& a, const AgentProfile& b);
+
+// The settings to write when the file may have been written since they were read, by another
+// editor that is open: `base` is the list as this editor last read or wrote it, `mine` as it
+// is here now and `theirs` as the file has it now. An agent the other added is kept, one it
+// took out goes unless it was changed here, and of one that both have the copy changed here
+// wins. What was added, changed or taken out here stays so. The chosen agent is this
+// editor's, when it is still there.
+AgentSettings mergeAgentSettings(const AgentSettings& base, const AgentSettings& mine, const AgentSettings& theirs);
 
 // Agents that speak the protocol, each with the command its makers give to start it that way.
 // They are a place to start from: the user's copy can be changed, and a command changes with

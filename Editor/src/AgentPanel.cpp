@@ -387,16 +387,41 @@ AgentSettings& AgentPanel::settings()
         {
             m_settings = load();
         }
+        m_synced = m_settings;
     }
     return m_settings;
 }
 
+void AgentPanel::refreshSettings()
+{
+    settings();
+    if (!load)
+    {
+        return;
+    }
+    // A file with no agent where there were some is taken as one that could not be read:
+    // nothing is dropped for it.
+    const AgentSettings theirs = load();
+    if (theirs.agents.empty() && !m_synced.agents.empty())
+    {
+        return;
+    }
+    m_settings = mergeAgentSettings(m_synced, m_settings, theirs);
+    m_synced = theirs;
+    // The fields show the agent as it is now, or the first when the one edited is gone.
+    pickForEdit(m_settings.find(m_editing) ? m_editing
+                                           : (m_settings.agents.empty() ? std::string() : m_settings.agents.front().name));
+}
+
 void AgentPanel::storeSettings()
 {
+    // Another editor that is open may have written the file since this one read it.
+    refreshSettings();
     if (save)
     {
         save(m_settings);
     }
+    m_synced = m_settings;
 }
 
 void AgentPanel::openSettings()
@@ -531,7 +556,9 @@ void AgentPanel::draw(const AgentPanelContext& context)
     }
     const ImGuiStyle& style = ImGui::GetStyle();
     const float inputHeight = ImGui::GetTextLineHeight() * 3.f + style.FramePadding.y * 2.f;
-    const float below = inputHeight + ImGui::GetFrameHeightWithSpacing() + style.ItemSpacing.y * 2.f;
+    // Under the conversation: the commands hinted at, the input and the line under it.
+    const float below = inputHeight + ImGui::GetFrameHeightWithSpacing() + style.ItemSpacing.y * 2.f +
+                        static_cast<float>(commandHints().size()) * ImGui::GetTextLineHeightWithSpacing();
     if (ImGui::BeginChild("conversation", ImVec2(0.f, -below), ImGuiChildFlags_Borders))
     {
         // What the agent's state asks of the user comes last, next to where they write.
@@ -846,17 +873,26 @@ void AgentPanel::drawState(const AgentPanelContext& context)
 void AgentPanel::drawPermission(const AgentClient::Permission& permission)
 {
     ImGui::PushID(permission.key);
-    ImGui::TextColored(kWarn, "The agent asks before it goes on:");
+    wrappedColored(kWarn, "The agent asks before it goes on:");
     std::string picked;
+    // Side by side while they fit: in a narrow panel the next one begins another line, and
+    // every answer stays in reach.
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
     for (std::size_t index = 0; index < permission.choices.size(); ++index)
     {
         const AgentClient::PermissionChoice& choice = permission.choices[index];
+        const char* label = choice.name.empty() ? choice.id.c_str() : choice.name.c_str();
         if (index > 0)
         {
-            ImGui::SameLine();
+            const float width = ImGui::CalcTextSize(label, nullptr, true).x + style.FramePadding.x * 2.f;
+            if (ImGui::GetItemRectMax().x + style.ItemSpacing.x + width <= right)
+            {
+                ImGui::SameLine();
+            }
         }
         ImGui::PushID(static_cast<int>(index));
-        if (ImGui::Button(choice.name.empty() ? choice.id.c_str() : choice.name.c_str()))
+        if (ImGui::Button(label))
         {
             picked = choice.id;
         }
@@ -1060,6 +1096,23 @@ void AgentPanel::drawConversation()
     }
 }
 
+std::vector<const AgentClient::Command*> AgentPanel::commandHints() const
+{
+    std::vector<const AgentClient::Command*> hints;
+    if (m_input.empty() || m_input[0] != '/' || m_input.find_first_of(" \n") != std::string::npos)
+    {
+        return hints;
+    }
+    for (const AgentClient::Command& command : m_client.commands())
+    {
+        if (hints.size() < 6 && command.name.compare(0, m_input.size() - 1, m_input, 1, std::string::npos) == 0)
+        {
+            hints.push_back(&command);
+        }
+    }
+    return hints;
+}
+
 void AgentPanel::drawInput(const AgentPanelContext& context)
 {
     const State state = m_client.state();
@@ -1067,19 +1120,15 @@ void AgentPanel::drawInput(const AgentPanelContext& context)
     const float inputHeight = ImGui::GetTextLineHeight() * 3.f + style.FramePadding.y * 2.f;
     const float buttonWidth = 62.f;
 
-    // The agent's commands that begin as what is being written does.
-    if (m_input.size() > 0 && m_input[0] == '/' && m_input.find_first_of(" \n") == std::string::npos)
+    // The agent's commands that begin as what is being written does: a line each, so that
+    // the height kept for them (draw) holds.
+    for (const AgentClient::Command* command : commandHints())
     {
-        int listed = 0;
-        for (const AgentClient::Command& command : m_client.commands())
-        {
-            if (command.name.compare(0, m_input.size() - 1, m_input, 1, std::string::npos) != 0 || listed >= 6)
-            {
-                continue;
-            }
-            ++listed;
-            ImGui::TextColored(kDim, "/%s  %s", command.name.c_str(), command.description.c_str());
-        }
+        const std::string line = "/" + command->name + "  " + command->description;
+        const std::size_t end = std::min(line.find('\n'), line.size());
+        ImGui::PushStyleColor(ImGuiCol_Text, kDim);
+        ImGui::TextUnformatted(line.data(), line.data() + end);
+        ImGui::PopStyleColor();
     }
 
     if (m_focusInput)
@@ -1171,7 +1220,14 @@ void AgentPanel::drawSettingsWindow(const AgentPanelContext& context)
 {
     if (!m_settingsOpen)
     {
+        m_settingsShown = false;
         return;
+    }
+    if (!m_settingsShown)
+    {
+        // Opened: the agents as the file has them now, which another editor may have written.
+        m_settingsShown = true;
+        refreshSettings();
     }
     ImGui::SetNextWindowSize(ImVec2(680.f, 420.f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Agents", &m_settingsOpen, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoCollapse))
@@ -1220,27 +1276,19 @@ void AgentPanel::drawSettingsWindow(const AgentPanelContext& context)
             inputText("Name", m_editName);
             if (ImGui::IsItemDeactivatedAfterEdit())
             {
-                // A name is what the agent is found by: it stays its own, and is not left empty.
-                if (blank(m_editName) || (m_editName != agent->name && m_settings.find(m_editName)))
-                {
-                    m_editName = agent->name;
-                }
-                else
-                {
-                    if (m_settings.chosen == agent->name)
-                    {
-                        m_settings.chosen = m_editName;
-                    }
-                    agent->name = m_editName;
-                    m_editing = m_editName;
-                    changed = true;
-                }
+                // A name is what the agent is found by: it stays its own, is not left empty,
+                // and is kept as the file gives it back, without the blanks round it.
+                const std::string before = agent->name;
+                m_editName = m_settings.rename(before, m_editName);
+                m_editing = m_editName;
+                changed = changed || m_editName != before;
             }
             inputText("Command", m_editCommand);
             if (ImGui::IsItemDeactivatedAfterEdit())
             {
+                m_editCommand = trimmedAgentText(m_editCommand);
+                changed = changed || agent->command != m_editCommand;
                 agent->command = m_editCommand;
-                changed = true;
             }
             if (ImGui::IsItemHovered())
             {

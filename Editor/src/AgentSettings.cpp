@@ -90,6 +90,83 @@ std::string AgentSettings::freeName(const std::string& wanted) const
     }
 }
 
+std::string AgentSettings::rename(const std::string& name, const std::string& wanted)
+{
+    AgentProfile* agent = find(name);
+    if (!agent)
+    {
+        return name;
+    }
+    const std::string clean = trimmed(wanted);
+    if (clean.empty() || clean == agent->name || find(clean))
+    {
+        return agent->name;
+    }
+    if (chosen == agent->name)
+    {
+        chosen = clean;
+    }
+    agent->name = clean;
+    return clean;
+}
+
+std::string trimmedAgentText(const std::string& text)
+{
+    return trimmed(text);
+}
+
+bool sameAgent(const AgentProfile& a, const AgentProfile& b)
+{
+    return a.name == b.name && a.command == b.command && a.arguments == b.arguments && a.environment == b.environment;
+}
+
+AgentSettings mergeAgentSettings(const AgentSettings& base, const AgentSettings& mine, const AgentSettings& theirs)
+{
+    const auto in = [](const AgentSettings& settings, const std::string& name) -> const AgentProfile* {
+        for (const AgentProfile& agent : settings.agents)
+        {
+            if (agent.name == name)
+            {
+                return &agent;
+            }
+        }
+        return nullptr;
+    };
+    AgentSettings merged;
+    for (const AgentProfile& agent : mine.agents)
+    {
+        const AgentProfile* was = in(base, agent.name);
+        const AgentProfile* other = in(theirs, agent.name);
+        if (!was)
+        {
+            // Added here, or given this name here.
+            merged.agents.push_back(agent);
+            continue;
+        }
+        const bool changedHere = !sameAgent(agent, *was);
+        if (!other)
+        {
+            // Taken out by the other: gone, unless it was changed here since.
+            if (changedHere)
+            {
+                merged.agents.push_back(agent);
+            }
+            continue;
+        }
+        merged.agents.push_back(changedHere ? agent : *other);
+    }
+    for (const AgentProfile& agent : theirs.agents)
+    {
+        // Added by the other. One that was here and is not now was taken out here.
+        if (!in(base, agent.name) && !in(mine, agent.name))
+        {
+            merged.agents.push_back(agent);
+        }
+    }
+    merged.chosen = in(merged, mine.chosen) ? mine.chosen : (in(merged, theirs.chosen) ? theirs.chosen : std::string());
+    return merged;
+}
+
 const std::vector<AgentProfile>& knownAgents()
 {
     // The first two are adapters that npm brings the first time they are asked for; the

@@ -443,12 +443,14 @@ private:
         const bool* vertexColors = nullptr);
     // Removes mesh, texture, audio, prefab or material from the library. Files stay on disk.
     // A mesh that is in the open scene is unassigned first. A material goes only when
-    // nothing names it (libraryMaterialUsers), and leaves the open scene's list too;
-    // refused with "material_in_use", `out` has who under "usedBy".
+    // nothing names it (libraryMaterialUsers), and leaves the open scene's list too, which
+    // starts the undo history again; refused with "material_in_use", `out` has who under
+    // "usedBy", and with "scene_not_readable" the node that cannot be written under "node".
     bool deleteLibraryAssetById(const std::string& id, nlohmann::json& out, std::string& error);
     // Who names a material of the library, by kind: "nodes" (paths in the open scene),
     // "meshes" and "prefabs" (library ids), each only when it has some (MaterialUse.h).
-    // False when the open scene could not be written out to look.
+    // False when a node of the open scene cannot be written out to look at: `users` then
+    // has its path under "node".
     bool libraryMaterialUsers(const std::string& id, nlohmann::json& users);
     // albedoTexture is a texture library id or a project-relative image path.
     // An empty shader uses the open scene style's first shader. The color map is

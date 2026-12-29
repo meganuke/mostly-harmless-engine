@@ -319,7 +319,8 @@ set_target_properties(BlendCook PROPERTIES
 
 # The tests of what the agent panel is built on (AgentProcess, AgentClient, AgentSettings). The
 # program plays the agent on the other side too, so they need none installed; they open no
-# window and do not link the editor.
+# window and do not link the editor. And those of the editor's search for who uses a material
+# (MaterialUse), which reads the library's types from their header and links no engine.
 add_executable(AgentTests
     tests/AgentTests.cpp
     src/AgentProcess.cpp
@@ -328,15 +329,18 @@ add_executable(AgentTests
     src/AgentClient.h
     src/AgentSettings.cpp
     src/AgentSettings.h
+    src/MaterialUse.cpp
+    src/MaterialUse.h
 )
-target_include_directories(AgentTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(AgentTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/Engine/include)
 target_link_libraries(AgentTests PRIVATE nlohmann_json::nlohmann_json)
 if (UNIX)
     find_package(Threads REQUIRED)
     target_link_libraries(AgentTests PRIVATE Threads::Threads)
 endif()
 if (MSVC)
-    target_compile_options(AgentTests PRIVATE /W4 /utf-8)
+    # 4251 and 4275 are the engine's headers, read for the library's types: as its other users.
+    target_compile_options(AgentTests PRIVATE /W4 /wd4251 /wd4275 /utf-8)
 endif()
 set_target_properties(AgentTests PROPERTIES FOLDER Editor)
 add_test(NAME AgentTests COMMAND AgentTests)

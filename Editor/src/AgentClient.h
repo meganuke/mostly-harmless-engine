@@ -219,6 +219,8 @@ public:
 
     // Sends the user's text. Only when Ready. note goes to the agent before the text and is
     // not kept among the items: what the editor tells of itself, such as what is selected.
+    // A text that begins with '/' is a command of the agent's and has to open its message:
+    // it goes without the note.
     bool prompt(const std::string& text, std::string& error, const std::string& note = {});
     // Asks the agent to stop the turn. The state stays Working until it has.
     void cancel();

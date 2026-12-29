@@ -116,15 +116,18 @@ std::vector<AgentClient::McpServer> Editor::agentMcpServers(std::string& note)
         note = "This session has none of the editor's tools: tools/mh_editor_mcp of the engine's folder is not found.";
         return {};
     }
-    if (AgentProcess::findProgram("uv").empty())
+    const std::filesystem::path uv = AgentProcess::findProgram("uv");
+    if (uv.empty())
     {
         note = "This session has none of the editor's tools: uv, which runs them, is not found in PATH.";
         return {};
     }
-    // The same server the project's .mcp.json names, on the port this editor listens on.
+    // The same server the project's .mcp.json names, on the port this editor listens on. Its
+    // program by its whole path, as it was found in the editor's PATH: an agent whose own
+    // PATH is set in its settings may not have it there.
     AgentClient::McpServer server;
     server.name = kProjectMcpServerName;
-    server.command = "uv";
+    server.command = uv.u8string();
     server.arguments = {"run", "--directory", sidecar.generic_u8string(), "python", "-m", "mh_editor_mcp"};
     server.environment = {{"MH_EDITOR_HOST", "127.0.0.1"}, {"MH_EDITOR_PORT", std::to_string(m_mcp.port())}};
     return {server};

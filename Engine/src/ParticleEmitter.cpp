@@ -3522,19 +3522,21 @@ bool ParticleEmitter::busy() const
     {
         if (m_link.emitOn != Feed::Life)
         {
+            // What follows is still to come only when this emitter is updated at all: on
+            // a node that is off its sources never end and it reads no event.
+            const Node* owner = node();
+            const bool updated = owner && owner->activeInHierarchy();
             // A source of an event emits by itself, after the particle it began at is
             // gone: one that waits for its start delay or has not emitted for its duration.
             for (const Source& source : m_sources)
             {
-                if (source.used && source.event && source.alive && source.playing)
+                if (updated && source.used && source.event && source.alive && source.playing)
                 {
                     return true;
                 }
             }
-            // And what the feeder's last step left that this one has still to read, when
-            // it is updated at all.
-            const Node* owner = node();
-            if (feeder->m_treeEventStamp != m_treeEventSeen && owner && owner->activeInHierarchy())
+            // And what the feeder's last step left that this one has still to read.
+            if (feeder->m_treeEventStamp != m_treeEventSeen && updated)
             {
                 for (const TreeEvent& event : feeder->m_treeEvents)
                 {

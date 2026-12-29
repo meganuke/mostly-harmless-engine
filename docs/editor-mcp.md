@@ -541,7 +541,8 @@ A material is removed only when nothing uses it:
 - It is in use when a component of a node of the open scene names it (a mesh's slots, particles, a terrain, a liquid, a rope, cloth, a swarm, a destructible, mesh instances, virtual geometry), when a library mesh was cooked with it, or when a prefab's file names it. The scene is looked through as it is in the editor, saved or not.
 - The answer is then `material_in_use`, with `usedBy` beside the message: `nodes` (paths in the open scene), `meshes` and `prefabs` (library ids), each only when it has entries.
 - To free it: `assign_mesh_material` on the nodes, `delete_asset` on the meshes, `edit_prefab` on the prefabs. A node inside a linked instance of a prefab is listed with its prefab, and is freed there.
-- A material nothing uses leaves the open scene's own copy too, and the answer has `sceneCopyRemoved`. Save the scene so its file stops listing it.
+- A material nothing uses leaves the open scene's own copy too, and the answer has `sceneCopyRemoved`. Save the scene so its file stops listing it. The editor's undo history starts again then: an earlier state could name the material and could no longer be built.
+- A node that cannot be written stops the search, and the answer is `scene_not_readable` with `node`, its path. A node whose mesh was deleted is one, and the scene cannot be saved with it either: give it a mesh (`assign_mesh_material`) or delete it (`delete_node`), then ask again.
 - A material that only game code asks for by its id is not seen as in use. Nor is one that only another scene uses: that scene keeps the copy saved in its file.
 
 Errors:
@@ -551,7 +552,7 @@ Errors:
 | `asset_not_found` | No library asset has that id. |
 | `asset_not_deletable` | The asset is not a mesh, texture, audio clip, prefab or material. |
 | `material_in_use` | A node, a mesh or a prefab names the material. `usedBy` says which. |
-| `scene_not_readable` | The open scene could not be looked through for who uses the material. |
+| `scene_not_readable` | A node of the open scene cannot be written, so who uses the material cannot be told. `node` is its path. |
 | `prefab_edit_active` | A prefab is open for editing. |
 
 ### `reimport_asset`

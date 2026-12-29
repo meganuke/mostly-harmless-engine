@@ -16846,6 +16846,20 @@ std::string materialUsersText(const nlohmann::json& users)
     return text;
 }
 
+// The node from `node` down that the scene cannot write, as its path: the deepest one whose
+// children can all be written. `node` itself cannot; `path` is its path.
+std::string unwritableNode(const mh::Scene& scene, const mh::Node& node, const std::string& path)
+{
+    for (const auto& child : node.children())
+    {
+        if (child && !scene.isRuntimeNode(child.get()) && !scene.exportNode(*child).is_object())
+        {
+            return unwritableNode(scene, *child, path.empty() ? child->name() : path + "/" + child->name());
+        }
+    }
+    return path;
+}
+
 // The nodes from `node` down whose mesh or terrain holds the material itself, each added
 // to `users` as its path when it is not there yet. `path` is the path of `node`, written as
 // materialUsersInNodes writes one: names joined by '/', with none before the first.
@@ -16902,6 +16916,8 @@ bool Editor::libraryMaterialUsers(const std::string& id, nlohmann::json& users)
         const nlohmann::json written = scene().exportNode(*child);
         if (!written.is_object())
         {
+            const std::string& root = scene().root().name();
+            users["node"] = unwritableNode(scene(), *child, root.empty() ? child->name() : root + "/" + child->name());
             return false;
         }
         materialUsersInNodes(written, id, scene().root().name(), nodes);
@@ -16950,8 +16966,11 @@ bool Editor::libraryMaterialUsers(const std::string& id, nlohmann::json& users)
     return true;
 }
 
-bool Editor::deleteLibraryAssetById(const std::string& id, nlohmann::json& out, std::string& error)
+bool Editor::deleteLibraryAssetById(const std::string& asked, nlohmann::json& out, std::string& error)
 {
+    // A copy: the caller's may be the id inside the library's own list, which names the next
+    // asset, or nothing, once this one is out of it.
+    const std::string id = asked;
     out = nlohmann::json::object();
     error.clear();
     if (m_prefabEdit)
@@ -16995,8 +17014,13 @@ bool Editor::deleteLibraryAssetById(const std::string& id, nlohmann::json& out, 
         nlohmann::json users;
         if (!libraryMaterialUsers(id, users))
         {
+            // A node the scene cannot write, one left without its mesh for one: `users` has
+            // its path.
+            const std::string node = users.value("node", "");
             error = "scene_not_readable";
-            setStatus("Could not look through the open scene for who uses '" + id + "'", 4.0);
+            setStatus("Who uses '" + id + "' cannot be told: the node '" + node +
+                      "' cannot be written (a mesh object with no mesh?). Give it a mesh or delete it.", 8.0);
+            out["node"] = node;
             return false;
         }
         if (!users.empty())
@@ -17026,10 +17050,12 @@ bool Editor::deleteLibraryAssetById(const std::string& id, nlohmann::json& out, 
     if (wantType == "prefab")
     {
         m_prefabIsUiCache.erase(id);
-        // No longer a prefab of the project: a node of the open scene still linked to it is
-        // written as a node of its own, and the log says so.
-        scene().clearPrefabCatalog();
     }
+    // The scene keeps a copy of the project's library and reads it again after this: an
+    // instance of a linked prefab is filled from that copy, and what has just gone could
+    // come back from it. Of a prefab that is gone: a node of the open scene still linked to
+    // it is written as a node of its own, and the log says so.
+    scene().clearPrefabCatalog();
     // The open scene may still list a material nothing names: its copy goes with it.
     bool sceneCopyRemoved = false;
     if (wantType == "material")
@@ -17042,6 +17068,13 @@ bool Editor::deleteLibraryAssetById(const std::string& id, nlohmann::json& out, 
             {
                 mh::logError("Failed to take the material '%s' out of the open scene", id.c_str());
             }
+        }
+        if (sceneCopyRemoved)
+        {
+            // Undo rebuilds the nodes of an earlier state, and one that named this material
+            // could no longer be built: its whole tree would be gone. The history starts
+            // again here, with the scene as changed since it was saved.
+            resetEditorHistory();
         }
     }
     // The content browser shows which files the library holds.

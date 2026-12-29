@@ -60,10 +60,11 @@ It prints `EngineTests passed` or the checks that failed. Add a test to
 `Engine/tests/EngineTests.cpp` for what you change when it can be checked without a window.
 
 `build/bin/Debug/AgentTests.exe` does the same for what the editor's agent panel is built on
-(`AgentProcess`, `AgentClient` and `AgentSettings` in `Editor/src`, `docs/agent-panel.md`): it
-prints `AgentTests passed`, and its tests are in `Editor/tests/AgentTests.cpp`. It links neither
-the engine nor the editor, so it builds and runs while an editor is open. The panel's windows
-(`AgentPanel`) are not checked by it.
+(`AgentProcess`, `AgentClient` and `AgentSettings` in `Editor/src`, `docs/agent-panel.md`) and
+for the editor's search for who uses a material (`MaterialUse`): it prints `AgentTests passed`,
+and its tests are in `Editor/tests/AgentTests.cpp`. It links neither the engine nor the editor,
+so it builds and runs while an editor is open. The panel's windows (`AgentPanel`) are not
+checked by it.
 
 `docs/testing.md` covers `EngineTests`, `AgentTests` and `Bench`.
 

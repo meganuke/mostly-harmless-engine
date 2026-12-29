@@ -4611,10 +4611,14 @@ def delete_asset(id: str) -> str:
     delete_asset on the meshes, edit_prefab on the prefabs. A node inside a linked prefab
     instance is freed in its prefab. A material that only game code asks for by id, or
     that only another scene uses, counts as unused; that scene keeps its own copy.
+    When the open scene's copy goes, the editor's undo history starts again.
+
+    A node that cannot be written stops the search: scene_not_readable, with node, its
+    path. A node whose mesh was deleted is one, and the scene cannot be saved with it
+    either: give it a mesh (assign_mesh_material) or delete it (delete_node), then ask again.
 
     Errors: asset_not_found, asset_not_deletable (not one of the kinds above),
-    material_in_use, scene_not_readable (the open scene could not be looked through),
-    prefab_edit_active (a prefab is open for editing).
+    material_in_use, scene_not_readable, prefab_edit_active (a prefab is open for editing).
     """
     return _call("delete_asset", {"id": id})
 

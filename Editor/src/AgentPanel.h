@@ -66,7 +66,6 @@ private:
 
     bool start(const AgentPanelContext& context);
     void sendWaiting(const AgentPanelContext& context);
-    void storeSettings();
     void drawHeader(const AgentPanelContext& context);
     void drawOptions();
     void drawState(const AgentPanelContext& context);
@@ -76,9 +75,18 @@ private:
     void drawInput(const AgentPanelContext& context);
     void drawSettingsWindow(const AgentPanelContext& context);
     void pickForEdit(const std::string& name);
+    // Writes the agents, and reads them: over what another editor that is open may have
+    // written to the file since (mergeAgentSettings).
+    void storeSettings();
+    void refreshSettings();
+    // The agent's commands that begin as what is being written does, six at most: the lines
+    // shown over the input.
+    std::vector<const AgentClient::Command*> commandHints() const;
 
     AgentClient m_client;
     AgentSettings m_settings;
+    // The agents as the file had them when it was last read or written here.
+    AgentSettings m_synced;
     bool m_settingsRead = false;
     // The agent that runs, which may no longer be the chosen one.
     std::string m_runningName;
@@ -97,8 +105,9 @@ private:
     int m_forceEnd = 0;
     AgentClient::State m_shownState = AgentClient::State::Stopped;
 
-    // The "Agents" window.
+    // The "Agents" window, and whether it was drawn in the last frame.
     bool m_settingsOpen = false;
+    bool m_settingsShown = false;
     std::string m_editing;
     std::string m_editName;
     std::string m_editCommand;

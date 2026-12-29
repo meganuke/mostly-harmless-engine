@@ -14263,10 +14263,14 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         if (!deleteLibraryAssetById(id, removed, error))
         {
             nlohmann::json refused = errResult(request, error.empty() ? "delete_failed" : error);
-            // A material in use: who uses it.
-            if (removed.is_object() && removed.contains("usedBy"))
+            // What a refusal says besides its name: who uses a material in use (`usedBy`),
+            // the node the scene could not write (`node`).
+            for (const char* key : {"usedBy", "node"})
             {
-                refused["usedBy"] = std::move(removed["usedBy"]);
+                if (removed.is_object() && removed.contains(key))
+                {
+                    refused[key] = std::move(removed[key]);
+                }
             }
             return refused;
         }

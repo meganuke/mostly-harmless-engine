@@ -15,13 +15,13 @@ Settings → Agents... is where the user says which agents there are.
 
 | Field | Meaning |
 | --- | --- |
-| Name | What the panel shows. No two agents have the same name. |
+| Name | What the panel shows. No two agents have the same name, and a name is kept without the blanks round it. |
 | Command | The agent's program: its path, or its name when its folder is in `PATH`. |
 | Arguments | With blanks between them. One with a blank in it goes between double quotes. |
 | Environment | Variables for the program, one `NAME=value` a line, set over the editor's own. |
 
 - Under the fields the window says where the command was found, or that it was not.
-- The agents are kept for the user on the computer, in `agents.json` beside the editor's list of projects, and not in the project:
+- The agents are kept for the user on the computer, in `agents.json` beside the editor's list of projects, and not in the project. Two editors open at once share the file: each keeps what the other added or changed.
 
 | System | Folder |
 | --- | --- |
@@ -54,13 +54,13 @@ View → Agent shows the panel. The first time it goes beside the Inspector; whe
 - **The agent and Start.** The list at the top chooses the agent that Start runs. Writing a message while no agent runs starts the chosen one, and the message goes to it when it is ready. "Stop agent" ends the agent's program; the conversation stays to be read, and Start begins a new one.
 - **Options.** Under the agent's name are the options the agent offers for the session, such as its mode, its model and how much it thinks: a list each, or a switch. They are the agent's, so they differ from one agent to another.
 - **Writing.** Enter sends, and Ctrl+Enter begins a new line. While the agent answers, the button is Stop, which asks it to stop what it is doing and keeps the agent. A message that begins with `/` lists the agent's commands that begin the same way.
-- **"Tell it what is selected".** With it on, a message goes with a line that says which scene is open and which node is selected, marked as context and not as a request. The line is not shown in the conversation.
+- **"Tell it what is selected".** With it on, a message goes with a line that says which scene is open and which node is selected, marked as context and not as a request. The line is not shown in the conversation. A message that begins with `/` goes without it: a command has to open its message.
 - **Tokens.** Once the agent tells, the bottom right shows how much of its context the session uses.
 
 ### What the agent is given
 
 - The project's folder, where its program starts and its session works.
-- The editor's MCP server, the same one the project's `.mcp.json` names, on the port this editor listens on. The panel says so when the session has no tools of the editor's, and why: the editor's MCP server is off, `tools/mh_editor_mcp` of the engine's folder is not found, or `uv` is not found in `PATH`.
+- The editor's MCP server, the same one the project's `.mcp.json` names, on the port this editor listens on. The panel says so when the session has no tools of the editor's, and why: the editor's MCP server is off, `tools/mh_editor_mcp` of the engine's folder is not found, or `uv` is not found in `PATH`. `uv` is looked for in the editor's `PATH` and given to the agent by its whole path, so an agent whose own `PATH` is set in its Environment needs no `uv` there.
 - None of the editor's files and no terminal: the agent reads, writes and runs with its own tools.
 
 ### The conversation
@@ -176,7 +176,7 @@ What it keeps, with `revision()` going up at every change:
 
 | Call | What it does |
 | --- | --- |
-| `prompt(text, error, note)` | Sends the user's text. Only when `Ready`. `note` goes to the agent before the text, as a piece of its own, and is not kept among the items. |
+| `prompt(text, error, note)` | Sends the user's text. Only when `Ready`. `note` goes to the agent before the text, as a piece of its own, and is not kept among the items. A text that begins with `/` is a command and goes without the note. |
 | `cancel()` | Sends `session/cancel`, answers every permission the agent waits for as cancelled and marks the tools that were running as cancelled. The state stays `Working` until the agent ends the turn; what it still tells of a tool is taken. |
 | `answerPermission(key, choice)` | The user's answer: one of the permission's choices. |
 | `setOption(id, value)`, `setSwitch(id, on)` | Ask the agent to change an option. `options()` changes when the agent answers with the whole list. |
@@ -206,6 +206,8 @@ When the program ends:
 
 - `agentSettingsToJson` and `agentSettingsFromJson` are the file's form: `{ "agents": [ { "name", "command", "arguments": [...], "environment": { "NAME": "value" } } ], "chosen": "name" }`. Reading takes what is well formed and leaves the rest out: an agent with no name or no command, a second agent of a name, a value of another kind.
 - `knownAgents()` is the table above.
+- `rename` gives an agent another name: without the blanks round it, as the file gives a name back, and never an empty one or another agent's.
+- `mergeAgentSettings(base, mine, theirs)` is what to write when the file may have been written since it was read, by another editor that is open: `base` is the list as last read or written, `mine` as it is now, `theirs` as the file has it. An agent the other added is kept, one it took out goes unless it was changed here, of one both have the copy changed here wins, and what was added, changed or taken out here stays so.
 - `splitArguments` and `joinArguments` turn the Arguments field into a list and back. Inside double quotes a backslash keeps the quote or the backslash after it; anywhere else it is a backslash, as in a Windows path.
 - `splitEnvironment` and `joinEnvironment` do the same for the Environment field. A line with no `=` or no name is left out, and a name given twice keeps the last value.
 
@@ -215,7 +217,7 @@ When the program ends:
 
 `AgentPanelContext` is what the editor tells it: the project's folder, the editor's version, the line about the selection, the font of the conversation, and a function that gives the MCP servers of a session when an agent is started.
 
-- `load` and `save` read and write the user's agents; the editor sets them to the `agents.json` file.
+- `load` and `save` read and write the user's agents; the editor sets them to the `agents.json` file. The panel reads the file again when the Agents window is opened and before every write, and writes what `mergeAgentSettings` gives: the file may have been written by another editor that is open.
 - A message sent while no agent runs starts the chosen agent and waits in the panel until the state is `Ready`. If the agent does not start, the message goes back to the field.
 - A piece of the conversation that is off the window and has not changed keeps its height and is not laid out again.
 - The conversation stays at its end while the user is there, and is brought to it by a message sent and by a change of state.
@@ -226,5 +228,5 @@ When the program ends:
 
 - `setUpAgentPanel` runs once, after the interface is made. It sets the panel's `load` and `save`, and adds a second font, DejaVu Sans at 15 pixels, for the conversation: the interface's own font has only Latin-1, and an agent writes arrows, dashes and ticks. The font is the player's `ui/fonts/DejaVuSans.ttf`, looked for beside the game the editor packages and in the engine's `Content` folder. Without the file the conversation uses the interface's font.
 - `agentSelectionNote` writes the line about the open scene and the selected node, with the node's path as the MCP tools take it.
-- `agentMcpServers` gives the editor's server as `.mcp.json` does (`uv run --directory <engine>/tools/mh_editor_mcp python -m mh_editor_mcp`, with `MH_EDITOR_HOST` and `MH_EDITOR_PORT`), or says why not.
+- `agentMcpServers` gives the editor's server as `.mcp.json` does (`uv run --directory <engine>/tools/mh_editor_mcp python -m mh_editor_mcp`, with `MH_EDITOR_HOST` and `MH_EDITOR_PORT`), `uv` by the whole path it has in the editor's `PATH`, or says why not.
 - The panel is closed with the editor: `onShutDown` stops the agent before the interface is taken down.

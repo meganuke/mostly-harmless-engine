@@ -1,10 +1,13 @@
 // Tests of the editor's agent client (AgentProcess, AgentClient) and of the user's agents
 // (AgentSettings). They open no window and need no agent installed: this same program,
 // started with --agent, plays the agent on the other side of the pipes and answers by a script.
+// And of the editor's search for who uses a material (MaterialUse), which needs neither.
 
 #include "AgentClient.h"
 #include "AgentProcess.h"
 #include "AgentSettings.h"
+#include "MaterialUse.h"
+#include "ProjectLibrary.h"
 
 #include <nlohmann/json.hpp>
 
@@ -560,7 +563,7 @@ struct SimulatedAgent
         {
             endTurn("max_tokens");
         }
-        else if (words == "pieces")
+        else if (words == "pieces" || words == "/pieces" || words == "  /pieces now")
         {
             chunk("agent_message_chunk", std::to_string(pieces) + " pieces, told: " + told);
             endTurn();
@@ -1395,6 +1398,14 @@ void testHandshakeAndTurns()
     CHECK(client.prompt("pieces", error, "  \n"));
     CHECK(pump(client, [&]() { return client.state() == AgentClient::State::Ready; }));
     CHECK(client.items().back().text == "1 pieces, told: ");
+    // A command of the agent's opens its message: nothing is told before it.
+    CHECK(client.prompt("/pieces", error, "The node Player is selected."));
+    CHECK(pump(client, [&]() { return client.state() == AgentClient::State::Ready; }));
+    CHECK(client.items().back().text == "1 pieces, told: ");
+    CHECK(client.prompt("  /pieces now", error, "The node Player is selected."));
+    CHECK(pump(client, [&]() { return client.state() == AgentClient::State::Ready; }));
+    CHECK(client.items().back().text == "1 pieces, told: ");
+    CHECK(client.items()[client.items().size() - 2].text == "  /pieces now");
 
     // Options: the agent's answer is the whole list again, and one may go with another.
     CHECK(!client.setOption("model", "no such model"));
@@ -1471,6 +1482,23 @@ void testStartedWith()
             // A server over the standard streams has no kind in this version.
             CHECK(!told.contains("type"));
         }
+    }
+
+    // A server given by its whole path, as the editor gives its own: the agent's PATH, set
+    // in its settings, need not have it.
+    {
+        AgentClient pathless;
+        AgentClient::Settings apart = settingsFor("crlf");
+        apart.launch.environment = {{"PATH", (g_project / "nothing here").u8string()}};
+        AgentClient::McpServer whole = server;
+        whole.command = g_self.u8string();
+        apart.mcpServers.push_back(whole);
+        CHECK(pathless.start(apart, error));
+        CHECK(pump(pathless, [&]() { return pathless.state() == AgentClient::State::Ready; }));
+        // By its name alone it is looked for in that PATH, and is not there.
+        AgentClient named;
+        apart.mcpServers[0].command = g_self.filename().u8string();
+        CHECK(!named.start(apart, error) && error.find("editor") != std::string::npos);
     }
 
     // A server whose program is nowhere, and no project: nothing starts.
@@ -1775,6 +1803,252 @@ void testSettings()
     crowded.agents.push_back(second);
     CHECK(crowded.freeName("A") == "A 3");
     CHECK(crowded.find("A 2") != nullptr && crowded.find("nobody") == nullptr);
+
+    // A name is kept as it is read back: without the blanks round it. One that would be
+    // another agent's once read, or nothing, is not taken.
+    {
+        AgentSettings named = crowded;
+        named.chosen = "A";
+        CHECK(named.rename("A", "  Claude \t") == "Claude" && named.find("Claude") && !named.find("A"));
+        CHECK(named.chosen == "Claude");
+        CHECK(named.rename("A 2", "Claude ") == "A 2" && named.find("A 2") && named.agents.size() == 3);
+        CHECK(named.rename("A 2", "   ") == "A 2");
+        CHECK(named.rename("A 2", " A 2 ") == "A 2" && named.chosen == "Claude");
+        CHECK(named.rename("nobody", "X") == "nobody" && !named.find("X"));
+        const AgentSettings reread = agentSettingsFromJson(agentSettingsToJson(named));
+        CHECK(reread.agents.size() == 3 && reread.chosen == "Claude" && reread.current() && reread.current()->name == "Claude");
+        CHECK(trimmedAgentText("  npx \r\n") == "npx" && trimmedAgentText(" \t").empty());
+    }
+
+    // Two editors with the same file: what each writes keeps what the other did.
+    {
+        const auto agent = [](const std::string& name, const std::string& command) {
+            AgentProfile made;
+            made.name = name;
+            made.command = command;
+            return made;
+        };
+        const auto names = [](const AgentSettings& settings) {
+            std::string all;
+            for (const AgentProfile& entry : settings.agents)
+            {
+                all += (all.empty() ? "" : ",") + entry.name + "=" + entry.command;
+            }
+            return all;
+        };
+        AgentSettings base;
+        base.agents = {agent("Claude", "npx"), agent("Codex", "npx"), agent("Goose", "goose")};
+        base.chosen = "Claude";
+        // The other added one and this one only chose another: both stay.
+        AgentSettings mine = base;
+        mine.chosen = "Codex";
+        AgentSettings theirs = base;
+        theirs.agents.push_back(agent("Gemini", "gemini"));
+        AgentSettings merged = mergeAgentSettings(base, mine, theirs);
+        CHECK(names(merged) == "Claude=npx,Codex=npx,Goose=goose,Gemini=gemini" && merged.chosen == "Codex");
+        // Each added one; each changed another; each took another out.
+        mine = base;
+        mine.agents.push_back(agent("Kiro", "kiro-cli"));
+        mine.agents[0].command = "claude-here";
+        mine.agents.erase(mine.agents.begin() + 2);
+        theirs = base;
+        theirs.agents.push_back(agent("Gemini", "gemini"));
+        theirs.agents[1].command = "codex-there";
+        theirs.agents.erase(theirs.agents.begin());
+        theirs.chosen = "Gemini";
+        merged = mergeAgentSettings(base, mine, theirs);
+        // Claude was changed here, so it stays though the other took it out; Codex is as the
+        // other left it; Goose, taken out here, stays out; both new ones are there.
+        CHECK(names(merged) == "Claude=claude-here,Codex=codex-there,Kiro=kiro-cli,Gemini=gemini");
+        CHECK(merged.chosen == "Claude");
+        // Taken out by the other and untouched here: gone, and with it this one's choice.
+        mine = base;
+        theirs = base;
+        theirs.agents.erase(theirs.agents.begin());
+        theirs.chosen = "Goose";
+        merged = mergeAgentSettings(base, mine, theirs);
+        CHECK(names(merged) == "Codex=npx,Goose=goose" && merged.chosen == "Goose");
+        // Renamed here: the old name does not come back from the other's copy.
+        mine = base;
+        CHECK(mine.rename("Goose", "Honk") == "Honk");
+        merged = mergeAgentSettings(base, mine, base);
+        CHECK(names(merged) == "Claude=npx,Codex=npx,Honk=goose");
+        // Both added one of the same name: this one's.
+        mine = base;
+        mine.agents.push_back(agent("Vibe", "vibe-here"));
+        theirs = base;
+        theirs.agents.push_back(agent("Vibe", "vibe-there"));
+        merged = mergeAgentSettings(base, mine, theirs);
+        CHECK(names(merged) == "Claude=npx,Codex=npx,Goose=goose,Vibe=vibe-here");
+        // Nothing changed anywhere, and nothing at all.
+        CHECK(names(mergeAgentSettings(base, base, base)) == names(base));
+        CHECK(mergeAgentSettings(AgentSettings(), AgentSettings(), AgentSettings()).agents.empty());
+        CHECK(sameAgent(base.agents[0], base.agents[0]) && !sameAgent(base.agents[0], base.agents[1]));
+    }
+}
+
+// ---- The editor's search for who uses a material (MaterialUse). No agent in it: it is
+// checked here because this is the editor's test program that links neither the engine nor
+// the editor.
+
+std::vector<std::string> materialUsers(const json& node, const std::string& id, const std::string& above = "Root")
+{
+    std::vector<std::string> found;
+    materialUsersInNodes(node, id, above, found);
+    return found;
+}
+
+json meshNode(const std::string& name, const json& object)
+{
+    return {{"name", name}, {"position", {0, 0, 0}}, {"objects", json::array({object})}};
+}
+
+void testMaterialUse()
+{
+    using Paths = std::vector<std::string>;
+    // One material on a mesh, and a list of them.
+    CHECK(materialUsers(meshNode("A", {{"type", "mesh"}, {"id", "rock"}, {"material", "lava"}}), "lava") == Paths{"Root/A"});
+    CHECK(materialUsers(meshNode("A", {{"type", "mesh"}, {"id", "rock"}, {"materials", {"stone", "lava"}}}), "lava") == Paths{"Root/A"});
+    CHECK(materialUsers(meshNode("A", {{"type", "mesh"}, {"id", "rock"}, {"materials", {"stone", "lava"}}}), "moss").empty());
+    // Another id, and the id in other letters, are not it.
+    CHECK(materialUsers(meshNode("A", {{"type", "mesh"}, {"material", "lava2"}}), "lava").empty());
+    CHECK(materialUsers(meshNode("A", {{"type", "mesh"}, {"material", "Lava"}}), "lava").empty());
+    // No path above: the node's own name.
+    CHECK(materialUsers(meshNode("A", {{"type", "mesh"}, {"material", "lava"}}), "lava", "") == Paths{"A"});
+
+    // A node that is only named like the material, a mesh with that id, a slot number.
+    CHECK(materialUsers(meshNode("lava", {{"type", "mesh"}, {"id", "lava"}, {"material", "stone"}}), "lava").empty());
+    CHECK(materialUsers(meshNode("A", {{"type", "videoPlayer"}, {"materialSlot", 3}, {"file", "lava"}}), "lava").empty());
+    CHECK(materialUsers(meshNode("A", {{"type", "mesh"}, {"material", 5}, {"materials", "lava"}}), "lava").empty());
+
+    // A behaviour's field is the game's own word.
+    {
+        json node = meshNode("A", {{"type", "mesh"}, {"material", "stone"}});
+        node["behaviours"] = json::array({{{"type", "Glow"}, {"fields", {{"material", "lava"}}}}});
+        CHECK(materialUsers(node, "lava").empty());
+        CHECK(materialUsers(node, "stone") == Paths{"Root/A"});
+    }
+
+    // Under other nodes, and more than one of them: each with its path, in the tree's order.
+    {
+        const json tree = {{"name", "Level"},
+                           {"children",
+                            json::array({meshNode("Floor", {{"type", "mesh"}, {"material", "stone"}}),
+                                         {{"name", "Props"},
+                                          {"children",
+                                           json::array({meshNode("Pool", {{"type", "liquidSurface"}, {"material", "lava"}}),
+                                                        meshNode("Crate", {{"type", "mesh"}, {"material", "wood"}}),
+                                                        meshNode("Vent", {{"type", "particles"}, {"material", "lava"}})})}}})}};
+        CHECK((materialUsers(tree, "lava") == Paths{"Root/Level/Props/Pool", "Root/Level/Props/Vent"}));
+        CHECK(materialUsers(tree, "stone") == Paths{"Root/Level/Floor"});
+        CHECK(materialUsers(tree, "glass").empty());
+    }
+
+    // Inside a component: a swarm's other models, a destructible's inside.
+    CHECK(materialUsers(meshNode("Horde", {{"type", "swarm"}, {"material", "skin"},
+                                           {"models", json::array({"zombie_b", {{"mesh", "zombie_c"}, {"material", "lava"}}})}}),
+                        "lava") == Paths{"Root/Horde"});
+    CHECK(materialUsers(meshNode("Wall", {{"type", "destructible"}, {"materials", {"brick"}}, {"insideMaterial", "lava"}}), "lava") == Paths{"Root/Wall"});
+    CHECK(materialUsers(meshNode("Wall", {{"type", "destructible"}, {"materials", {"brick"}}, {"insideMaterial", "lava"}}), "brick") == Paths{"Root/Wall"});
+
+    // A linked instance of a prefab: what it changed.
+    const auto linked = [](const json& ops) {
+        return json{{"name", "Hut"}, {"prefab", "hut"}, {"position", {1, 0, 0}}, {"overrides", ops}};
+    };
+    const auto change = [](const std::string& path, const json& value) { return json{{"path", path}, {"value", value}}; };
+    CHECK(materialUsers(linked(json::array({change("/children/0/objects/0/material", "lava")})), "lava") == Paths{"Root/Hut"});
+    CHECK(materialUsers(linked(json::array({change("/objects/0/materials/1", "lava")})), "lava") == Paths{"Root/Hut"});
+    CHECK(materialUsers(linked(json::array({change("/objects/0/materials/-", "lava")})), "lava") == Paths{"Root/Hut"});
+    CHECK(materialUsers(linked(json::array({change("/objects/0/materials", {"stone", "lava"})})), "lava") == Paths{"Root/Hut"});
+    CHECK(materialUsers(linked(json::array({change("/children/1/objects/2/insideMaterial", "lava")})), "lava") == Paths{"Root/Hut"});
+    // A whole component, and a whole node with one under it, that were added.
+    CHECK(materialUsers(linked(json::array({change("/objects/-", {{"type", "mesh"}, {"material", "lava"}})})), "lava") == Paths{"Root/Hut"});
+    CHECK(materialUsers(
+              linked(json::array({change("/children/-",
+                                         {{"name", "Extra"}, {"children", json::array({meshNode("Deep", {{"type", "mesh"}, {"material", "lava"}})})}})})),
+              "lava") == Paths{"Root/Hut"});
+    // Not a material: a name, another list's entry, a behaviour's field, a thing taken out.
+    CHECK(materialUsers(linked(json::array({change("/children/0/name", "lava")})), "lava").empty());
+    CHECK(materialUsers(linked(json::array({change("/objects/0/tags/1", "lava")})), "lava").empty());
+    CHECK(materialUsers(linked(json::array({change("/behaviours/0/fields/material", "lava")})), "lava").empty());
+    CHECK(materialUsers(linked(json::array({json{{"path", "/objects/0/material"}, {"remove", true}}})), "lava").empty());
+    CHECK(materialUsers(linked(json::array({change("/objects/0/material", "stone")})), "lava").empty());
+    // A behaviour of a node that was added whole is the game's own too.
+    CHECK(materialUsers(
+              linked(json::array({change("/children/-",
+                                         {{"name", "Extra"}, {"behaviours", json::array({{{"type", "Glow"}, {"fields", {{"material", "lava"}}}}})}})})),
+              "lava").empty());
+    // Paths that are no pointer, and things that are no change.
+    CHECK(materialUsers(linked(json::array({change("", "lava"), json{{"path", 7}, {"value", "lava"}}, "lava", nullptr})), "lava").empty());
+
+    // A linked instance inside another: the outer one holds what the inner one changed, as a
+    // change to the inner one's own list of changes.
+    {
+        const json innerChange = change("/objects/0/material", "lava");
+        // The inner instance had no change in the prefab's file: its list is made whole.
+        CHECK(materialUsers(linked(json::array({change("/children/0/overrides", json::array({innerChange}))})), "lava") == Paths{"Root/Hut"});
+        // One change more, and one in the place of another.
+        CHECK(materialUsers(linked(json::array({change("/children/0/overrides/-", innerChange)})), "lava") == Paths{"Root/Hut"});
+        CHECK(materialUsers(linked(json::array({change("/children/2/children/0/overrides/1", innerChange)})), "lava") == Paths{"Root/Hut"});
+        // Only the value of a change the file already had: the id counts, whatever it is of.
+        CHECK(materialUsers(linked(json::array({change("/children/0/overrides/0/value", "lava")})), "lava") == Paths{"Root/Hut"});
+        CHECK(materialUsers(linked(json::array({change("/children/0/overrides/0/value", {"stone", "lava"})})), "lava") == Paths{"Root/Hut"});
+        // The path of an inner change, an inner change of something else, one taken out.
+        CHECK(materialUsers(linked(json::array({change("/children/0/overrides/0/path", "lava")})), "lava").empty());
+        CHECK(materialUsers(linked(json::array({change("/children/0/overrides/-", change("/name", "lava"))})), "lava").empty());
+        CHECK(materialUsers(linked(json::array({change("/children/0/overrides/0/value", "stone")})), "lava").empty());
+        CHECK(materialUsers(linked(json::array({json{{"path", "/children/0/overrides/0"}, {"remove", true}}})), "lava").empty());
+        // An instance added whole, with changes of its own; and one deeper still.
+        const json innerNode = {{"name", "Door"}, {"prefab", "door"}, {"overrides", json::array({innerChange})}};
+        CHECK(materialUsers(linked(json::array({change("/children/-", innerNode)})), "lava") == Paths{"Root/Hut"});
+        CHECK(materialUsers(linked(json::array({change("/children/-", {{"name", "Porch"}, {"children", json::array({innerNode})}})})), "lava") ==
+              Paths{"Root/Hut"});
+        CHECK(materialUsers(linked(json::array({change("/children/0/overrides/-", change("/children/-", innerNode))})), "lava") == Paths{"Root/Hut"});
+        // A linked instance under a node of its own in a prefab's file is a node like any other.
+        const json file = {{"name", "Yard"}, {"children", json::array({innerNode})}};
+        CHECK(materialUsers(file, "lava", "") == Paths{"Yard/Door"});
+    }
+
+    // What is no node tree, and no id.
+    CHECK(materialUsers(json(), "lava").empty());
+    CHECK(materialUsers(json::array({"lava"}), "lava").empty());
+    CHECK(materialUsers(json("lava"), "lava").empty());
+    CHECK(materialUsers(json{{"name", 3}, {"objects", "lava"}, {"overrides", "lava"}}, "lava").empty());
+    CHECK(materialUsers(meshNode("A", {{"type", "mesh"}, {"material", ""}}), "").empty());
+
+    // The library's meshes.
+    {
+        std::vector<LibraryAsset> assets;
+        const auto add = [&](const std::string& id, const std::string& type) -> LibraryAsset& {
+            assets.emplace_back();
+            assets.back().id = id;
+            assets.back().type = type;
+            return assets.back();
+        };
+        add("rock", "mesh").materialId = "stone";
+        add("tower", "mesh").materialIds = {"brick", "lava"};
+        {
+            LibraryAsset& hero = add("hero", "mesh");
+            LibraryPart body;
+            body.materialId = "skin";
+            LibraryPart sword;
+            sword.materialId = "lava";
+            hero.parts = {body, sword};
+        }
+        add("crate", "mesh");
+        add("lava", "material");
+        add("stone", "material").materialId = "lava";
+        add("hut", "prefab").materialId = "lava";
+        CHECK((materialUsersInLibrary(assets, "lava") == Paths{"tower", "hero"}));
+        CHECK(materialUsersInLibrary(assets, "stone") == Paths{"rock"});
+        CHECK(materialUsersInLibrary(assets, "skin") == Paths{"hero"});
+        // A mesh in one piece that names none is placed with "<id>_mat"; one in pieces is not.
+        CHECK(materialUsersInLibrary(assets, "crate_mat") == Paths{"crate"});
+        CHECK(materialUsersInLibrary(assets, "hero_mat").empty());
+        CHECK(materialUsersInLibrary(assets, "rock_mat").empty());
+        CHECK(materialUsersInLibrary(assets, "glass").empty());
+        CHECK(materialUsersInLibrary(assets, "").empty());
+    }
 }
 
 int runTests(const std::vector<std::string>& arguments)
@@ -1794,6 +2068,7 @@ int runTests(const std::vector<std::string>& arguments)
     }
 
     testSettings();
+    testMaterialUse();
     testProcess();
     testHandshakeAndTurns();
     testStartedWith();

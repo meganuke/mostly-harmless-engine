@@ -39857,6 +39857,21 @@ void testParticleTreeReview()
         blastNode->setActive(false);
         rocket->update(0.1f, rocketNode->worldMatrix());
         CHECK(rocket->particleCount() == 0 && !blast->busy());
+        // Nor does a source it already has, which waits for its start delay and will never
+        // be stepped: switched on again, it is not done.
+        blastNode->setActive(true);
+        blast->restart();
+        rocket->restart();
+        rocket->setPlaying(false);
+        CHECK(rocket->emitBurst(1) == 1);
+        step();
+        step();
+        step();
+        CHECK(rocket->particleCount() == 0 && blast->particleCount() == 0 && blast->sourceCount() == 1 && blast->busy());
+        blastNode->setActive(false);
+        CHECK(blast->sourceCount() == 1 && !blast->busy());
+        blastNode->setActive(true);
+        CHECK(blast->busy());
     }
 }
 

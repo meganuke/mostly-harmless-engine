@@ -434,7 +434,11 @@ bool AgentClient::prompt(const std::string& words, std::string& error, const std
     json params = json::object();
     params["sessionId"] = m_sessionId;
     params["prompt"] = json::array();
-    for (const std::string* piece : {&note, &words})
+    // A command is told from other words by the '/' the message begins with: nothing goes
+    // before it.
+    const bool command = words[words.find_first_not_of(" \t\r\n")] == '/';
+    const std::string none;
+    for (const std::string* piece : {command ? &none : &note, &words})
     {
         if (piece->find_first_not_of(" \t\r\n") == std::string::npos)
         {

@@ -36,7 +36,10 @@ bool isMaterialKey(const std::string& key)
     return key == "material" || key == "insideMaterial";
 }
 
-// A component, or anything inside one: a swarm's other models are objects in a list.
+bool changesNameMaterial(const nlohmann::json& changes, const std::string& id);
+
+// A component, or anything inside one: a swarm's other models are objects in a list. Or a
+// node with what is under it, when a linked instance added one.
 bool valueNamesMaterial(const nlohmann::json& value, const std::string& id)
 {
     if (value.is_object())
@@ -51,6 +54,20 @@ bool valueNamesMaterial(const nlohmann::json& value, const std::string& id)
             if (it.key() == "materials" && listHolds(held, id))
             {
                 return true;
+            }
+            // A behaviour's fields are the game's own words, not a component's.
+            if (it.key() == "behaviours")
+            {
+                continue;
+            }
+            // A linked instance in here: what it changed, each with a path and a value.
+            if (it.key() == "overrides" && held.is_array())
+            {
+                if (changesNameMaterial(held, id))
+                {
+                    return true;
+                }
+                continue;
             }
             if (held.is_structured() && valueNamesMaterial(held, id))
             {
@@ -110,6 +127,22 @@ bool overrideNamesMaterial(const nlohmann::json& op, const std::string& id)
     }
     const nlohmann::json& value = op["value"];
     const std::string& last = names.back();
+    // A change to what a linked instance further in had changed: the whole list of its
+    // changes, one of them, or the value of one. That last comes without the path that says
+    // what it is the value of, so the material's id in it counts whatever it is.
+    const std::size_t count = names.size();
+    if (last == "overrides")
+    {
+        return changesNameMaterial(value, id);
+    }
+    if (count >= 2 && names[count - 2] == "overrides" && isIndex(last))
+    {
+        return overrideNamesMaterial(value, id);
+    }
+    if (count >= 3 && last == "value" && names[count - 3] == "overrides" && isIndex(names[count - 2]))
+    {
+        return isText(value, id) || listHolds(value, id) || (value.is_structured() && valueNamesMaterial(value, id));
+    }
     if (value.is_string())
     {
         if (!isText(value, id))
@@ -127,6 +160,23 @@ bool overrideNamesMaterial(const nlohmann::json& op, const std::string& id)
     return value.is_structured() && valueNamesMaterial(value, id);
 }
 
+// The changes a linked instance holds.
+bool changesNameMaterial(const nlohmann::json& changes, const std::string& id)
+{
+    if (!changes.is_array())
+    {
+        return false;
+    }
+    for (const auto& op : changes)
+    {
+        if (overrideNamesMaterial(op, id))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool nodeItselfNamesMaterial(const nlohmann::json& node, const std::string& id)
 {
     if (node.contains("objects") && node["objects"].is_array())
@@ -139,17 +189,7 @@ bool nodeItselfNamesMaterial(const nlohmann::json& node, const std::string& id)
             }
         }
     }
-    if (node.contains("overrides") && node["overrides"].is_array())
-    {
-        for (const auto& op : node["overrides"])
-        {
-            if (overrideNamesMaterial(op, id))
-            {
-                return true;
-            }
-        }
-    }
-    return false;
+    return node.contains("overrides") && changesNameMaterial(node["overrides"], id);
 }
 
 } // namespace
