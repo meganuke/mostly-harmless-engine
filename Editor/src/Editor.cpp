@@ -7,7 +7,7 @@
 #include "BlendImport.h"
 #include "GameBuild.h"
 #include "ImageCook.h"
-#include "MaterialUse.h"
+#include "AssetUse.h"
 #include "NativeDialog.h"
 #include "PrimitiveMesh.h"
 #include "ProjectFolder.h"
@@ -4936,6 +4936,7 @@ void Editor::loadGraphicsSettingsEditModel()
         m_graphicsIndirectBounces = mh::clampIndirectBounces(graphics.indirectBounces);
         m_graphicsTextureCompression = graphics.textureCompression == "bc7" ? 1 : 0;
         m_graphicsCompressedUiSheets = graphics.compressedUiSheets;
+        m_graphicsNormalMapBc5 = graphics.normalMapCompression == "bc5";
         m_graphicsAntiAliasing = antiAliasingIndex(graphics.antiAliasing);
         m_graphicsRenderScale = mh::clampRenderScale(graphics.renderScale);
         {
@@ -4972,6 +4973,7 @@ void Editor::loadGraphicsSettingsEditModel()
         m_graphicsIndirectBounces = 2;
         m_graphicsTextureCompression = 0;
         m_graphicsCompressedUiSheets = false;
+        m_graphicsNormalMapBc5 = false;
         m_graphicsAntiAliasing = 0;
         m_graphicsRenderScale = 1.f;
         m_graphicsShadowQuality = 2;
@@ -5016,6 +5018,7 @@ bool Editor::saveGraphicsSettingsEditModel()
     graphics.indirectBounces = mh::clampIndirectBounces(m_graphicsIndirectBounces);
     graphics.textureCompression = m_graphicsTextureCompression == 1 ? "bc7" : "none";
     graphics.compressedUiSheets = m_graphicsCompressedUiSheets;
+    graphics.normalMapCompression = m_graphicsNormalMapBc5 ? "bc5" : "bc7";
     graphics.antiAliasing =
         kAntiAliasingNames[m_graphicsAntiAliasing >= 0 && m_graphicsAntiAliasing < 3 ? m_graphicsAntiAliasing : 0];
     graphics.renderScale = mh::clampRenderScale(m_graphicsRenderScale);
@@ -5180,6 +5183,17 @@ void Editor::drawProjectSettingsGraphicsTab()
         "images brings back the ones that have an original in Source. Sprites, tilemaps, particles,\n"
         "and UI are never compressed. The editor and the web build read the compressed copy\n"
         "of an image that is gone.");
+    if (ImGui::Checkbox("Normal maps as BC5", &m_graphicsNormalMapBc5))
+    {
+        m_graphicsSettingsDirty = true;
+    }
+    ImGui::TextDisabled(
+        "On, with bc7 above: the compressed copy of a normal map is BC5, which keeps its x and\n"
+        "its y apart, eight values each in a block, where BC7 as written here keeps sixteen\n"
+        "colours on one line. For normal maps with fine grain. The same size on disk and in\n"
+        "video memory. Only for an image no other data slot (metallic, roughness) uses. A copy\n"
+        "already made is made again at the next Build Game or Play while its image is there:\n"
+        "Restore images first for those whose image was removed.");
     if (ImGui::Checkbox("UI sheets from compressed copies", &m_graphicsCompressedUiSheets))
     {
         m_graphicsSettingsDirty = true;
@@ -16817,9 +16831,9 @@ void Editor::deleteSelectedLibraryAsset()
 namespace
 {
 
-// "2 nodes (Root/A, Root/B), 1 mesh (rock)": who uses a material, for the status line. Three
-// names of each kind at most.
-std::string materialUsersText(const nlohmann::json& users)
+// "2 nodes (Root/A, Root/B), 1 mesh (rock)": who uses a material or a mesh, for the status
+// line. Three names of each kind at most.
+std::string assetUsersText(const nlohmann::json& users)
 {
     std::string text;
     const auto add = [&](const char* key, const char* one, const char* many) {
@@ -16899,14 +16913,42 @@ void liveMaterialUsers(
     }
 }
 
+// The same for the nodes that draw one of the meshes.
+void liveMeshUsers(
+    const mh::Node& node,
+    const std::vector<const mh::Mesh*>& meshes,
+    const std::string& path,
+    std::vector<std::string>& users)
+{
+    bool draws = false;
+    for (const auto& object : node.objects())
+    {
+        const mh::GameObject* drawn = object ? object->asGameObject() : nullptr;
+        draws = draws || (drawn && drawn->mesh() && std::find(meshes.begin(), meshes.end(), drawn->mesh()) != meshes.end());
+    }
+    if (draws && std::find(users.begin(), users.end(), path) == users.end())
+    {
+        users.push_back(path);
+    }
+    for (const auto& child : node.children())
+    {
+        if (child)
+        {
+            liveMeshUsers(*child, meshes, path.empty() ? child->name() : path + "/" + child->name(), users);
+        }
+    }
+}
+
 } // namespace
 
-bool Editor::libraryMaterialUsers(const std::string& id, nlohmann::json& users)
+bool Editor::libraryUsersIn(
+    const std::function<void(const nlohmann::json& node, const std::string& above, std::vector<std::string>& users)>& inNodes,
+    std::vector<std::string>& nodes,
+    std::vector<std::string>& prefabs,
+    std::string& unwritable)
 {
-    users = nlohmann::json::object();
-    // The open scene as it would be saved: every component that has a material writes its
-    // id. A linked instance of a prefab writes what it changed; the rest is in its prefab.
-    std::vector<std::string> nodes;
+    // The open scene as it would be saved: every component writes the ids of what it uses.
+    // A linked instance of a prefab writes what it changed; the rest is in its prefab.
     for (const auto& child : scene().root().children())
     {
         if (!child || isRuntimeHierarchyNode(*child))
@@ -16917,10 +16959,48 @@ bool Editor::libraryMaterialUsers(const std::string& id, nlohmann::json& users)
         if (!written.is_object())
         {
             const std::string& root = scene().root().name();
-            users["node"] = unwritableNode(scene(), *child, root.empty() ? child->name() : root + "/" + child->name());
+            unwritable = unwritableNode(scene(), *child, root.empty() ? child->name() : root + "/" + child->name());
             return false;
         }
-        materialUsersInNodes(written, id, scene().root().name(), nodes);
+        inNodes(written, scene().root().name(), nodes);
+    }
+    // A prefab's file names its materials and meshes by id, and the scene it is put in takes
+    // them from the library. Read as the file is now: a file that cannot be read names nothing.
+    for (const LibraryAsset& asset : m_library.assets())
+    {
+        if (asset.type != "prefab" || asset.file.empty())
+        {
+            continue;
+        }
+        std::ifstream in(mh::contentDir() / pathFromUtf8(asset.file));
+        if (!in)
+        {
+            continue;
+        }
+        const nlohmann::json file = nlohmann::json::parse(in, nullptr, false);
+        std::vector<std::string> found;
+        inNodes(file, std::string(), found);
+        if (!found.empty())
+        {
+            prefabs.push_back(asset.id);
+        }
+    }
+    return true;
+}
+
+bool Editor::libraryMaterialUsers(const std::string& id, nlohmann::json& users)
+{
+    users = nlohmann::json::object();
+    std::vector<std::string> nodes;
+    std::vector<std::string> prefabs;
+    std::string unwritable;
+    const auto inNodes = [&id](const nlohmann::json& node, const std::string& above, std::vector<std::string>& found) {
+        materialUsersInNodes(node, id, above, found);
+    };
+    if (!libraryUsersIn(inNodes, nodes, prefabs, unwritable))
+    {
+        users["node"] = unwritable;
+        return false;
     }
     // And the nodes as they are now: the nodes of a linked instance are not written above,
     // and a mesh or a terrain among them holds the material itself.
@@ -16937,27 +17017,44 @@ bool Editor::libraryMaterialUsers(const std::string& id, nlohmann::json& users)
     {
         users["meshes"] = std::move(meshes);
     }
-    // A prefab's file names its materials by id, and the scene it is put in takes them from
-    // the library. Read as the file is now: a file that cannot be read names nothing.
-    std::vector<std::string> prefabs;
-    for (const LibraryAsset& asset : m_library.assets())
+    if (!prefabs.empty())
     {
-        if (asset.type != "prefab" || asset.file.empty())
+        users["prefabs"] = std::move(prefabs);
+    }
+    return true;
+}
+
+bool Editor::libraryMeshUsers(const std::vector<std::string>& ids, nlohmann::json& users)
+{
+    users = nlohmann::json::object();
+    std::vector<std::string> nodes;
+    std::vector<std::string> prefabs;
+    std::string unwritable;
+    const auto inNodes = [&ids](const nlohmann::json& node, const std::string& above, std::vector<std::string>& found) {
+        meshUsersInNodes(node, ids, above, found);
+    };
+    if (!libraryUsersIn(inNodes, nodes, prefabs, unwritable))
+    {
+        users["node"] = unwritable;
+        return false;
+    }
+    // And the nodes as they are now: those of a linked instance are not written above, and
+    // one of them may draw the mesh itself.
+    std::vector<const mh::Mesh*> live;
+    for (const std::string& id : ids)
+    {
+        if (const mh::Mesh* mesh = scene().mesh(id))
         {
-            continue;
+            live.push_back(mesh);
         }
-        std::ifstream in(mh::contentDir() / pathFromUtf8(asset.file));
-        if (!in)
-        {
-            continue;
-        }
-        const nlohmann::json file = nlohmann::json::parse(in, nullptr, false);
-        std::vector<std::string> found;
-        materialUsersInNodes(file, id, std::string(), found);
-        if (!found.empty())
-        {
-            prefabs.push_back(asset.id);
-        }
+    }
+    if (!live.empty())
+    {
+        liveMeshUsers(scene().root(), live, scene().root().name(), nodes);
+    }
+    if (!nodes.empty())
+    {
+        users["nodes"] = std::move(nodes);
     }
     if (!prefabs.empty())
     {
@@ -17026,18 +17123,51 @@ bool Editor::deleteLibraryAssetById(const std::string& asked, nlohmann::json& ou
         if (!users.empty())
         {
             error = "material_in_use";
-            setStatus("'" + id + "' is in use: " + materialUsersText(users), 6.0);
+            setStatus("'" + id + "' is in use: " + assetUsersText(users), 6.0);
             out["usedBy"] = std::move(users);
             return false;
         }
     }
-    bool unassigned = false;
-    if (wantType == "mesh" && scene().hasAsset(id))
+    // The ids a scene names a mesh by: its own, and those of the pieces of a model.
+    std::vector<std::string> meshIds;
+    if (wantType == "mesh")
     {
-        unassigned = true;
-        if (!scene().removeAsset(id, renderer()))
+        meshIds = meshIdsOf(m_library.assets()[static_cast<std::size_t>(index)]);
+        // A mesh goes only when nothing names it either: a node left without the mesh it
+        // drew cannot be written, and its scene cannot be saved.
+        nlohmann::json users;
+        if (!libraryMeshUsers(meshIds, users))
         {
-            mh::logError("Failed to unassign scene asset '%s'", id.c_str());
+            const std::string node = users.value("node", "");
+            error = "scene_not_readable";
+            setStatus("Who uses '" + id + "' cannot be told: the node '" + node +
+                      "' cannot be written (a mesh object with no mesh?). Give it a mesh or delete it.", 8.0);
+            out["node"] = node;
+            return false;
+        }
+        if (!users.empty())
+        {
+            error = "mesh_in_use";
+            setStatus("'" + id + "' is in use: " + assetUsersText(users), 6.0);
+            out["usedBy"] = std::move(users);
+            return false;
+        }
+    }
+    // The open scene may still list a mesh nothing names: its copy goes with it.
+    bool unassigned = false;
+    for (const std::string& meshId : meshIds)
+    {
+        if (!scene().hasAsset(meshId))
+        {
+            continue;
+        }
+        if (scene().removeAsset(meshId, renderer()))
+        {
+            unassigned = true;
+        }
+        else
+        {
+            mh::logError("Failed to take the mesh '%s' out of the open scene", meshId.c_str());
         }
     }
     if (!m_library.remove(id))
@@ -17069,13 +17199,13 @@ bool Editor::deleteLibraryAssetById(const std::string& asked, nlohmann::json& ou
                 mh::logError("Failed to take the material '%s' out of the open scene", id.c_str());
             }
         }
-        if (sceneCopyRemoved)
-        {
-            // Undo rebuilds the nodes of an earlier state, and one that named this material
-            // could no longer be built: its whole tree would be gone. The history starts
-            // again here, with the scene as changed since it was saved.
-            resetEditorHistory();
-        }
+    }
+    if (sceneCopyRemoved || unassigned)
+    {
+        // Undo rebuilds the nodes of an earlier state, and one that named this material or
+        // this mesh could no longer be built: its whole tree would be gone. The history
+        // starts again here, with the scene as changed since it was saved.
+        resetEditorHistory();
     }
     // The content browser shows which files the library holds.
     m_contentStale = true;

@@ -337,6 +337,19 @@ bool ProjectLibrary::load(const std::filesystem::path& path)
                 }
                 parsed.compressedUiSheets = graphics["compressedUiSheets"].get<bool>();
             }
+            if (graphics.contains("normalMapCompression"))
+            {
+                if (!graphics["normalMapCompression"].is_string())
+                {
+                    throw std::runtime_error("graphics.normalMapCompression must be \"bc7\" or \"bc5\"");
+                }
+                const std::string mode = graphics["normalMapCompression"].get<std::string>();
+                if (mode != "bc7" && mode != "bc5")
+                {
+                    throw std::runtime_error("graphics.normalMapCompression must be \"bc7\" or \"bc5\"");
+                }
+                parsed.normalMapCompression = mode;
+            }
             if (graphics.contains("antiAliasing"))
             {
                 if (!graphics["antiAliasing"].is_string())
@@ -674,6 +687,11 @@ bool ProjectLibrary::save() const
         if (m_graphics.compressedUiSheets)
         {
             graphics["compressedUiSheets"] = true;
+        }
+        // Omitted while it is bc7, for the same reason.
+        if (m_graphics.normalMapCompression == "bc5")
+        {
+            graphics["normalMapCompression"] = "bc5";
         }
         // Omitted while it is smaa, for the same reason.
         if (m_graphics.antiAliasing == "taa" || m_graphics.antiAliasing == "off")

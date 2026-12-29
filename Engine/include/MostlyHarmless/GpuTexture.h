@@ -35,7 +35,10 @@ enum class GpuTextureFormat
     // Block compressed, 16 bytes per 4x4 texels. Only allocateCompressed makes
     // these: they come with their mip chain and cannot be rendered to.
     BC7Unorm,
-    BC7Srgb
+    BC7Srgb,
+    // Appended. Block compressed in two channels, red and green (a normal map's x and y):
+    // 16 bytes per 4x4 texels as well, and only from allocateCompressed.
+    BC5Unorm
 };
 
 // Sampled-texture filter/wrap. World materials keep RepeatMipLinear.

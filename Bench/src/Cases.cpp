@@ -79,6 +79,7 @@ CaseResult runT63(Session* session);
 CaseResult runT64(Session* session);
 CaseResult runT65(Session* session);
 CaseResult runT66(Session* session);
+CaseResult runT67(Session* session);
 
 namespace
 {
@@ -148,6 +149,7 @@ const CaseDesc kCases[] = {
     {"T54", "Water that mirrors, keeps its level and runs: a lake before a red wall with its mirror off and on, the same lake after a rain of splashes, and a thin slab of liquid on a stone left as it lands and made to run off.", true, true, runT54},
     {"T55", "The air a lamp lights and the fog's shade: a spot and a point light with their own light shafts off and on, each with something in its light casting a shadow through the air or not, and a fog under a roof that keeps or loses the sky's colour and the sun's glow.", true, true, runT55},
     {"T63", "Rubble and the ground it is given: pieces thrown at the ground in a long frame, pieces heaped against a wall, pieces on a hillside under a map of large cells, and pieces thrown under a roof at a block.", true, true, runT63},
+    {"T67", "A normal map in two channels (BC5): a wall lit from one side with a map that leans its normals one way and then the other, each as an image, as BC7 blocks and as BC5 blocks, which must all light it alike.", true, true, runT67},
     {"T66", "A scene read on the load thread while the frames go on: a level of twelve boxes with a picture each asked for twelve times, each as the one before is handed over and destroyed, while the frame thread draws a wall with a new texture in every frame and lets go of the last one; the grade of the scene on screen kept through it; and a level that cannot be read, asked for six times.", true, true, runT66},
     {"T65", "The heap of rubble as ground: a post broken into 384 pieces in a scene that says its rubble is ground, the mound read back from the GPU and standing in the physics world, what stood at its foot on it, a ray, a box dropped on it and a character walking over it, and the ground again once the rubble is cleared.", true, true, runT65},
     {"T64", "A scene loaded on demand: a box whose mesh and texture stay on disk until they are asked for, brought, let go of with the renderer's buffers, and brought again.", true, true, runT64},

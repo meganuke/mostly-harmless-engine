@@ -41,6 +41,12 @@ struct CompressedImage
     // Level 0 first, each level tightly packed.
     std::vector<std::uint8_t> data;
     std::vector<Level> levels;
+    // Appended. The blocks are BC5 and not BC7: two channels, red and green, each with its
+    // own two ends of 8 bits and its own 3-bit indices in a block, 16 bytes per 4x4 texels
+    // as well. For a normal map, whose x and y they are: the z is not kept, and whoever
+    // samples the texture works it out from the two, as the engine's shaders do for every
+    // normal map.
+    bool twoChannel = false;
 
     bool empty() const { return data.empty() || levels.empty() || width <= 0 || height <= 0; }
 };
@@ -53,8 +59,17 @@ MH_API void encodeBc7Block(const std::uint8_t* rgba, std::uint8_t* block);
 // tests and tools: the game never decodes, the GPU does.
 MH_API bool decodeBc7Mode6Block(const std::uint8_t* block, std::uint8_t* rgba);
 
-// The top level of a compressed image as RGBA8, for a renderer that cannot sample BC7 and for
-// anything that reads pixels. False when a block is not mode 6, which only another tool writes.
+// One 4x4 block of a two-channel texture (BC5): the red and the green of the 16 texels, each
+// as 8 bytes: two ends and 16 3-bit indices among the eight values from one end to the other.
+// rgba is 16 texels, row by row, 4 bytes each; blue and alpha are not read. Writes 16 bytes.
+MH_API void encodeBc5Block(const std::uint8_t* rgba, std::uint8_t* block);
+// Decodes one: red and green as the block has them, blue the z of the unit normal whose x
+// and y they are, alpha 255.
+MH_API void decodeBc5Block(const std::uint8_t* block, std::uint8_t* rgba);
+
+// The top level of a compressed image as RGBA8, for a renderer that cannot sample it and for
+// anything that reads pixels. False when a BC7 block is not mode 6, which only another tool
+// writes. A two-channel image comes back with its blue worked out (decodeBc5Block).
 MH_API bool decodeCompressedImage(const CompressedImage& compressed, Image& out);
 // The image a texture file would have given, read from its compressed copy next to it. It
 // tries the copy for the wanted colour space, then the other one: the texels are the same.
@@ -65,20 +80,31 @@ MH_API bool loadImageFromCompressedCopy(const std::filesystem::path& texture, Im
 // Compresses image with its mip chain down to 1x1. An sRGB image is averaged in linear light.
 // threads 0 uses every logical processor. False for an empty image.
 MH_API bool compressImageBc7(const Image& image, CompressedImage& out, unsigned threads = 0);
+// The same in BC5 blocks, for a normal map: its red and green, taken as linear data whatever
+// the image says, each level the average of the one above. Each channel has its own eight
+// values in a block, where BC7 as written here has sixteen colours on one line for the four
+// channels together: a map with fine grain keeps its x and its y.
+MH_API bool compressImageBc5(const Image& image, CompressedImage& out, unsigned threads = 0);
 
-// A DDS file with the DX10 header (BC7_UNORM or BC7_UNORM_SRGB), which other tools open. The
-// source size and hash travel in the header's reserved words.
+// A DDS file with the DX10 header (BC7_UNORM, BC7_UNORM_SRGB, or BC5_UNORM for a two-channel
+// image), which other tools open. The source size and hash travel in the header's reserved
+// words.
 MH_API bool saveCompressedImage(const std::filesystem::path& path, const CompressedImage& image);
-// False when the file is missing, is not a BC7 DDS, or is cut short.
+// False when the file is missing, is not a BC7 or a BC5 DDS, or is cut short.
 MH_API bool loadCompressedImage(const std::filesystem::path& path, CompressedImage& out);
+// Reads only the header: whether the file holds two-channel (BC5) blocks. False when it is
+// missing or is not such a DDS.
+MH_API bool compressedImageTwoChannel(const std::filesystem::path& path);
 // Reads only the header: the size and hash recorded for the source image. False when the file is
-// missing, is not a BC7 DDS, or carries no source record.
+// missing, is not a BC7 or a BC5 DDS, or carries no source record.
 MH_API bool compressedImageSource(const std::filesystem::path& path, std::uint64_t& bytes, std::uint32_t& hash);
 // Reads only the header: the size recorded for the source image. 0 when the file is not usable.
 MH_API std::uint64_t compressedImageSourceBytes(const std::filesystem::path& path);
 
 // Where the compressed copy of a texture lives: the texture's file name plus ".bc7s.dds" for
-// sRGB colour or ".bc7l.dds" for linear data. One image used both ways gets two files.
+// sRGB colour or ".bc7l.dds" for linear data. One image used both ways gets two files. The
+// copy for linear data holds BC5 blocks when it was made so (compressImageBc5): its header
+// says which, not its name.
 MH_API std::filesystem::path compressedTexturePath(const std::filesystem::path& texture, ColorSpace space);
 
 // FNV-1a over a file's bytes, and its size. False when the file cannot be read.

@@ -209,6 +209,14 @@ With `graphics.textureCompression` set to `bc7` in `project.json`, the editor wr
 | `<file>.bc7s.dds` | Colour |
 | `<file>.bc7l.dds` | Data |
 
+With `graphics.normalMapCompression` set to `bc5` as well (Project Settings, "Normal maps as BC5"), the copy of a normal map is made of BC5 blocks: the map's x and y alone, each with its own eight values in a block, where the BC7 copy has sixteen colours on one line for all its channels. A normal map with fine grain keeps its detail: the normals of a grainy map come back some two degrees off, against some nine.
+
+- It is off by default, and costs nothing: the copy is the same size on disk and in video memory.
+- The file keeps its name, `<file>.bc7l.dds`; what it holds is in its header.
+- It is for an image that only the `normal` slot of materials names. One that a `metallic` or `roughness` slot names too stays BC7.
+- A copy already made is made again, in the kind the project asks for, by the next Build Game or Play while its image is still in the project. For one whose image was removed, use `Restore images from Source` first.
+- The shaders work out a normal's z from its x and y for every normal map, so a material needs no change.
+
 - Do not name those copies in any JSON and do not delete them by hand. Materials keep naming the `.png`, and the engine reads the copy.
 - After compressing, the editor deletes the image from the project if no JSON names it outside a material. An image that a sprite or a UI atlas also uses stays.
 - The image does not need an original in `Source` to be deleted. If `project.json` does not record the original, or that file does not exist, the image is deleted all the same and only the compressed copy remains.

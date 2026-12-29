@@ -14263,8 +14263,8 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         if (!deleteLibraryAssetById(id, removed, error))
         {
             nlohmann::json refused = errResult(request, error.empty() ? "delete_failed" : error);
-            // What a refusal says besides its name: who uses a material in use (`usedBy`),
-            // the node the scene could not write (`node`).
+            // What a refusal says besides its name: who uses a material or a mesh in use
+            // (`usedBy`), the node the scene could not write (`node`).
             for (const char* key : {"usedBy", "node"})
             {
                 if (removed.is_object() && removed.contains(key))
@@ -15538,6 +15538,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                        {"animationStopDistance", graphics.lod.animationStopDistance}};
         game["textureCompression"] = graphics.textureCompression;
         game["compressedUiSheets"] = graphics.compressedUiSheets;
+        game["normalMapCompression"] = graphics.normalMapCompression;
         game["indirectBounces"] = graphics.indirectBounces;
         if (m_library.executablePresent())
         {

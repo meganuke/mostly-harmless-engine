@@ -146,7 +146,7 @@ Returns the open project in one call and changes nothing. It takes no arguments.
 | `engineDir` | The engine checkout, where `docs/` is. |
 | `mcpPort` | The port the editor listens on. |
 | `editorRenderer` | What the editor draws with. |
-| `game` | What the Game and a build use, from the `graphics` block of `project.json`: `renderer`, `width`, `height`, `title`, `antiAliasing`, `renderScale`, `shadowQuality`, `lod`, `textureCompression`, `compressedUiSheets`, `indirectBounces`, and `executable` when it is set. |
+| `game` | What the Game and a build use, from the `graphics` block of `project.json`: `renderer`, `width`, `height`, `title`, `antiAliasing`, `renderScale`, `shadowQuality`, `lod`, `textureCompression`, `compressedUiSheets`, `normalMapCompression`, `indirectBounces`, and `executable` when it is set. |
 | `game.lod` | The level of detail, edited in Project Settings → Graphics: `bias`, `animation` (`on` or `off`), `animationDistance`, `animationStopDistance`. |
 | `build` | `icon`, `version`, `webTitle`, `webIcon`, `webVersion`: what `set_build_settings` writes. |
 | `scenes`, `startupScene` | The scene files the project includes and the one the game starts in. |
@@ -534,7 +534,15 @@ Removes a mesh, texture, audio clip, prefab or material from the library, as Ass
 | --- | --- | --- |
 | `id` | string | The library id. |
 
-The id leaves `project.json`. The cooked files under `Content/` and the archived source stay on disk. A mesh used in the open scene is unassigned from those objects. Refuses while a prefab is open for editing.
+The id leaves `project.json`. The cooked files under `Content/` and the archived source stay on disk. Refuses while a prefab is open for editing.
+
+A mesh is removed only when nothing uses it:
+
+- It is in use when a node of the open scene draws it, when a component of a node has it as its mesh (a collider, particles, a swarm and its other models, a destructible, mesh instances, virtual geometry), or when a prefab's file names it. A model imported in pieces is in use when one of its pieces is. The scene is looked through as it is in the editor, saved or not.
+- The answer is then `mesh_in_use`, with `usedBy` beside the message: `nodes` (paths in the open scene) and `prefabs` (library ids), each only when it has entries.
+- To free it: give the nodes another mesh (`assign_mesh_material`, or the component's own tool) or delete them (`delete_node`), and `edit_prefab` on the prefabs. A node inside a linked instance of a prefab is listed with its prefab, and is freed there.
+- A mesh nothing uses leaves the open scene's own copy too, and the answer has `unassigned` true. Save the scene so its file stops listing it. The editor's undo history starts again then: an earlier state could draw the mesh and could no longer be built.
+- A mesh that only game code asks for by its id is not seen as in use. Nor is one that only another scene uses: that scene keeps the copy saved in its file.
 
 A material is removed only when nothing uses it:
 
@@ -542,7 +550,7 @@ A material is removed only when nothing uses it:
 - The answer is then `material_in_use`, with `usedBy` beside the message: `nodes` (paths in the open scene), `meshes` and `prefabs` (library ids), each only when it has entries.
 - To free it: `assign_mesh_material` on the nodes, `delete_asset` on the meshes, `edit_prefab` on the prefabs. A node inside a linked instance of a prefab is listed with its prefab, and is freed there.
 - A material nothing uses leaves the open scene's own copy too, and the answer has `sceneCopyRemoved`. Save the scene so its file stops listing it. The editor's undo history starts again then: an earlier state could name the material and could no longer be built.
-- A node that cannot be written stops the search, and the answer is `scene_not_readable` with `node`, its path. A node whose mesh was deleted is one, and the scene cannot be saved with it either: give it a mesh (`assign_mesh_material`) or delete it (`delete_node`), then ask again.
+- A node that cannot be written stops the search for a material's users and for a mesh's, and the answer is `scene_not_readable` with `node`, its path. A mesh object with no mesh is one, and the scene cannot be saved with it either: give it a mesh (`assign_mesh_material`) or delete it (`delete_node`), then ask again.
 - A material that only game code asks for by its id is not seen as in use. Nor is one that only another scene uses: that scene keeps the copy saved in its file.
 
 Errors:
@@ -551,8 +559,9 @@ Errors:
 | --- | --- |
 | `asset_not_found` | No library asset has that id. |
 | `asset_not_deletable` | The asset is not a mesh, texture, audio clip, prefab or material. |
+| `mesh_in_use` | A node or a prefab names the mesh. `usedBy` says which. |
 | `material_in_use` | A node, a mesh or a prefab names the material. `usedBy` says which. |
-| `scene_not_readable` | A node of the open scene cannot be written, so who uses the material cannot be told. `node` is its path. |
+| `scene_not_readable` | A node of the open scene cannot be written, so who uses the mesh or the material cannot be told. `node` is its path. |
 | `prefab_edit_active` | A prefab is open for editing. |
 
 ### `reimport_asset`

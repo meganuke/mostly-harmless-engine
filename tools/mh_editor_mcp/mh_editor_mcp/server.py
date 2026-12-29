@@ -4378,7 +4378,8 @@ def get_project_info() -> str:
     editorRenderer (what the editor draws with); game (what the Game and a build use, from
     project.json's graphics: renderer, width, height, title, antiAliasing, renderScale,
     shadowQuality, lod (bias, animation on or off, animationDistance, animationStopDistance:
-    the level of detail, set in Project graphics), textureCompression, indirectBounces, and
+    the level of detail, set in Project graphics), textureCompression, normalMapCompression
+    (bc7 or bc5: the kind of compressed copy a normal map gets), indirectBounces, and
     executable when it is set); build (icon, version, webTitle, webIcon, webVersion: what
     set_build_settings writes);
     scenes (the scene files the project includes) and startupScene; sessionScripts;
@@ -4604,8 +4605,16 @@ def delete_asset(id: str) -> str:
     """Remove a mesh, texture, audio clip, prefab or material from the project library. No dialog.
 
     Same as Asset Library → Delete. The id stays out of project.json. Cooked files
-    under Content/ and the archived source are kept. A mesh that is used in the open
-    scene is unassigned from those objects.
+    under Content/ and the archived source are kept.
+
+    A mesh is removed only when nothing uses it; the open scene's own copy of it goes
+    too (unassigned: save the scene so its file stops listing it). When a node of the
+    open scene draws it or has it as the mesh of a component (a collider, particles, a
+    swarm, a destructible, mesh instances, virtual geometry), or a prefab's file names
+    it, the answer is mesh_in_use with usedBy: {"nodes": [paths], "prefabs": [ids]},
+    each key only when it has entries. A model imported in pieces is in use when one of
+    its pieces is. Free it first: give the nodes another mesh or delete them, edit_prefab
+    on the prefabs.
 
     A material is removed only when nothing uses it; the open scene's own copy of it
     goes too (sceneCopyRemoved: save the scene so its file stops listing it). When a
@@ -4618,10 +4627,10 @@ def delete_asset(id: str) -> str:
     When the open scene's copy goes, the editor's undo history starts again.
 
     A node that cannot be written stops the search: scene_not_readable, with node, its
-    path. A node whose mesh was deleted is one, and the scene cannot be saved with it
+    path. A mesh object with no mesh is one, and the scene cannot be saved with it
     either: give it a mesh (assign_mesh_material) or delete it (delete_node), then ask again.
 
-    Errors: asset_not_found, asset_not_deletable (not one of the kinds above),
+    Errors: asset_not_found, asset_not_deletable (not one of the kinds above), mesh_in_use,
     material_in_use, scene_not_readable, prefab_edit_active (a prefab is open for editing).
     """
     return _call("delete_asset", {"id": id})

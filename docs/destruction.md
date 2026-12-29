@@ -77,7 +77,7 @@ destructible->breakBlock(index, shooterNode);
 Blocks that lose their supports, and touch each other, come down together.
 
 1. **The warning.** They are condemned: a `CollapseWarning` says so, and for `warning` seconds (half a second unless set) they stand where they are, still solid, holding nothing. A block broken in that time does not come off with the others. With `warning` at 0 they come off at once.
-2. **The fall.** They come off (`Collapse`) as chunks: the blocks whose middle is in the same cube of `chunkSize` are one chunk, a body of the physics world that weighs what its blocks weigh. The blocks go on being drawn, where their chunk is.
+2. **The fall.** They come off (`Collapse`) as chunks: the blocks whose middle is in the same cube of `chunkSize` are one chunk, a body of the physics world that weighs what its blocks weigh. The blocks go on being drawn, where their chunk is: between the last two ticks of the physics, as the node of a body is, so a chunk falls smoothly at any frame rate.
 3. **What they hit.** Each thing a falling chunk hits is an `Impact`: the node behind it (`other`: a collider's, a character's), where, how fast they met and with what impulse. What a chunk hits of its own destructible is not told.
 4. **Lying.** A chunk that has been at rest for half a second stops being a body of its own. The heavy ones lie as parts of one static body for the destructible; the light ones lie as nothing that anybody can stand or be stuck on. Both are still drawn.
 
@@ -85,9 +85,27 @@ Blocks that lose their supports, and touch each other, come down together.
 - A chunk lighter than `smallChunkMass` kilograms is a light one: it falls on `smallChunkLayer` in place of `chunkLayer`. Give that layer no collision with the player's and small pieces neither push the player nor block the way. With `smallChunkMass` at 0, as it starts, no chunk is light.
 - A chunk that falls 500 m under the destructible's base is let go, with its blocks.
 - In a scene with physics off there is nothing to fall in: what comes off crumbles.
-- `chunkCount()`, `chunkMoving(index)` and `chunkPlace(index, world)` tell how many chunks there are, falling or lying, and where one is.
+- `chunkCount()`, `chunkMoving(index)` and `chunkPlace(index, world)` tell how many chunks there are, falling or lying, and where one is: where the last tick left it, which is what the game goes by, not where it is drawn.
 - `wakeChunks(low, high)` makes the chunks that lie and reach into a box of the world fall again, for when what they lay on there is gone. The scene calls it where the heap of its rubble, as ground, went lower or away. While the destructible's node is not active none falls: the box is kept, and asked again at the first update once the node is active.
 - A chunk stays whole when it lands, unless `shatterSpeed` is set: then a chunk that hits something at that speed or more, in metres a second, breaks up there, its blocks into rubble. Without it, a building that loses its lowest storey drops as chunks of `chunkSize`, stands on them, and may fall over.
+
+## Keeping what has broken
+
+`brokenState()` gives what has broken as a line of text, and `setBrokenState(text)` breaks a building as that text says.
+
+| Key of the text | What it holds |
+| --- | --- |
+| `blocks` | How many blocks the building has. |
+| `gone` | The blocks that are gone, by their index. |
+| `health` | A block's index and what it has left to take, one after the other, for each block that is not gone and has not `blockHealth` left. |
+| `chunks` | For each chunk that came off: `blocks`, its blocks; `at`, the sixteen numbers of the matrix that takes them from where they stood to where the chunk is, in the world; and `falling`, when it was. |
+
+- The text is empty while nothing has broken. Blocks that stand condemned, their warning running, are written as standing.
+- `setBrokenState` is for a building that stands whole, as its scene has just been loaded. Given before the destructible is built, it is kept and put when it is built. It answers false, and the log says why, for a text that is not such a state, for one of a building of another number of blocks, and when something has broken already. An empty text asks for nothing.
+- Nothing is told of what is put: no event, no effect and no rubble. A chunk lies where it lay, as a part of the static body when it is a heavy one. One that was falling falls again from where it was, from rest. What stood condemned is condemned again, with its `CollapseWarning`, and comes off after the warning.
+- The rubble is not in the text, nor the ground its heap made.
+- A game keeps the text with its saved game (`SaveData.h`) and gives it back when it loads the level.
+- A scene written while it runs (`Scene::save`) has the text in the destructible's object, under `broken`, and the pieces the destructible switched off when it was built are written as they were: the scene read again is built from them and broken as it was. A scene that is never run, as in the editor, keeps a `broken` it read and writes it again.
 
 ## The inside
 
@@ -261,7 +279,7 @@ The object in a scene file is `"type": "destructible"`.
 | `smallChunkMass` | number | `0` | Kilograms under which a chunk is a light one. 0: none is. |
 | `smallChunkLayer` | number | Environment | The layer bit of a light chunk while it falls. |
 
-The lengths are in the destructible's own space: under a node that is scaled they grow with it. What has broken is not in the scene file.
+The lengths are in the destructible's own space: under a node that is scaled they grow with it. `broken`, an object, is what had broken when the scene was written while it ran (Keeping what has broken).
 
 `Scene::createDestructibleNode(parent, name)` makes a node with one, and `Scene::addDestructible(node)` puts one on a node that has its pieces under it. `setBlocks(blocks)` gives the blocks from code in place of a source, each a `DestructibleBlock` (a position, a rotation, half sizes, and optionally a mass, a health and `anchor`); `rebuild()` forgets them, and they are made again from the source the next time the scene runs.
 

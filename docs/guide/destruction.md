@@ -141,6 +141,29 @@ node->local().subscribe("impact", [](const mh::EventArgs& args) {
 
 Each event has `by`, the node given with the damage that caused it. `docs/destruction.md` lists every field.
 
+### Keeping what has broken
+
+`brokenState()` gives what has broken as a line of text, and `setBrokenState(text)` breaks a building that stands whole as that text says. A game keeps the text with its saved game (`guide(topic="saves")`) and gives it back when the level is loaded again.
+
+```cpp
+// Saving: the text of each destructible that has broken, under its node's name.
+nlohmann::json broken = nlohmann::json::object();
+if (const std::string text = tower->brokenState(); !text.empty())
+{
+    broken["Tower"] = text;
+}
+mh::save::write("slot1", nlohmann::json{{"broken", broken}}.dump());
+
+// Loading, once the level's scene is there, before its first frame or after it.
+tower->setBrokenState(broken.value("Tower", std::string()));
+```
+
+- The text has the blocks that have gone, what the others have left to take, and the chunks that came off, each where it lies. It is empty while nothing has broken.
+- Putting it back tells nothing: no event, no dust or sound, no rubble. A chunk that was falling falls again from where it was.
+- It is for the same building as it is loaded: one with another number of blocks refuses it, and so does one of which something has broken already. `setBrokenState` answers false and the log says why.
+- The rubble is not kept: the pieces that lay about are gone, and the ground their heap made with them.
+- A scene saved while it runs (`Scene::save`) writes the text with the destructible, and a scene loaded from that file is broken as it was once it runs. The editor shows such a building whole, and keeps the text when it saves the scene.
+
 ## Rubble as ground
 
 `set_scene_settings(rubbleSolid=true)` makes the heap the rubble comes to rest in ground for the game's physics: a character walks up it, a car drives over it, a ray stops at it and a box rests on it. It is off by default and saved in the scene. `rubbleLayer` is the collision layer of that ground, by name (`"Default"` unless set). In the editor both are under Rubble in Scene Settings. The editor does not simulate, so the heap is ground in the game.
@@ -155,8 +178,6 @@ Each event has `by`, the node given with the damage that caused it. `docs/destru
 
 ## What it does not do
 
-- What has broken is not written to the scene file: a scene that is loaded again stands whole.
-- A chunk is drawn where the physics step left it, not between steps.
 - Rubble is for the eye: nothing collides with a piece, and rubble knows only the ground, not the floors of a building. Its heap is ground for the physics only when the scene says so (Rubble as ground). It needs a renderer that computes on the GPU.
 - Every shape of rubble that has pieces is a draw, and one more in each shadow map while anything moves. A building made of many kinds of piece leaves many shapes: lower `fragments`, or have game code call `scene.rubble().setCastShadows(false)`.
 - The rubble of a block cut from one model is plain pieces of the inside material, not pieces of the model's own surface.

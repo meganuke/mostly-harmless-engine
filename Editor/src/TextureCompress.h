@@ -36,10 +36,18 @@ using TextureCompressProgressFn = void (*)(void* user, float fraction, const cha
 
 // True when <project>/project.json has graphics.textureCompression "bc7".
 bool projectWantsTextureCompression(const std::filesystem::path& projectRoot);
+// True when it has graphics.normalMapCompression "bc5" as well: the copy of a normal map is
+// then made of BC5 blocks (mh::compressImageBc5).
+bool projectWantsBc5NormalMaps(const std::filesystem::path& projectRoot);
 
 // Writes a BC7 copy next to every texture a material of the project names, when that copy is
 // missing or was made from a different image, and then deletes the image, so a package does
 // not carry the texture twice.
+//
+// With graphics.normalMapCompression "bc5" the copy of a normal map is BC5: of an image that
+// the normal slot of a material names and no other slot of linear data does. A copy of the
+// other kind than the project asks for is made again while its image is there; one whose
+// image is gone stays as it is (restoreProjectTextures brings the image back).
 //
 // It reads every .json under the project, outside Source, Build, Behaviours, and Web, and
 // takes each object of type "material" with a "textures" map: scenes, prefabs, and the

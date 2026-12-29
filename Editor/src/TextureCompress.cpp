@@ -48,6 +48,9 @@ struct ProjectScan
     std::set<std::pair<std::string, int>> seenJobs;
     // Keys of every path a JSON names outside a material's textures.
     std::set<std::string> otherReferences;
+    // By the key of an image used as linear data: true while only the normal slot of a
+    // material has named it, false once any other slot has.
+    std::map<std::string, bool> normalOnly;
     // By the key of the project image.
     std::map<std::string, SourceRecord> sources;
 };
@@ -150,6 +153,19 @@ void collectMaterials(const nlohmann::json& value, const std::filesystem::path& 
                 continue;
             }
             const std::string key = pathKey(texture);
+            if (space == mh::ColorSpace::Linear)
+            {
+                const bool normal = lowered(it.key()) == "normal";
+                const auto known = scan.normalOnly.find(key);
+                if (known == scan.normalOnly.end())
+                {
+                    scan.normalOnly.emplace(key, normal);
+                }
+                else
+                {
+                    known->second = known->second && normal;
+                }
+            }
             if (scan.seenJobs.insert(std::make_pair(key, space == mh::ColorSpace::sRGB ? 1 : 0)).second)
             {
                 scan.jobs.push_back(TextureJob{texture, key, space});
@@ -408,6 +424,31 @@ bool projectWantsTextureCompression(const std::filesystem::path& projectRoot)
     }
 }
 
+bool projectWantsBc5NormalMaps(const std::filesystem::path& projectRoot)
+{
+    try
+    {
+        std::ifstream file(projectRoot / "project.json");
+        if (!file)
+        {
+            return false;
+        }
+        nlohmann::json json;
+        file >> json;
+        if (!json.contains("graphics") || !json["graphics"].is_object())
+        {
+            return false;
+        }
+        const nlohmann::json& graphics = json["graphics"];
+        return graphics.contains("normalMapCompression") && graphics["normalMapCompression"].is_string() &&
+               graphics["normalMapCompression"].get<std::string>() == "bc5";
+    }
+    catch (const std::exception&)
+    {
+        return false;
+    }
+}
+
 bool compressProjectTextures(
     const std::filesystem::path& projectRoot,
     TextureCompressReport& report,
@@ -421,6 +462,7 @@ bool compressProjectTextures(
         return false;
     }
     report.found = static_cast<int>(scan.jobs.size());
+    const bool bc5Normals = projectWantsBc5NormalMaps(projectRoot);
 
     // Per image: its path, and whether every copy of it is in place.
     std::map<std::string, std::pair<std::filesystem::path, bool>> images;
@@ -455,9 +497,16 @@ bool compressProjectTextures(
             fail("Could not read");
             continue;
         }
+        // A normal map's copy is BC5 where the project asks: of an image no other slot of
+        // linear data names, since the copy is the one texture every material that names
+        // the image gets.
+        const auto normalOnly = scan.normalOnly.find(job.key);
+        const bool twoChannel =
+            bc5Normals && job.space == mh::ColorSpace::Linear && normalOnly != scan.normalOnly.end() && normalOnly->second;
         std::uint64_t haveBytes = 0;
         std::uint32_t haveHash = 0;
-        if (mh::compressedImageSource(target, haveBytes, haveHash) && haveBytes == bytes && haveHash == hash)
+        if (mh::compressedImageSource(target, haveBytes, haveHash) && haveBytes == bytes && haveHash == hash &&
+            mh::compressedImageTwoChannel(target) == twoChannel)
         {
             ++report.upToDate;
             continue;
@@ -469,7 +518,7 @@ bool compressProjectTextures(
             continue;
         }
         mh::CompressedImage compressed;
-        if (!mh::compressImageBc7(pixels, compressed))
+        if (!(twoChannel ? mh::compressImageBc5(pixels, compressed) : mh::compressImageBc7(pixels, compressed)))
         {
             fail("Could not compress");
             continue;

@@ -23,6 +23,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -442,16 +443,27 @@ private:
         bool restoreMaterials = false,
         const bool* vertexColors = nullptr);
     // Removes mesh, texture, audio, prefab or material from the library. Files stay on disk.
-    // A mesh that is in the open scene is unassigned first. A material goes only when
-    // nothing names it (libraryMaterialUsers), and leaves the open scene's list too, which
-    // starts the undo history again; refused with "material_in_use", `out` has who under
-    // "usedBy", and with "scene_not_readable" the node that cannot be written under "node".
+    // A material and a mesh go only when nothing names them (libraryMaterialUsers,
+    // libraryMeshUsers), and leave the open scene's list too, which starts the undo history
+    // again; refused with "material_in_use" or "mesh_in_use", `out` has who under "usedBy",
+    // and with "scene_not_readable" the node that cannot be written under "node".
     bool deleteLibraryAssetById(const std::string& id, nlohmann::json& out, std::string& error);
     // Who names a material of the library, by kind: "nodes" (paths in the open scene),
-    // "meshes" and "prefabs" (library ids), each only when it has some (MaterialUse.h).
+    // "meshes" and "prefabs" (library ids), each only when it has some (AssetUse.h).
     // False when a node of the open scene cannot be written out to look at: `users` then
     // has its path under "node".
     bool libraryMaterialUsers(const std::string& id, nlohmann::json& users);
+    // The same for a mesh of the library, by the ids it goes by (meshIdsOf): "nodes" and
+    // "prefabs".
+    bool libraryMeshUsers(const std::vector<std::string>& ids, nlohmann::json& users);
+    // What the two above share: the nodes of the open scene, as it would be saved, and the
+    // library's prefabs, as their files are, that `inNodes` finds a user in. False with the
+    // path of the node the scene cannot write in `unwritable`.
+    bool libraryUsersIn(
+        const std::function<void(const nlohmann::json& node, const std::string& above, std::vector<std::string>& users)>& inNodes,
+        std::vector<std::string>& nodes,
+        std::vector<std::string>& prefabs,
+        std::string& unwritable);
     // albedoTexture is a texture library id or a project-relative image path.
     // An empty shader uses the open scene style's first shader. The color map is
     // stored on that shader's color slot (baseColor on Disney, albedo otherwise).
@@ -935,6 +947,7 @@ private:
     // 0 none, 1 bc7.
     int m_graphicsTextureCompression = 0;
     bool m_graphicsCompressedUiSheets = false;
+    bool m_graphicsNormalMapBc5 = false;
     // 0 smaa, 1 taa.
     int m_graphicsAntiAliasing = 0;
     float m_graphicsRenderScale = 1.f;

@@ -32,6 +32,8 @@ VkFormat vkFormatFrom(GpuTextureFormat format)
         return VK_FORMAT_D32_SFLOAT_S8_UINT;
     case GpuTextureFormat::BC7Unorm:
         return VK_FORMAT_BC7_UNORM_BLOCK;
+    case GpuTextureFormat::BC5Unorm:
+        return VK_FORMAT_BC5_UNORM_BLOCK;
     case GpuTextureFormat::BC7Srgb:
         return VK_FORMAT_BC7_SRGB_BLOCK;
     case GpuTextureFormat::RGBA8Unorm:
@@ -554,7 +556,8 @@ bool VulkanGpuTexture::allocateCompressed(const CompressedImage& image, GpuSampl
     }
     // Build the replacement first, as allocate does.
     LiveImage retired = takeLive();
-    const GpuTextureFormat format = image.srgb ? GpuTextureFormat::BC7Srgb : GpuTextureFormat::BC7Unorm;
+    const GpuTextureFormat format =
+        image.twoChannel ? GpuTextureFormat::BC5Unorm : (image.srgb ? GpuTextureFormat::BC7Srgb : GpuTextureFormat::BC7Unorm);
     m_vkFormat = vkFormatFrom(format);
     const uint32_t mipLevels = static_cast<uint32_t>(image.levels.size());
 

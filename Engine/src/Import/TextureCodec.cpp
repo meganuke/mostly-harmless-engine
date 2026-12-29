@@ -312,7 +312,154 @@ void downsample(
 
 // Compresses one level into its blocks. A level whose size is not a multiple of 4 repeats its
 // edge texels into the last blocks.
-void compressLevel(const std::uint8_t* pixels, int width, int height, std::uint8_t* blocks, unsigned threads)
+// ---- BC5: two BC4 blocks, one for red and one for green.
+
+// The eight values of a BC4 block whose first end is over its second: the two ends, then six
+// between them.
+void bc4Palette(int high, int low, int palette[8])
+{
+    palette[0] = high;
+    palette[1] = low;
+    for (int step = 1; step <= 6; ++step)
+    {
+        palette[step + 1] = ((7 - step) * high + step * low + 3) / 7;
+    }
+}
+
+// The index of the nearest value for each texel, and the squared error of them all.
+int bc4Assign(const std::uint8_t* values, int high, int low, int indices[16])
+{
+    int palette[8];
+    bc4Palette(high, low, palette);
+    int error = 0;
+    for (int texel = 0; texel < 16; ++texel)
+    {
+        int best = 0;
+        int bestDistance = 1 << 30;
+        for (int entry = 0; entry < 8; ++entry)
+        {
+            const int distance = (values[texel] - palette[entry]) * (values[texel] - palette[entry]);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = entry;
+            }
+        }
+        indices[texel] = best;
+        error += bestDistance;
+    }
+    return error;
+}
+
+// One channel of 16 texels into 8 bytes. The ends are the largest and smallest value, then
+// moved to where the indices they gave fit best, while that makes the error smaller.
+void encodeBc4(const std::uint8_t* values, std::uint8_t* block)
+{
+    int high = values[0];
+    int low = values[0];
+    for (int texel = 1; texel < 16; ++texel)
+    {
+        high = std::max<int>(high, values[texel]);
+        low = std::min<int>(low, values[texel]);
+    }
+    int indices[16]{};
+    if (high == low)
+    {
+        // One value: both ends are it, and every index names the first.
+        block[0] = static_cast<std::uint8_t>(high);
+        block[1] = static_cast<std::uint8_t>(low);
+        std::memset(block + 2, 0, 6);
+        return;
+    }
+    int error = bc4Assign(values, high, low, indices);
+    for (int round = 0; round < 4 && error > 0; ++round)
+    {
+        // Least squares: each texel is high * (1 - t) + low * t, t its index's share.
+        double aa = 0.0;
+        double ab = 0.0;
+        double bb = 0.0;
+        double av = 0.0;
+        double bv = 0.0;
+        for (int texel = 0; texel < 16; ++texel)
+        {
+            const int index = indices[texel];
+            const double t = index == 0 ? 0.0 : (index == 1 ? 1.0 : static_cast<double>(index - 1) / 7.0);
+            const double a = 1.0 - t;
+            aa += a * a;
+            ab += a * t;
+            bb += t * t;
+            av += a * values[texel];
+            bv += t * values[texel];
+        }
+        const double det = aa * bb - ab * ab;
+        if (std::fabs(det) < 1.0e-9)
+        {
+            break;
+        }
+        const int tryHigh = std::clamp(static_cast<int>(std::lround((av * bb - bv * ab) / det)), 0, 255);
+        const int tryLow = std::clamp(static_cast<int>(std::lround((bv * aa - av * ab) / det)), 0, 255);
+        if (tryHigh <= tryLow)
+        {
+            break;
+        }
+        int tryIndices[16];
+        const int tryError = bc4Assign(values, tryHigh, tryLow, tryIndices);
+        if (tryError >= error)
+        {
+            break;
+        }
+        error = tryError;
+        high = tryHigh;
+        low = tryLow;
+        std::memcpy(indices, tryIndices, sizeof(indices));
+    }
+    block[0] = static_cast<std::uint8_t>(high);
+    block[1] = static_cast<std::uint8_t>(low);
+    std::uint64_t bits = 0;
+    for (int texel = 0; texel < 16; ++texel)
+    {
+        bits |= static_cast<std::uint64_t>(indices[texel]) << (3 * texel);
+    }
+    for (int byte = 0; byte < 6; ++byte)
+    {
+        block[2 + byte] = static_cast<std::uint8_t>((bits >> (8 * byte)) & 0xFFu);
+    }
+}
+
+void decodeBc4(const std::uint8_t* block, std::uint8_t values[16])
+{
+    const int first = block[0];
+    const int second = block[1];
+    int palette[8];
+    if (first > second)
+    {
+        bc4Palette(first, second, palette);
+    }
+    else
+    {
+        // The other kind of block, which encodeBc4 writes only with both ends alike: four
+        // values between the ends, then 0 and 255.
+        palette[0] = first;
+        palette[1] = second;
+        for (int step = 1; step <= 4; ++step)
+        {
+            palette[step + 1] = ((5 - step) * first + step * second + 2) / 5;
+        }
+        palette[6] = 0;
+        palette[7] = 255;
+    }
+    std::uint64_t bits = 0;
+    for (int byte = 0; byte < 6; ++byte)
+    {
+        bits |= static_cast<std::uint64_t>(block[2 + byte]) << (8 * byte);
+    }
+    for (int texel = 0; texel < 16; ++texel)
+    {
+        values[texel] = static_cast<std::uint8_t>(palette[(bits >> (3 * texel)) & 0x7u]);
+    }
+}
+
+void compressLevel(const std::uint8_t* pixels, int width, int height, std::uint8_t* blocks, unsigned threads, bool twoChannel = false)
 {
     const int blocksX = (width + 3) / 4;
     const int blocksY = (height + 3) / 4;
@@ -334,7 +481,15 @@ void compressLevel(const std::uint8_t* pixels, int width, int height, std::uint8
                             4);
                     }
                 }
-                encodeBc7Block(texels, blocks + (static_cast<std::size_t>(by) * blocksX + bx) * 16u);
+                std::uint8_t* block = blocks + (static_cast<std::size_t>(by) * blocksX + bx) * 16u;
+                if (twoChannel)
+                {
+                    encodeBc5Block(texels, block);
+                }
+                else
+                {
+                    encodeBc7Block(texels, block);
+                }
             }
         }
     };
@@ -362,6 +517,7 @@ void compressLevel(const std::uint8_t* pixels, int width, int height, std::uint8
 constexpr std::uint32_t kDdsMagic = 0x20534444u; // "DDS "
 constexpr std::uint32_t kDdsHeaderWords = 31;
 constexpr std::uint32_t kDx10Words = 5;
+constexpr std::uint32_t kDxgiBc5Unorm = 83;
 constexpr std::uint32_t kDxgiBc7Unorm = 98;
 constexpr std::uint32_t kDxgiBc7Srgb = 99;
 constexpr std::uint32_t kSourceTag = 0x5854484Du; // "MHTX" in the first reserved word
@@ -372,8 +528,8 @@ std::uint32_t levelBytes(int width, int height)
     return static_cast<std::uint32_t>(((width + 3) / 4) * ((height + 3) / 4) * 16);
 }
 
-// Reads the header words and checks they describe a BC7 texture this file wrote or another
-// tool could have. words holds the 36 words after the magic.
+// Reads the header words and checks they describe a BC7 or a BC5 texture this file wrote or
+// another tool could have. words holds the 36 words after the magic.
 bool parseDdsHeader(const std::uint32_t* words, CompressedImage& out, std::uint32_t& mipCount)
 {
     if (words[0] != 124u || words[18] != 32u || words[20] != 0x30315844u) // header size, pixel format size, "DX10"
@@ -381,10 +537,11 @@ bool parseDdsHeader(const std::uint32_t* words, CompressedImage& out, std::uint3
         return false;
     }
     const std::uint32_t format = words[kDdsHeaderWords];
-    if ((format != kDxgiBc7Unorm && format != kDxgiBc7Srgb) || words[kDdsHeaderWords + 1] != 3u)
+    if ((format != kDxgiBc7Unorm && format != kDxgiBc7Srgb && format != kDxgiBc5Unorm) || words[kDdsHeaderWords + 1] != 3u)
     {
         return false;
     }
+    out.twoChannel = format == kDxgiBc5Unorm;
     out.height = static_cast<int>(words[2]);
     out.width = static_cast<int>(words[3]);
     mipCount = words[6] == 0u ? 1u : words[6];
@@ -552,7 +709,41 @@ bool decodeBc7Mode6Block(const std::uint8_t* block, std::uint8_t* rgba)
     return true;
 }
 
-bool compressImageBc7(const Image& image, CompressedImage& out, unsigned threads)
+void encodeBc5Block(const std::uint8_t* rgba, std::uint8_t* block)
+{
+    std::uint8_t red[16];
+    std::uint8_t green[16];
+    for (int texel = 0; texel < 16; ++texel)
+    {
+        red[texel] = rgba[texel * 4];
+        green[texel] = rgba[texel * 4 + 1];
+    }
+    encodeBc4(red, block);
+    encodeBc4(green, block + 8);
+}
+
+void decodeBc5Block(const std::uint8_t* block, std::uint8_t* rgba)
+{
+    std::uint8_t red[16];
+    std::uint8_t green[16];
+    decodeBc4(block, red);
+    decodeBc4(block + 8, green);
+    for (int texel = 0; texel < 16; ++texel)
+    {
+        const float x = static_cast<float>(red[texel]) / 255.f * 2.f - 1.f;
+        const float y = static_cast<float>(green[texel]) / 255.f * 2.f - 1.f;
+        const float z = std::sqrt(std::max(1.f - x * x - y * y, 0.f));
+        rgba[texel * 4] = red[texel];
+        rgba[texel * 4 + 1] = green[texel];
+        rgba[texel * 4 + 2] = static_cast<std::uint8_t>(std::lround((z * 0.5f + 0.5f) * 255.f));
+        rgba[texel * 4 + 3] = 255;
+    }
+}
+
+namespace
+{
+
+bool compressImage(const Image& image, CompressedImage& out, unsigned threads, bool twoChannel)
 {
     out = CompressedImage{};
     const std::size_t expected =
@@ -567,7 +758,9 @@ bool compressImageBc7(const Image& image, CompressedImage& out, unsigned threads
     }
     out.width = image.width;
     out.height = image.height;
-    out.srgb = image.format == PixelFormat::RGBA8Srgb;
+    // A two-channel image holds numbers, not colours.
+    out.twoChannel = twoChannel;
+    out.srgb = !twoChannel && image.format == PixelFormat::RGBA8Srgb;
     out.sourceWidth = image.width;
     out.sourceHeight = image.height;
 
@@ -582,7 +775,7 @@ bool compressImageBc7(const Image& image, CompressedImage& out, unsigned threads
         level.offset = static_cast<std::uint32_t>(out.data.size());
         level.size = levelBytes(width, height);
         out.data.resize(out.data.size() + level.size);
-        compressLevel(current.data(), width, height, out.data.data() + level.offset, threads);
+        compressLevel(current.data(), width, height, out.data.data() + level.offset, threads, twoChannel);
         out.levels.push_back(level);
         if (width == 1 && height == 1)
         {
@@ -597,6 +790,18 @@ bool compressImageBc7(const Image& image, CompressedImage& out, unsigned threads
         height = nextHeight;
     }
     return true;
+}
+
+} // namespace
+
+bool compressImageBc7(const Image& image, CompressedImage& out, unsigned threads)
+{
+    return compressImage(image, out, threads, false);
+}
+
+bool compressImageBc5(const Image& image, CompressedImage& out, unsigned threads)
+{
+    return compressImage(image, out, threads, true);
 }
 
 bool decodeCompressedImage(const CompressedImage& compressed, Image& out)
@@ -623,7 +828,11 @@ bool decodeCompressedImage(const CompressedImage& compressed, Image& out)
         for (int bx = 0; bx < blocksX; ++bx)
         {
             const std::uint8_t* block = compressed.data.data() + level.offset + (static_cast<std::size_t>(by) * blocksX + bx) * 16u;
-            if (!decodeBc7Mode6Block(block, texels))
+            if (compressed.twoChannel)
+            {
+                decodeBc5Block(block, texels);
+            }
+            else if (!decodeBc7Mode6Block(block, texels))
             {
                 out = Image{};
                 return false;
@@ -685,7 +894,7 @@ bool saveCompressedImage(const std::filesystem::path& path, const CompressedImag
     words[19] = 0x4u;
     words[20] = 0x30315844u; // "DX10"
     words[26] = 0x1000u | (image.levels.size() > 1 ? 0x400000u | 0x8u : 0u);
-    words[kDdsHeaderWords] = image.srgb ? kDxgiBc7Srgb : kDxgiBc7Unorm;
+    words[kDdsHeaderWords] = image.twoChannel ? kDxgiBc5Unorm : (image.srgb ? kDxgiBc7Srgb : kDxgiBc7Unorm);
     words[kDdsHeaderWords + 1] = 3u; // a 2D texture
     words[kDdsHeaderWords + 3] = 1u; // one array slice
 
@@ -757,6 +966,22 @@ bool loadCompressedImage(const std::filesystem::path& path, CompressedImage& out
         return false;
     }
     return true;
+}
+
+bool compressedImageTwoChannel(const std::filesystem::path& path)
+{
+    mh::files::Stream file(path);
+    if (!file)
+    {
+        return false;
+    }
+    std::uint32_t magic = 0;
+    std::uint32_t words[kDdsHeaderWords + kDx10Words]{};
+    file.read(reinterpret_cast<char*>(&magic), 4);
+    file.read(reinterpret_cast<char*>(words), sizeof(words));
+    CompressedImage header;
+    std::uint32_t mipCount = 0;
+    return file && magic == kDdsMagic && parseDdsHeader(words, header, mipCount) && header.twoChannel;
 }
 
 bool compressedImageSource(const std::filesystem::path& path, std::uint64_t& bytes, std::uint32_t& hash)

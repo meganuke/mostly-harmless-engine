@@ -115,6 +115,9 @@ struct ProjectGraphics
     // Missing key is false. With true the game loads the compressed copy of a UI atlas's
     // image when one made from it lies beside it.
     bool compressedUiSheets = false;
+    // "bc7" or "bc5". Missing key is bc7. With bc5, and textureCompression bc7, the copy of
+    // a normal map is made of BC5 blocks: its x and y alone, each with its own values.
+    std::string normalMapCompression = "bc7";
     // "smaa", "taa" or "off". Missing key is smaa. taa is temporal anti-aliasing; off is
     // none at all.
     std::string antiAliasing = "smaa";

@@ -11,6 +11,8 @@
 #include "MostlyHarmless/Scene.h"
 #include "MostlyHarmless/Sound.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <deque>
@@ -357,6 +359,8 @@ void Destructible::setBlocks(std::vector<DestructibleBlock> blocks)
     dropBody();
     m_doomed.clear();
     m_placed.clear();
+    m_taken.clear();
+    m_settleRestored = false;
     // What had gone and was waiting to be thrown was of the blocks there were.
     m_scattered.clear();
     for (Kind& kind : m_kinds)
@@ -713,8 +717,9 @@ void Destructible::removeBlock(int index, bool keepDrawn)
     {
         return;
     }
-    // What it leaves: its pieces, scattered by the next update.
-    if (m_toRubble && m_fragments >= 2)
+    // What it leaves: its pieces, scattered by the next update. Not when it is put as it
+    // was (setBrokenState): those pieces were thrown when it broke.
+    if (m_toRubble && m_fragments >= 2 && !m_restoring)
     {
         Scattered gone;
         gone.block = index;
@@ -1467,9 +1472,11 @@ void Destructible::buildFromPieces(Scene& scene)
         return;
     }
     // The pieces are the destructible's to draw and to hold from here on.
+    m_taken.clear();
     for (Node* piece : taken)
     {
         piece->setActive(false);
+        m_taken.insert(piece);
     }
     m_blocks = std::move(blocks);
     m_drawn = std::move(drawn);
@@ -2024,7 +2031,7 @@ bool Destructible::cutRun(int run, int part, Matrix4& world, std::uint32_t& inde
     {
         return false;
     }
-    world = chunk.moved * owner->worldMatrix();
+    world = chunk.drawn * owner->worldMatrix();
     indexOffset = chunk.offsets[static_cast<std::size_t>(part)];
     indexCount = chunk.counts[static_cast<std::size_t>(part)];
     return indexCount > 0;
@@ -2260,6 +2267,9 @@ void Destructible::layDown(Chunk& chunk, bool gone)
     {
         // The heavy ones lie as a part of one static body; the light ones as nothing.
         m_rubbleStale = m_rubbleStale || !chunk.small;
+        // It is drawn where it lies.
+        chunk.drawn = chunk.moved;
+        placeCopies(chunk, chunk.moved);
         return;
     }
     // Fallen out of the world: its blocks are no longer drawn.
@@ -2360,7 +2370,6 @@ void Destructible::updateChunks()
             }
         }
     }
-    const Matrix4 toOwn = placed.inverse();
     const float floorY = worldPoint({0.f, m_baseY, 0.f}).y;
     for (Chunk& chunk : m_chunks)
     {
@@ -2399,16 +2408,10 @@ void Destructible::updateChunks()
         quaternion turned;
         m_world->compoundPose(chunk.body, at, turned);
         chunk.moved = placeOf(at, turned) * chunk.cameOff;
-        // Its copies follow it.
-        const Matrix4 inOwn = toOwn * chunk.moved * placed;
-        for (const int index : chunk.blocks)
-        {
-            const Drawn& drawn = m_drawn[static_cast<std::size_t>(index)];
-            if (drawn.kind >= 0 && drawn.kind < static_cast<int>(m_kinds.size()) && drawn.copy >= 0 && m_kinds[static_cast<std::size_t>(drawn.kind)].copies)
-            {
-                m_kinds[static_cast<std::size_t>(drawn.kind)].copies->set(drawn.copy, meshInstanceFrom(inOwn * m_placed[static_cast<std::size_t>(index)]));
-            }
-        }
+        // Its copies follow it. Where it is drawn is refined when the scene draws
+        // (placeChunksForDraw): until then it is where this tick left it.
+        chunk.drawn = chunk.moved;
+        placeCopies(chunk, chunk.moved);
         if (at.y < floorY - 500.f)
         {
             // Nothing under it: it is let go.
@@ -2491,6 +2494,11 @@ void Destructible::syncBody(Scene& scene, bool stepping)
     dropBody();
     if (m_standing == 0)
     {
+        // Nothing stands, and it has no body. Its chunks still lie and fall in this world:
+        // one put as it was broken (setBrokenState) may have nothing standing from the start.
+        m_world = &world;
+        m_worldAlive = world.softBodyOwner();
+        m_bodyRevision = owner->worldRevision();
         return;
     }
     // The node's place and turn are the body's; its size goes into the parts.
@@ -2598,7 +2606,21 @@ void Destructible::update(Scene& scene, float dt, bool stepping)
             buildFromPieces(scene);
         }
     }
+    // A state it was given before it was built (a scene saved while it ran, a saved game)
+    // is put now, before its body is made: the body is of what stands.
+    if (m_built && !m_brokenPending.empty())
+    {
+        const std::string pending = std::move(m_brokenPending);
+        m_brokenPending.clear();
+        applyBroken(pending);
+    }
     syncBody(scene, stepping);
+    if (m_settleRestored)
+    {
+        // What the state left without support: condemned again, or off at once.
+        m_settleRestored = false;
+        settle(nullptr);
+    }
     // The boxes wakeChunks was given while the node was off, once it has a world to fall in.
     if (!m_wakeLater.empty() && m_world && !m_worldAlive.expired())
     {
@@ -2801,6 +2823,319 @@ void Destructible::scatter(Scene& scene)
             rubble.spawn((*shapes)[p], world, velocity, spin);
         }
     }
+}
+
+void Destructible::placeCopies(const Chunk& chunk, const Matrix4& moved)
+{
+    const Node* owner = node();
+    if (!owner)
+    {
+        return;
+    }
+    const Matrix4& placed = owner->worldMatrix();
+    const Matrix4 inOwn = placed.inverse() * moved * placed;
+    for (const int index : chunk.blocks)
+    {
+        const Drawn& drawn = m_drawn[static_cast<std::size_t>(index)];
+        if (drawn.kind >= 0 && drawn.kind < static_cast<int>(m_kinds.size()) && drawn.copy >= 0 && m_kinds[static_cast<std::size_t>(drawn.kind)].copies)
+        {
+            m_kinds[static_cast<std::size_t>(drawn.kind)].copies->set(drawn.copy, meshInstanceFrom(inOwn * m_placed[static_cast<std::size_t>(index)]));
+        }
+    }
+}
+
+void Destructible::placeChunksForDraw()
+{
+    if (m_chunks.empty() || !node() || !m_world || m_worldAlive.expired())
+    {
+        return;
+    }
+    for (Chunk& chunk : m_chunks)
+    {
+        // One that lies is where its last tick left it, and is drawn there already.
+        vector3 at;
+        quaternion turned;
+        if (!chunk.moving || chunk.blocks.empty() || !m_world->compoundDrawPose(chunk.body, at, turned))
+        {
+            continue;
+        }
+        // Drawn again in the same frame, it is where it was: its copies are not written again.
+        const Matrix4 drawn = placeOf(at, turned) * chunk.cameOff;
+        if (std::equal(std::begin(drawn.m), std::end(drawn.m), std::begin(chunk.drawn.m)))
+        {
+            continue;
+        }
+        chunk.drawn = drawn;
+        placeCopies(chunk, chunk.drawn);
+    }
+}
+
+bool Destructible::tookPiece(const Node& node) const
+{
+    return m_taken.find(&node) != m_taken.end();
+}
+
+std::string Destructible::brokenState() const
+{
+    if (!m_built)
+    {
+        // Not built yet, and in the editor never: what it was given is still to be put.
+        return m_brokenPending;
+    }
+    nlohmann::json gone = nlohmann::json::array();
+    nlohmann::json health = nlohmann::json::array();
+    for (std::size_t i = 0; i < m_blocks.size(); ++i)
+    {
+        if (m_state[i] == kGone)
+        {
+            gone.push_back(static_cast<int>(i));
+        }
+        else if (std::fabs(m_blocks[i].health - m_blockHealth) > 1.0e-4f * std::max(m_blockHealth, 1.f))
+        {
+            health.push_back(static_cast<int>(i));
+            health.push_back(m_blocks[i].health);
+        }
+    }
+    nlohmann::json chunks = nlohmann::json::array();
+    for (const Chunk& chunk : m_chunks)
+    {
+        if (chunk.blocks.empty())
+        {
+            continue;
+        }
+        nlohmann::json came = nlohmann::json::object();
+        came["blocks"] = chunk.blocks;
+        nlohmann::json at = nlohmann::json::array();
+        for (const float value : chunk.moved.m)
+        {
+            at.push_back(value);
+        }
+        came["at"] = std::move(at);
+        if (chunk.moving)
+        {
+            came["falling"] = true;
+        }
+        chunks.push_back(std::move(came));
+    }
+    if (gone.empty() && health.empty() && chunks.empty())
+    {
+        return std::string();
+    }
+    nlohmann::json state = nlohmann::json::object();
+    state["blocks"] = blockCount();
+    if (!gone.empty())
+    {
+        state["gone"] = std::move(gone);
+    }
+    if (!health.empty())
+    {
+        state["health"] = std::move(health);
+    }
+    if (!chunks.empty())
+    {
+        state["chunks"] = std::move(chunks);
+    }
+    return state.dump();
+}
+
+bool Destructible::setBrokenState(const std::string& state)
+{
+    if (state.empty())
+    {
+        m_brokenPending.clear();
+        return true;
+    }
+    const nlohmann::json parsed = nlohmann::json::parse(state, nullptr, false);
+    if (!parsed.is_object() || !parsed.contains("blocks") || !parsed["blocks"].is_number_integer())
+    {
+        logError("Destructible '%s': what it was given is not a state of what has broken", node() ? node()->name().c_str() : "");
+        return false;
+    }
+    if (!m_built)
+    {
+        m_brokenPending = state;
+        return true;
+    }
+    return applyBroken(state);
+}
+
+bool Destructible::applyBroken(const std::string& text)
+{
+    const Node* owner = node();
+    const char* name = owner ? owner->name().c_str() : "";
+    const nlohmann::json state = nlohmann::json::parse(text, nullptr, false);
+    const int count = blockCount();
+    if (!owner || !state.is_object() || !state.contains("blocks") || !state["blocks"].is_number_integer())
+    {
+        logError("Destructible '%s': what it was given is not a state of what has broken", name);
+        return false;
+    }
+    if (state["blocks"].get<long long>() != count)
+    {
+        logError(
+            "Destructible '%s': the state it was given is of a building of %lld blocks, and this one has %d: it is left as it is", name,
+            state["blocks"].get<long long>(), count);
+        return false;
+    }
+    if (m_standing != count || !m_chunks.empty() || !m_doomed.empty())
+    {
+        logError("Destructible '%s': a state is put on a building that stands whole, and something of this one has broken already", name);
+        return false;
+    }
+    // All of it is read before anything is changed: each block named once at most.
+    struct Came
+    {
+        std::vector<int> blocks;
+        Matrix4 moved = Matrix4::identity();
+        bool falling = false;
+    };
+    std::vector<int> gone;
+    std::vector<std::pair<int, float>> healths;
+    std::vector<Came> came;
+    std::vector<bool> named(static_cast<std::size_t>(count), false);
+    bool sound = true;
+    const auto blockOf = [&](const nlohmann::json& value, int& index) {
+        if (!value.is_number_integer())
+        {
+            return false;
+        }
+        const long long at = value.get<long long>();
+        if (at < 0 || at >= count)
+        {
+            return false;
+        }
+        index = static_cast<int>(at);
+        return true;
+    };
+    const auto leaves = [&](const nlohmann::json& value, int& index) {
+        if (!blockOf(value, index) || named[static_cast<std::size_t>(index)])
+        {
+            return false;
+        }
+        named[static_cast<std::size_t>(index)] = true;
+        return true;
+    };
+    if (state.contains("gone"))
+    {
+        sound = sound && state["gone"].is_array();
+        for (std::size_t i = 0; sound && i < state["gone"].size(); ++i)
+        {
+            int index = 0;
+            sound = leaves(state["gone"][i], index);
+            gone.push_back(index);
+        }
+    }
+    if (sound && state.contains("chunks"))
+    {
+        sound = state["chunks"].is_array();
+        for (std::size_t c = 0; sound && c < state["chunks"].size(); ++c)
+        {
+            const nlohmann::json& entry = state["chunks"][c];
+            sound = entry.is_object() && entry.contains("blocks") && entry["blocks"].is_array() && !entry["blocks"].empty() &&
+                    entry.contains("at") && entry["at"].is_array() && entry["at"].size() == 16;
+            Came one;
+            for (std::size_t i = 0; sound && i < entry["blocks"].size(); ++i)
+            {
+                int index = 0;
+                sound = leaves(entry["blocks"][i], index);
+                one.blocks.push_back(index);
+            }
+            for (std::size_t i = 0; sound && i < 16; ++i)
+            {
+                sound = entry["at"][i].is_number() && std::isfinite(entry["at"][i].get<double>());
+                one.moved.m[i] = sound ? entry["at"][i].get<float>() : 0.f;
+            }
+            one.falling = sound && entry.contains("falling") && entry["falling"].is_boolean() && entry["falling"].get<bool>();
+            came.push_back(std::move(one));
+        }
+    }
+    if (sound && state.contains("health"))
+    {
+        const nlohmann::json& list = state["health"];
+        sound = list.is_array() && list.size() % 2 == 0;
+        for (std::size_t i = 0; sound && i + 1 < list.size(); i += 2)
+        {
+            int index = 0;
+            sound = blockOf(list[i], index) && list[i + 1].is_number() && std::isfinite(list[i + 1].get<double>()) && list[i + 1].get<float>() > 0.f;
+            healths.emplace_back(index, sound ? list[i + 1].get<float>() : 0.f);
+        }
+    }
+    if (!sound)
+    {
+        logError("Destructible '%s': the state it was given cannot be read, and it is left as it is", name);
+        return false;
+    }
+
+    m_restoring = true;
+    for (const auto& left : healths)
+    {
+        m_blocks[static_cast<std::size_t>(left.first)].health = left.second;
+    }
+    for (const int index : gone)
+    {
+        removeBlock(index);
+    }
+    const Matrix4 placed = owner->worldMatrix();
+    const MeshInstance pose = meshInstanceFrom(placed);
+    const float size = lengthScale(placed);
+    for (const Came& one : came)
+    {
+        // As comeOff makes a chunk, with no body: it lies where it was.
+        Chunk chunk;
+        vector3 centre;
+        for (const int index : one.blocks)
+        {
+            const DestructibleBlock& block = m_blocks[static_cast<std::size_t>(index)];
+            chunk.blocks.push_back(index);
+            chunk.mass += block.mass;
+            centre = centre + block.position;
+        }
+        centre = centre * (1.f / static_cast<float>(one.blocks.size()));
+        chunk.centre = centre;
+        chunk.small = m_smallChunkMass > 0.f && chunk.mass < m_smallChunkMass;
+        chunk.cameOff = placeOf(transformed(placed, centre), pose.rotation).inverse();
+        chunk.moved = one.moved;
+        chunk.drawn = one.moved;
+        for (const int index : one.blocks)
+        {
+            removeBlock(index, true);
+        }
+        m_rubbleStale = m_rubbleStale || !chunk.small;
+        placeCopies(chunk, chunk.moved);
+        if (one.falling)
+        {
+            // It falls again once there is a world to fall in: asked as wakeChunks is.
+            const Matrix4 lies = chunk.moved * placed;
+            vector3 low;
+            vector3 high;
+            bool any = false;
+            for (const int index : chunk.blocks)
+            {
+                const DestructibleBlock& block = m_blocks[static_cast<std::size_t>(index)];
+                const vector3 middle = transformed(lies, block.position);
+                const float reach = block.halfExtents.length() * size;
+                const vector3 from = middle - vector3{reach, reach, reach};
+                const vector3 to = middle + vector3{reach, reach, reach};
+                low = any ? vector3{std::min(low.x, from.x), std::min(low.y, from.y), std::min(low.z, from.z)} : from;
+                high = any ? vector3{std::max(high.x, to.x), std::max(high.y, to.y), std::max(high.z, to.z)} : to;
+                any = true;
+            }
+            m_wakeLater.emplace_back(low, high);
+        }
+        m_chunks.push_back(std::move(chunk));
+    }
+    m_restoring = false;
+    m_cutStale = m_cutBuilt;
+    // The storeys that fell and the end of the building were told when they happened.
+    for (std::size_t floor = 0; floor < m_floorFell.size(); ++floor)
+    {
+        m_floorFell[floor] = m_floorStanding[floor] * 2 <= m_floorBlocks[floor];
+    }
+    m_destroyed = m_mass > 0.f && m_standingMass <= m_destroyedShare * m_mass;
+    solveSupport();
+    // What stood condemned when the state was taken is seen to by the next update.
+    m_settleRestored = true;
+    return true;
 }
 
 MeshInstances* Destructible::drawKind(int index)

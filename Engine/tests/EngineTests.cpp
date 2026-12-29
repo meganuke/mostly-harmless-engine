@@ -11833,22 +11833,114 @@ void testDestructible()
             return count == 2 ? lowest : -1.0e9f;
         };
         CHECK(near(lowestSlab(), 3.1f, 0.01f));
+        {
+            // It is drawn between the ticks of the physics: in frames of a quarter of a tick
+            // the copy of the falling slab is lower in every frame the scene draws, not in
+            // one out of four, and never lower than the tick has it.
+            const float quarter = mh::PhysicsWorld::kStepDt * 0.25f;
+            float before = lowestSlab();
+            int lower = 0;
+            bool ahead = false;
+            for (int i = 0; i < 24; ++i)
+            {
+                scene.update(quarter);
+                scene.draw(renderer);
+                const float drawn = lowestSlab();
+                lower += drawn < before - 1.0e-6f ? 1 : 0;
+                before = drawn;
+                mh::Matrix4 ticked;
+                ahead = ahead || (built->chunkPlace(0, ticked) && drawn < ticked.m[13] - 0.2f);
+            }
+            CHECK(lower >= 20 && !ahead);
+        }
         for (int i = 0; i < 40; ++i)
         {
             scene.update(1.f / 60.f);
         }
-        // Two thirds of a second of fall: 2 m, with nothing under it.
+        // Two thirds of a second of fall and a tenth more: 2 m and more, with nothing under it.
         CHECK(lowestSlab() < 1.6f && lowestSlab() > -2.f);
         scene.draw(renderer);
         mh::Destructible::setMaxMovingChunks(0);
-        // The file keeps how it is made and how it holds, and nothing of what broke.
+        // The file keeps how it is made and how it holds, and what has broken: a wall and
+        // the middle slab gone, the far slab come off and still falling. The pieces the
+        // destructible switched off are written as they were, so it can be built again.
         const fs::path saved = dir / "house-saved.json";
         CHECK(scene.save(saved));
+        const std::string kept = built->brokenState();
+        {
+            const nlohmann::json state = nlohmann::json::parse(kept, nullptr, false);
+            CHECK(state.is_object() && state.value("blocks", 0) == 5 && state["gone"].size() == 2 && state["chunks"].size() == 1);
+            CHECK(state.is_object() && state["chunks"][0]["blocks"].size() == 1 && state["chunks"][0]["at"].size() == 16 &&
+                  state["chunks"][0].value("falling", false) && !state.contains("health"));
+            std::ifstream in(saved);
+            const nlohmann::json file = nlohmann::json::parse(in, nullptr, false);
+            const nlohmann::json& node = file["nodes"][0];
+            CHECK(node["objects"][0].value("type", "") == "destructible" && node["objects"][0]["broken"] == state);
+            int off = 0;
+            for (const auto& child : node["children"])
+            {
+                off += child.contains("active") ? 1 : 0;
+            }
+            CHECK(node["children"].size() == 6 && off == 0);
+        }
         mh::Scene again;
+        again.physics().setSingleThreaded(true);
         CHECK(again.load(saved, renderer, 1.f));
         mh::Destructible* reread = objectOf(again.root().find("House"));
         CHECK(reread && near(reread->blockHealth(), 40.f) && reread->maxSpan() == 2 && near(reread->floorHeight(), 3.05f, 1.0e-4f) &&
               reread->source() == mh::DestructibleSource::Pieces && reread->layer() == mh::kLayerEnvironment);
+        if (reread)
+        {
+            // Until it is built, what it was given is what it has; a scene that is never
+            // run, as in the editor, writes it again as it read it.
+            CHECK(!reread->built() && reread->brokenState() == kept);
+            const fs::path unrun = dir / "house-unrun.json";
+            mh::Scene shown;
+            CHECK(shown.load(saved, renderer, 1.f) && shown.save(unrun));
+            {
+                std::ifstream in(unrun);
+                const nlohmann::json file = nlohmann::json::parse(in, nullptr, false);
+                CHECK(file["nodes"][0]["objects"][0]["broken"] == nlohmann::json::parse(kept, nullptr, false));
+            }
+            // Built, it is broken as it was, and nothing is told or thrown of it.
+            mh::Destructible::setMaxMovingChunks(8);
+            mh::Matrix4 fellTo;
+            CHECK(built->chunkPlace(0, fellTo));
+            again.update(1.f / 60.f);
+            CHECK(reread->built() && reread->blockCount() == 5 && reread->standingCount() == 2 && reread->chunkCount() == 1);
+            bool same = reread->blockCount() == built->blockCount();
+            for (int i = 0; same && i < built->blockCount(); ++i)
+            {
+                same = built->block(i).standing == reread->block(i).standing;
+            }
+            CHECK(same && reread->events().empty() && again.rubble().spawned() == 0);
+            int walls = 0;
+            int slabs = 0;
+            for (int k = 0; k < reread->drawKindCount(); ++k)
+            {
+                mh::MeshInstances* copies = reread->drawKind(k);
+                walls += copies && copies->meshId() == "Wall" ? copies->count() : 0;
+                slabs += copies && copies->meshId() == "Slab" ? copies->count() : 0;
+            }
+            CHECK(walls == 1 && slabs == 2);
+            // The chunk that was falling is where it was, and falls again from there.
+            mh::Matrix4 lies;
+            CHECK(reread->chunkPlace(0, lies) && near(lies.m[12], fellTo.m[12], 0.01f) && near(lies.m[13], fellTo.m[13], 0.01f));
+            CHECK(reread->chunkMoving(0));
+            for (int i = 0; i < 30; ++i)
+            {
+                again.update(1.f / 60.f);
+                CHECK(reread->events().empty());
+            }
+            CHECK(reread->chunkPlace(0, lies) && lies.m[13] < fellTo.m[13] - 0.5f && again.rubble().spawned() == 0);
+            // And its own state is the one it was given, but for where the chunk has got to.
+            const nlohmann::json now = nlohmann::json::parse(reread->brokenState(), nullptr, false);
+            const nlohmann::json then = nlohmann::json::parse(kept, nullptr, false);
+            CHECK(now.is_object() && now["gone"] == then["gone"] && now["chunks"][0]["blocks"] == then["chunks"][0]["blocks"]);
+            // A state is for a building that stands whole.
+            CHECK(!reread->setBrokenState(kept) && reread->standingCount() == 2);
+            mh::Destructible::setMaxMovingChunks(0);
+        }
         fs::remove_all(dir, ec);
     }
 
@@ -12627,6 +12719,291 @@ void testDestructibleCollapse()
 }
 // The rubble of a scene: where pieces are given their places, what the GPU is told, the
 // ground it is given, and what a destructible turns into it.
+// What has broken kept and put back (Destructible::brokenState, setBrokenState), and a
+// falling chunk drawn between the ticks of the physics (placeChunksForDraw,
+// PhysicsWorld::compoundDrawPose).
+void testDestructibleKept()
+{
+    const auto objectOf = [](mh::Node* node) {
+        mh::Destructible* found = nullptr;
+        if (node)
+        {
+            for (const auto& object : node->objects())
+            {
+                found = object && object->asDestructible() ? object->asDestructible() : found;
+            }
+        }
+        return found;
+    };
+    // The frame of testDestructible: two columns 6 m apart and seven slabs across their tops.
+    const auto frame = []() {
+        std::vector<mh::DestructibleBlock> blocks;
+        for (const float x : {0.f, 6.f})
+        {
+            mh::DestructibleBlock column;
+            column.position = {x, 1.5f, 0.f};
+            column.halfExtents = {0.25f, 1.5f, 0.25f};
+            blocks.push_back(column);
+        }
+        for (int i = 0; i < 7; ++i)
+        {
+            mh::DestructibleBlock slab;
+            slab.position = {static_cast<float>(i), 3.1f, 0.f};
+            slab.halfExtents = {0.5f, 0.1f, 0.5f};
+            blocks.push_back(slab);
+        }
+        return blocks;
+    };
+    struct World
+    {
+        mh::Scene scene;
+        mh::Node* ground = nullptr;
+        mh::Node* node = nullptr;
+        mh::Destructible* frame = nullptr;
+    };
+    const auto make = [&](World& world) {
+        world.scene.physics().setSingleThreaded(true);
+        world.ground = world.scene.createEmptyNode(&world.scene.root(), "Ground");
+        world.ground->setPosition({0.f, -0.5f, 0.f});
+        world.scene.addCollider(world.ground)->setHalfExtents({30.f, 0.5f, 30.f});
+        world.node = world.scene.createDestructibleNode(&world.scene.root(), "Frame");
+        world.frame = objectOf(world.node);
+        world.frame->setBlocks(frame());
+        world.scene.update(1.f / 60.f);
+    };
+    CHECK(mh::Destructible::movingChunks() == 0);
+
+    // ---- A dynamic compound is drawn between where it was before the last tick and where
+    // it is after it; one that stands still, and a world that does not simulate, where it is.
+    {
+        mh::Scene scene;
+        scene.physics().setSingleThreaded(true);
+        mh::PhysicsWorld& world = scene.physics();
+        mh::Node* owner = scene.createEmptyNode(&scene.root(), "Owner");
+        mh::CompoundPart part;
+        part.halfExtents = {0.5f, 0.5f, 0.5f};
+        part.tag = 1;
+        mh::CompoundDesc desc;
+        desc.parts = &part;
+        desc.partCount = 1;
+        desc.position = {0.f, 50.f, 0.f};
+        desc.dynamic = true;
+        desc.density = 100.f;
+        desc.owner = owner;
+        const std::uint32_t falling = world.createCompound(desc);
+        desc.dynamic = false;
+        desc.position = {10.f, 0.f, 0.f};
+        const std::uint32_t standing = world.createCompound(desc);
+        mh::vector3 at;
+        mh::vector3 drawn;
+        mh::quaternion turned;
+        CHECK(falling != 0 && standing != 0 && world.compoundDrawPose(falling, drawn, turned) && near3(drawn, {0.f, 50.f, 0.f}));
+        CHECK(!world.compoundDrawPose(0, drawn, turned) && !world.compoundDrawPose(999, drawn, turned));
+        // Frames of a quarter of a tick. The first three run no tick: it is where it was made.
+        const float quarter = mh::PhysicsWorld::kStepDt * 0.25f;
+        for (int i = 0; i < 3; ++i)
+        {
+            scene.update(quarter);
+        }
+        CHECK(world.compoundDrawPose(falling, drawn, turned) && near3(drawn, {0.f, 50.f, 0.f}));
+        // Then a tick each fourth frame. The body moves once in four; what is drawn moves
+        // in every frame, and is never ahead of the body.
+        float bodyBefore = 50.f;
+        float drawnBefore = 50.f;
+        int bodyMoved = 0;
+        int drawnMoved = 0;
+        bool behind = true;
+        bool between = true;
+        float tickBefore = 50.f;
+        for (int i = 0; i < 40; ++i)
+        {
+            scene.update(quarter);
+            CHECK(world.compoundPose(falling, at, turned) && world.compoundDrawPose(falling, drawn, turned));
+            if (at.y < bodyBefore - 1.0e-6f)
+            {
+                ++bodyMoved;
+                tickBefore = bodyBefore;
+            }
+            drawnMoved += drawn.y < drawnBefore - 1.0e-7f ? 1 : 0;
+            behind = behind && drawn.y >= at.y - 1.0e-5f;
+            between = between && drawn.y <= tickBefore + 1.0e-5f;
+            bodyBefore = at.y;
+            drawnBefore = drawn.y;
+        }
+        CHECK(bodyMoved == 10 && drawnMoved >= 36 && behind && between);
+        // What stands still is drawn where it is.
+        CHECK(world.compoundPose(standing, at, turned) && world.compoundDrawPose(standing, drawn, turned) && near3(at, drawn));
+        // With the physics off nothing is between two ticks: it is drawn where it is.
+        scene.setPhysicsEnabled(false);
+        scene.update(quarter);
+        CHECK(world.compoundPose(falling, at, turned) && world.compoundDrawPose(falling, drawn, turned) && near3(at, drawn, 1.0e-5f));
+        world.destroyCompound(falling);
+        world.destroyCompound(standing);
+        CHECK(!world.compoundDrawPose(falling, drawn, turned));
+    }
+
+    // ---- Where a falling chunk is drawn is the picture's alone: for the game it is where
+    // the last tick left it (chunkPlace), which moves in one frame out of four here.
+    {
+        World world;
+        make(world);
+        mh::Destructible* built = world.frame;
+        built->setWarning(0.f);
+        CHECK(built->breakBlock(1) && built->chunkCount() == 1 && built->chunkMoving(0));
+        const float quarter = mh::PhysicsWorld::kStepDt * 0.25f;
+        mh::Matrix4 place;
+        float tickedBefore = 1.0e9f;
+        int ticked = 0;
+        for (int i = 0; i < 24; ++i)
+        {
+            world.scene.update(quarter);
+            built->placeChunksForDraw();
+            CHECK(built->chunkPlace(0, place));
+            ticked += place.m[13] < tickedBefore - 1.0e-6f ? 1 : 0;
+            tickedBefore = place.m[13];
+        }
+        CHECK(ticked >= 5 && ticked <= 7 && built->chunkMoving(0));
+        for (int i = 0; i < 400 && built->chunkMoving(0); ++i)
+        {
+            world.scene.update(1.f / 60.f);
+            built->placeChunksForDraw();
+        }
+        CHECK(!built->chunkMoving(0) && mh::Destructible::movingChunks() == 0);
+    }
+
+    // ---- What has broken, kept as text and put on another building like it.
+    {
+        World world;
+        make(world);
+        mh::Destructible* built = world.frame;
+        CHECK(built->brokenState().empty());
+        // A column goes; the three slabs it held come off after their warning, fall and lie.
+        CHECK(built->breakBlock(1));
+        for (int i = 0; i < 400 && (built->chunkCount() == 0 || built->chunkMoving(0)); ++i)
+        {
+            world.scene.update(1.f / 60.f);
+        }
+        CHECK(built->standingCount() == 5 && built->chunkCount() == 1 && !built->chunkMoving(0));
+        // And the other column is hit, not hard enough to break.
+        CHECK(built->damageBlock(0, 30.f) && near(built->block(0).health, 70.f));
+        const std::string kept = built->brokenState();
+        const nlohmann::json state = nlohmann::json::parse(kept, nullptr, false);
+        CHECK(state.is_object() && state.value("blocks", 0) == 9 && state["gone"] == nlohmann::json::array({1}));
+        CHECK(state.is_object() && state["health"].size() == 2 && state["health"][0] == 0 && near(state["health"][1].get<float>(), 70.f));
+        CHECK(state.is_object() && state["chunks"].size() == 1 && state["chunks"][0]["blocks"].size() == 3 && !state["chunks"][0].contains("falling"));
+        mh::Matrix4 lay;
+        CHECK(built->chunkPlace(0, lay));
+
+        World other;
+        make(other);
+        mh::Destructible* put = other.frame;
+        mh::PhysicsWorld& physics = other.scene.physics();
+        // What is not a state, and one of another building, change nothing.
+        CHECK(!put->setBrokenState("not a state") && !put->setBrokenState("[1, 2]") && !put->setBrokenState(R"({"gone": [1]})"));
+        CHECK(!put->setBrokenState(R"({"blocks": 8, "gone": [1]})") && !put->setBrokenState(R"({"blocks": 9, "gone": [9]})"));
+        CHECK(!put->setBrokenState(R"({"blocks": 9, "gone": [1, 1]})") && !put->setBrokenState(R"({"blocks": 9, "gone": [1], "health": [0]})"));
+        CHECK(!put->setBrokenState(R"({"blocks": 9, "chunks": [{"blocks": [6, 7], "at": [1, 0, 0]}]})"));
+        CHECK(!put->setBrokenState(R"({"blocks": 9, "gone": [6], "chunks": [{"blocks": [6], "at": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]}]})"));
+        CHECK(put->standingCount() == 9 && put->chunkCount() == 0 && put->brokenState().empty());
+        // Nothing asked.
+        CHECK(put->setBrokenState(std::string()) && put->standingCount() == 9);
+        // The state: at once, as it was.
+        CHECK(put->setBrokenState(kept));
+        CHECK(put->standingCount() == 5 && put->chunkCount() == 1 && !put->chunkMoving(0) && mh::Destructible::movingChunks() == 0);
+        bool same = true;
+        for (int i = 0; i < 9; ++i)
+        {
+            same = same && put->block(i).standing == built->block(i).standing;
+        }
+        CHECK(same && near(put->block(0).health, 70.f) && put->span(0) == built->span(0) && put->destroyed() == built->destroyed());
+        mh::Matrix4 lies;
+        CHECK(put->chunkPlace(0, lies) && near(lies.m[12], lay.m[12], 1.0e-4f) && near(lies.m[13], lay.m[13], 1.0e-4f) && near(lies.m[14], lay.m[14], 1.0e-4f));
+        // Nothing is told of it, now or later, and nothing is thrown.
+        for (int i = 0; i < 3; ++i)
+        {
+            other.scene.update(1.f / 60.f);
+            CHECK(put->events().empty());
+        }
+        CHECK(other.scene.rubble().spawned() == 0 && put->standingCount() == 5 && !put->chunkMoving(0));
+        // What lies is ground again: a ray down onto it meets the building's node.
+        mh::PhysicsHit hit;
+        CHECK(physics.compoundCount() == 2 && physics.raycast({lies.m[12], 2.f, lies.m[14]}, {0.f, -1.f, 0.f}, 5.f, hit) && hit.node == other.node);
+        // What stands is as it stood, and the column that went is not there.
+        CHECK(physics.raycast({3.f, 9.f, 0.f}, {0.f, -1.f, 0.f}, 20.f, hit) && hit.part == 6);
+        CHECK(!physics.raycast({6.f, 2.f, 5.f}, {0.f, 0.f, -1.f}, 10.f, hit) || hit.node != other.node || hit.part != 2);
+        // The text it gives is the text it was given.
+        CHECK(put->brokenState() == kept);
+        // It goes on from there: the column that had 70 left breaks under 70.
+        CHECK(put->damageBlock(0, 70.f) && !put->block(0).standing);
+        // And a building that has broken takes no state.
+        CHECK(!put->setBrokenState(kept));
+    }
+
+    // ---- A state of blocks that stood condemned: they are condemned again and come off.
+    {
+        World world;
+        make(world);
+        mh::Destructible* built = world.frame;
+        CHECK(built->breakBlock(1) && built->standingCount() == 8 && built->span(6) == -1);
+        const std::string kept = built->brokenState();
+        const nlohmann::json state = nlohmann::json::parse(kept, nullptr, false);
+        CHECK(state.is_object() && state["gone"] == nlohmann::json::array({1}) && !state.contains("chunks"));
+        World other;
+        make(other);
+        mh::Destructible* put = other.frame;
+        CHECK(put->setBrokenState(kept) && put->standingCount() == 8);
+        bool warned = false;
+        bool cameOff = false;
+        for (int i = 0; i < 60; ++i)
+        {
+            other.scene.update(1.f / 60.f);
+            for (const mh::DestructibleEvent& event : put->events())
+            {
+                warned = warned || event.type == mh::DestructibleEventType::CollapseWarning;
+                cameOff = cameOff || event.type == mh::DestructibleEventType::Collapse;
+                CHECK(event.type != mh::DestructibleEventType::BlockBroken);
+            }
+        }
+        CHECK(warned && cameOff && put->standingCount() == 5 && put->chunkCount() == 1);
+    }
+
+    // ---- A building of which nothing stands: its chunks lie as ground all the same.
+    {
+        World world;
+        make(world);
+        mh::Destructible* built = world.frame;
+        // Both columns go: the seven slabs come off, fall and lie.
+        CHECK(built->breakBlock(0) && built->breakBlock(1));
+        for (int i = 0; i < 600 && (built->chunkCount() == 0 || mh::Destructible::movingChunks() > 0); ++i)
+        {
+            world.scene.update(1.f / 60.f);
+        }
+        CHECK(built->standingCount() == 0 && built->chunkCount() >= 1 && mh::Destructible::movingChunks() == 0 && built->destroyed());
+        const std::string kept = built->brokenState();
+        mh::Matrix4 lay;
+        CHECK(built->chunkPlace(0, lay));
+        World other;
+        other.scene.physics().setSingleThreaded(true);
+        other.ground = other.scene.createEmptyNode(&other.scene.root(), "Ground");
+        other.ground->setPosition({0.f, -0.5f, 0.f});
+        other.scene.addCollider(other.ground)->setHalfExtents({30.f, 0.5f, 30.f});
+        other.node = other.scene.createDestructibleNode(&other.scene.root(), "Frame");
+        other.frame = objectOf(other.node);
+        other.frame->setBlocks(frame());
+        // Given before its first update, when it has no body yet.
+        CHECK(other.frame->setBrokenState(kept) && other.frame->standingCount() == 0 && other.frame->destroyed());
+        for (int i = 0; i < 3; ++i)
+        {
+            other.scene.update(1.f / 60.f);
+            CHECK(other.frame->events().empty());
+        }
+        mh::PhysicsHit hit;
+        CHECK(other.scene.physics().raycast({lay.m[12], 2.f, lay.m[14]}, {0.f, -1.f, 0.f}, 5.f, hit) && hit.node == other.node);
+        CHECK(other.frame->chunkCount() == built->chunkCount() && mh::Destructible::movingChunks() == 0);
+    }
+    CHECK(mh::Destructible::movingChunks() == 0);
+}
+
 void testRubble()
 {
     struct Write
@@ -18694,6 +19071,191 @@ void testTextureCodec()
     mh::setTextureCompression(true);
     CHECK(mh::textureCompression());
     mh::setTextureCompression(false);
+}
+
+// A normal map in two channels (BC5): what a block keeps, the z worked out when it is read
+// as pixels, the file, and what it keeps of a map with fine grain against BC7 as written here.
+void testTextureCodecBc5()
+{
+    // One value: kept as it is. Its blue is the z of the normal whose x and y the two are.
+    {
+        std::uint8_t texels[64];
+        for (int i = 0; i < 16; ++i)
+        {
+            texels[i * 4] = 128;
+            texels[i * 4 + 1] = 128;
+            texels[i * 4 + 2] = 7;
+            texels[i * 4 + 3] = 9;
+        }
+        std::uint8_t block[16];
+        std::uint8_t back[64];
+        mh::encodeBc5Block(texels, block);
+        mh::decodeBc5Block(block, back);
+        bool same = true;
+        for (int i = 0; i < 16; ++i)
+        {
+            same = same && back[i * 4] == 128 && back[i * 4 + 1] == 128 && back[i * 4 + 2] == 255 && back[i * 4 + 3] == 255;
+        }
+        CHECK(same);
+        // A normal lying along x has no z: blue is the middle.
+        for (int i = 0; i < 16; ++i)
+        {
+            texels[i * 4] = 255;
+        }
+        mh::encodeBc5Block(texels, block);
+        mh::decodeBc5Block(block, back);
+        CHECK(back[0] == 255 && back[1] == 128 && back[2] >= 127 && back[2] <= 140);
+    }
+    // Red rises along x and green along y, each over its own range: a plane, which one line
+    // through the colours cannot follow. Each channel keeps its own eight values.
+    {
+        std::uint8_t texels[64];
+        for (int y = 0; y < 4; ++y)
+        {
+            for (int x = 0; x < 4; ++x)
+            {
+                std::uint8_t* at = texels + (y * 4 + x) * 4;
+                at[0] = static_cast<std::uint8_t>(100 + x * 13);
+                at[1] = static_cast<std::uint8_t>(200 - y * 21);
+                at[2] = 255;
+                at[3] = 255;
+            }
+        }
+        std::uint8_t block[16];
+        std::uint8_t two[64];
+        std::uint8_t one[64];
+        mh::encodeBc5Block(texels, block);
+        mh::decodeBc5Block(block, two);
+        mh::encodeBc7Block(texels, block);
+        CHECK(mh::decodeBc7Mode6Block(block, one));
+        int worstTwo = 0;
+        int worstOne = 0;
+        for (int i = 0; i < 16; ++i)
+        {
+            for (int channel = 0; channel < 2; ++channel)
+            {
+                worstTwo = std::max(worstTwo, std::abs(static_cast<int>(two[i * 4 + channel]) - static_cast<int>(texels[i * 4 + channel])));
+                worstOne = std::max(worstOne, std::abs(static_cast<int>(one[i * 4 + channel]) - static_cast<int>(texels[i * 4 + channel])));
+            }
+        }
+        // Four values a channel among eight: 3 of 255 at the worst. One line through the
+        // block is 20 off.
+        CHECK(worstTwo <= 4 && worstOne >= 12);
+    }
+    // The whole range in a block: eight values, so no texel is more than half a step off.
+    {
+        std::uint8_t texels[64]{};
+        for (int i = 0; i < 16; ++i)
+        {
+            texels[i * 4] = static_cast<std::uint8_t>(i * 17);
+            texels[i * 4 + 1] = static_cast<std::uint8_t>(255 - i * 17);
+        }
+        std::uint8_t block[16];
+        std::uint8_t back[64];
+        mh::encodeBc5Block(texels, block);
+        mh::decodeBc5Block(block, back);
+        int worst = 0;
+        for (int i = 0; i < 16; ++i)
+        {
+            worst = std::max(worst, std::abs(static_cast<int>(back[i * 4]) - static_cast<int>(texels[i * 4])));
+            worst = std::max(worst, std::abs(static_cast<int>(back[i * 4 + 1]) - static_cast<int>(texels[i * 4 + 1])));
+        }
+        CHECK(worst <= 19);
+    }
+
+    // A normal map with grain: every texel a unit normal leaning its own way, up to 35 degrees.
+    mh::Image map;
+    map.width = 64;
+    map.height = 48;
+    map.format = mh::PixelFormat::RGBA8Srgb;
+    map.pixels.resize(64u * 48u * 4u);
+    std::uint32_t seed = 0x1234567u;
+    const auto random = [&seed]() {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<float>((seed >> 8) & 0xFFFFu) / 65535.f;
+    };
+    for (std::size_t i = 0; i < map.pixels.size(); i += 4)
+    {
+        const float lean = random() * 0.6f;
+        const float around = random() * 6.2831853f;
+        const float x = std::sin(lean) * std::cos(around);
+        const float y = std::sin(lean) * std::sin(around);
+        const float z = std::cos(lean);
+        map.pixels[i] = static_cast<std::uint8_t>(std::lround((x * 0.5f + 0.5f) * 255.f));
+        map.pixels[i + 1] = static_cast<std::uint8_t>(std::lround((y * 0.5f + 0.5f) * 255.f));
+        map.pixels[i + 2] = static_cast<std::uint8_t>(std::lround((z * 0.5f + 0.5f) * 255.f));
+        map.pixels[i + 3] = 255;
+    }
+    mh::CompressedImage two;
+    mh::CompressedImage one;
+    CHECK(mh::compressImageBc5(map, two, 2) && mh::compressImageBc7(map, one, 2));
+    // Numbers, not colours, whatever the image says; the same size as the other kind.
+    CHECK(two.twoChannel && !two.srgb && !one.twoChannel && two.width == 64 && two.height == 48);
+    CHECK(two.levels.size() == 7 && two.levels.size() == one.levels.size() && two.data.size() == one.data.size());
+    CHECK(two.levels[0].size == 16u * 12u * 16u && two.levels.back().width == 1 && two.levels.back().height == 1);
+    mh::Image fromTwo;
+    mh::Image fromOne;
+    CHECK(mh::decodeCompressedImage(two, fromTwo) && mh::decodeCompressedImage(one, fromOne));
+    CHECK(fromTwo.width == 64 && fromTwo.height == 48 && fromTwo.format == mh::PixelFormat::RGBA8Unorm && fromTwo.pixels.size() == map.pixels.size());
+    // How far the normal a texel gives is from the one it had, in degrees, with z worked out
+    // from x and y as a shader does.
+    const auto normalOf = [](const std::uint8_t* texel) {
+        const float x = texel[0] / 255.f * 2.f - 1.f;
+        const float y = texel[1] / 255.f * 2.f - 1.f;
+        return mh::vector3{x, y, std::sqrt(std::max(1.f - x * x - y * y, 0.f))}.normalized();
+    };
+    const auto meanAngle = [&](const mh::Image& got) {
+        double sum = 0.0;
+        for (std::size_t i = 0; i < map.pixels.size(); i += 4)
+        {
+            const float cosine = std::clamp(mh::dot(normalOf(&map.pixels[i]), normalOf(&got.pixels[i])), -1.f, 1.f);
+            sum += std::acos(cosine) * 57.29578;
+        }
+        return static_cast<float>(sum / static_cast<double>(map.pixels.size() / 4));
+    };
+    const float offTwo = meanAngle(fromTwo);
+    const float offOne = meanAngle(fromOne);
+    // Two channels keep the grain within some two degrees; one line through the block is
+    // some nine off, four times as much.
+    CHECK(offTwo < 3.f && offOne > offTwo * 3.f);
+    // What is read as pixels has its blue: a unit normal with the red and the green.
+    bool unit = true;
+    for (std::size_t i = 0; unit && i < fromTwo.pixels.size(); i += 4)
+    {
+        const float x = fromTwo.pixels[i] / 255.f * 2.f - 1.f;
+        const float y = fromTwo.pixels[i + 1] / 255.f * 2.f - 1.f;
+        const float z = fromTwo.pixels[i + 2] / 255.f * 2.f - 1.f;
+        unit = std::fabs(x * x + y * y + z * z - 1.f) < 0.03f && z >= -0.01f && fromTwo.pixels[i + 3] == 255;
+    }
+    CHECK(unit);
+    mh::Image none;
+    mh::CompressedImage empty;
+    CHECK(!mh::compressImageBc5(none, empty));
+
+    // The file says which kind it holds, and keeps where it came from.
+    const auto dir = std::filesystem::temp_directory_path() / "mh-engine-tests";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const auto file = dir / "codec-normal.png.bc7l.dds";
+    const auto other = dir / "codec-colour.png.bc7s.dds";
+    two.sourceBytes = 4321u;
+    two.sourceHash = 0xABCDEF01u;
+    CHECK(mh::saveCompressedImage(file, two) && mh::saveCompressedImage(other, one));
+    CHECK(mh::compressedImageTwoChannel(file) && !mh::compressedImageTwoChannel(other) && !mh::compressedImageTwoChannel(dir / "codec-none.dds"));
+    mh::CompressedImage loaded;
+    CHECK(mh::loadCompressedImage(file, loaded));
+    CHECK(loaded.twoChannel && !loaded.srgb && loaded.width == 64 && loaded.height == 48 && loaded.levels.size() == 7 && loaded.data == two.data);
+    CHECK(loaded.sourceBytes == 4321u && loaded.sourceHash == 0xABCDEF01u && loaded.sourceWidth == 64 && loaded.sourceHeight == 48);
+    std::uint64_t bytes = 0;
+    std::uint32_t hash = 0;
+    CHECK(mh::compressedImageSource(file, bytes, hash) && bytes == 4321u && hash == 0xABCDEF01u);
+    CHECK(mh::loadCompressedImage(other, loaded) && !loaded.twoChannel && loaded.srgb);
+    // An image that is gone is read from such a copy as any other, with its blue.
+    mh::Image fromCopy;
+    CHECK(mh::loadImageFromCompressedCopy(dir / "codec-normal.png", fromCopy, mh::ColorSpace::Linear));
+    CHECK(fromCopy.width == 64 && fromCopy.pixels == fromTwo.pixels);
+    std::filesystem::remove(file, ec);
+    std::filesystem::remove(other, ec);
 }
 
 void testReactiveFog()
@@ -47513,6 +48075,7 @@ int main()
     testFog();
     testDestructible();
     testDestructibleCollapse();
+    testDestructibleKept();
     testDestructibleCutOnPlanes();
     testDestructibleBatches();
     testFracture();
@@ -47567,6 +48130,7 @@ int main()
     testMeshVertexColor();
     testLensPasses();
     testTextureCodec();
+    testTextureCodecBc5();
     testReverseZCamera();
     testTemporalJitter();
     testOrthoCameraAndSpriteOrder();

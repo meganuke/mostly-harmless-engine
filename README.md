@@ -110,7 +110,8 @@ The second half shows the clusters that frame is drawn from, each in a colour.*
   frame draws what the view needs, in compute, with its pages on the GPU as they are asked
   for. On the three renderers and in the browser.
 - Mesh effects: dissolve, fresnel, highlight, outline, water refraction and decals.
-- Skinned meshes with blend shapes, and BC7 texture compression.
+- Skinned meshes with blend shapes, and BC7 texture compression, with BC5 for normal maps
+  where the project asks.
 
 ### World
 
@@ -152,7 +153,8 @@ with WebGPU at 120 fps on an RTX 3070.*
   for each kind of piece in the whole scene. A solid model cut into blocks shows its inside where
   it is cut, and what breaks turns into rubble: tens of thousands of pieces thrown, dropped and
   left lying by the GPU, whose heap a scene can make ground that is walked on, driven over and
-  hit by rays. A prefab of dust or sound where a block breaks and where a chunk lands.
+  hit by rays. A prefab of dust or sound where a block breaks and where a chunk lands. What has
+  broken is a line of text a saved game keeps and gives back.
 - Soft bodies: a mesh that falls, squashes and comes back to its shape, and holds up and pushes
   rigid bodies.
 - Navigation: a grid or a navigation mesh (Recast), agents that avoid each other, links, areas
@@ -203,9 +205,8 @@ What is not built yet. Nothing here is scheduled.
   - a fog colour authored in gamma space is not converted.
 - Sky picture: a cooked cube to shorten loading, BC7 compression (a 2048 cube takes 134 MB in
   RGBA8), and HDR pictures (`.hdr`, `.exr`).
-- Texture compression: the BC7 compressor writes one of the format's eight modes (mode 6), so
-  a normal map with fine grain loses precision, which may show under grazing light or on a
-  very glossy surface; more modes, or BC5 for normal maps.
+- Texture compression: the BC7 compressor writes one of the format's eight modes (mode 6):
+  more modes, for colour with fine grain.
 - Depth of field: depth for transparent draws, which are blurred as what is behind them.
 - Liquids: a liquid mirrored in another (the lit picture a mirror reads is copied once, before
   any liquid is drawn), and what the transparent pass draws in a liquid's mirror: particles,
@@ -244,10 +245,7 @@ What is not built yet. Nothing here is scheduled.
 - Terrain: level of detail by chunks, holes, streaming, erosion, normals per layer, paint finer
   than the grid of heights, and a brush that sends only the part of the mesh it changed.
 - Tile maps: slopes that are one-way platforms.
-- Destructibles:
-  - a chunk's pose drawn between physics steps;
-  - rubble that knows the floors of a building;
-  - what has broken kept in a saved scene.
+- Destructibles: rubble that knows the floors of a building.
 - Networking: multiplayer between players, with reliable and unreliable messages, on the native
   players and in the browser.
 - Messages: ids authored in the editor, and payloads that return a value.

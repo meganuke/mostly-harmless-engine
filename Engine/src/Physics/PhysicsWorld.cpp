@@ -2330,12 +2330,49 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
         int sheetSide = 0;
         float sheetSpacing = 1.f;
         vector3 sheetOrigin;
+        // A dynamic one: where it was before the last tick and after it (sampleCompounds).
+        vector3 previousAt;
+        vector3 currentAt;
+        quaternion previousTurn;
+        quaternion currentTurn;
     };
     std::unordered_map<std::uint32_t, std::unique_ptr<CompoundRecord>> m_compounds;
     CompoundOwners m_compoundOwners;
     std::uint32_t m_nextCompound = 1;
-    // How many of the compounds are height sheets.
+    // How many of the compounds are height sheets, and how many are dynamic.
     int m_sheetCount = 0;
+    int m_dynamicCompounds = 0;
+
+    // As sampleRagdolls: before a tick the pose of every dynamic compound becomes its
+    // previous one, and after it the body is read again. compoundDrawPose gives what is
+    // between.
+    void sampleCompounds(bool before)
+    {
+        if (m_dynamicCompounds <= 0)
+        {
+            return;
+        }
+        JPH::BodyInterface& bodies = m_system.GetBodyInterfaceNoLock();
+        for (auto& entry : m_compounds)
+        {
+            CompoundRecord& record = *entry.second;
+            if (!record.dynamic)
+            {
+                continue;
+            }
+            if (before)
+            {
+                record.previousAt = record.currentAt;
+                record.previousTurn = record.currentTurn;
+                continue;
+            }
+            JPH::RVec3 at;
+            JPH::Quat turned;
+            bodies.GetPositionAndRotation(record.body, at, turned);
+            record.currentAt = physics::fromJolt(at);
+            record.currentTurn = physics::fromJolt(turned);
+        }
+    }
 
     // ---- Height sheets (PhysicsWorld::createHeightSheet).
 
@@ -2900,6 +2937,18 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
         record->body = body->GetID();
         record->inWorld = true;
         bodies.AddBody(record->body, desc.dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+        if (desc.dynamic)
+        {
+            // Until its first tick it is drawn where it was made.
+            JPH::RVec3 at;
+            JPH::Quat turned;
+            bodies.GetPositionAndRotation(record->body, at, turned);
+            record->currentAt = physics::fromJolt(at);
+            record->currentTurn = physics::fromJolt(turned);
+            record->previousAt = record->currentAt;
+            record->previousTurn = record->currentTurn;
+            ++m_dynamicCompounds;
+        }
         const std::uint32_t id = m_nextCompound++;
         CompoundOwner owner;
         owner.owner = desc.owner;
@@ -2930,6 +2979,10 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
         if (record.sheet)
         {
             --m_sheetCount;
+        }
+        if (record.dynamic)
+        {
+            --m_dynamicCompounds;
         }
         m_compoundOwners.erase(record.user);
         m_compounds.erase(found);
@@ -5191,6 +5244,7 @@ void PhysicsWorld::integrateTick()
     const float stepDt = kStepDt;
     m_impl->sampleRenderPoses(true);
     m_impl->sampleRagdolls(true);
+    m_impl->sampleCompounds(true);
     m_impl->driveSoftBodies(stepDt);
     m_impl->driveVehicles();
 #if defined(__EMSCRIPTEN__)
@@ -5217,6 +5271,7 @@ void PhysicsWorld::integrateTick()
     m_impl->tickCharacters(stepDt);
     m_impl->sampleRenderPoses(false);
     m_impl->sampleRagdolls(false);
+    m_impl->sampleCompounds(false);
     m_impl->sampleVehicles();
     m_impl->poseVehicleWheels(1.f);
 }
@@ -5362,6 +5417,24 @@ bool PhysicsWorld::compoundPose(std::uint32_t id, vector3& position, quaternion&
     bodies.GetPositionAndRotation(m_impl->m_compounds.find(id)->second->body, at, turned);
     position = physics::fromJolt(at);
     rotation = physics::fromJolt(turned);
+    return true;
+}
+
+bool PhysicsWorld::compoundDrawPose(std::uint32_t id, vector3& position, quaternion& rotation) const
+{
+    if (!compoundAlive(id))
+    {
+        return false;
+    }
+    const Impl::CompoundRecord& record = *m_impl->m_compounds.find(id)->second;
+    if (!record.dynamic || !m_impl->m_interpolationLive)
+    {
+        return compoundPose(id, position, rotation);
+    }
+    // Between the last two ticks, by how far the frame is into the next one.
+    const float alpha = std::clamp(m_impl->m_stepRemainder / kStepDt, 0.f, 1.f);
+    position = record.previousAt + (record.currentAt - record.previousAt) * alpha;
+    rotation = slerpShort(record.previousTurn, record.currentTurn, alpha);
     return true;
 }
 

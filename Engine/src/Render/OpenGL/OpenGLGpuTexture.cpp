@@ -220,7 +220,9 @@ bool OpenGLGpuTexture::allocateCompressed(const CompressedImage& image, GpuSampl
     // here was generated for 3.3 and does not name them.
     constexpr GLenum kBptcUnorm = 0x8E8C;
     constexpr GLenum kBptcSrgb = 0x8E8D;
-    const GLenum internal = image.srgb ? kBptcSrgb : kBptcUnorm;
+    // GL_COMPRESSED_RG_RGTC2: BC5, in OpenGL since 3.0. A sampler reads its blue as 0.
+    constexpr GLenum kRgtc2 = 0x8DBD;
+    const GLenum internal = image.twoChannel ? kRgtc2 : (image.srgb ? kBptcSrgb : kBptcUnorm);
     if (m_id == 0)
     {
         glGenTextures(1, &m_id);
@@ -260,7 +262,9 @@ bool OpenGLGpuTexture::allocateCompressed(const CompressedImage& image, GpuSampl
         return false;
     }
     setSamplerMode(sampler);
-    setExtent(image.width, image.height, image.srgb ? GpuTextureFormat::BC7Srgb : GpuTextureFormat::BC7Unorm);
+    setExtent(
+        image.width, image.height,
+        image.twoChannel ? GpuTextureFormat::BC5Unorm : (image.srgb ? GpuTextureFormat::BC7Srgb : GpuTextureFormat::BC7Unorm));
     return true;
 }
 

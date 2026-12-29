@@ -415,7 +415,7 @@ const std::uint32_t id = scene.physics().createCompound(desc);
 ```
 
 - A static compound (the default) costs the world one body however many parts it has. `removeCompoundPart(id, tag)` takes one part out; with the last one gone the compound is still alive and nothing meets it. What rested on a part that goes stays asleep until `wakeBodiesInBox` wakes it.
-- A dynamic one (`dynamic = true`) falls, is pushed and comes to rest. Its mass is its parts' volume times `density` (1000 kg a cubic metre by default). `compoundPose`, `compoundVelocity`, `setCompoundVelocity`, `compoundSleeping` and `compoundMass` read and move it.
+- A dynamic one (`dynamic = true`) falls, is pushed and comes to rest. Its mass is its parts' volume times `density` (1000 kg a cubic metre by default). `compoundPose`, `compoundVelocity`, `setCompoundVelocity`, `compoundSleeping` and `compoundMass` read and move it. `compoundDrawPose` gives where to draw it: between where it was before the last tick and after it, by how far the frame is into the next one, as the node of a body is drawn.
 - A ray that hits one gives the owner as `PhysicsHit::node`, the id as `compound` and the tag of the part as `part`. A compound with no owner is found by no ray or overlap.
 - `destroyCompound(id)` takes it out. `reset` destroys all of them. Whoever made one destroys it before its owner goes.
 - A compound is not in the scene file and is not counted by `bodyCount`; `compoundCount` counts them.

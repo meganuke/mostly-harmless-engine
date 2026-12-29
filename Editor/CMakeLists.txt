@@ -75,8 +75,8 @@ set(EDITOR_SOURCES
     src/Editor.h
     src/ProjectLibrary.cpp
     src/ProjectLibrary.h
-    src/MaterialUse.cpp
-    src/MaterialUse.h
+    src/AssetUse.cpp
+    src/AssetUse.h
     src/ProjectFolder.cpp
     src/ProjectFolder.h
     src/GameBuild.cpp
@@ -141,8 +141,8 @@ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES
     src/Editor.h
     src/ProjectLibrary.cpp
     src/ProjectLibrary.h
-    src/MaterialUse.cpp
-    src/MaterialUse.h
+    src/AssetUse.cpp
+    src/AssetUse.h
     src/ProjectFolder.cpp
     src/ProjectFolder.h
     src/GameBuild.cpp
@@ -346,7 +346,7 @@ set_target_properties(AgentTests PROPERTIES FOLDER Editor)
 add_test(NAME AgentTests COMMAND AgentTests)
 
 # The tests of the editor's own pieces that need neither its window nor the engine: who uses
-# a material (MaterialUse, which reads the library's types from their header), the connection
+# a material or a mesh (AssetUse, which reads the library's types from their header), the connection
 # to a running game (RemoteDebugLink) and the agent panel (AgentPanel), drawn by ImGui with
 # no window and no GPU behind it (tests/UiHarness). ImGui is compiled here a second time,
 # with tests/TestImConfig.h: its assertions fail a test, and it tells of the items it lays
@@ -364,8 +364,8 @@ add_executable(EditorTests
     src/AgentSettings.h
     src/AgentPanel.cpp
     src/AgentPanel.h
-    src/MaterialUse.cpp
-    src/MaterialUse.h
+    src/AssetUse.cpp
+    src/AssetUse.h
     src/RemoteDebugLink.cpp
     src/RemoteDebugLink.h
     ${imgui_SOURCE_DIR}/imgui.cpp

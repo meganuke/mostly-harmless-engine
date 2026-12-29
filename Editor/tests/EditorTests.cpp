@@ -1,5 +1,5 @@
 // Tests of the editor's own pieces that need neither its window nor the engine: the search
-// for who uses a material (MaterialUse), the connection to a running game (RemoteDebugLink,
+// for who uses a material or a mesh (AssetUse), the connection to a running game (RemoteDebugLink,
 // against a game played here), and the agent panel (AgentPanel) drawn with no window
 // (UiHarness), with the simulated agent of AgentTests on the other side.
 //
@@ -7,7 +7,7 @@
 //   EditorTests --pictures <folder>  also writes there what each window looked like
 
 #include "AgentPanel.h"
-#include "MaterialUse.h"
+#include "AssetUse.h"
 #include "ProjectLibrary.h"
 #include "RemoteDebugLink.h"
 #include "UiHarness.h"
@@ -98,7 +98,7 @@ int since(Clock::time_point from)
     return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - from).count());
 }
 
-// ---- The editor's search for who uses a material (MaterialUse).
+// ---- The editor's search for who uses a material (AssetUse).
 
 std::vector<std::string> materialUsers(const json& node, const std::string& id, const std::string& above = "Root")
 {
@@ -258,6 +258,131 @@ void testMaterialUse()
         CHECK(materialUsersInLibrary(assets, "glass").empty());
         CHECK(materialUsersInLibrary(assets, "").empty());
     }
+}
+
+// ---- And for who uses a mesh.
+
+std::vector<std::string> meshUsers(const json& node, const std::vector<std::string>& ids, const std::string& above = "Root")
+{
+    std::vector<std::string> found;
+    meshUsersInNodes(node, ids, above, found);
+    return found;
+}
+
+void testMeshUse()
+{
+    using Paths = std::vector<std::string>;
+    using Ids = std::vector<std::string>;
+    // The node that draws the mesh names it by the "id" of its mesh object.
+    CHECK(meshUsers(meshNode("A", {{"type", "mesh"}, {"id", "rock"}, {"material", "lava"}}), Ids{"rock"}) == Paths{"Root/A"});
+    CHECK(meshUsers(meshNode("A", {{"type", "Mesh"}, {"id", "rock"}}), Ids{"rock"}) == Paths{"Root/A"});
+    // Another id, the id in other letters, a material of that name and an object of another
+    // kind with that id are not it.
+    CHECK(meshUsers(meshNode("A", {{"type", "mesh"}, {"id", "rock2"}}), Ids{"rock"}).empty());
+    CHECK(meshUsers(meshNode("A", {{"type", "mesh"}, {"id", "Rock"}}), Ids{"rock"}).empty());
+    CHECK(meshUsers(meshNode("A", {{"type", "mesh"}, {"id", "stone"}, {"material", "rock"}, {"materials", {"rock"}}}), Ids{"rock"}).empty());
+    CHECK(meshUsers(meshNode("A", {{"type", "sound"}, {"id", "rock"}}), Ids{"rock"}).empty());
+    CHECK(meshUsers(meshNode("A", {{"id", "rock"}}), Ids{"rock"}).empty());
+    // A node only named like the mesh, and no ids at all.
+    CHECK(meshUsers(meshNode("rock", {{"type", "mesh"}, {"id", "stone"}}), Ids{"rock"}).empty());
+    CHECK(meshUsers(meshNode("A", {{"type", "mesh"}, {"id", "rock"}}), Ids{}).empty());
+    CHECK(meshUsers(meshNode("A", {{"type", "mesh"}, {"id", ""}}), Ids{""}).empty());
+    // No path above: the node's own name.
+    CHECK(meshUsers(meshNode("A", {{"type", "mesh"}, {"id", "rock"}}), Ids{"rock"}, "") == Paths{"A"});
+
+    // A component that has it as its mesh: a collider, mesh instances, a swarm, and the
+    // swarm's other models, written as ids and as components of their own.
+    CHECK(meshUsers(meshNode("Wall", {{"type", "collider"}, {"shape", "mesh"}, {"mesh", "rock"}}), Ids{"rock"}) == Paths{"Root/Wall"});
+    CHECK(meshUsers(meshNode("Wall", {{"type", "collider"}, {"shape", "mesh"}, {"mesh", "stone"}}), Ids{"rock"}).empty());
+    // The shape of a collider is a word of its own, not a mesh's id.
+    CHECK(meshUsers(meshNode("Wall", {{"type", "collider"}, {"shape", "mesh"}, {"mesh", "stone"}}), Ids{"mesh"}).empty());
+    CHECK(meshUsers(meshNode("Field", {{"type", "meshInstances"}, {"mesh", "rock"}, {"material", "lava"}}), Ids{"rock"}) == Paths{"Root/Field"});
+    CHECK(meshUsers(meshNode("Horde", {{"type", "swarm"}, {"mesh", "walker"}, {"variants", {"runner", "rock"}}}), Ids{"rock"}) == Paths{"Root/Horde"});
+    CHECK(meshUsers(
+              meshNode("Horde", {{"type", "swarm"}, {"mesh", "walker"}, {"variants", json::array({{{"mesh", "rock"}, {"material", "lava"}}})}}),
+              Ids{"rock"}) == Paths{"Root/Horde"});
+    CHECK(meshUsers(meshNode("Horde", {{"type", "swarm"}, {"mesh", "walker"}, {"variants", {"runner"}}}), Ids{"rock"}).empty());
+
+    // A model in pieces is named by the ids of its pieces: any of them is a use.
+    {
+        LibraryAsset hero;
+        hero.id = "hero";
+        hero.type = "mesh";
+        LibraryPart body;
+        body.meshId = "hero_body";
+        LibraryPart sword;
+        sword.meshId = "hero_sword";
+        LibraryPart again;
+        again.meshId = "hero_body";
+        LibraryPart none;
+        hero.parts = {body, sword, again, none};
+        const Ids ids = meshIdsOf(hero);
+        CHECK(ids == (Ids{"hero", "hero_body", "hero_sword"}));
+        CHECK(meshUsers(meshNode("Arm", {{"type", "mesh"}, {"id", "hero_sword"}}), ids) == Paths{"Root/Arm"});
+        CHECK(meshUsers(meshNode("Arm", {{"type", "mesh"}, {"id", "villain_sword"}}), ids).empty());
+        LibraryAsset rock;
+        rock.id = "rock";
+        CHECK(meshIdsOf(rock) == Ids{"rock"});
+    }
+
+    // Under other nodes: each user by its path, and a parent that draws nothing is not one.
+    {
+        json tree = meshNode("Level", {{"type", "light"}});
+        tree["children"] = json::array({meshNode("A", {{"type", "mesh"}, {"id", "rock"}}), meshNode("B", {{"type", "mesh"}, {"id", "stone"}})});
+        tree["children"][1]["children"] = json::array({meshNode("C", {{"type", "collider"}, {"shape", "mesh"}, {"mesh", "rock"}})});
+        CHECK(meshUsers(tree, Ids{"rock"}) == (Paths{"Root/Level/A", "Root/Level/B/C"}));
+        CHECK(meshUsers(tree, Ids{"stone"}) == Paths{"Root/Level/B"});
+    }
+
+    // A behaviour's fields are the game's own words.
+    {
+        json node = meshNode("A", {{"type", "mesh"}, {"id", "stone"}});
+        node["behaviours"] = json::array({{{"type", "game.spawner"}, {"fields", {{"mesh", "rock"}, {"id", "rock"}}}}});
+        CHECK(meshUsers(node, Ids{"rock"}).empty());
+    }
+
+    // A linked instance of a prefab: what it changed.
+    const auto linked = [](const json& changes) {
+        return json{{"name", "Inst"}, {"prefab", "crate"}, {"overrides", changes}};
+    };
+    const auto change = [](const std::string& path, const json& value) { return json{{"path", path}, {"value", value}}; };
+    // The mesh one of its objects draws, a component's mesh, one of a swarm's models and
+    // the whole list of them.
+    CHECK(meshUsers(linked(json::array({change("/objects/0/id", "rock")})), Ids{"rock"}) == Paths{"Root/Inst"});
+    CHECK(meshUsers(linked(json::array({change("/children/2/objects/1/mesh", "rock")})), Ids{"rock"}) == Paths{"Root/Inst"});
+    CHECK(meshUsers(linked(json::array({change("/objects/0/variants/1", "rock")})), Ids{"rock"}) == Paths{"Root/Inst"});
+    CHECK(meshUsers(linked(json::array({change("/objects/0/variants", {"runner", "rock"})})), Ids{"rock"}) == Paths{"Root/Inst"});
+    // A component added whole, and a node added whole with one under it.
+    CHECK(meshUsers(linked(json::array({change("/objects/-", {{"type", "mesh"}, {"id", "rock"}})})), Ids{"rock"}) == Paths{"Root/Inst"});
+    {
+        json added = meshNode("New", {{"type", "light"}});
+        added["children"] = json::array({meshNode("Deep", {{"type", "collider"}, {"shape", "mesh"}, {"mesh", "rock"}})});
+        CHECK(meshUsers(linked(json::array({change("/children/-", added)})), Ids{"rock"}) == Paths{"Root/Inst"});
+    }
+    // What does not count: the node's name, another key with that text, an id that is not
+    // an object's, a behaviour's field, a change that takes something out, another mesh.
+    CHECK(meshUsers(linked(json::array({change("/name", "rock")})), Ids{"rock"}).empty());
+    CHECK(meshUsers(linked(json::array({change("/objects/0/material", "rock")})), Ids{"rock"}).empty());
+    CHECK(meshUsers(linked(json::array({change("/objects/0/clip", "rock")})), Ids{"rock"}).empty());
+    CHECK(meshUsers(linked(json::array({change("/id", "rock")})), Ids{"rock"}).empty());
+    CHECK(meshUsers(linked(json::array({change("/behaviours/0/fields/mesh", "rock")})), Ids{"rock"}).empty());
+    CHECK(meshUsers(linked(json::array({json{{"path", "/objects/0/mesh"}, {"remove", true}}})), Ids{"rock"}).empty());
+    CHECK(meshUsers(linked(json::array({change("/objects/0/id", "stone")})), Ids{"rock"}).empty());
+    // A linked instance inside another: a change to what the inner one had changed.
+    CHECK(meshUsers(
+              linked(json::array({change("/children/0/overrides", json::array({change("/objects/0/id", "rock")}))})), Ids{"rock"}) ==
+          Paths{"Root/Inst"});
+    CHECK(meshUsers(linked(json::array({change("/children/0/overrides/0", change("/objects/0/mesh", "rock"))})), Ids{"rock"}) == Paths{"Root/Inst"});
+    CHECK(meshUsers(linked(json::array({change("/children/0/overrides/0/value", "rock")})), Ids{"rock"}) == Paths{"Root/Inst"});
+    CHECK(meshUsers(linked(json::array({change("/children/0/overrides/0", change("/name", "rock"))})), Ids{"rock"}).empty());
+    // And a linked instance that a node of a scene has under it.
+    {
+        json parent = meshNode("Yard", {{"type", "light"}});
+        parent["children"] = json::array({linked(json::array({change("/objects/0/id", "rock")}))});
+        CHECK(meshUsers(parent, Ids{"rock"}) == Paths{"Root/Yard/Inst"});
+    }
+    // A prefab's file is a node: read with no path above it.
+    CHECK(meshUsers(meshNode("Crate", {{"type", "mesh"}, {"id", "rock"}}), Ids{"rock"}, "") == Paths{"Crate"});
 }
 
 // ---- The connection to a running game (RemoteDebugLink), against a game played here.
@@ -1023,6 +1148,7 @@ int runTests(const std::vector<std::string>& arguments)
     }
 
     testMaterialUse();
+    testMeshUse();
     testRemoteDebugLink();
     testHarness();
     testAgentPanel();

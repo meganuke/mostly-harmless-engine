@@ -14,6 +14,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace mh
@@ -325,6 +326,27 @@ public:
     // Gives the renderer its buffers back; the next draw makes them again.
     void releaseGpu();
 
+    // What has broken, as a line of text for a game to keep (a saved game, SaveData.h) and
+    // to give back: the blocks that have gone, what each of the others has left to take
+    // when that is not blockHealth, and the chunks that came off, each where it is. Empty
+    // while nothing has broken. A scene writes it with the destructible, so a scene saved
+    // while it runs is loaded as broken as it was. The rubble is not in it.
+    std::string brokenState() const;
+    // Breaks it as that text says, and tells nothing of it: no event, no effect and no
+    // rubble. For a building that stands whole, as its scene has just been loaded: given
+    // before it is built, it is kept and put when it is. A chunk that was falling falls
+    // again from where it was, from rest. False, with the reason in the log, when the text
+    // is not such a state, when it is of a building of another number of blocks, or when
+    // something has broken already. An empty text asks for nothing.
+    bool setBrokenState(const std::string& state);
+    // Whether it switched that node off when it was built from pieces: one of the nodes
+    // whose mesh it draws itself from then on. A scene writes such a node as it was.
+    bool tookPiece(const Node& node) const;
+    // Called by the scene before it draws: a chunk that falls is put where it is between
+    // the last two ticks of the physics (PhysicsWorld::compoundDrawPose), as the node of a
+    // body is. After `update` and until then it is where the last tick left it.
+    void placeChunksForDraw();
+
 protected:
     void onDetached() override;
 
@@ -396,6 +418,8 @@ private:
         // Cut: its indices in the mesh, for each part.
         std::vector<std::uint32_t> offsets;
         std::vector<std::uint32_t> counts;
+        // `moved` as it is drawn: between two ticks while it falls (placeChunksForDraw).
+        Matrix4 drawn = Matrix4::identity();
     };
 
     void finishBlocks();
@@ -562,6 +586,18 @@ private:
     std::weak_ptr<void> m_effectSceneAlive;
     // Appended. The boxes wakeChunks was given while the node was not active.
     std::vector<std::pair<vector3, vector3>> m_wakeLater;
+    // Appended. A state given before it was built (setBrokenState), put when it is.
+    std::string m_brokenPending;
+    bool applyBroken(const std::string& state);
+    // Appended. While a state is being put: what goes leaves no rubble.
+    bool m_restoring = false;
+    // Appended. A state was put: what it left without support is seen to by the next
+    // update, once there is a world for it to fall in.
+    bool m_settleRestored = false;
+    // Appended. The nodes it switched off when it was built from pieces. Only compared.
+    std::unordered_set<const Node*> m_taken;
+    // Appended. Puts the copies of a chunk's blocks where `moved` has the chunk.
+    void placeCopies(const Chunk& chunk, const Matrix4& moved);
 };
 
 } // namespace mh

@@ -33,6 +33,7 @@
 #include "MostlyHarmless/Swarm.h"
 #include "MostlyHarmless/Tilemap.h"
 #include "MostlyHarmless/Texture.h"
+#include "MostlyHarmless/TextureCodec.h"
 #include "MostlyHarmless/Video.h"
 #include "MostlyHarmless/ImageImporter.h"
 #include "MostlyHarmless/UiFont.h"
@@ -14597,6 +14598,173 @@ CaseResult runT66(Session* session)
     }
     keptBehaviours.reset();
     fs::remove_all(dir, ec);
+    return result;
+}
+
+// T67: a normal map in two channels on the GPU (BC5, TextureCodec.h). A wall lit from one
+// side is drawn with a normal map that leans every normal one way, then the other, each as
+// an image, as BC7 blocks and as BC5 blocks. The two leans must light the wall differently,
+// or the map did nothing; and each kind of copy must light it as the image does: the BC5
+// copy has no blue, and the shader works the normal's z out.
+CaseResult runT67(Session* session)
+{
+    CaseResult result;
+    result.id = "T67";
+    if (!needRenderer(session, result))
+    {
+        return result;
+    }
+    mh::RenderSystem& renderer = session->renderer();
+    constexpr float kDt = 1.f / 60.f;
+    // A map of one normal, leaning 37 degrees along the surface's tangent.
+    const auto leaning = [](float x) {
+        mh::Image map;
+        map.width = 64;
+        map.height = 64;
+        map.format = mh::PixelFormat::RGBA8Unorm;
+        map.pixels.resize(64u * 64u * 4u);
+        const float z = std::sqrt(std::max(1.f - x * x, 0.f));
+        for (std::size_t at = 0; at < map.pixels.size(); at += 4)
+        {
+            map.pixels[at] = static_cast<std::uint8_t>(std::lround((x * 0.5f + 0.5f) * 255.f));
+            map.pixels[at + 1] = 128;
+            map.pixels[at + 2] = static_cast<std::uint8_t>(std::lround((z * 0.5f + 0.5f) * 255.f));
+            map.pixels[at + 3] = 255;
+        }
+        return map;
+    };
+    const mh::Image maps[2] = {leaning(-0.6f), leaning(0.6f)};
+    mh::CompressedImage two[2];
+    mh::CompressedImage one[2];
+    bool made = true;
+    for (int lean = 0; lean < 2; ++lean)
+    {
+        made = made && mh::compressImageBc5(maps[lean], two[lean], 1) && mh::compressImageBc7(maps[lean], one[lean], 1);
+    }
+    if (!made)
+    {
+        result.check(false, "maps", "the maps could not be compressed");
+        return result;
+    }
+    if (!renderer.supportsCompressedTextures())
+    {
+        // It is given the image, which the engine reads from the copy with its blue worked out.
+        mh::Image read;
+        const bool decoded = mh::decodeCompressedImage(two[0], read) && read.pixels.size() == maps[0].pixels.size();
+        const int blue = decoded ? read.pixels[2] : 0;
+        result.check(
+            decoded && std::abs(blue - static_cast<int>(maps[0].pixels[2])) <= 3 && renderer.createCompressedTexture(two[0]) == nullptr,
+            "compressed textures",
+            "this renderer samples no compressed texture and is given the image: read from the two-channel copy, its blue is " +
+                std::to_string(blue) + " where the image has " + std::to_string(static_cast<int>(maps[0].pixels[2])));
+        return result;
+    }
+
+    mh::Scene scene;
+    SceneExit guard{&scene, &renderer};
+    scene.lighting().ambient = {0.02f, 0.02f, 0.02f};
+    mh::Camera* eye = addCamera(scene, {0.f, 0.f, 5.f}, 60.f, 50.f);
+    if (!eye)
+    {
+        result.check(false, "scene", "the camera could not be made");
+        return result;
+    }
+    eye->setBackground({0.f, 0.f, 0.f});
+    mh::Node* sunNode = scene.createLightNode(&scene.root(), "Sun");
+    for (const auto& object : sunNode->objects())
+    {
+        if (mh::Light* light = object ? object->asLight() : nullptr)
+        {
+            light->setType(mh::LightType::Directional);
+            light->setCastShadows(false);
+            light->setIntensity(2.f);
+        }
+    }
+    // The box is shaded as if every face looked up, with its tangent along x: the light
+    // comes down from one side of x.
+    sunNode->setEulerDegrees({-45.f, 90.f, 0.f});
+    const std::unique_ptr<mh::Mesh> box = makeBox(0.f);
+    mh::Material paint;
+    prepareLit(paint);
+    paint.setRoughness(1.f);
+    mh::Node* wall = scene.createEmptyNode(&scene.root(), "Wall");
+    wall->setScale({4.f, 4.f, 0.5f});
+    {
+        auto drawn = std::make_unique<mh::GameObject>();
+        drawn->setMesh(box.get());
+        drawn->addMaterial(&paint);
+        wall->attach(std::move(drawn));
+    }
+    // How bright the middle of the picture is with a map on the wall, 0 to 255. -1: no picture.
+    const auto shade = [&](mh::Texture* map) {
+        paint.setNormal(map);
+        for (int i = 0; i < 4; ++i)
+        {
+            session->frame(scene, kDt, true, nullptr);
+        }
+        mh::Image shot;
+        const bool wanted = renderer.requestPresentedCapture();
+        session->frame(scene, kDt, true, nullptr);
+        if (!wanted || !renderer.takePresentedCapture(shot) || shot.empty())
+        {
+            return -1.f;
+        }
+        int sum = 0;
+        for (int dy = -3; dy <= 3; ++dy)
+        {
+            for (int dx = -3; dx <= 3; ++dx)
+            {
+                const std::uint8_t* pixel = &shot.pixels[(static_cast<std::size_t>(shot.height / 2 + dy) * static_cast<std::size_t>(shot.width) +
+                                                          static_cast<std::size_t>(shot.width / 2 + dx)) * 4u];
+                sum += pixel[0] + pixel[1] + pixel[2];
+            }
+        }
+        return static_cast<float>(sum) / (49.f * 3.f);
+    };
+    float image[2] = {-1.f, -1.f};
+    float bc7[2] = {-1.f, -1.f};
+    float bc5[2] = {-1.f, -1.f};
+    bool textures = true;
+    for (int lean = 0; lean < 2; ++lean)
+    {
+        std::unique_ptr<mh::Texture> plain = renderer.createTexture(maps[lean]);
+        std::unique_ptr<mh::Texture> blocks = renderer.createCompressedTexture(one[lean]);
+        std::unique_ptr<mh::Texture> channels = renderer.createCompressedTexture(two[lean]);
+        textures = textures && plain && blocks && channels;
+        if (plain && blocks && channels)
+        {
+            image[lean] = shade(plain.get());
+            bc7[lean] = shade(blocks.get());
+            bc5[lean] = shade(channels.get());
+        }
+        paint.setNormal(nullptr);
+        session->frame(scene, kDt, true, nullptr);
+        renderer.waitIdle();
+        for (mh::Texture* texture : {plain.get(), blocks.get(), channels.get()})
+        {
+            if (texture)
+            {
+                renderer.forgetTexture(texture);
+            }
+        }
+    }
+    result.extra["imageLeft"] = image[0];
+    result.extra["imageRight"] = image[1];
+    result.extra["bc5Left"] = bc5[0];
+    result.extra["bc5Right"] = bc5[1];
+    result.check(textures && image[0] >= 0.f && image[1] >= 0.f, "textures", "the six textures were made and the wall was drawn with each");
+    result.check(
+        std::fabs(image[0] - image[1]) > 40.f,
+        "the map matters",
+        "the wall is " + num(image[0]) + " bright with the map leaning one way and " + num(image[1]) + " with it leaning the other");
+    result.check(
+        std::fabs(bc5[0] - image[0]) < 6.f && std::fabs(bc5[1] - image[1]) < 6.f,
+        "two channels",
+        "as BC5 blocks it is " + num(bc5[0]) + " and " + num(bc5[1]) + " bright, as the image " + num(image[0]) + " and " + num(image[1]));
+    result.check(
+        std::fabs(bc7[0] - image[0]) < 6.f && std::fabs(bc7[1] - image[1]) < 6.f,
+        "four channels",
+        "as BC7 blocks it is " + num(bc7[0]) + " and " + num(bc7[1]) + " bright");
     return result;
 }
 

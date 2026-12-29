@@ -1,20 +1,33 @@
-#include "MaterialUse.h"
+#include "AssetUse.h"
 
 #include "ProjectLibrary.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 
 namespace
 {
 
-bool isText(const nlohmann::json& value, const std::string& text)
+// What is looked for: a material by its id, or a mesh by any of the ids it goes by.
+struct Wanted
 {
-    return value.is_string() && value.get_ref<const std::string&>() == text;
+    bool mesh = false;
+    const std::vector<std::string>* ids = nullptr;
+};
+
+bool isText(const nlohmann::json& value, const Wanted& wanted)
+{
+    if (!value.is_string())
+    {
+        return false;
+    }
+    const std::string& text = value.get_ref<const std::string&>();
+    return std::find(wanted.ids->begin(), wanted.ids->end(), text) != wanted.ids->end();
 }
 
-bool listHolds(const nlohmann::json& list, const std::string& text)
+bool listHolds(const nlohmann::json& list, const Wanted& wanted)
 {
     if (!list.is_array())
     {
@@ -22,7 +35,7 @@ bool listHolds(const nlohmann::json& list, const std::string& text)
     }
     for (const auto& entry : list)
     {
-        if (isText(entry, text))
+        if (isText(entry, wanted))
         {
             return true;
         }
@@ -30,28 +43,51 @@ bool listHolds(const nlohmann::json& list, const std::string& text)
     return false;
 }
 
-// The keys a component writes a material's id under. A list of them is "materials".
-bool isMaterialKey(const std::string& key)
+// The keys a component writes the id under: a material's, or a mesh's.
+bool isNamingKey(const std::string& key, const Wanted& wanted)
 {
-    return key == "material" || key == "insideMaterial";
+    return wanted.mesh ? key == "mesh" : key == "material" || key == "insideMaterial";
 }
 
-bool changesNameMaterial(const nlohmann::json& changes, const std::string& id);
+// The key of a list of ids: a mesh's slots, or a swarm's other models, each of which is a
+// mesh's id or a component of its own with a mesh and a material.
+bool isListKey(const std::string& key, const Wanted& wanted)
+{
+    return wanted.mesh ? key == "variants" : key == "materials";
+}
+
+// {"type": "mesh", "id": ...}: the object that draws a mesh names it by "id".
+bool isMeshObject(const nlohmann::json& object)
+{
+    if (!object.is_object() || !object.contains("type") || !object["type"].is_string())
+    {
+        return false;
+    }
+    std::string type = object["type"].get<std::string>();
+    std::transform(type.begin(), type.end(), type.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return type == "mesh";
+}
+
+bool changesName(const nlohmann::json& changes, const Wanted& wanted);
 
 // A component, or anything inside one: a swarm's other models are objects in a list. Or a
 // node with what is under it, when a linked instance added one.
-bool valueNamesMaterial(const nlohmann::json& value, const std::string& id)
+bool valueNames(const nlohmann::json& value, const Wanted& wanted)
 {
     if (value.is_object())
     {
+        if (wanted.mesh && isMeshObject(value) && value.contains("id") && isText(value["id"], wanted))
+        {
+            return true;
+        }
         for (auto it = value.begin(); it != value.end(); ++it)
         {
             const nlohmann::json& held = it.value();
-            if (isMaterialKey(it.key()) && isText(held, id))
+            if (isNamingKey(it.key(), wanted) && isText(held, wanted))
             {
                 return true;
             }
-            if (it.key() == "materials" && listHolds(held, id))
+            if (isListKey(it.key(), wanted) && listHolds(held, wanted))
             {
                 return true;
             }
@@ -63,13 +99,13 @@ bool valueNamesMaterial(const nlohmann::json& value, const std::string& id)
             // A linked instance in here: what it changed, each with a path and a value.
             if (it.key() == "overrides" && held.is_array())
             {
-                if (changesNameMaterial(held, id))
+                if (changesName(held, wanted))
                 {
                     return true;
                 }
                 continue;
             }
-            if (held.is_structured() && valueNamesMaterial(held, id))
+            if (held.is_structured() && valueNames(held, wanted))
             {
                 return true;
             }
@@ -79,7 +115,7 @@ bool valueNamesMaterial(const nlohmann::json& value, const std::string& id)
     {
         for (const auto& entry : value)
         {
-            if (entry.is_structured() && valueNamesMaterial(entry, id))
+            if (entry.is_structured() && valueNames(entry, wanted))
             {
                 return true;
             }
@@ -113,7 +149,7 @@ std::vector<std::string> pointerNames(const std::string& path)
 
 // One change of a linked instance: {"path": a JSON pointer into the prefab's node, "value"}.
 // A change that takes something out has no value.
-bool overrideNamesMaterial(const nlohmann::json& op, const std::string& id)
+bool overrideNames(const nlohmann::json& op, const Wanted& wanted)
 {
     if (!op.is_object() || !op.contains("value") || !op.contains("path") || !op["path"].is_string())
     {
@@ -129,39 +165,44 @@ bool overrideNamesMaterial(const nlohmann::json& op, const std::string& id)
     const std::string& last = names.back();
     // A change to what a linked instance further in had changed: the whole list of its
     // changes, one of them, or the value of one. That last comes without the path that says
-    // what it is the value of, so the material's id in it counts whatever it is.
+    // what it is the value of, so the id in it counts whatever it is.
     const std::size_t count = names.size();
     if (last == "overrides")
     {
-        return changesNameMaterial(value, id);
+        return changesName(value, wanted);
     }
     if (count >= 2 && names[count - 2] == "overrides" && isIndex(last))
     {
-        return overrideNamesMaterial(value, id);
+        return overrideNames(value, wanted);
     }
     if (count >= 3 && last == "value" && names[count - 3] == "overrides" && isIndex(names[count - 2]))
     {
-        return isText(value, id) || listHolds(value, id) || (value.is_structured() && valueNamesMaterial(value, id));
+        return isText(value, wanted) || listHolds(value, wanted) || (value.is_structured() && valueNames(value, wanted));
     }
     if (value.is_string())
     {
-        if (!isText(value, id))
+        if (!isText(value, wanted))
         {
             return false;
         }
-        // A material of its own, or one entry of a list of them.
-        return isMaterialKey(last) || (isIndex(last) && names.size() >= 2 && names[names.size() - 2] == "materials");
+        // The id under its own key, or one entry of a list of them.
+        if (isNamingKey(last, wanted) || (isIndex(last) && count >= 2 && isListKey(names[count - 2], wanted)))
+        {
+            return true;
+        }
+        // The "id" of one of the prefab's objects: the mesh an object draws.
+        return wanted.mesh && last == "id" && count >= 3 && isIndex(names[count - 2]) && names[count - 3] == "objects";
     }
-    if (last == "materials" && listHolds(value, id))
+    if (isListKey(last, wanted) && listHolds(value, wanted))
     {
         return true;
     }
     // Something whole that was added: a component, a node with what is under it.
-    return value.is_structured() && valueNamesMaterial(value, id);
+    return value.is_structured() && valueNames(value, wanted);
 }
 
 // The changes a linked instance holds.
-bool changesNameMaterial(const nlohmann::json& changes, const std::string& id)
+bool changesName(const nlohmann::json& changes, const Wanted& wanted)
 {
     if (!changes.is_array())
     {
@@ -169,7 +210,7 @@ bool changesNameMaterial(const nlohmann::json& changes, const std::string& id)
     }
     for (const auto& op : changes)
     {
-        if (overrideNamesMaterial(op, id))
+        if (overrideNames(op, wanted))
         {
             return true;
         }
@@ -177,30 +218,24 @@ bool changesNameMaterial(const nlohmann::json& changes, const std::string& id)
     return false;
 }
 
-bool nodeItselfNamesMaterial(const nlohmann::json& node, const std::string& id)
+bool nodeItselfNames(const nlohmann::json& node, const Wanted& wanted)
 {
     if (node.contains("objects") && node["objects"].is_array())
     {
         for (const auto& object : node["objects"])
         {
-            if (valueNamesMaterial(object, id))
+            if (valueNames(object, wanted))
             {
                 return true;
             }
         }
     }
-    return node.contains("overrides") && changesNameMaterial(node["overrides"], id);
+    return node.contains("overrides") && changesName(node["overrides"], wanted);
 }
 
-} // namespace
-
-void materialUsersInNodes(
-    const nlohmann::json& node,
-    const std::string& materialId,
-    const std::string& above,
-    std::vector<std::string>& users)
+void usersInNodes(const nlohmann::json& node, const Wanted& wanted, const std::string& above, std::vector<std::string>& users)
 {
-    if (!node.is_object() || materialId.empty())
+    if (!node.is_object())
     {
         return;
     }
@@ -213,7 +248,7 @@ void materialUsersInNodes(
     {
         path += node["name"].get_ref<const std::string&>();
     }
-    if (nodeItselfNamesMaterial(node, materialId))
+    if (nodeItselfNames(node, wanted))
     {
         users.push_back(path);
     }
@@ -221,9 +256,25 @@ void materialUsersInNodes(
     {
         for (const auto& child : node["children"])
         {
-            materialUsersInNodes(child, materialId, path, users);
+            usersInNodes(child, wanted, path, users);
         }
     }
+}
+
+} // namespace
+
+void materialUsersInNodes(
+    const nlohmann::json& node,
+    const std::string& materialId,
+    const std::string& above,
+    std::vector<std::string>& users)
+{
+    if (materialId.empty())
+    {
+        return;
+    }
+    const std::vector<std::string> ids{materialId};
+    usersInNodes(node, Wanted{false, &ids}, above, users);
 }
 
 std::vector<std::string> materialUsersInLibrary(const std::vector<LibraryAsset>& assets, const std::string& materialId)
@@ -254,4 +305,42 @@ std::vector<std::string> materialUsersInLibrary(const std::vector<LibraryAsset>&
         }
     }
     return users;
+}
+
+std::vector<std::string> meshIdsOf(const LibraryAsset& mesh)
+{
+    std::vector<std::string> ids;
+    if (!mesh.id.empty())
+    {
+        ids.push_back(mesh.id);
+    }
+    for (const LibraryPart& part : mesh.parts)
+    {
+        if (!part.meshId.empty() && std::find(ids.begin(), ids.end(), part.meshId) == ids.end())
+        {
+            ids.push_back(part.meshId);
+        }
+    }
+    return ids;
+}
+
+void meshUsersInNodes(
+    const nlohmann::json& node,
+    const std::vector<std::string>& meshIds,
+    const std::string& above,
+    std::vector<std::string>& users)
+{
+    std::vector<std::string> ids;
+    for (const std::string& id : meshIds)
+    {
+        if (!id.empty())
+        {
+            ids.push_back(id);
+        }
+    }
+    if (ids.empty())
+    {
+        return;
+    }
+    usersInNodes(node, Wanted{true, &ids}, above, users);
 }

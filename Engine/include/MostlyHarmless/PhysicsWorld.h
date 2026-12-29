@@ -346,6 +346,10 @@ public:
     bool compoundAlive(std::uint32_t id) const;
     // Where it is and how it is turned after the last tick. False for an id that is not alive.
     bool compoundPose(std::uint32_t id, vector3& position, quaternion& rotation) const;
+    // Where it is drawn: for a dynamic compound, between where it was before the last tick
+    // and after it, by how far the frame is into the next one, as publishRenderPoses gives a
+    // node's. The same as compoundPose for the others, and while the world does not simulate.
+    bool compoundDrawPose(std::uint32_t id, vector3& position, quaternion& rotation) const;
     // Dynamic compounds. False, and nothing done, for the others.
     bool compoundVelocity(std::uint32_t id, vector3& linear, vector3& angular) const;
     bool setCompoundVelocity(std::uint32_t id, const vector3& linear, const vector3& angular);

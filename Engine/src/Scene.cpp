@@ -3168,6 +3168,11 @@ MH_SCENE_NOINLINE bool loadDestructibleObject(
     made->setLayer(layerOf("layer", made->layer()));
     made->setChunkLayer(layerOf("chunkLayer", made->chunkLayer()));
     made->setSmallChunkLayer(layerOf("smallChunkLayer", made->smallChunkLayer()));
+    // What had broken when the scene was written: put when the destructible is built.
+    if (json.contains("broken") && json["broken"].is_object())
+    {
+        made->setBrokenState(json["broken"].dump());
+    }
     node.attach(std::move(made));
     return true;
 }
@@ -6433,7 +6438,8 @@ nlohmann::json writeNodeObject(
 
     if (const Destructible* destructible = object.asDestructible())
     {
-        // What it is made of and how it holds. What has broken is the game's, not the file's.
+        // What it is made of and how it holds, and what has broken, when something has: a
+        // scene written while it runs is read as broken as it was.
         json["type"] = "destructible";
         json["source"] = destructible->source() == DestructibleSource::Cut ? "cut" : "pieces";
         if (!destructible->meshId().empty())
@@ -6503,6 +6509,15 @@ nlohmann::json writeNodeObject(
         {
             json["smallChunkMass"] = jsonNumber(destructible->smallChunkMass());
             json["smallChunkLayer"] = destructible->smallChunkLayer();
+        }
+        const std::string broken = destructible->brokenState();
+        if (!broken.empty())
+        {
+            nlohmann::json state = nlohmann::json::parse(broken, nullptr, false);
+            if (state.is_object())
+            {
+                json["broken"] = std::move(state);
+            }
         }
         return json;
     }
@@ -7602,6 +7617,25 @@ nlohmann::json writeNodeObject(
     return nlohmann::json();
 }
 
+// A piece that a destructible above it took to draw and to hold itself when it was built
+// was switched off by it, not by whoever made the scene: it is written as it was, so the
+// scene read again has its pieces to build from.
+bool takenByDestructible(const Node& node)
+{
+    for (const Node* above = node.parent(); above; above = above->parent())
+    {
+        for (const auto& object : above->objects())
+        {
+            const Destructible* destructible = object ? object->asDestructible() : nullptr;
+            if (destructible && destructible->tookPiece(node))
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 nlohmann::json writeNode(
     const Node& node,
     const std::unordered_map<const Mesh*, std::string>& meshIds,
@@ -7623,7 +7657,7 @@ nlohmann::json writeNode(
     {
         json["scale"] = jsonVec3(node.scale());
     }
-    if (!node.active())
+    if (!node.active() && !takenByDestructible(node))
     {
         json["active"] = false;
     }
@@ -14360,6 +14394,8 @@ void Scene::submitEffects(RenderSystem& renderSystem)
           Destructible* destructible = object.asDestructible();
           if (destructible)
           {
+              // Its falling chunks, where they are between the last two physics ticks.
+              destructible->placeChunksForDraw();
               // Where the scene's rubble has to know the ground: round every destructible.
               vector3 middle;
               float reach = 0.f;

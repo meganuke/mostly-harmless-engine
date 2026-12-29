@@ -64,7 +64,7 @@ It prints `EngineTests passed` or the checks that failed. Add a test to
 prints `AgentTests passed`, and its tests are in `Editor/tests/AgentTests.cpp`.
 
 `build/bin/Debug/EditorTests.exe` does the same for the editor's own pieces that need neither
-its window nor the engine: who uses a material (`MaterialUse`), the connection to a running
+its window nor the engine: who uses a material or a mesh (`AssetUse`), the connection to a running
 game (`RemoteDebugLink`) and the agent panel's two windows (`AgentPanel`), which it draws with
 no window and no GPU (`Editor/tests/UiHarness`) against the simulated agent of `AgentTests`.
 It prints `EditorTests passed`, and its tests are in `Editor/tests/EditorTests.cpp`.
