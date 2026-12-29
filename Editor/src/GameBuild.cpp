@@ -498,9 +498,36 @@ std::string canonicalRendererName(std::string name)
     return "opengl";
 }
 
+// The "graphics" block of a project as the game reads it on one platform: what
+// "graphics.platforms" has for that platform over the project's own values, put together as
+// the engine does (mh::platformGraphicsJson). Null when the project has no such block.
+nlohmann::json platformGraphicsOf(const std::filesystem::path& projectRoot, const std::string& platform)
+{
+    std::ifstream file(projectRoot / "project.json");
+    if (!file)
+    {
+        return nullptr;
+    }
+    try
+    {
+        nlohmann::json json;
+        file >> json;
+        if (!json.is_object() || !json.contains("graphics") || !json["graphics"].is_object())
+        {
+            return nullptr;
+        }
+        return nlohmann::json::parse(mh::platformGraphicsJson(json["graphics"].dump(), platform));
+    }
+    catch (const std::exception&)
+    {
+        return nullptr;
+    }
+}
+
+// The renderer a package for this platform starts with: the project's, or the platform's own.
 std::string readRendererName(const std::filesystem::path& projectRoot, const std::filesystem::path& gameDir)
 {
-    auto fromFile = [](const std::filesystem::path& path, const char* objectKey) -> std::string {
+    auto fromFile = [](const std::filesystem::path& path) -> std::string {
         std::ifstream file(path);
         if (!file)
         {
@@ -510,24 +537,11 @@ std::string readRendererName(const std::filesystem::path& projectRoot, const std
         {
             nlohmann::json json;
             file >> json;
-            if (!json.is_object())
+            if (!json.is_object() || !json.contains("renderer") || !json["renderer"].is_string())
             {
                 return {};
             }
-            const nlohmann::json* source = &json;
-            if (objectKey != nullptr)
-            {
-                if (!json.contains(objectKey) || !json[objectKey].is_object())
-                {
-                    return {};
-                }
-                source = &json[objectKey];
-            }
-            if (!source->contains("renderer") || !(*source)["renderer"].is_string())
-            {
-                return {};
-            }
-            return (*source)["renderer"].get<std::string>();
+            return json["renderer"].get<std::string>();
         }
         catch (const std::exception&)
         {
@@ -535,12 +549,14 @@ std::string readRendererName(const std::filesystem::path& projectRoot, const std
         }
     };
 
-    const std::string project = fromFile(projectRoot / "project.json", "graphics");
+    const nlohmann::json graphics = platformGraphicsOf(projectRoot, mh::graphicsPlatform());
+    const std::string project =
+        graphics.is_object() && graphics.contains("renderer") && graphics["renderer"].is_string() ? graphics["renderer"].get<std::string>() : std::string();
     if (!project.empty())
     {
         return canonicalRendererName(project);
     }
-    const std::string engine = fromFile(gameDir / "engine.json", nullptr);
+    const std::string engine = fromFile(gameDir / "engine.json");
     if (!engine.empty())
     {
         return canonicalRendererName(engine);
@@ -1190,21 +1206,15 @@ struct ProjectWindow
 ProjectWindow readProjectWindow(const std::filesystem::path& projectRoot)
 {
     ProjectWindow out;
-    std::ifstream file(projectRoot / "project.json");
-    if (!file)
-    {
-        return out;
-    }
     try
     {
-        nlohmann::json json;
-        file >> json;
-        if (!json.is_object() || !json.contains("graphics") || !json["graphics"].is_object() ||
-            !json["graphics"].contains("window") || !json["graphics"]["window"].is_object())
+        // As this platform has it: a size or a full screen of its own over the project's.
+        const nlohmann::json graphics = platformGraphicsOf(projectRoot, mh::graphicsPlatform());
+        if (!graphics.is_object() || !graphics.contains("window") || !graphics["window"].is_object())
         {
             return out;
         }
-        const auto& window = json["graphics"]["window"];
+        const auto& window = graphics["window"];
         if (window.contains("title") && window["title"].is_string())
         {
             out.title = window["title"].get<std::string>();
@@ -2460,7 +2470,8 @@ bool readWebPageFields(
         }
         if (json.contains("graphics") && json["graphics"].is_object())
         {
-            const auto& graphics = json["graphics"];
+            // As the web has it: a size of its own for the page's picture over the project's.
+            const nlohmann::json graphics = nlohmann::json::parse(mh::platformGraphicsJson(json["graphics"].dump(), "web"));
             if (graphics.contains("window") && graphics["window"].is_object()
                 && graphics["window"].contains("title") && graphics["window"]["title"].is_string())
             {
@@ -2560,6 +2571,15 @@ bool forceWebGpuRenderer(const std::filesystem::path& projectJson, std::string& 
         json["graphics"] = nlohmann::json::object();
     }
     json["graphics"]["renderer"] = "webgpu";
+    // And nothing of the web's own says otherwise.
+    {
+        nlohmann::json& graphics = json["graphics"];
+        if (graphics.contains("platforms") && graphics["platforms"].is_object() && graphics["platforms"].contains("web") &&
+            graphics["platforms"]["web"].is_object())
+        {
+            graphics["platforms"]["web"].erase("renderer");
+        }
+    }
     std::ofstream out(projectJson, std::ios::binary | std::ios::trunc);
     if (!out)
     {

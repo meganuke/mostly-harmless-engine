@@ -239,7 +239,7 @@ The project is kept one way, images or compressed copies, and that is what Play 
 | `graphics.platforms.<platform>.textureCompression` | `none`, `bc7` | What a package for that platform carries: the images, or the compressed copies. Missing: as the project. |
 | `graphics.platforms.<platform>.maxTextureSize` | 0, or 16 to 16384 | The limit for that platform alone. Missing: the project's. |
 
-The platforms are `windows`, `mac`, `linux` and `web`. Project Settings → Graphics has them under "Textures for each platform", for the computer the editor runs on and for the web, and `set_build_settings` writes them (`guide(topic="build")`).
+The platforms are `windows`, `mac`, `linux` and `web`. Project Settings → Graphics has them under "For each platform", for the computer the editor runs on and for the web, and `set_build_settings` writes them. A platform has a renderer, a window size and quality settings of its own in the same block: `guide(topic="build")`, "Graphics for each platform".
 
 - `none` for a platform, in a project kept as `bc7`: each compressed copy in the package gives way to its image. An image that has an original in `Source` is cooked again from it, as `Restore images from Source` does; one that has none is decoded from the copy.
 - `bc7` for a platform, in a project that is not compressed: the textures are compressed in the package at each build, which takes as long as compressing the project does.

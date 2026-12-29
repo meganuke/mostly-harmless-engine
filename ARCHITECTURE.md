@@ -37,6 +37,8 @@ The runtime backend is chosen from `Game/engine.json` (`opengl`, `vulkan`, or `w
 
 A packaged game prefers a `graphics` block in `project.json`. `BaseGame` loads `engine.json` beside the executable first, then overlays the project graphics from `contentDir()/project.json` when that block exists. A project without `graphics`, or a bare `Game.exe`, runs on the `engine.json` values.
 
+What the block's `platforms` has under the name of the platform the game runs on (`graphicsPlatform()`: `windows`, `mac`, `linux`, `web`) goes over the block's own values before it is read: key by key, and the keys of `window` and `lod` one by one (`platformGraphicsJson`, `Config.cpp`). The same function gives the editor's packager the block as a platform reads it, so `engine.json`, the shaders a package carries and the size of a web page's picture come from the same values the game will read. The editor checks what a platform may have of its own (`checkPlatformGraphics`, `Editor/src/ProjectLibrary.cpp`): not a `renderer` for the web, and not the window's title.
+
 | Key | Values | Missing key | Notes |
 | --- | --- | --- | --- |
 | renderer | `opengl`, `vulkan`, `webgpu` | `engine.json` value | |
@@ -49,7 +51,7 @@ A packaged game prefers a `graphics` block in `project.json`. `BaseGame` loads `
 | `normalMapCompression` | `bc7`, `bc5` | `bc7` | With `bc5`, and `textureCompression` `bc7`, the compressed copy of a normal map is BC5. Read by the editor's compressor alone. See Compressed textures. |
 | `compressedUiSheets` | `true`, `false` | `false` | The game loads the compressed copy of a UI atlas's image when one made from it lies beside it. See Compressed textures. |
 | `maxTextureSize` | 0, 16 to 16384 | 0 | The longest side of a material texture in a package. Read by the editor's packager alone. See Compressed textures. |
-| `platforms` | an object by platform | none | What a platform has of its own: `textureCompression` and `maxTextureSize`. See Compressed textures. |
+| `platforms` | an object by platform | none | What the game has of its own on a platform: keys of this block. For the textures, see Compressed textures. |
 
 `debugGBuffer` stays in `engine.json`, not in the project block.
 
@@ -387,7 +389,7 @@ Limits:
 What a platform has of its own:
 
 - `graphics.platforms.<platform>` (`windows`, `mac`, `linux`, `web`) holds a `textureCompression` and a `maxTextureSize` for that platform's package, over the project's own `textureCompression` and `graphics.maxTextureSize`.
-- `applyProjectGraphics` puts the `textureCompression` of the platform it runs on (`graphicsPlatform()`) over the project's before it reads the block, so a game loads the copy of an image that is in the package with it as its platform says.
+- `applyProjectGraphics` puts what the platform it runs on has of its own over the project's before it reads the block (see Project graphics), `textureCompression` among it, so a game loads the copy of an image that is in the package with it as its platform says.
 - The rest is the packager's, on the copy of the project a package is made of (`applyPackageTextures`, `Editor/src/TextureCompress.cpp`), after the copy and before the content is packed. The project is only read.
 - `none` of its own: each compressed copy in the package is replaced by its image, cooked from the original `project.json` records in `Source` (`cookImageFile`) or, with none, decoded from the copy's level of the size asked for (`dropCompressedLevels`, `decodeCompressedImage`).
 - `bc7` of its own in a project that is not compressed: `compressProjectTextures` runs on the package.

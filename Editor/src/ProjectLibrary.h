@@ -98,21 +98,24 @@ struct ProjectBuildSettings
 };
 
 // What one platform has of its own in the project's graphics (project.json
-// "graphics.platforms.<name>"). A member that is not set leaves the project's value.
+// "graphics.platforms.<name>"): keys of the graphics block, with the values that platform
+// goes by in place of the project's. A key that is not there leaves the project's value.
 struct ProjectPlatformGraphics
 {
-    // "" (the project's), "none" or "bc7". What a package for the platform carries of the
-    // textures of materials: the images, or their compressed copies.
-    std::string textureCompression;
-    // -1 (the project's), 0 (no limit) or the longest side in pixels of a material texture
-    // in a package for the platform.
-    int maxTextureSize = -1;
+    // The JSON text of that object, as checkPlatformGraphics takes it. Empty: nothing.
+    std::string own;
 
-    bool empty() const { return textureCompression.empty() && maxTextureSize < 0; }
+    bool empty() const;
 };
 
 // The names "graphics.platforms" takes: one for each kind of package.
 bool isGraphicsPlatform(const std::string& name);
+// Whether `own`, the JSON text of an object, is what that platform may have of its own, and
+// what is wrong with it when it is not. A platform has a renderer (not the web, which draws
+// with WebGPU), a window's width, height and fullscreen (the title is the game's),
+// indirectBounces, antiAliasing, renderScale, shadowQuality, lod, textureCompression,
+// maxTextureSize and compressedUiSheets, each as the graphics block has it.
+bool checkPlatformGraphics(const std::string& platform, const std::string& own, std::string& error);
 // 0, or a size in pixels a package's textures can be held to.
 bool validMaxTextureSize(int size);
 
@@ -157,9 +160,9 @@ struct ProjectGraphics
     // "web"). One with nothing of its own is not kept.
     std::map<std::string, ProjectPlatformGraphics> platforms;
 
-    // What a package for that platform goes by: the platform's own value, or the project's.
-    std::string textureCompressionFor(const std::string& platform) const;
-    int maxTextureSizeFor(const std::string& platform) const;
+    // The graphics a game on that platform goes by: the project's, with what the platform
+    // has of its own over them, as the engine reads the block (mh::platformGraphicsJson).
+    ProjectGraphics forPlatform(const std::string& platform) const;
 };
 
 class ProjectLibrary

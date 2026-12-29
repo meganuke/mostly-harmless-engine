@@ -5061,47 +5061,251 @@ std::string textureSizeLabel(int size)
 }
 } // namespace
 
-void Editor::drawPlatformTextureSettings(const char* platform, const char* title)
+void Editor::drawPlatformGraphicsSettings(const char* platform, const char* title)
 {
-    ProjectPlatformGraphics own;
+    // What the platform has of its own, as project.json has it: keys of the graphics block.
+    nlohmann::json own = nlohmann::json::object();
     const auto found = m_graphicsPlatforms.find(platform);
     if (found != m_graphicsPlatforms.end())
     {
-        own = found->second;
+        nlohmann::json kept = nlohmann::json::parse(found->second.own, nullptr, false);
+        if (kept.is_object())
+        {
+            own = std::move(kept);
+        }
     }
+    const bool web = std::string(platform) == "web";
     bool changed = false;
     ImGui::PushID(platform);
-    ImGui::TextUnformatted(title);
-    ImGui::Indent();
-    // The first choice of each is the project's own value, which is named beside it.
-    const std::string projectCompression = std::string("as the project (") + (m_graphicsTextureCompression == 1 ? "bc7" : "none") + ")";
-    const char* compressionItems[] = {projectCompression.c_str(), "none", "bc7"};
-    int compression = own.textureCompression == "none" ? 1 : (own.textureCompression == "bc7" ? 2 : 0);
-    if (ImGui::Combo("Texture compression", &compression, compressionItems, 3))
-    {
-        own.textureCompression = compression == 1 ? "none" : (compression == 2 ? "bc7" : "");
-        changed = true;
-    }
-    const std::string projectSize = "as the project (" + textureSizeLabel(m_graphicsMaxTextureSize) + ")";
-    const std::string shown = own.maxTextureSize < 0 ? projectSize : textureSizeLabel(own.maxTextureSize);
-    if (ImGui::BeginCombo("Largest texture", shown.c_str()))
-    {
-        if (ImGui::Selectable(projectSize.c_str(), own.maxTextureSize < 0))
+    ImGui::SeparatorText(title);
+    // A value the platform has of its own is ticked. One that is not ticked shows the
+    // project's, greyed. `has` comes back as the tick box is left.
+    const auto tick = [&](const char* id, bool has) {
+        bool ticked = has;
+        ImGui::Checkbox(id, &ticked);
+        if (ImGui::IsItemHovered())
         {
-            own.maxTextureSize = -1;
+            ImGui::SetTooltip("Ticked: this platform has a value of its own.\nNot ticked: it goes by the project's, shown here.");
+        }
+        ImGui::SameLine();
+        return ticked;
+    };
+    const auto text = [](const nlohmann::json& object, const char* key) {
+        return object.contains(key) && object[key].is_string() ? object[key].get<std::string>() : std::string();
+    };
+    if (!own.contains("window") || !own["window"].is_object())
+    {
+        own.erase("window");
+    }
+    const auto ownWindow = [&](const char* key) { return own.contains("window") && own["window"].contains(key); };
+
+    if (!web)
+    {
+        const bool has = own.contains("renderer");
+        const bool ticked = tick("##ownRenderer", has);
+        // A renderer the list does not offer (webgpu, written by hand) is kept until one is chosen.
+        const std::string named = text(own, "renderer");
+        int index = has ? (named == "vulkan" ? 1 : 0) : m_graphicsRendererIndex;
+        const char* rendererItems[] = {"opengl", "vulkan"};
+        const std::string shown = has && named != "opengl" && named != "vulkan" ? named : rendererItems[index];
+        ImGui::BeginDisabled(!ticked);
+        if (ImGui::BeginCombo("Renderer", shown.c_str()))
+        {
+            for (int i = 0; i < 2; ++i)
+            {
+                if (ImGui::Selectable(rendererItems[i], shown == rendererItems[i]))
+                {
+                    own["renderer"] = rendererItems[i];
+                    changed = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+        if (ticked != has)
+        {
+            if (ticked)
+            {
+                own["renderer"] = rendererItems[index];
+            }
+            else
+            {
+                own.erase("renderer");
+            }
             changed = true;
         }
-        for (const int size : kTextureSizeChoices)
+    }
+    {
+        const bool has = ownWindow("width") || ownWindow("height");
+        const bool ticked = tick("##ownSize", has);
+        int size[2] = {
+            ownWindow("width") && own["window"]["width"].is_number_integer() ? own["window"]["width"].get<int>() : m_graphicsWidth,
+            ownWindow("height") && own["window"]["height"].is_number_integer() ? own["window"]["height"].get<int>() : m_graphicsHeight};
+        ImGui::BeginDisabled(!ticked);
+        const bool edited = ImGui::InputInt2(web ? "Size of the page's picture" : "Window size", size);
+        ImGui::EndDisabled();
+        if (ticked && (edited || !has))
         {
-            if (ImGui::Selectable(textureSizeLabel(size).c_str(), own.maxTextureSize == size))
+            own["window"]["width"] = std::clamp(size[0], 1, 16384);
+            own["window"]["height"] = std::clamp(size[1], 1, 16384);
+            changed = true;
+        }
+        else if (!ticked && has)
+        {
+            own["window"].erase("width");
+            own["window"].erase("height");
+            changed = true;
+        }
+    }
+    if (!web)
+    {
+        const bool has = ownWindow("fullscreen");
+        const bool ticked = tick("##ownFullscreen", has);
+        bool fullscreen = has && own["window"]["fullscreen"].is_boolean() ? own["window"]["fullscreen"].get<bool>() : m_graphicsFullscreen;
+        ImGui::BeginDisabled(!ticked);
+        const bool edited = ImGui::Checkbox("Fullscreen", &fullscreen);
+        ImGui::EndDisabled();
+        if (ticked && (edited || !has))
+        {
+            own["window"]["fullscreen"] = fullscreen;
+            changed = true;
+        }
+        else if (!ticked && has)
+        {
+            own["window"].erase("fullscreen");
+            changed = true;
+        }
+    }
+    if (own.contains("window") && own["window"].empty())
+    {
+        own.erase("window");
+    }
+    {
+        const bool has = own.contains("antiAliasing");
+        const bool ticked = tick("##ownAntiAliasing", has);
+        int index = has ? antiAliasingIndex(text(own, "antiAliasing")) : m_graphicsAntiAliasing;
+        ImGui::BeginDisabled(!ticked);
+        const bool edited = ImGui::Combo("Anti-aliasing", &index, kAntiAliasingNames, 3);
+        ImGui::EndDisabled();
+        if (ticked && (edited || !has))
+        {
+            own["antiAliasing"] = kAntiAliasingNames[index >= 0 && index < 3 ? index : 0];
+            changed = true;
+        }
+        else if (!ticked && has)
+        {
+            own.erase("antiAliasing");
+            changed = true;
+        }
+    }
+    {
+        const bool has = own.contains("renderScale");
+        const bool ticked = tick("##ownRenderScale", has);
+        float scale = has && own["renderScale"].is_number() ? mh::clampRenderScale(own["renderScale"].get<float>()) : m_graphicsRenderScale;
+        ImGui::BeginDisabled(!ticked);
+        const bool edited = ImGui::SliderFloat("Render scale", &scale, mh::kRenderScaleMin, mh::kRenderScaleMax, "%.2f");
+        ImGui::EndDisabled();
+        if (ticked && (edited || !has))
+        {
+            // Two decimals: what the slider shows.
+            own["renderScale"] = std::round(static_cast<double>(mh::clampRenderScale(scale)) * 100.0) / 100.0;
+            changed = true;
+        }
+        else if (!ticked && has)
+        {
+            own.erase("renderScale");
+            changed = true;
+        }
+    }
+    {
+        const bool has = own.contains("shadowQuality");
+        const bool ticked = tick("##ownShadowQuality", has);
+        mh::ShadowQuality quality = static_cast<mh::ShadowQuality>(m_graphicsShadowQuality);
+        if (has)
+        {
+            mh::shadowQualityFromText(text(own, "shadowQuality"), quality);
+        }
+        int index = static_cast<int>(quality);
+        const char* shadowQualityItems[] = {"low", "medium", "high"};
+        ImGui::BeginDisabled(!ticked);
+        const bool edited = ImGui::Combo("Shadow quality", &index, shadowQualityItems, 3);
+        ImGui::EndDisabled();
+        if (ticked && (edited || !has))
+        {
+            own["shadowQuality"] = mh::shadowQualityText(static_cast<mh::ShadowQuality>(index >= 0 && index < 3 ? index : 2));
+            changed = true;
+        }
+        else if (!ticked && has)
+        {
+            own.erase("shadowQuality");
+            changed = true;
+        }
+    }
+    {
+        if (!own.contains("lod") || !own["lod"].is_object())
+        {
+            own.erase("lod");
+        }
+        const bool has = own.contains("lod") && own["lod"].contains("bias");
+        const bool ticked = tick("##ownLodBias", has);
+        float bias = has && own["lod"]["bias"].is_number() ? own["lod"]["bias"].get<float>() : m_graphicsLod.bias;
+        ImGui::BeginDisabled(!ticked);
+        const bool edited = ImGui::SliderFloat("LOD bias", &bias, mh::kLodBiasMin, mh::kLodBiasMax, "%.2f", ImGuiSliderFlags_Logarithmic);
+        ImGui::EndDisabled();
+        if (ticked && (edited || !has))
+        {
+            own["lod"]["bias"] = std::round(static_cast<double>(std::clamp(bias, mh::kLodBiasMin, mh::kLodBiasMax)) * 100.0) / 100.0;
+            changed = true;
+        }
+        else if (!ticked && has)
+        {
+            own["lod"].erase("bias");
+            changed = true;
+        }
+        if (own.contains("lod") && own["lod"].empty())
+        {
+            own.erase("lod");
+        }
+    }
+    {
+        // The first choice of each of these two is the project's own value, named beside it.
+        const std::string projectCompression = std::string("as the project (") + (m_graphicsTextureCompression == 1 ? "bc7" : "none") + ")";
+        const char* compressionItems[] = {projectCompression.c_str(), "none", "bc7"};
+        const std::string named = text(own, "textureCompression");
+        int compression = named == "none" ? 1 : (named == "bc7" ? 2 : 0);
+        if (ImGui::Combo("Texture compression", &compression, compressionItems, 3))
+        {
+            if (compression == 0)
             {
-                own.maxTextureSize = size;
+                own.erase("textureCompression");
+            }
+            else
+            {
+                own["textureCompression"] = compression == 1 ? "none" : "bc7";
+            }
+            changed = true;
+        }
+        const int ownSize = own.contains("maxTextureSize") && own["maxTextureSize"].is_number_integer() ? own["maxTextureSize"].get<int>() : -1;
+        const std::string projectSize = "as the project (" + textureSizeLabel(m_graphicsMaxTextureSize) + ")";
+        const std::string shown = ownSize < 0 ? projectSize : textureSizeLabel(ownSize);
+        if (ImGui::BeginCombo("Largest texture", shown.c_str()))
+        {
+            if (ImGui::Selectable(projectSize.c_str(), ownSize < 0))
+            {
+                own.erase("maxTextureSize");
                 changed = true;
             }
+            for (const int size : kTextureSizeChoices)
+            {
+                if (ImGui::Selectable(textureSizeLabel(size).c_str(), ownSize == size))
+                {
+                    own["maxTextureSize"] = size;
+                    changed = true;
+                }
+            }
+            ImGui::EndCombo();
         }
-        ImGui::EndCombo();
     }
-    ImGui::Unindent();
     ImGui::PopID();
     if (changed)
     {
@@ -5111,7 +5315,7 @@ void Editor::drawPlatformTextureSettings(const char* platform, const char* title
         }
         else
         {
-            m_graphicsPlatforms[platform] = own;
+            m_graphicsPlatforms[platform].own = own.dump();
         }
         m_graphicsSettingsDirty = true;
     }
@@ -5296,16 +5500,23 @@ void Editor::drawProjectSettingsGraphicsTab()
         "fits: an image that is a PNG, and a compressed copy, which loses its first levels. The\n"
         "project keeps its textures as they are, and Play shows them whole. An image that a\n"
         "sprite, a tile map, a particle emitter or the UI names too is left as it is.");
-    ImGui::SeparatorText("Textures for each platform");
+    ImGui::SeparatorText("For each platform");
     ImGui::TextDisabled(
-        "What a package for one platform has of its own. none: the package carries the images in\n"
-        "place of the compressed copies, cooked again from Source where there is an original and\n"
-        "decoded from the copy where there is not. bc7: it carries the copies, made in the\n"
-        "package when the project is not compressed. A browser cannot sample a compressed copy:\n"
-        "it decodes each one whole, so none is the choice for the web when memory matters more\n"
-        "than the download, and a limit lowers both.");
-    drawPlatformTextureSettings(mh::graphicsPlatform(), "This computer's package (Build Game)");
-    drawPlatformTextureSettings("web", "Web");
+        "What the game has of its own on one platform, over what is set above: ticked, it is\n"
+        "that platform's own; not ticked, the project's. The first is the platform this editor\n"
+        "runs on: Play goes by it, and so does Build Game. A size of the page's picture, for the\n"
+        "web, is the picture the page shows the game in.\n"
+        "Texture compression none: the package carries the images in place of the compressed\n"
+        "copies, cooked again from Source where there is an original and decoded from the copy\n"
+        "where there is not. bc7: it carries the copies, made in the package when the project is\n"
+        "not compressed. A browser cannot sample a compressed copy and decodes each one whole,\n"
+        "so for the web a limit on the largest texture is what lowers the download and the memory.");
+    {
+        const std::string here = mh::graphicsPlatform();
+        const std::string title = (here == "windows" ? "Windows" : (here == "mac" ? "macOS" : "Linux")) + std::string(" (Play and Build Game)");
+        drawPlatformGraphicsSettings(here.c_str(), title.c_str());
+    }
+    drawPlatformGraphicsSettings("web", "Web");
     {
         // The run is on a worker thread. This tab shows its bar and collects its result.
         TextureCompressReport textures;

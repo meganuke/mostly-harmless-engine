@@ -103,16 +103,453 @@ bool validMaxTextureSize(int size)
     return size == 0 || (size >= 16 && size <= 16384);
 }
 
-std::string ProjectGraphics::textureCompressionFor(const std::string& platform) const
+bool ProjectPlatformGraphics::empty() const
 {
-    const auto own = platforms.find(platform);
-    return own != platforms.end() && !own->second.textureCompression.empty() ? own->second.textureCompression : textureCompression;
+    const nlohmann::json values = nlohmann::json::parse(own, nullptr, false);
+    return !values.is_object() || values.empty();
 }
 
-int ProjectGraphics::maxTextureSizeFor(const std::string& platform) const
+bool checkPlatformGraphics(const std::string& platform, const std::string& own, std::string& error)
 {
-    const auto own = platforms.find(platform);
-    return own != platforms.end() && own->second.maxTextureSize >= 0 ? own->second.maxTextureSize : maxTextureSize;
+    error.clear();
+    if (!isGraphicsPlatform(platform))
+    {
+        error = "\"" + platform + "\" is not a platform: \"windows\", \"mac\", \"linux\" or \"web\"";
+        return false;
+    }
+    const nlohmann::json values = nlohmann::json::parse(own, nullptr, false);
+    if (!values.is_object())
+    {
+        error = "what a platform has of its own is an object";
+        return false;
+    }
+    const auto oneOf = [&](const nlohmann::json& value, std::initializer_list<const char*> names) {
+        if (!value.is_string())
+        {
+            return false;
+        }
+        const std::string text = value.get<std::string>();
+        return std::any_of(names.begin(), names.end(), [&](const char* name) { return text == name; });
+    };
+    for (auto it = values.begin(); it != values.end(); ++it)
+    {
+        const std::string& key = it.key();
+        const nlohmann::json& value = it.value();
+        if (key == "renderer")
+        {
+            // The page of a web package always draws with WebGPU.
+            if (platform == "web")
+            {
+                error = "renderer: the web draws with WebGPU, and has no renderer of its own to choose";
+                return false;
+            }
+            if (!oneOf(value, {"opengl", "vulkan", "webgpu"}))
+            {
+                error = "renderer must be \"opengl\", \"vulkan\" or \"webgpu\"";
+                return false;
+            }
+        }
+        else if (key == "window")
+        {
+            if (!value.is_object())
+            {
+                error = "window must be an object";
+                return false;
+            }
+            for (auto part = value.begin(); part != value.end(); ++part)
+            {
+                if (part.key() == "width" || part.key() == "height")
+                {
+                    if (!part.value().is_number_integer() || part.value().get<long long>() < 1 || part.value().get<long long>() > 16384)
+                    {
+                        error = "window." + part.key() + " must be a whole number from 1 to 16384";
+                        return false;
+                    }
+                }
+                else if (part.key() == "fullscreen")
+                {
+                    if (!part.value().is_boolean())
+                    {
+                        error = "window.fullscreen must be true or false";
+                        return false;
+                    }
+                }
+                else
+                {
+                    // The title is the game's, on every platform.
+                    error = "window." + part.key() + " is not a value a platform has of its own";
+                    return false;
+                }
+            }
+        }
+        else if (key == "indirectBounces" || key == "renderScale")
+        {
+            if (!value.is_number())
+            {
+                error = key + " must be a number";
+                return false;
+            }
+        }
+        else if (key == "textureCompression")
+        {
+            if (!oneOf(value, {"none", "bc7"}))
+            {
+                error = "textureCompression must be \"none\" or \"bc7\"";
+                return false;
+            }
+        }
+        else if (key == "maxTextureSize")
+        {
+            if (!value.is_number_integer() || !validMaxTextureSize(value.get<int>()))
+            {
+                error = "maxTextureSize must be 0 or a whole number from 16 to 16384";
+                return false;
+            }
+        }
+        else if (key == "compressedUiSheets")
+        {
+            if (!value.is_boolean())
+            {
+                error = "compressedUiSheets must be true or false";
+                return false;
+            }
+        }
+        else if (key == "antiAliasing")
+        {
+            if (!oneOf(value, {"smaa", "taa", "off"}))
+            {
+                error = "antiAliasing must be \"smaa\", \"taa\" or \"off\"";
+                return false;
+            }
+        }
+        else if (key == "shadowQuality")
+        {
+            if (!oneOf(value, {"low", "medium", "high"}))
+            {
+                error = "shadowQuality must be \"low\", \"medium\" or \"high\"";
+                return false;
+            }
+        }
+        else if (key == "lod")
+        {
+            if (!value.is_object())
+            {
+                error = "lod must be an object";
+                return false;
+            }
+            for (auto part = value.begin(); part != value.end(); ++part)
+            {
+                const bool number = part.key() == "bias" || part.key() == "animationDistance" || part.key() == "animationStopDistance";
+                if (number ? !part.value().is_number() : !(part.key() == "animation" && oneOf(part.value(), {"on", "off"})))
+                {
+                    error = "lod." + part.key() + (number ? " must be a number" : " is not \"animation\": \"on\" or \"off\"");
+                    return false;
+                }
+            }
+        }
+        else
+        {
+            error = key + " is not a value a platform has of its own";
+            return false;
+        }
+    }
+    return true;
+}
+
+// A "graphics" block read into its values. Throws, with what is wrong, for a value of the
+// wrong kind. What a platform has of its own is checked apart: one that is refused is left
+// out, with the reason in the log, and the rest of the block is kept.
+static ProjectGraphics parseGraphics(const nlohmann::json& graphics)
+{
+    ProjectGraphics parsed;
+    parsed.present = true;
+    if (graphics.contains("renderer"))
+    {
+        if (!graphics["renderer"].is_string())
+        {
+            throw std::runtime_error("graphics.renderer must be a string");
+        }
+        parsed.renderer = graphics["renderer"].get<std::string>();
+    }
+    if (graphics.contains("window") && graphics["window"].is_object())
+    {
+        const auto& window = graphics["window"];
+        if (window.contains("width"))
+        {
+            if (!window["width"].is_number())
+            {
+                throw std::runtime_error("graphics.window.width must be a number");
+            }
+            parsed.width = window["width"].get<int>();
+        }
+        if (window.contains("height"))
+        {
+            if (!window["height"].is_number())
+            {
+                throw std::runtime_error("graphics.window.height must be a number");
+            }
+            parsed.height = window["height"].get<int>();
+        }
+        if (window.contains("title"))
+        {
+            if (!window["title"].is_string())
+            {
+                throw std::runtime_error("graphics.window.title must be a string");
+            }
+            parsed.title = window["title"].get<std::string>();
+        }
+        if (window.contains("fullscreen"))
+        {
+            if (!window["fullscreen"].is_boolean())
+            {
+                throw std::runtime_error("graphics.window.fullscreen must be true or false");
+            }
+            parsed.fullscreen = window["fullscreen"].get<bool>();
+        }
+    }
+    if (graphics.contains("indirectBounces"))
+    {
+        if (!graphics["indirectBounces"].is_number())
+        {
+            throw std::runtime_error("graphics.indirectBounces must be a number");
+        }
+        const double raw = graphics["indirectBounces"].get<double>();
+        const int rounded = static_cast<int>(raw >= 0.0 ? raw + 0.5 : raw - 0.5);
+        parsed.indirectBounces = mh::clampIndirectBounces(rounded);
+    }
+    if (graphics.contains("textureCompression"))
+    {
+        if (!graphics["textureCompression"].is_string())
+        {
+            throw std::runtime_error("graphics.textureCompression must be \"none\" or \"bc7\"");
+        }
+        const std::string mode = graphics["textureCompression"].get<std::string>();
+        if (mode != "none" && mode != "bc7")
+        {
+            throw std::runtime_error("graphics.textureCompression must be \"none\" or \"bc7\"");
+        }
+        parsed.textureCompression = mode;
+    }
+    if (graphics.contains("compressedUiSheets"))
+    {
+        if (!graphics["compressedUiSheets"].is_boolean())
+        {
+            throw std::runtime_error("graphics.compressedUiSheets must be true or false");
+        }
+        parsed.compressedUiSheets = graphics["compressedUiSheets"].get<bool>();
+    }
+    if (graphics.contains("normalMapCompression"))
+    {
+        if (!graphics["normalMapCompression"].is_string())
+        {
+            throw std::runtime_error("graphics.normalMapCompression must be \"bc7\" or \"bc5\"");
+        }
+        const std::string mode = graphics["normalMapCompression"].get<std::string>();
+        if (mode != "bc7" && mode != "bc5")
+        {
+            throw std::runtime_error("graphics.normalMapCompression must be \"bc7\" or \"bc5\"");
+        }
+        parsed.normalMapCompression = mode;
+    }
+    if (graphics.contains("antiAliasing"))
+    {
+        if (!graphics["antiAliasing"].is_string())
+        {
+            throw std::runtime_error("graphics.antiAliasing must be \"smaa\", \"taa\" or \"off\"");
+        }
+        const std::string mode = graphics["antiAliasing"].get<std::string>();
+        if (mode != "smaa" && mode != "taa" && mode != "off")
+        {
+            throw std::runtime_error("graphics.antiAliasing must be \"smaa\", \"taa\" or \"off\"");
+        }
+        parsed.antiAliasing = mode;
+    }
+    if (graphics.contains("renderScale"))
+    {
+        if (!graphics["renderScale"].is_number())
+        {
+            throw std::runtime_error("graphics.renderScale must be a number from 0.5 to 1");
+        }
+        parsed.renderScale = mh::clampRenderScale(graphics["renderScale"].get<float>());
+    }
+    if (graphics.contains("shadowQuality"))
+    {
+        mh::ShadowQuality quality = mh::ShadowQuality::High;
+        if (!graphics["shadowQuality"].is_string() ||
+            !mh::shadowQualityFromText(graphics["shadowQuality"].get<std::string>(), quality))
+        {
+            throw std::runtime_error("graphics.shadowQuality must be \"low\", \"medium\" or \"high\"");
+        }
+        parsed.shadowQuality = mh::shadowQualityText(quality);
+    }
+    if (graphics.contains("lod"))
+    {
+        const auto& lod = graphics["lod"];
+        if (!lod.is_object())
+        {
+            throw std::runtime_error("graphics.lod must be an object");
+        }
+        const auto number = [&lod](const char* key, float& out) {
+            if (!lod.contains(key))
+            {
+                return;
+            }
+            if (!lod[key].is_number())
+            {
+                throw std::runtime_error(std::string("graphics.lod.") + key + " must be a number");
+            }
+            out = lod[key].get<float>();
+        };
+        number("bias", parsed.lod.bias);
+        number("animationDistance", parsed.lod.animationDistance);
+        number("animationStopDistance", parsed.lod.animationStopDistance);
+        if (lod.contains("animation"))
+        {
+            const std::string mode = lod["animation"].is_string() ? lod["animation"].get<std::string>() : "";
+            if (mode != "on" && mode != "off")
+            {
+                throw std::runtime_error("graphics.lod.animation must be \"off\" or \"on\"");
+            }
+            parsed.lod.animation = mode == "on";
+        }
+        parsed.lod = mh::sanitizeLod(parsed.lod);
+    }
+    const auto textureSize = [](const nlohmann::json& value, const std::string& where) {
+        if (!value.is_number_integer() || !validMaxTextureSize(value.get<int>()))
+        {
+            throw std::runtime_error(where + " must be 0 or a whole number from 16 to 16384");
+        }
+        return value.get<int>();
+    };
+    if (graphics.contains("maxTextureSize"))
+    {
+        parsed.maxTextureSize = textureSize(graphics["maxTextureSize"], "graphics.maxTextureSize");
+    }
+    if (graphics.contains("platforms") && graphics["platforms"].is_object())
+    {
+        for (auto it = graphics["platforms"].begin(); it != graphics["platforms"].end(); ++it)
+        {
+            std::string error;
+            const std::string own = it.value().dump();
+            if (!checkPlatformGraphics(it.key(), own, error))
+            {
+                mh::logError("project.json graphics.platforms.%s is left out: %s", it.key().c_str(), error.c_str());
+                continue;
+            }
+            if (it.value().is_object() && !it.value().empty())
+            {
+                parsed.platforms[it.key()].own = own;
+            }
+        }
+    }
+    return parsed;
+}
+
+// The values of a "graphics" block as project.json has them.
+static nlohmann::json writeGraphics(const ProjectGraphics& from)
+{
+    nlohmann::json graphics = nlohmann::json::object();
+    graphics["renderer"] = from.renderer;
+    graphics["window"] = nlohmann::json::object();
+    graphics["window"]["width"] = from.width;
+    graphics["window"]["height"] = from.height;
+    graphics["window"]["title"] = from.title;
+    // Omitted while it is false, so older projects save unchanged.
+    if (from.fullscreen)
+    {
+        graphics["window"]["fullscreen"] = true;
+    }
+    graphics["indirectBounces"] = mh::clampIndirectBounces(from.indirectBounces);
+    // Omitted while it is none, so older projects save unchanged.
+    if (from.textureCompression == "bc7")
+    {
+        graphics["textureCompression"] = "bc7";
+    }
+    // Omitted while it is off, for the same reason.
+    if (from.compressedUiSheets)
+    {
+        graphics["compressedUiSheets"] = true;
+    }
+    // Omitted while it is bc7, for the same reason.
+    if (from.normalMapCompression == "bc5")
+    {
+        graphics["normalMapCompression"] = "bc5";
+    }
+    // Omitted while it is smaa, for the same reason.
+    if (from.antiAliasing == "taa" || from.antiAliasing == "off")
+    {
+        graphics["antiAliasing"] = from.antiAliasing;
+    }
+    // Omitted while it is 1. Two decimals: what the slider shows.
+    if (mh::clampRenderScale(from.renderScale) < 0.995f)
+    {
+        const float scale = mh::clampRenderScale(from.renderScale);
+        graphics["renderScale"] = std::round(static_cast<double>(scale) * 100.0) / 100.0;
+    }
+    // Omitted while it is high.
+    if (from.shadowQuality == "low" || from.shadowQuality == "medium")
+    {
+        graphics["shadowQuality"] = from.shadowQuality;
+    }
+    // Omitted while it is the engine's defaults. Two decimals for the bias and whole
+    // metres for the distances: what the panel shows.
+    {
+        const mh::LodSettings lod = mh::sanitizeLod(from.lod);
+        const mh::LodSettings defaults;
+        const bool biased = std::fabs(lod.bias - defaults.bias) > 0.004f;
+        if (biased || lod.animation)
+        {
+            nlohmann::json block = nlohmann::json::object();
+            if (biased)
+            {
+                block["bias"] = std::round(static_cast<double>(lod.bias) * 100.0) / 100.0;
+            }
+            if (lod.animation)
+            {
+                block["animation"] = "on";
+                block["animationDistance"] = std::round(static_cast<double>(lod.animationDistance));
+                block["animationStopDistance"] = std::round(static_cast<double>(lod.animationStopDistance));
+            }
+            graphics["lod"] = std::move(block);
+        }
+    }
+    // Omitted while there is no limit.
+    if (from.maxTextureSize > 0 && validMaxTextureSize(from.maxTextureSize))
+    {
+        graphics["maxTextureSize"] = from.maxTextureSize;
+    }
+    // Only what a platform has of its own.
+    nlohmann::json platforms = nlohmann::json::object();
+    for (const auto& entry : from.platforms)
+    {
+        std::string error;
+        const nlohmann::json own = nlohmann::json::parse(entry.second.own, nullptr, false);
+        if (own.is_object() && !own.empty() && checkPlatformGraphics(entry.first, entry.second.own, error))
+        {
+            platforms[entry.first] = own;
+        }
+    }
+    if (!platforms.empty())
+    {
+        graphics["platforms"] = std::move(platforms);
+    }
+    return graphics;
+}
+
+ProjectGraphics ProjectGraphics::forPlatform(const std::string& platform) const
+{
+    // As the game reads the block: the engine's own way of putting one over the other.
+    ProjectGraphics merged = *this;
+    try
+    {
+        merged = parseGraphics(nlohmann::json::parse(mh::platformGraphicsJson(writeGraphics(*this).dump(), platform)));
+    }
+    catch (const std::exception&)
+    {
+    }
+    merged.present = present;
+    merged.platforms.clear();
+    return merged;
 }
 
 bool ProjectLibrary::load(const std::filesystem::path& path)
@@ -281,211 +718,7 @@ bool ProjectLibrary::load(const std::filesystem::path& path)
         // Guard typed reads: wrong JSON types throw type_error and must not abort load.
         try
         {
-            const auto& graphics = json["graphics"];
-            ProjectGraphics parsed;
-            parsed.present = true;
-            if (graphics.contains("renderer"))
-            {
-                if (!graphics["renderer"].is_string())
-                {
-                    throw std::runtime_error("graphics.renderer must be a string");
-                }
-                parsed.renderer = graphics["renderer"].get<std::string>();
-            }
-            if (graphics.contains("window") && graphics["window"].is_object())
-            {
-                const auto& window = graphics["window"];
-                if (window.contains("width"))
-                {
-                    if (!window["width"].is_number())
-                    {
-                        throw std::runtime_error("graphics.window.width must be a number");
-                    }
-                    parsed.width = window["width"].get<int>();
-                }
-                if (window.contains("height"))
-                {
-                    if (!window["height"].is_number())
-                    {
-                        throw std::runtime_error("graphics.window.height must be a number");
-                    }
-                    parsed.height = window["height"].get<int>();
-                }
-                if (window.contains("title"))
-                {
-                    if (!window["title"].is_string())
-                    {
-                        throw std::runtime_error("graphics.window.title must be a string");
-                    }
-                    parsed.title = window["title"].get<std::string>();
-                }
-                if (window.contains("fullscreen"))
-                {
-                    if (!window["fullscreen"].is_boolean())
-                    {
-                        throw std::runtime_error("graphics.window.fullscreen must be true or false");
-                    }
-                    parsed.fullscreen = window["fullscreen"].get<bool>();
-                }
-            }
-            if (graphics.contains("indirectBounces"))
-            {
-                if (!graphics["indirectBounces"].is_number())
-                {
-                    throw std::runtime_error("graphics.indirectBounces must be a number");
-                }
-                const double raw = graphics["indirectBounces"].get<double>();
-                const int rounded = static_cast<int>(raw >= 0.0 ? raw + 0.5 : raw - 0.5);
-                parsed.indirectBounces = mh::clampIndirectBounces(rounded);
-            }
-            if (graphics.contains("textureCompression"))
-            {
-                if (!graphics["textureCompression"].is_string())
-                {
-                    throw std::runtime_error("graphics.textureCompression must be \"none\" or \"bc7\"");
-                }
-                const std::string mode = graphics["textureCompression"].get<std::string>();
-                if (mode != "none" && mode != "bc7")
-                {
-                    throw std::runtime_error("graphics.textureCompression must be \"none\" or \"bc7\"");
-                }
-                parsed.textureCompression = mode;
-            }
-            if (graphics.contains("compressedUiSheets"))
-            {
-                if (!graphics["compressedUiSheets"].is_boolean())
-                {
-                    throw std::runtime_error("graphics.compressedUiSheets must be true or false");
-                }
-                parsed.compressedUiSheets = graphics["compressedUiSheets"].get<bool>();
-            }
-            if (graphics.contains("normalMapCompression"))
-            {
-                if (!graphics["normalMapCompression"].is_string())
-                {
-                    throw std::runtime_error("graphics.normalMapCompression must be \"bc7\" or \"bc5\"");
-                }
-                const std::string mode = graphics["normalMapCompression"].get<std::string>();
-                if (mode != "bc7" && mode != "bc5")
-                {
-                    throw std::runtime_error("graphics.normalMapCompression must be \"bc7\" or \"bc5\"");
-                }
-                parsed.normalMapCompression = mode;
-            }
-            if (graphics.contains("antiAliasing"))
-            {
-                if (!graphics["antiAliasing"].is_string())
-                {
-                    throw std::runtime_error("graphics.antiAliasing must be \"smaa\", \"taa\" or \"off\"");
-                }
-                const std::string mode = graphics["antiAliasing"].get<std::string>();
-                if (mode != "smaa" && mode != "taa" && mode != "off")
-                {
-                    throw std::runtime_error("graphics.antiAliasing must be \"smaa\", \"taa\" or \"off\"");
-                }
-                parsed.antiAliasing = mode;
-            }
-            if (graphics.contains("renderScale"))
-            {
-                if (!graphics["renderScale"].is_number())
-                {
-                    throw std::runtime_error("graphics.renderScale must be a number from 0.5 to 1");
-                }
-                parsed.renderScale = mh::clampRenderScale(graphics["renderScale"].get<float>());
-            }
-            if (graphics.contains("shadowQuality"))
-            {
-                mh::ShadowQuality quality = mh::ShadowQuality::High;
-                if (!graphics["shadowQuality"].is_string() ||
-                    !mh::shadowQualityFromText(graphics["shadowQuality"].get<std::string>(), quality))
-                {
-                    throw std::runtime_error("graphics.shadowQuality must be \"low\", \"medium\" or \"high\"");
-                }
-                parsed.shadowQuality = mh::shadowQualityText(quality);
-            }
-            if (graphics.contains("lod"))
-            {
-                const auto& lod = graphics["lod"];
-                if (!lod.is_object())
-                {
-                    throw std::runtime_error("graphics.lod must be an object");
-                }
-                const auto number = [&lod](const char* key, float& out) {
-                    if (!lod.contains(key))
-                    {
-                        return;
-                    }
-                    if (!lod[key].is_number())
-                    {
-                        throw std::runtime_error(std::string("graphics.lod.") + key + " must be a number");
-                    }
-                    out = lod[key].get<float>();
-                };
-                number("bias", parsed.lod.bias);
-                number("animationDistance", parsed.lod.animationDistance);
-                number("animationStopDistance", parsed.lod.animationStopDistance);
-                if (lod.contains("animation"))
-                {
-                    const std::string mode = lod["animation"].is_string() ? lod["animation"].get<std::string>() : "";
-                    if (mode != "on" && mode != "off")
-                    {
-                        throw std::runtime_error("graphics.lod.animation must be \"off\" or \"on\"");
-                    }
-                    parsed.lod.animation = mode == "on";
-                }
-                parsed.lod = mh::sanitizeLod(parsed.lod);
-            }
-            const auto textureSize = [](const nlohmann::json& value, const std::string& where) {
-                if (!value.is_number_integer() || !validMaxTextureSize(value.get<int>()))
-                {
-                    throw std::runtime_error(where + " must be 0 or a whole number from 16 to 16384");
-                }
-                return value.get<int>();
-            };
-            if (graphics.contains("maxTextureSize"))
-            {
-                parsed.maxTextureSize = textureSize(graphics["maxTextureSize"], "graphics.maxTextureSize");
-            }
-            if (graphics.contains("platforms"))
-            {
-                if (!graphics["platforms"].is_object())
-                {
-                    throw std::runtime_error("graphics.platforms must be an object");
-                }
-                for (auto it = graphics["platforms"].begin(); it != graphics["platforms"].end(); ++it)
-                {
-                    const std::string where = "graphics.platforms." + it.key();
-                    if (!isGraphicsPlatform(it.key()))
-                    {
-                        throw std::runtime_error(where + " is not a platform: \"windows\", \"mac\", \"linux\" or \"web\"");
-                    }
-                    const nlohmann::json& own = it.value();
-                    if (!own.is_object())
-                    {
-                        throw std::runtime_error(where + " must be an object");
-                    }
-                    ProjectPlatformGraphics platform;
-                    if (own.contains("textureCompression"))
-                    {
-                        const std::string mode =
-                            own["textureCompression"].is_string() ? own["textureCompression"].get<std::string>() : "";
-                        if (mode != "none" && mode != "bc7")
-                        {
-                            throw std::runtime_error(where + ".textureCompression must be \"none\" or \"bc7\"");
-                        }
-                        platform.textureCompression = mode;
-                    }
-                    if (own.contains("maxTextureSize"))
-                    {
-                        platform.maxTextureSize = textureSize(own["maxTextureSize"], where + ".maxTextureSize");
-                    }
-                    if (!platform.empty())
-                    {
-                        parsed.platforms[it.key()] = std::move(platform);
-                    }
-                }
-            }
-            m_graphics = std::move(parsed);
+            m_graphics = parseGraphics(json["graphics"]);
         }
         catch (const std::exception& ex)
         {
@@ -738,106 +971,7 @@ bool ProjectLibrary::save() const
     }
     if (m_graphics.present)
     {
-        nlohmann::json graphics = nlohmann::json::object();
-        graphics["renderer"] = m_graphics.renderer;
-        graphics["window"] = nlohmann::json::object();
-        graphics["window"]["width"] = m_graphics.width;
-        graphics["window"]["height"] = m_graphics.height;
-        graphics["window"]["title"] = m_graphics.title;
-        // Omitted while it is false, so older projects save unchanged.
-        if (m_graphics.fullscreen)
-        {
-            graphics["window"]["fullscreen"] = true;
-        }
-        graphics["indirectBounces"] = mh::clampIndirectBounces(m_graphics.indirectBounces);
-        // Omitted while it is none, so older projects save unchanged.
-        if (m_graphics.textureCompression == "bc7")
-        {
-            graphics["textureCompression"] = "bc7";
-        }
-        // Omitted while it is off, for the same reason.
-        if (m_graphics.compressedUiSheets)
-        {
-            graphics["compressedUiSheets"] = true;
-        }
-        // Omitted while it is bc7, for the same reason.
-        if (m_graphics.normalMapCompression == "bc5")
-        {
-            graphics["normalMapCompression"] = "bc5";
-        }
-        // Omitted while it is smaa, for the same reason.
-        if (m_graphics.antiAliasing == "taa" || m_graphics.antiAliasing == "off")
-        {
-            graphics["antiAliasing"] = m_graphics.antiAliasing;
-        }
-        // Omitted while it is 1. Two decimals: what the slider shows.
-        if (mh::clampRenderScale(m_graphics.renderScale) < 0.995f)
-        {
-            const float scale = mh::clampRenderScale(m_graphics.renderScale);
-            graphics["renderScale"] = std::round(static_cast<double>(scale) * 100.0) / 100.0;
-        }
-        // Omitted while it is high.
-        if (m_graphics.shadowQuality == "low" || m_graphics.shadowQuality == "medium")
-        {
-            graphics["shadowQuality"] = m_graphics.shadowQuality;
-        }
-        // Omitted while it is the engine's defaults. Two decimals for the bias and whole
-        // metres for the distances: what the panel shows.
-        {
-            const mh::LodSettings lod = mh::sanitizeLod(m_graphics.lod);
-            const mh::LodSettings defaults;
-            const bool biased = std::fabs(lod.bias - defaults.bias) > 0.004f;
-            if (biased || lod.animation)
-            {
-                nlohmann::json block = nlohmann::json::object();
-                if (biased)
-                {
-                    block["bias"] = std::round(static_cast<double>(lod.bias) * 100.0) / 100.0;
-                }
-                if (lod.animation)
-                {
-                    block["animation"] = "on";
-                    block["animationDistance"] = std::round(static_cast<double>(lod.animationDistance));
-                    block["animationStopDistance"] = std::round(static_cast<double>(lod.animationStopDistance));
-                }
-                graphics["lod"] = std::move(block);
-            }
-        }
-        // Omitted while there is no limit.
-        if (m_graphics.maxTextureSize > 0 && validMaxTextureSize(m_graphics.maxTextureSize))
-        {
-            graphics["maxTextureSize"] = m_graphics.maxTextureSize;
-        }
-        // Only what a platform has of its own.
-        {
-            nlohmann::json platforms = nlohmann::json::object();
-            for (const auto& entry : m_graphics.platforms)
-            {
-                const ProjectPlatformGraphics& platform = entry.second;
-                if (!isGraphicsPlatform(entry.first) || platform.empty())
-                {
-                    continue;
-                }
-                nlohmann::json own = nlohmann::json::object();
-                if (platform.textureCompression == "none" || platform.textureCompression == "bc7")
-                {
-                    own["textureCompression"] = platform.textureCompression;
-                }
-                if (platform.maxTextureSize >= 0 && validMaxTextureSize(platform.maxTextureSize))
-                {
-                    own["maxTextureSize"] = platform.maxTextureSize;
-                }
-                if (!own.empty())
-                {
-                    platforms[entry.first] = std::move(own);
-                }
-            }
-            if (!platforms.empty())
-            {
-                graphics["platforms"] = std::move(platforms);
-            }
-        }
-        json["graphics"] = std::move(graphics);
+        json["graphics"] = writeGraphics(m_graphics);
     }
     if (m_splash.present)
     {

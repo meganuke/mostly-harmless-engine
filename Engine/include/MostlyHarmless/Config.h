@@ -91,6 +91,12 @@ MH_API bool applyProjectGraphics(EngineConfig& config, const std::filesystem::pa
 // The name of the platform this runs on, as "graphics.platforms" has it: "windows", "mac",
 // "linux" or "web".
 MH_API const char* graphicsPlatform();
+// A "graphics" block as one platform reads it, both as JSON text: what the block's
+// "platforms" has under that platform's name goes over the block's own values, key by key,
+// and the keys of "window" and "lod" one by one. The answer has no "platforms". Text that is
+// no JSON object comes back as "{}". What applyProjectGraphics reads, for whoever needs the
+// same values without the engine's configuration: the editor's packager.
+MH_API std::string platformGraphicsJson(const std::string& graphicsJson, const std::string& platform);
 
 // project.json "scenes" (included, project-relative) and "startupScene".
 // present is false when the scenes key is absent: such a project keeps startup.txt.

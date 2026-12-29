@@ -5,7 +5,7 @@ How a project becomes a packaged game for Windows or for the web: the Build Game
 ## What an agent needs to know first
 
 - The packaged game does not update by itself. MCP edits the project the editor has open; the user builds the game from the editor when they want to test the package.
-- No MCP tool starts a build. `set_build_settings` writes the icon, the version, the web title and what a package does with the textures of materials. The other build settings are edited in the editor; do not edit `project.json` by hand.
+- No MCP tool starts a build. `set_build_settings` writes the icon, the version, the web title, the limit on a package's textures and what each platform has of its own in the graphics. The other build settings are edited in the editor; do not edit `project.json` by hand.
 - Do not copy DLLs or the packaged executable into a project's `Build/Windows`.
 - Compiling behaviours and building a game do not write into the engine's folder.
 
@@ -43,7 +43,7 @@ The engine's own player, in `bin/Game/<Config>`, is always `Game.exe`. Play in t
 
 ### Icon, version, title and textures through MCP
 
-`set_build_settings` writes the `build` block, and two keys of `graphics` that say what a package does with its textures, and saves `project.json` at once. Only the fields passed change.
+`set_build_settings` writes the `build` block, and two keys of `graphics`: the limit on a package's textures and what each platform has of its own. It saves `project.json` at once. Only the fields passed change.
 
 | Argument | Writes | Notes |
 |---|---|---|
@@ -53,7 +53,7 @@ The engine's own player, in `bin/Game/<Config>`, is always `Game.exe`. Play in t
 | `webTitle` | `build.web.title` | `""` uses the window title. |
 | `webVersion` | `build.web.version` | |
 | `maxTextureSize` | `graphics.maxTextureSize` | The longest side in pixels of a material texture in a package. 0 is no limit. |
-| `platforms` | `graphics.platforms` | What a platform's package has of its own: `{"web": {"textureCompression": "none", "maxTextureSize": 1024}}`. `null` for a value goes back to the project's, and `null` for a platform clears all it has. |
+| `platforms` | `graphics.platforms` | What the game has of its own on a platform: `{"web": {"textureCompression": "none", "maxTextureSize": 1024}}`. A value given takes the place of the one the platform had; `null` for a value goes back to the project's, and `null` for a platform clears all it has. See "Graphics for each platform". |
 
 - An icon is a PNG inside the project, given as a path from the project folder, for example `set_build_settings(icon="Content/icon.png")`. It cannot be in `Source`, `Build` or `Web`. Copy the file into the project first.
 - `""` removes the icon, and the engine's icon is used.
@@ -62,6 +62,28 @@ The engine's own player, in `bin/Game/<Config>`, is always `Game.exe`. Play in t
 - By hand, the same fields are in Project Settings → General and in File → Build Game.
 
 The player applies `build.windows.icon` to its window with `SDL_SetWindowIcon` when the window opens.
+
+### Graphics for each platform
+
+`graphics.platforms.<platform>` in `project.json` holds what the game has of its own on one platform, over the project's graphics: `windows`, `mac`, `linux` or `web`. A key that is not there leaves the project's value.
+
+| Key | What it is on that platform |
+|---|---|
+| `renderer` | `opengl`, `vulkan` or `webgpu`. Not for `web`, whose page always draws with WebGPU. |
+| `window` | `width`, `height` and `fullscreen`. For `web`, the size of the picture the page shows the game in. The title is the game's on every platform. |
+| `antiAliasing`, `renderScale`, `shadowQuality`, `indirectBounces` | As in the graphics block. |
+| `lod` | `bias`, `animation`, `animationDistance`, `animationStopDistance`: those given go over the project's, one by one. |
+| `textureCompression`, `maxTextureSize`, `compressedUiSheets` | See "Textures of a package". |
+
+- The game reads the block of the platform it runs on when it starts, so Play in the editor goes by the values of the computer's own platform, and a package by those of the platform it was built for.
+- A desktop package's `engine.json` is written with the platform's renderer and window, and the package carries the shaders and libraries that renderer needs.
+- The editor's own view goes by the project's values, not by a platform's.
+- Project Settings → Graphics has them under "For each platform", for the platform the editor runs on and for the web: a value that is ticked is the platform's own. `set_build_settings(platforms=...)` writes them for any platform.
+- A value that a platform cannot have is refused: by `set_build_settings` with the reason, and when `project.json` is read, where that platform's block is left out and the log says why.
+
+```
+set_build_settings(platforms={"web": {"window": {"width": 960, "height": 540}, "shadowQuality": "low", "antiAliasing": "off"}})
+```
 
 ### Textures of a package
 
@@ -132,7 +154,7 @@ If a required file is missing, the build stops and names the file.
 - When the saved renderer is `webgpu`: `shaders/webgpu`, `MostlyHarmlessWebGpu.dll`, `dxcompiler.dll`, `dxil.dll` and `d3dcompiler_47.dll`.
 - `build.json`, beside the executable, with `platform` `windows`, `configuration` `dev` or `prod`, and `version`.
 
-The saved renderer is `graphics.renderer` of the project; without a `graphics` block it is the renderer of `engine.json`.
+The saved renderer is `graphics.renderer` of the project, or the one the platform has of its own; without a `graphics` block it is the renderer of `engine.json`.
 
 Left out of the runtime: PDB and ILK files, Assimp, the `*d.dll` debug DLLs in an optimized build, and the WebGPU shaders and DLLs when the renderer is not `webgpu`.
 
@@ -153,7 +175,7 @@ The `engine.json` of a package holds what the person who plays can change, and n
 | `window.width`, `window.height` | The window size. |
 | `window.fullscreen` | Borderless full screen at the desktop resolution. |
 
-The build writes it with the project's values (`graphics.renderer` and `graphics.window`, which also has `fullscreen`). In a packaged game `engine.json` wins over the project's values.
+The build writes it with the project's values (`graphics.renderer` and `graphics.window`, which also has `fullscreen`), or with the platform's own where it has them (`graphics.platforms`). In a packaged game `engine.json` wins over the project's values.
 
 ## Packs
 
@@ -224,7 +246,7 @@ Left out, as in the Windows build: what is in `docs/`, the `.bak` copies, and th
 ### The page
 
 - The html carries `build.web.title` (empty uses the window title) and the icon as its favicon.
-- The page shows the game in a frame of the size of `graphics.window` (`width` and `height`, 1280x720 when they are missing), centred, under a strip that says "made with" and shows the engine's logo.
+- The page shows the game in a frame of the size of `graphics.window` (`width` and `height`, 1280x720 when they are missing), or of the size the web has of its own (`graphics.platforms.web.window`), centred, under a strip that says "made with" and shows the engine's logo.
 - The canvas keeps those pixels. A smaller browser window shows it scaled down without distorting it, and the mouse position is scaled to the canvas pixels.
 - Keys are read on the window, because the canvas does not receive the keyboard.
 - An optimized page carries its program compressed (`index.wasm.z`) and decompresses it itself.

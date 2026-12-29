@@ -270,9 +270,6 @@ What is not built yet. Nothing here is scheduled.
 - Release of GPU meshes before shutdown.
 - Packaging: an optimized package cannot see a file whose name the code builds at run time; the
   project has to list it in `build.keep`.
-- Settings for each platform: a platform has a texture compression and a texture size of
-  its own (`graphics.platforms`); the renderer, the resolution and the quality settings are
-  one for every platform the project is built for.
 
 ## License
 

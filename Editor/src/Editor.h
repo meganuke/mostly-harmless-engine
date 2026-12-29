@@ -952,7 +952,7 @@ private:
     int m_graphicsMaxTextureSize = 0;
     // What each platform has of its own, as the settings show and change it.
     std::map<std::string, ProjectPlatformGraphics> m_graphicsPlatforms;
-    void drawPlatformTextureSettings(const char* platform, const char* title);
+    void drawPlatformGraphicsSettings(const char* platform, const char* title);
     // 0 smaa, 1 taa.
     int m_graphicsAntiAliasing = 0;
     float m_graphicsRenderScale = 1.f;

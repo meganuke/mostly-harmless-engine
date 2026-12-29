@@ -19444,6 +19444,44 @@ void testPlatformTextures()
         mh::EngineConfig config;
         CHECK(mh::applyProjectGraphics(config, path) && config.textureCompression);
     }
+    // ---- Every value of the block, as a platform has it: its own over the project's, and
+    // the window and the level of detail key by key.
+    write(R"({"graphics":{"renderer":"vulkan","window":{"width":1280,"height":720,"title":"The game"},"antiAliasing":"taa",
+        "renderScale":0.8,"shadowQuality":"high","lod":{"bias":1.5,"animation":"on"},"indirectBounces":3,
+        "platforms":{"web":{"window":{"width":960,"height":540},"antiAliasing":"off","shadowQuality":"low","lod":{"bias":0.5},"renderScale":0.6},
+                     "linux":{"renderer":"opengl","window":{"fullscreen":true},"indirectBounces":1,"platforms":{"linux":{"renderer":"vulkan"}}}}}})");
+    {
+        mh::EngineConfig web;
+        CHECK(mh::applyProjectGraphics(web, path, "web"));
+        CHECK(web.window.width == 960 && web.window.height == 540 && web.window.title == "The game" && !web.window.fullscreen);
+        CHECK(web.antiAliasing == mh::AntiAliasing::Off && web.shadowQuality == mh::ShadowQuality::Low && near(web.renderScale, 0.6f));
+        // The rest of the level of detail is the project's.
+        CHECK(near(web.lod.bias, 0.5f) && web.lod.animation && web.renderer == mh::RendererType::Vulkan && web.indirectBounces == 3);
+        mh::EngineConfig linuxGame;
+        CHECK(mh::applyProjectGraphics(linuxGame, path, "linux"));
+        CHECK(linuxGame.renderer == mh::RendererType::OpenGL && linuxGame.rendererName == "opengl" && linuxGame.window.fullscreen);
+        CHECK(linuxGame.window.width == 1280 && linuxGame.window.title == "The game" && linuxGame.indirectBounces == 1);
+        CHECK(linuxGame.antiAliasing == mh::AntiAliasing::Taa && near(linuxGame.renderScale, 0.8f) && near(linuxGame.lod.bias, 1.5f));
+        mh::EngineConfig other;
+        CHECK(mh::applyProjectGraphics(other, path, "mac"));
+        CHECK(other.renderer == mh::RendererType::Vulkan && other.window.width == 1280 && !other.window.fullscreen &&
+              other.antiAliasing == mh::AntiAliasing::Taa && other.shadowQuality == mh::ShadowQuality::High && other.indirectBounces == 3);
+    }
+    // The block as text, for whoever reads it without the engine's configuration.
+    {
+        const nlohmann::json merged = nlohmann::json::parse(
+            mh::platformGraphicsJson(
+                R"({"renderer":"vulkan","window":{"width":1280,"title":"T"},"maxTextureSize":2048,
+                    "platforms":{"web":{"window":{"width":800},"maxTextureSize":512,"antiAliasing":"off"}}})",
+                "web"),
+            nullptr, false);
+        CHECK(merged.is_object() && !merged.contains("platforms") && merged["window"]["width"] == 800 && merged["window"]["title"] == "T");
+        CHECK(merged.is_object() && merged["maxTextureSize"] == 512 && merged["antiAliasing"] == "off" && merged["renderer"] == "vulkan");
+        const nlohmann::json plain =
+            nlohmann::json::parse(mh::platformGraphicsJson(R"({"renderer":"opengl","platforms":{"web":{"renderer":"x"}}})", "windows"), nullptr, false);
+        CHECK(plain.is_object() && plain.size() == 1u && plain["renderer"] == "opengl");
+        CHECK(mh::platformGraphicsJson("not json", "web") == "{}" && mh::platformGraphicsJson("[1]", "web") == "{}");
+    }
     std::filesystem::remove(path, ec);
 
     // ---- Half of an image. Colour is averaged as light, data as the numbers it is.

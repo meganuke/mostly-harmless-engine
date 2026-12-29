@@ -2080,6 +2080,40 @@ std::filesystem::path resolveImportSource(
     }
     return raw;
 }
+// What each platform has of its own in the project's graphics, and what the game goes by
+// there with it: for get_project_info and set_build_settings.
+nlohmann::json platformGraphicsAnswer(const ProjectGraphics& graphics)
+{
+    nlohmann::json platforms = nlohmann::json::object();
+    for (const char* platform : {"windows", "mac", "linux", "web"})
+    {
+        nlohmann::json own = nlohmann::json::object();
+        const auto kept = graphics.platforms.find(platform);
+        if (kept != graphics.platforms.end())
+        {
+            nlohmann::json parsed = nlohmann::json::parse(kept->second.own, nullptr, false);
+            if (parsed.is_object())
+            {
+                own = std::move(parsed);
+            }
+        }
+        const ProjectGraphics there = graphics.forPlatform(platform);
+        platforms[platform] = {{"own", std::move(own)},
+                               // The page of a web package draws with WebGPU whatever the project says.
+                               {"renderer", std::string(platform) == "web" ? std::string("webgpu") : there.renderer},
+                               {"width", there.width},
+                               {"height", there.height},
+                               {"fullscreen", there.fullscreen},
+                               {"antiAliasing", there.antiAliasing},
+                               {"renderScale", there.renderScale},
+                               {"shadowQuality", there.shadowQuality},
+                               {"lodBias", there.lod.bias},
+                               {"textureCompression", there.textureCompression},
+                               {"maxTextureSize", there.maxTextureSize}};
+    }
+    return platforms;
+}
+
 } // namespace
 
 nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
@@ -15540,30 +15574,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         game["compressedUiSheets"] = graphics.compressedUiSheets;
         game["normalMapCompression"] = graphics.normalMapCompression;
         game["maxTextureSize"] = graphics.maxTextureSize;
-        {
-            // What each platform has of its own, and what a package for it ends up with.
-            nlohmann::json platforms = nlohmann::json::object();
-            for (const char* platform : {"windows", "mac", "linux", "web"})
-            {
-                nlohmann::json entry = nlohmann::json::object();
-                const auto own = graphics.platforms.find(platform);
-                if (own != graphics.platforms.end())
-                {
-                    if (!own->second.textureCompression.empty())
-                    {
-                        entry["textureCompression"] = own->second.textureCompression;
-                    }
-                    if (own->second.maxTextureSize >= 0)
-                    {
-                        entry["maxTextureSize"] = own->second.maxTextureSize;
-                    }
-                }
-                platforms[platform] = {{"own", std::move(entry)},
-                                       {"textureCompression", graphics.textureCompressionFor(platform)},
-                                       {"maxTextureSize", graphics.maxTextureSizeFor(platform)}};
-            }
-            game["platforms"] = std::move(platforms);
-        }
+        game["platforms"] = platformGraphicsAnswer(graphics);
         game["indirectBounces"] = graphics.indirectBounces;
         if (m_library.executablePresent())
         {
@@ -15704,43 +15715,33 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 {
                     return errResult(request, where + " has to be an object, or null to clear it");
                 }
-                ProjectPlatformGraphics own;
+                // Over what it has: a value given takes the place of the one there, and null
+                // takes it out, back to the project's.
+                nlohmann::json own = nlohmann::json::object();
                 const auto had = graphics.platforms.find(it.key());
                 if (had != graphics.platforms.end())
                 {
-                    own = had->second;
+                    nlohmann::json kept = nlohmann::json::parse(had->second.own, nullptr, false);
+                    if (kept.is_object())
+                    {
+                        own = std::move(kept);
+                    }
                 }
                 for (auto value = it.value().begin(); value != it.value().end(); ++value)
                 {
-                    if (value.key() == "textureCompression")
+                    if (value.value().is_null())
                     {
-                        const std::string mode = value.value().is_string() ? value.value().get<std::string>() : "";
-                        if (!value.value().is_null() && mode != "none" && mode != "bc7")
-                        {
-                            return errResult(request, where + ".textureCompression has to be \"none\", \"bc7\", or null for the project's");
-                        }
-                        own.textureCompression = mode;
-                    }
-                    else if (value.key() == "maxTextureSize")
-                    {
-                        if (value.value().is_null())
-                        {
-                            own.maxTextureSize = -1;
-                        }
-                        else if (value.value().is_number_integer() && validMaxTextureSize(value.value().get<int>()))
-                        {
-                            own.maxTextureSize = value.value().get<int>();
-                        }
-                        else
-                        {
-                            return errResult(
-                                request, where + ".maxTextureSize has to be 0 for no limit, a whole number from 16 to 16384, or null for the project's");
-                        }
+                        own.erase(value.key());
                     }
                     else
                     {
-                        return errResult(request, where + "." + value.key() + " is not a value a platform has of its own");
+                        own[value.key()] = value.value();
                     }
+                }
+                std::string refused;
+                if (!checkPlatformGraphics(it.key(), own.dump(), refused))
+                {
+                    return errResult(request, where + ": " + refused);
                 }
                 if (own.empty())
                 {
@@ -15748,7 +15749,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 }
                 else
                 {
-                    graphics.platforms[it.key()] = own;
+                    graphics.platforms[it.key()].own = own.dump();
                 }
                 texturesSet = true;
             }
@@ -15789,12 +15790,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             m_graphicsPlatforms = graphics.platforms;
         }
         setStatus("Build settings saved", 2.5);
-        nlohmann::json platforms = nlohmann::json::object();
-        for (const char* platform : {"windows", "mac", "linux", "web"})
-        {
-            platforms[platform] = {{"textureCompression", graphics.textureCompressionFor(platform)},
-                                   {"maxTextureSize", graphics.maxTextureSizeFor(platform)}};
-        }
+        nlohmann::json platforms = platformGraphicsAnswer(graphics);
         return okResult(
             request,
             {{"icon", build.windowsIcon},

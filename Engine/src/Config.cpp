@@ -300,29 +300,58 @@ namespace
 {
 
 // graphics.platforms.<platform>: the values a platform has of its own go over the project's.
+// A block of values (window, lod) is gone over key by key, so a platform that names a width
+// keeps the project's title.
 void overlayPlatformGraphics(nlohmann::json& graphics, const std::string& platform)
 {
+    nlohmann::json values;
     const auto platforms = graphics.find("platforms");
-    if (platforms == graphics.end() || !platforms->is_object())
+    if (platforms != graphics.end() && platforms->is_object())
     {
-        return;
-    }
-    const auto own = platforms->find(platform);
-    if (own == platforms->end() || !own->is_object())
-    {
-        return;
-    }
-    const nlohmann::json values = *own;
-    for (const char* key : {"textureCompression"})
-    {
-        if (values.contains(key))
+        const auto own = platforms->find(platform);
+        if (own != platforms->end() && own->is_object())
         {
-            graphics[key] = values[key];
+            values = *own;
+        }
+    }
+    graphics.erase("platforms");
+    if (!values.is_object())
+    {
+        return;
+    }
+    for (auto it = values.begin(); it != values.end(); ++it)
+    {
+        if (it.key() == "platforms")
+        {
+            continue;
+        }
+        nlohmann::json& target = graphics[it.key()];
+        if (target.is_object() && it.value().is_object())
+        {
+            for (auto inner = it.value().begin(); inner != it.value().end(); ++inner)
+            {
+                target[inner.key()] = inner.value();
+            }
+        }
+        else
+        {
+            target = it.value();
         }
     }
 }
 
 } // namespace
+
+std::string platformGraphicsJson(const std::string& graphicsJson, const std::string& platform)
+{
+    nlohmann::json graphics = nlohmann::json::parse(graphicsJson, nullptr, false);
+    if (!graphics.is_object())
+    {
+        return "{}";
+    }
+    overlayPlatformGraphics(graphics, platform);
+    return graphics.dump();
+}
 
 bool applyProjectGraphics(EngineConfig& config, const std::filesystem::path& projectJsonPath)
 {

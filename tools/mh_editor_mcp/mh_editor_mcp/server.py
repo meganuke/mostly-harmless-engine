@@ -4383,10 +4383,11 @@ def get_project_info() -> str:
     the level of detail, set in Project graphics), textureCompression, normalMapCompression
     (bc7 or bc5: the kind of compressed copy a normal map gets), indirectBounces,
     maxTextureSize (the longest side of a material texture in a package, 0 for no limit),
-    platforms (windows, mac, linux, web: for each, own, what it has of its own, and the
-    textureCompression and maxTextureSize its package ends up with), and executable when it
-    is set); build (icon, version, webTitle, webIcon, webVersion: what set_build_settings
-    writes, which also writes maxTextureSize and platforms);
+    platforms (windows, mac, linux, web: for each, own, what it has of its own, and what the
+    game goes by there with it: renderer, width, height, fullscreen, antiAliasing,
+    renderScale, shadowQuality, lodBias, textureCompression, maxTextureSize), and executable
+    when it is set); build (icon, version, webTitle, webIcon, webVersion: what
+    set_build_settings writes, which also writes maxTextureSize and platforms);
     scenes (the scene files the project includes) and startupScene; sessionScripts;
     assetCounts (how many library assets of each type); visualStyles (every style id
     set_visual_style takes); openScene (path, dirty, prefabEdit, visualStyle).
@@ -4405,7 +4406,8 @@ def set_build_settings(
     platforms: dict[str, Any] | None = None,
 ) -> str:
     """Set the game's icon and the other fields of project.json's build block, and what a
-    package does with the textures of materials. Saved at once.
+    package does with the textures of materials and what each platform has of its own in the
+    graphics. Saved at once.
 
     Only the fields given change. icon is the icon of the game's window and of the packaged
     executable (Build Game embeds it); webIcon is the web page's. Both are a PNG inside the
@@ -4420,16 +4422,22 @@ def set_build_settings(
 
     maxTextureSize is the longest side in pixels of a material texture in a package (0: no
     limit; 16 to 16384): a larger one is halved in the package until it fits, and the project
-    keeps its textures. platforms is what a platform's package has of its own, by the platform's
-    name (windows, mac, linux, web), each an object with textureCompression ("none": the package
-    carries the images in place of the compressed copies; "bc7": the copies) and maxTextureSize;
-    null for a value goes back to the project's, null for a platform clears all it has. Only
-    what is given changes. A browser cannot sample a compressed copy and decodes each one whole,
-    so for a web package of a project kept as bc7:
+    keeps its textures. platforms is what the game has of its own on a platform, by the
+    platform's name (windows, mac, linux, web), each an object of keys of the graphics block:
+    renderer ("opengl", "vulkan", "webgpu"; not for web), window (width, height, fullscreen; for
+    web, the size of the page's picture), antiAliasing, renderScale, shadowQuality,
+    indirectBounces, lod, textureCompression ("none": the package carries the images in place
+    of the compressed copies; "bc7": the copies), maxTextureSize and compressedUiSheets. A value
+    given takes the place of the one the platform had; null for a value goes back to the
+    project's, null for a platform clears all it has. Only what is given changes. The game reads
+    its platform's values when it starts: Play those of the computer's platform, a package those
+    of the platform it was built for. A browser cannot sample a compressed copy and decodes each
+    one whole, so for a web package of a project kept as bc7:
     set_build_settings(platforms={"web": {"textureCompression": "none", "maxTextureSize": 1024}}).
     get_project_info returns them under game (maxTextureSize, platforms). Errors:
-    maxTextureSize_invalid, platforms_invalid with the reason, no_graphics_block (the project
-    has no graphics block: Project Settings > Graphics > Save writes it), nothing_to_set.
+    maxTextureSize_invalid, platforms_invalid with the platform and the reason,
+    no_graphics_block (the project has no graphics block: Project Settings > Graphics > Save
+    writes it), nothing_to_set.
     """
     params: dict[str, Any] = {}
     for key, value in (
