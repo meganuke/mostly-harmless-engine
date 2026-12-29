@@ -114,3 +114,63 @@ void waitTextureCompression();
 // web package ships those images and its renderer loads them. A copy whose image is gone is
 // the only form of that texture and stays.
 void removeCompressedTextures(const std::filesystem::path& folder);
+
+// What a package for one platform does with the textures of materials: project.json
+// "graphics", with what "graphics.platforms.<platform>" has of its own over it.
+struct PackageTextureSettings
+{
+    // The platform names a textureCompression of its own, and which: a package for it
+    // carries the images ("none") or their compressed copies ("bc7"), whatever the project
+    // itself is kept as.
+    bool ownCompression = false;
+    bool compressed = false;
+    // The longest side in pixels of a material texture in the package. 0: no limit.
+    int maxSize = 0;
+
+    // Nothing to do: the package's textures are the project's.
+    bool asProject() const { return !ownCompression && maxSize <= 0; }
+};
+PackageTextureSettings packageTextureSettings(const std::filesystem::path& projectRoot, const std::string& platform);
+
+struct PackageTextureReport
+{
+    // Images written into the package in place of a compressed copy: cooked again from
+    // their original in Source, or, with none, decoded from the copy.
+    int fromSource = 0;
+    int fromCopies = 0;
+    // Compressed copies taken out of the package, and those written into it.
+    int copiesRemoved = 0;
+    int compressed = 0;
+    // Images and compressed copies made smaller for the limit.
+    int imagesResized = 0;
+    int copiesResized = 0;
+    int failed = 0;
+    std::string firstError;
+
+    // One line for a log. Empty when nothing was done.
+    std::string summary() const;
+};
+
+// Makes the material textures of a package what its platform asks for. `package` is the
+// copy of the project the package is made of; the project itself is only read, for
+// project.json and for the originals in its Source folder.
+//
+// - A platform with textureCompression "none" of its own: every compressed copy in the
+//   package gives way to its image. An image that is not there is cooked again from the
+//   original project.json records for it, as Restore images does, and without one it is
+//   decoded from the copy, as a PNG whatever the file is called.
+// - With "bc7" of its own, in a project that is not compressed: the textures are compressed
+//   in the package, as compressProjectTextures does in a project.
+// - A limit (maxTextureSize): an image a material names, and nothing else does, is halved
+//   until its longer side fits, when it is a PNG; a compressed copy loses its first levels.
+//   An image that a sprite, a tile map, a particle emitter or the UI names too is measured
+//   in pixels by them and stays as it is.
+//
+// Returns false only when a folder cannot be read. Safe on a worker thread.
+bool applyPackageTextures(
+    const std::filesystem::path& projectRoot,
+    const std::filesystem::path& package,
+    const std::string& platform,
+    PackageTextureReport& report,
+    TextureCompressProgressFn progress = nullptr,
+    void* progressUser = nullptr);

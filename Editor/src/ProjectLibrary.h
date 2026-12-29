@@ -97,6 +97,25 @@ struct ProjectBuildSettings
     bool packPerScene = false;
 };
 
+// What one platform has of its own in the project's graphics (project.json
+// "graphics.platforms.<name>"). A member that is not set leaves the project's value.
+struct ProjectPlatformGraphics
+{
+    // "" (the project's), "none" or "bc7". What a package for the platform carries of the
+    // textures of materials: the images, or their compressed copies.
+    std::string textureCompression;
+    // -1 (the project's), 0 (no limit) or the longest side in pixels of a material texture
+    // in a package for the platform.
+    int maxTextureSize = -1;
+
+    bool empty() const { return textureCompression.empty() && maxTextureSize < 0; }
+};
+
+// The names "graphics.platforms" takes: one for each kind of package.
+bool isGraphicsPlatform(const std::string& name);
+// 0, or a size in pixels a package's textures can be held to.
+bool validMaxTextureSize(int size);
+
 // Project-owned Game/Build window + renderer settings (project.json "graphics").
 struct ProjectGraphics
 {
@@ -130,6 +149,17 @@ struct ProjectGraphics
     // "lod": the level-of-detail settings (Lod.h). Missing keys keep the engine's defaults:
     // bias 1 and the animation's off.
     mh::LodSettings lod;
+    // 0 (no limit, and the missing key) or the longest side in pixels of a material texture
+    // in a package: a larger one is halved in the package until it fits. The project keeps
+    // its textures as they are.
+    int maxTextureSize = 0;
+    // "platforms": what each platform has of its own, by its name ("windows", "mac", "linux",
+    // "web"). One with nothing of its own is not kept.
+    std::map<std::string, ProjectPlatformGraphics> platforms;
+
+    // What a package for that platform goes by: the platform's own value, or the project's.
+    std::string textureCompressionFor(const std::string& platform) const;
+    int maxTextureSizeFor(const std::string& platform) const;
 };
 
 class ProjectLibrary

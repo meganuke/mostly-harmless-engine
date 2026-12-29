@@ -4381,9 +4381,12 @@ def get_project_info() -> str:
     project.json's graphics: renderer, width, height, title, antiAliasing, renderScale,
     shadowQuality, lod (bias, animation on or off, animationDistance, animationStopDistance:
     the level of detail, set in Project graphics), textureCompression, normalMapCompression
-    (bc7 or bc5: the kind of compressed copy a normal map gets), indirectBounces, and
-    executable when it is set); build (icon, version, webTitle, webIcon, webVersion: what
-    set_build_settings writes);
+    (bc7 or bc5: the kind of compressed copy a normal map gets), indirectBounces,
+    maxTextureSize (the longest side of a material texture in a package, 0 for no limit),
+    platforms (windows, mac, linux, web: for each, own, what it has of its own, and the
+    textureCompression and maxTextureSize its package ends up with), and executable when it
+    is set); build (icon, version, webTitle, webIcon, webVersion: what set_build_settings
+    writes, which also writes maxTextureSize and platforms);
     scenes (the scene files the project includes) and startupScene; sessionScripts;
     assetCounts (how many library assets of each type); visualStyles (every style id
     set_visual_style takes); openScene (path, dirty, prefabEdit, visualStyle).
@@ -4398,8 +4401,11 @@ def set_build_settings(
     webIcon: str | None = None,
     webTitle: str | None = None,
     webVersion: str | None = None,
+    maxTextureSize: int | None = None,
+    platforms: dict[str, Any] | None = None,
 ) -> str:
-    """Set the game's icon and the other fields of project.json's build block. Saved at once.
+    """Set the game's icon and the other fields of project.json's build block, and what a
+    package does with the textures of materials. Saved at once.
 
     Only the fields given change. icon is the icon of the game's window and of the packaged
     executable (Build Game embeds it); webIcon is the web page's. Both are a PNG inside the
@@ -4411,14 +4417,29 @@ def set_build_settings(
 
     The running editor shows its own icon; the game's shows in the Game window and in a build
     made after the change. get_project_info returns the same fields under build.
+
+    maxTextureSize is the longest side in pixels of a material texture in a package (0: no
+    limit; 16 to 16384): a larger one is halved in the package until it fits, and the project
+    keeps its textures. platforms is what a platform's package has of its own, by the platform's
+    name (windows, mac, linux, web), each an object with textureCompression ("none": the package
+    carries the images in place of the compressed copies; "bc7": the copies) and maxTextureSize;
+    null for a value goes back to the project's, null for a platform clears all it has. Only
+    what is given changes. A browser cannot sample a compressed copy and decodes each one whole,
+    so for a web package of a project kept as bc7:
+    set_build_settings(platforms={"web": {"textureCompression": "none", "maxTextureSize": 1024}}).
+    get_project_info returns them under game (maxTextureSize, platforms). Errors:
+    maxTextureSize_invalid, platforms_invalid with the reason, no_graphics_block (the project
+    has no graphics block: Project Settings > Graphics > Save writes it), nothing_to_set.
     """
-    params = {}
+    params: dict[str, Any] = {}
     for key, value in (
         ("icon", icon),
         ("version", version),
         ("webIcon", webIcon),
         ("webTitle", webTitle),
         ("webVersion", webVersion),
+        ("maxTextureSize", maxTextureSize),
+        ("platforms", platforms),
     ):
         if value is not None:
             params[key] = value

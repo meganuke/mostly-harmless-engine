@@ -206,7 +206,8 @@ What is not built yet. Nothing here is scheduled.
 - Sky picture: a cooked cube to shorten loading, BC7 compression (a 2048 cube takes 134 MB in
   RGBA8), and HDR pictures (`.hdr`, `.exr`).
 - Texture compression: the BC7 compressor writes one of the format's eight modes (mode 6):
-  more modes, for colour with fine grain.
+  more modes, for colour with fine grain. The web player samples no compressed texture: it
+  decodes each compressed copy whole when it loads, four bytes a texel where the copy had one.
 - Depth of field: depth for transparent draws, which are blurred as what is behind them.
 - Liquids: a liquid mirrored in another (the lit picture a mirror reads is copied once, before
   any liquid is drawn), and what the transparent pass draws in a liquid's mirror: particles,
@@ -269,12 +270,9 @@ What is not built yet. Nothing here is scheduled.
 - Release of GPU meshes before shutdown.
 - Packaging: an optimized package cannot see a file whose name the code builds at run time; the
   project has to list it in `build.keep`.
-- Settings for each platform: the `graphics` block of `project.json` is one for every platform
-  the project is built for. Texture compression is where it costs: with `bc7` the images leave
-  the project and the web package carries the BC7 copies, which the browser player cannot
-  sample, so it downloads them and decodes each one whole, four bytes a texel where the copy
-  had one. A value of its own for Windows and for the web: texture compression and the size
-  of the textures first, then the renderer, the resolution and the quality settings.
+- Settings for each platform: a platform has a texture compression and a texture size of
+  its own (`graphics.platforms`); the renderer, the resolution and the quality settings are
+  one for every platform the project is built for.
 
 ## License
 

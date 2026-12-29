@@ -229,6 +229,25 @@ With `graphics.normalMapCompression` set to `bc5` as well (Project Settings, "No
 - A copy may be smaller than its image. A tool can drop the first levels of a copy and keep the record of the image: the editor takes it as up to date.
 - The editor and the web build read the copy of an image that is no longer there.
 
+### Textures for each platform
+
+The project is kept one way, images or compressed copies, and that is what Play shows. A package can differ, and it is in the package that it does: the project's files are not changed.
+
+| Key in `project.json` | Values | Meaning |
+|---|---|---|
+| `graphics.maxTextureSize` | 0, or 16 to 16384 | The longest side in pixels of a material texture in a package. 0, and a missing key, is no limit. |
+| `graphics.platforms.<platform>.textureCompression` | `none`, `bc7` | What a package for that platform carries: the images, or the compressed copies. Missing: as the project. |
+| `graphics.platforms.<platform>.maxTextureSize` | 0, or 16 to 16384 | The limit for that platform alone. Missing: the project's. |
+
+The platforms are `windows`, `mac`, `linux` and `web`. Project Settings → Graphics has them under "Textures for each platform", for the computer the editor runs on and for the web, and `set_build_settings` writes them (`guide(topic="build")`).
+
+- `none` for a platform, in a project kept as `bc7`: each compressed copy in the package gives way to its image. An image that has an original in `Source` is cooked again from it, as `Restore images from Source` does; one that has none is decoded from the copy.
+- `bc7` for a platform, in a project that is not compressed: the textures are compressed in the package at each build, which takes as long as compressing the project does.
+- A texture over the limit is halved until it fits: a compressed copy loses its first levels, and an image is written again smaller when it is a PNG. An image of another format stays as it is.
+- Only the textures of materials are touched, and of those only the ones nothing else names: an image that a sprite, a tile map, a particle emitter or the UI names too is measured in pixels by them, and stays as it is.
+- The web player cannot sample a compressed copy: it decodes each one whole when it loads, four bytes a texel. So for the web the limit is what lowers both the download and the memory. With `none` the page downloads PNG images, which are exact and usually larger than the copies; with the copies it downloads less and shows what BC7 kept.
+- The game reads the platform's own `textureCompression` when it starts, so an image that is in the package together with its copy is loaded as the platform says.
+
 ## Samplers
 
 | Use | Sampler |

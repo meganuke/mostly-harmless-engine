@@ -948,6 +948,11 @@ private:
     int m_graphicsTextureCompression = 0;
     bool m_graphicsCompressedUiSheets = false;
     bool m_graphicsNormalMapBc5 = false;
+    // 0 for no limit, or the longest side in pixels of a material texture in a package.
+    int m_graphicsMaxTextureSize = 0;
+    // What each platform has of its own, as the settings show and change it.
+    std::map<std::string, ProjectPlatformGraphics> m_graphicsPlatforms;
+    void drawPlatformTextureSettings(const char* platform, const char* title);
     // 0 smaa, 1 taa.
     int m_graphicsAntiAliasing = 0;
     float m_graphicsRenderScale = 1.f;

@@ -804,6 +804,61 @@ bool compressImageBc5(const Image& image, CompressedImage& out, unsigned threads
     return compressImage(image, out, threads, true);
 }
 
+bool halveImage(const Image& image, Image& out)
+{
+    const std::size_t expected =
+        static_cast<std::size_t>(image.width > 0 ? image.width : 0) * static_cast<std::size_t>(image.height > 0 ? image.height : 0) * 4u;
+    if (image.empty() || image.pixels.size() != expected || (image.width == 1 && image.height == 1))
+    {
+        out = Image{};
+        return false;
+    }
+    Image half;
+    half.width = std::max(1, image.width / 2);
+    half.height = std::max(1, image.height / 2);
+    half.format = image.format;
+    downsample(image.pixels, image.width, image.height, image.format == PixelFormat::RGBA8Srgb, half.pixels, half.width, half.height);
+    out = std::move(half);
+    return true;
+}
+
+int dropCompressedLevels(CompressedImage& image, int maxSize)
+{
+    if (image.empty() || maxSize < 1)
+    {
+        return 0;
+    }
+    std::size_t gone = 0;
+    while (gone + 1 < image.levels.size() && std::max(image.levels[gone].width, image.levels[gone].height) > maxSize)
+    {
+        ++gone;
+    }
+    if (gone == 0)
+    {
+        return 0;
+    }
+    const std::uint32_t cut = image.levels[gone].offset;
+    if (cut > image.data.size())
+    {
+        return 0;
+    }
+    // A copy that does not say how large its image was is as large as it: said now.
+    if (image.sourceWidth <= 0 || image.sourceHeight <= 0)
+    {
+        image.sourceWidth = image.width;
+        image.sourceHeight = image.height;
+    }
+    image.data.erase(image.data.begin(), image.data.begin() + cut);
+    image.levels.erase(image.levels.begin(), image.levels.begin() + static_cast<std::ptrdiff_t>(gone));
+    for (CompressedImage::Level& level : image.levels)
+    {
+        level.offset -= cut;
+    }
+    image.width = image.levels[0].width;
+    image.height = image.levels[0].height;
+    return static_cast<int>(gone);
+}
+
 bool decodeCompressedImage(const CompressedImage& compressed, Image& out)
 {
     out = Image{};

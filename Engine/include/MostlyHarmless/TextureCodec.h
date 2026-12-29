@@ -129,6 +129,17 @@ MH_API bool compressedCopySource(
 MH_API void setUiSheetCompression(bool enabled);
 MH_API bool uiSheetCompression();
 
+// Appended. Half of an image each way: each texel the mean of the 2x2 above it, an sRGB
+// image averaged in linear light, and an odd edge repeating its last row or column. What
+// compressImageBc7 makes each level of the one above with. False for an empty image, and
+// for one of a single texel.
+MH_API bool halveImage(const Image& image, Image& out);
+// Appended. Takes the first levels off a compressed image until its longer side is no more
+// than maxSize, or it has one level left. What it records of the image it was made from
+// stays, its size in pixels too: the copy is then smaller than its image. Returns how many
+// levels went; none for a maxSize under 1.
+MH_API int dropCompressedLevels(CompressedImage& image, int maxSize);
+
 // Colour space of a material texture slot under a shader: albedo slots are sRGB, data slots
 // (normal, metallic, roughness) are linear, and every terrain layer is sRGB. The scene loader
 // and the editor's compressor must agree on it.

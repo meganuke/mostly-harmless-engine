@@ -15539,6 +15539,31 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         game["textureCompression"] = graphics.textureCompression;
         game["compressedUiSheets"] = graphics.compressedUiSheets;
         game["normalMapCompression"] = graphics.normalMapCompression;
+        game["maxTextureSize"] = graphics.maxTextureSize;
+        {
+            // What each platform has of its own, and what a package for it ends up with.
+            nlohmann::json platforms = nlohmann::json::object();
+            for (const char* platform : {"windows", "mac", "linux", "web"})
+            {
+                nlohmann::json entry = nlohmann::json::object();
+                const auto own = graphics.platforms.find(platform);
+                if (own != graphics.platforms.end())
+                {
+                    if (!own->second.textureCompression.empty())
+                    {
+                        entry["textureCompression"] = own->second.textureCompression;
+                    }
+                    if (own->second.maxTextureSize >= 0)
+                    {
+                        entry["maxTextureSize"] = own->second.maxTextureSize;
+                    }
+                }
+                platforms[platform] = {{"own", std::move(entry)},
+                                       {"textureCompression", graphics.textureCompressionFor(platform)},
+                                       {"maxTextureSize", graphics.maxTextureSizeFor(platform)}};
+            }
+            game["platforms"] = std::move(platforms);
+        }
         game["indirectBounces"] = graphics.indirectBounces;
         if (m_library.executablePresent())
         {
@@ -15642,29 +15667,143 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             *target = text;
             any = true;
         }
-        if (!any)
+        // What a package does with the textures of materials: the project's limit, and what
+        // each platform has of its own (project.json "graphics").
+        ProjectGraphics graphics = m_library.graphics();
+        bool texturesSet = false;
+        if (params.contains("maxTextureSize"))
+        {
+            if (!params["maxTextureSize"].is_number_integer() || !validMaxTextureSize(params["maxTextureSize"].get<int>()))
+            {
+                return errResult(request, "maxTextureSize_invalid: 0 for no limit, or a whole number from 16 to 16384");
+            }
+            graphics.maxTextureSize = params["maxTextureSize"].get<int>();
+            texturesSet = true;
+        }
+        if (params.contains("platforms"))
+        {
+            if (!params["platforms"].is_object())
+            {
+                return errResult(request, "platforms_invalid: an object with a platform's name for each key");
+            }
+            for (auto it = params["platforms"].begin(); it != params["platforms"].end(); ++it)
+            {
+                const std::string where = "platforms_invalid: " + it.key();
+                if (!isGraphicsPlatform(it.key()))
+                {
+                    return errResult(request, where + " is not a platform: windows, mac, linux or web");
+                }
+                // null: the platform has nothing of its own any more.
+                if (it.value().is_null())
+                {
+                    graphics.platforms.erase(it.key());
+                    texturesSet = true;
+                    continue;
+                }
+                if (!it.value().is_object())
+                {
+                    return errResult(request, where + " has to be an object, or null to clear it");
+                }
+                ProjectPlatformGraphics own;
+                const auto had = graphics.platforms.find(it.key());
+                if (had != graphics.platforms.end())
+                {
+                    own = had->second;
+                }
+                for (auto value = it.value().begin(); value != it.value().end(); ++value)
+                {
+                    if (value.key() == "textureCompression")
+                    {
+                        const std::string mode = value.value().is_string() ? value.value().get<std::string>() : "";
+                        if (!value.value().is_null() && mode != "none" && mode != "bc7")
+                        {
+                            return errResult(request, where + ".textureCompression has to be \"none\", \"bc7\", or null for the project's");
+                        }
+                        own.textureCompression = mode;
+                    }
+                    else if (value.key() == "maxTextureSize")
+                    {
+                        if (value.value().is_null())
+                        {
+                            own.maxTextureSize = -1;
+                        }
+                        else if (value.value().is_number_integer() && validMaxTextureSize(value.value().get<int>()))
+                        {
+                            own.maxTextureSize = value.value().get<int>();
+                        }
+                        else
+                        {
+                            return errResult(
+                                request, where + ".maxTextureSize has to be 0 for no limit, a whole number from 16 to 16384, or null for the project's");
+                        }
+                    }
+                    else
+                    {
+                        return errResult(request, where + "." + value.key() + " is not a value a platform has of its own");
+                    }
+                }
+                if (own.empty())
+                {
+                    graphics.platforms.erase(it.key());
+                }
+                else
+                {
+                    graphics.platforms[it.key()] = own;
+                }
+                texturesSet = true;
+            }
+        }
+        if (texturesSet && !graphics.present)
+        {
+            // Writing the block would also write a renderer and a window the project never chose.
+            return errResult(request, "no_graphics_block: save Project Settings > Graphics once first");
+        }
+        if (!any && !texturesSet)
         {
             return errResult(request, "nothing_to_set");
         }
         const ProjectBuildSettings before = m_library.buildSettings();
+        const ProjectGraphics graphicsBefore = m_library.graphics();
         m_library.setBuildSettings(build);
+        if (texturesSet)
+        {
+            m_library.assignGraphics(graphics);
+        }
         if (!m_library.save())
         {
             m_library.setBuildSettings(before);
+            if (texturesSet)
+            {
+                m_library.assignGraphics(graphicsBefore);
+            }
             return errResult(request, "library_update_failed");
         }
         // The two windows that show these fields.
         m_generalIcon = build.windowsIcon;
         m_generalWebIcon = build.webIcon;
         loadBuildGameForm();
+        if (texturesSet)
+        {
+            // What Project Settings > Graphics shows of them, whatever else is being edited there.
+            m_graphicsMaxTextureSize = graphics.maxTextureSize;
+            m_graphicsPlatforms = graphics.platforms;
+        }
         setStatus("Build settings saved", 2.5);
+        nlohmann::json platforms = nlohmann::json::object();
+        for (const char* platform : {"windows", "mac", "linux", "web"})
+        {
+            platforms[platform] = {{"textureCompression", graphics.textureCompressionFor(platform)},
+                                   {"maxTextureSize", graphics.maxTextureSizeFor(platform)}};
+        }
         return okResult(
             request,
             {{"icon", build.windowsIcon},
              {"version", build.windowsVersion},
              {"webTitle", build.webTitle},
              {"webIcon", build.webIcon},
-             {"webVersion", build.webVersion}});
+             {"webVersion", build.webVersion},
+             {"maxTextureSize", graphics.maxTextureSize},
+             {"platforms", std::move(platforms)}});
     }
 
     if (type == "get_scene_state")

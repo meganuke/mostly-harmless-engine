@@ -5,7 +5,7 @@ How a project becomes a packaged game for Windows or for the web: the Build Game
 ## What an agent needs to know first
 
 - The packaged game does not update by itself. MCP edits the project the editor has open; the user builds the game from the editor when they want to test the package.
-- No MCP tool starts a build. `set_build_settings` writes the icon, the version and the web title. The other build settings are edited in the editor; do not edit `project.json` by hand.
+- No MCP tool starts a build. `set_build_settings` writes the icon, the version, the web title and what a package does with the textures of materials. The other build settings are edited in the editor; do not edit `project.json` by hand.
 - Do not copy DLLs or the packaged executable into a project's `Build/Windows`.
 - Compiling behaviours and building a game do not write into the engine's folder.
 
@@ -41,9 +41,9 @@ The packaged executable takes its name from the `executable` key of `project.jso
 
 The engine's own player, in `bin/Game/<Config>`, is always `Game.exe`. Play in the editor starts that player.
 
-### Icon, version and title through MCP
+### Icon, version, title and textures through MCP
 
-`set_build_settings` writes the `build` block and saves `project.json` at once. Only the fields passed change.
+`set_build_settings` writes the `build` block, and two keys of `graphics` that say what a package does with its textures, and saves `project.json` at once. Only the fields passed change.
 
 | Argument | Writes | Notes |
 |---|---|---|
@@ -52,6 +52,8 @@ The engine's own player, in `bin/Game/<Config>`, is always `Game.exe`. Play in t
 | `version` | `build.windows.version` | |
 | `webTitle` | `build.web.title` | `""` uses the window title. |
 | `webVersion` | `build.web.version` | |
+| `maxTextureSize` | `graphics.maxTextureSize` | The longest side in pixels of a material texture in a package. 0 is no limit. |
+| `platforms` | `graphics.platforms` | What a platform's package has of its own: `{"web": {"textureCompression": "none", "maxTextureSize": 1024}}`. `null` for a value goes back to the project's, and `null` for a platform clears all it has. |
 
 - An icon is a PNG inside the project, given as a path from the project folder, for example `set_build_settings(icon="Content/icon.png")`. It cannot be in `Source`, `Build` or `Web`. Copy the file into the project first.
 - `""` removes the icon, and the engine's icon is used.
@@ -60,6 +62,18 @@ The engine's own player, in `bin/Game/<Config>`, is always `Game.exe`. Play in t
 - By hand, the same fields are in Project Settings → General and in File → Build Game.
 
 The player applies `build.windows.icon` to its window with `SDL_SetWindowIcon` when the window opens.
+
+### Textures of a package
+
+A package's textures can differ from the project's, by platform: images in place of the compressed copies, and a limit on their size. `guide(topic="rendering")`, "Textures for each platform", says what each value does. The usual case is a project kept as `bc7` whose web page would otherwise download the compressed copies and decode each one whole:
+
+```
+set_build_settings(platforms={"web": {"textureCompression": "none", "maxTextureSize": 1024}})
+```
+
+- It is done in the package, after the project is copied: the project keeps its textures.
+- The build's log says what was done: how many images were cooked from `Source` or decoded from their copies, and how many textures were made smaller.
+- `get_project_info` returns, under `game.platforms`, what each platform has of its own and what its package ends up with.
 
 ## Development and optimized packages
 
@@ -86,7 +100,7 @@ The Windows Build writes `<project>/Build/Windows/`. It does not delete `Build/W
 1. It saves `project.json`.
 2. If `build/lib/<Config>/MostlyHarmless.lib` is missing for that configuration, it compiles the `MostlyHarmless` target first.
 3. It compiles the solution in `Behaviours/` and the `Game` target.
-4. It copies the project and the runtime. Development reads the player from `bin/Game/Debug`, optimized from `bin/Game/Release`.
+4. It copies the project and the runtime. Development reads the player from `bin/Game/Debug`, optimized from `bin/Game/Release`. The textures of the copy are then made what the platform asks for; see "Textures of a package".
 5. For an optimized build, it packs the content.
 
 If a required file is missing, the build stops and names the file.
@@ -196,6 +210,7 @@ The result is an Emscripten player of the open project: a canvas and WebGPU, wit
 ### What the folder holds
 
 - The scene, the input, the UI and the content go loose beside the html, listed in `files.json`. In an optimized build the page downloads the pack instead.
+- A compressed copy of a texture goes in only when its image is not there, unless the web has `textureCompression` `none` of its own: then the image goes in, and no copy. See "Textures of a package".
 - The folder must be served over HTTP. Opening the html from the disk does not load the files.
 - The behaviours are linked into the wasm; there is no `GameBehaviours.dll`.
 - Jolt is in the player. Clip audio is played through Web Audio.

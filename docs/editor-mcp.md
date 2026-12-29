@@ -146,7 +146,7 @@ Returns the open project in one call and changes nothing. It takes no arguments.
 | `engineDir` | The engine checkout, where `docs/` is. |
 | `mcpPort` | The port the editor listens on. |
 | `editorRenderer` | What the editor draws with. |
-| `game` | What the Game and a build use, from the `graphics` block of `project.json`: `renderer`, `width`, `height`, `title`, `antiAliasing`, `renderScale`, `shadowQuality`, `lod`, `textureCompression`, `compressedUiSheets`, `normalMapCompression`, `indirectBounces`, and `executable` when it is set. |
+| `game` | What the Game and a build use, from the `graphics` block of `project.json`: `renderer`, `width`, `height`, `title`, `antiAliasing`, `renderScale`, `shadowQuality`, `lod`, `textureCompression`, `compressedUiSheets`, `normalMapCompression`, `indirectBounces`, `maxTextureSize`, `platforms`, and `executable` when it is set. `platforms` has `windows`, `mac`, `linux` and `web`, each with `own` (what the platform has of its own: `textureCompression`, `maxTextureSize`) and the `textureCompression` and `maxTextureSize` its package ends up with. |
 | `game.lod` | The level of detail, edited in Project Settings → Graphics: `bias`, `animation` (`on` or `off`), `animationDistance`, `animationStopDistance`. |
 | `build` | `icon`, `version`, `webTitle`, `webIcon`, `webVersion`: what `set_build_settings` writes. |
 | `scenes`, `startupScene` | The scene files the project includes and the one the game starts in. |
@@ -157,7 +157,7 @@ Returns the open project in one call and changes nothing. It takes no arguments.
 
 ### `set_build_settings`
 
-Writes the `build` block of `project.json` and saves the file at once. Only the fields given change. `get_project_info` returns the same fields under `build`.
+Writes the `build` block of `project.json`, and what a package does with the textures of materials, and saves the file at once. Only the fields given change. `get_project_info` returns the fields of the block under `build`, and those of the textures under `game`.
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
@@ -166,8 +166,14 @@ Writes the `build` block of `project.json` and saves the file at once. Only the 
 | `version` | string | The version of the executable. |
 | `webTitle` | string | The title of the web page. `""` uses the window title. |
 | `webVersion` | string | The version of the web page. |
+| `maxTextureSize` | int | The longest side in pixels of a material texture in a package: 0 for no limit, or 16 to 16384. A larger texture is halved in the package until it fits; the project keeps its textures. Written as `graphics.maxTextureSize`. |
+| `platforms` | object | What a platform's package has of its own, by the platform's name: `windows`, `mac`, `linux`, `web`. Each is an object with `textureCompression` (`"none"`: the package carries the images in place of the compressed copies; `"bc7"`: the copies) and `maxTextureSize`. `null` for a value goes back to the project's; `null` for a platform clears all it has. Written as `graphics.platforms`. |
 
-Errors: a refused path returns `icon_invalid: <reason>` or `webIcon_invalid: <reason>`, and the file stays as it was.
+- A browser cannot sample a compressed copy and decodes each one whole. For the web package of a project kept as `bc7`: `set_build_settings(platforms={"web": {"textureCompression": "none", "maxTextureSize": 1024}})`.
+- The answer has `maxTextureSize` and `platforms`, with what each platform's package ends up with.
+- `guide(topic="rendering")`, "Textures for each platform", says what each value does and which textures it leaves alone.
+
+Errors: a refused path returns `icon_invalid: <reason>` or `webIcon_invalid: <reason>`, and the file stays as it was. `maxTextureSize_invalid` and `platforms_invalid: <reason>` for a value that is not one of those above. `no_graphics_block` when the project has no `graphics` block yet: Project Settings → Graphics → Save writes it. `nothing_to_set` when no field is given.
 
 The file has to be inside the project, so copy it there first. The running editor shows its own icon; the game's icon shows in the Game window and in a build made after the change. The same two icons are in Project Settings → General and in the Build Game window.
 

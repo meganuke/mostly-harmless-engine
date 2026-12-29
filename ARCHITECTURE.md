@@ -48,6 +48,8 @@ A packaged game prefers a `graphics` block in `project.json`. `BaseGame` loads `
 | `textureCompression` | `none`, `bc7` | `none` | See Compressed textures. |
 | `normalMapCompression` | `bc7`, `bc5` | `bc7` | With `bc5`, and `textureCompression` `bc7`, the compressed copy of a normal map is BC5. Read by the editor's compressor alone. See Compressed textures. |
 | `compressedUiSheets` | `true`, `false` | `false` | The game loads the compressed copy of a UI atlas's image when one made from it lies beside it. See Compressed textures. |
+| `maxTextureSize` | 0, 16 to 16384 | 0 | The longest side of a material texture in a package. Read by the editor's packager alone. See Compressed textures. |
+| `platforms` | an object by platform | none | What a platform has of its own: `textureCompression` and `maxTextureSize`. See Compressed textures. |
 
 `debugGBuffer` stays in `engine.json`, not in the project block.
 
@@ -381,6 +383,16 @@ Limits:
 - A UI atlas whose image has a compressed copy beside it (an image that a material uses too, or a copy another tool wrote) is loaded from the copy only with `graphics.compressedUiSheets` on (`uiSheetCompression`, `ui::Atlas::load`). The copy's first level alone is used, clamped. The atlas keeps the size of the image for its sprites' rectangles: the one the copy records (`CompressedImage::sourceWidth`), or the image's own (`imageSize`).
 - What a copy was made from is read from the first bytes of the file (`mh::files::readStart`), not from the whole copy.
 - OpenGL and Vulkan sample the blocks. WebGPU and the web package decode them when they load.
+
+What a platform has of its own:
+
+- `graphics.platforms.<platform>` (`windows`, `mac`, `linux`, `web`) holds a `textureCompression` and a `maxTextureSize` for that platform's package, over the project's own `textureCompression` and `graphics.maxTextureSize`.
+- `applyProjectGraphics` puts the `textureCompression` of the platform it runs on (`graphicsPlatform()`) over the project's before it reads the block, so a game loads the copy of an image that is in the package with it as its platform says.
+- The rest is the packager's, on the copy of the project a package is made of (`applyPackageTextures`, `Editor/src/TextureCompress.cpp`), after the copy and before the content is packed. The project is only read.
+- `none` of its own: each compressed copy in the package is replaced by its image, cooked from the original `project.json` records in `Source` (`cookImageFile`) or, with none, decoded from the copy's level of the size asked for (`dropCompressedLevels`, `decodeCompressedImage`).
+- `bc7` of its own in a project that is not compressed: `compressProjectTextures` runs on the package.
+- The limit: the package is scanned as a project is for compression. An image only materials name is halved until it fits (`halveImage`, which is what makes a compressed copy's levels) when it is a PNG, and a compressed copy loses its first levels (`dropCompressedLevels`), keeping what it records of its image. A copy smaller than its image is what the engine already takes: it records the image's size in pixels.
+- An image a JSON names outside a material is never resized: a sprite, a tile map or the UI measures it in pixels.
 
 ## Rendering
 

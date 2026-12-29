@@ -4937,6 +4937,8 @@ void Editor::loadGraphicsSettingsEditModel()
         m_graphicsTextureCompression = graphics.textureCompression == "bc7" ? 1 : 0;
         m_graphicsCompressedUiSheets = graphics.compressedUiSheets;
         m_graphicsNormalMapBc5 = graphics.normalMapCompression == "bc5";
+        m_graphicsMaxTextureSize = graphics.maxTextureSize;
+        m_graphicsPlatforms = graphics.platforms;
         m_graphicsAntiAliasing = antiAliasingIndex(graphics.antiAliasing);
         m_graphicsRenderScale = mh::clampRenderScale(graphics.renderScale);
         {
@@ -4974,6 +4976,8 @@ void Editor::loadGraphicsSettingsEditModel()
         m_graphicsTextureCompression = 0;
         m_graphicsCompressedUiSheets = false;
         m_graphicsNormalMapBc5 = false;
+        m_graphicsMaxTextureSize = 0;
+        m_graphicsPlatforms.clear();
         m_graphicsAntiAliasing = 0;
         m_graphicsRenderScale = 1.f;
         m_graphicsShadowQuality = 2;
@@ -5019,6 +5023,8 @@ bool Editor::saveGraphicsSettingsEditModel()
     graphics.textureCompression = m_graphicsTextureCompression == 1 ? "bc7" : "none";
     graphics.compressedUiSheets = m_graphicsCompressedUiSheets;
     graphics.normalMapCompression = m_graphicsNormalMapBc5 ? "bc5" : "bc7";
+    graphics.maxTextureSize = m_graphicsMaxTextureSize;
+    graphics.platforms = m_graphicsPlatforms;
     graphics.antiAliasing =
         kAntiAliasingNames[m_graphicsAntiAliasing >= 0 && m_graphicsAntiAliasing < 3 ? m_graphicsAntiAliasing : 0];
     graphics.renderScale = mh::clampRenderScale(m_graphicsRenderScale);
@@ -5042,6 +5048,73 @@ bool Editor::saveGraphicsSettingsEditModel()
         "Title applies on next Game start (Editor window title stays project-named).";
     setStatus("Project graphics saved", 3.0);
     return true;
+}
+
+namespace
+{
+// The sizes a package's textures can be held to, as the settings offer them.
+constexpr int kTextureSizeChoices[] = {0, 256, 512, 1024, 2048, 4096, 8192};
+
+std::string textureSizeLabel(int size)
+{
+    return size <= 0 ? std::string("no limit") : std::to_string(size) + " pixels";
+}
+} // namespace
+
+void Editor::drawPlatformTextureSettings(const char* platform, const char* title)
+{
+    ProjectPlatformGraphics own;
+    const auto found = m_graphicsPlatforms.find(platform);
+    if (found != m_graphicsPlatforms.end())
+    {
+        own = found->second;
+    }
+    bool changed = false;
+    ImGui::PushID(platform);
+    ImGui::TextUnformatted(title);
+    ImGui::Indent();
+    // The first choice of each is the project's own value, which is named beside it.
+    const std::string projectCompression = std::string("as the project (") + (m_graphicsTextureCompression == 1 ? "bc7" : "none") + ")";
+    const char* compressionItems[] = {projectCompression.c_str(), "none", "bc7"};
+    int compression = own.textureCompression == "none" ? 1 : (own.textureCompression == "bc7" ? 2 : 0);
+    if (ImGui::Combo("Texture compression", &compression, compressionItems, 3))
+    {
+        own.textureCompression = compression == 1 ? "none" : (compression == 2 ? "bc7" : "");
+        changed = true;
+    }
+    const std::string projectSize = "as the project (" + textureSizeLabel(m_graphicsMaxTextureSize) + ")";
+    const std::string shown = own.maxTextureSize < 0 ? projectSize : textureSizeLabel(own.maxTextureSize);
+    if (ImGui::BeginCombo("Largest texture", shown.c_str()))
+    {
+        if (ImGui::Selectable(projectSize.c_str(), own.maxTextureSize < 0))
+        {
+            own.maxTextureSize = -1;
+            changed = true;
+        }
+        for (const int size : kTextureSizeChoices)
+        {
+            if (ImGui::Selectable(textureSizeLabel(size).c_str(), own.maxTextureSize == size))
+            {
+                own.maxTextureSize = size;
+                changed = true;
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::Unindent();
+    ImGui::PopID();
+    if (changed)
+    {
+        if (own.empty())
+        {
+            m_graphicsPlatforms.erase(platform);
+        }
+        else
+        {
+            m_graphicsPlatforms[platform] = own;
+        }
+        m_graphicsSettingsDirty = true;
+    }
 }
 
 void Editor::drawProjectSettingsGraphicsTab()
@@ -5203,6 +5276,36 @@ void Editor::drawProjectSettingsGraphicsTab()
         "copy was made from the image, or the image is gone. The editor writes such a copy only\n"
         "for an image that a material uses too; another tool can write the others. The editor\n"
         "always shows the image.");
+    {
+        const std::string shown = textureSizeLabel(m_graphicsMaxTextureSize);
+        if (ImGui::BeginCombo("Largest texture in a package", shown.c_str()))
+        {
+            for (const int size : kTextureSizeChoices)
+            {
+                if (ImGui::Selectable(textureSizeLabel(size).c_str(), m_graphicsMaxTextureSize == size))
+                {
+                    m_graphicsMaxTextureSize = size;
+                    m_graphicsSettingsDirty = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+    }
+    ImGui::TextDisabled(
+        "A material's texture with a longer side than this is halved in the package until it\n"
+        "fits: an image that is a PNG, and a compressed copy, which loses its first levels. The\n"
+        "project keeps its textures as they are, and Play shows them whole. An image that a\n"
+        "sprite, a tile map, a particle emitter or the UI names too is left as it is.");
+    ImGui::SeparatorText("Textures for each platform");
+    ImGui::TextDisabled(
+        "What a package for one platform has of its own. none: the package carries the images in\n"
+        "place of the compressed copies, cooked again from Source where there is an original and\n"
+        "decoded from the copy where there is not. bc7: it carries the copies, made in the\n"
+        "package when the project is not compressed. A browser cannot sample a compressed copy:\n"
+        "it decodes each one whole, so none is the choice for the web when memory matters more\n"
+        "than the download, and a limit lowers both.");
+    drawPlatformTextureSettings(mh::graphicsPlatform(), "This computer's package (Build Game)");
+    drawPlatformTextureSettings("web", "Web");
     {
         // The run is on a worker thread. This tab shows its bar and collects its result.
         TextureCompressReport textures;

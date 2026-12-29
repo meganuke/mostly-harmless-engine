@@ -93,6 +93,28 @@ std::string ProjectLibrary::sanitizeId(std::string stem)
     return stem;
 }
 
+bool isGraphicsPlatform(const std::string& name)
+{
+    return name == "windows" || name == "mac" || name == "linux" || name == "web";
+}
+
+bool validMaxTextureSize(int size)
+{
+    return size == 0 || (size >= 16 && size <= 16384);
+}
+
+std::string ProjectGraphics::textureCompressionFor(const std::string& platform) const
+{
+    const auto own = platforms.find(platform);
+    return own != platforms.end() && !own->second.textureCompression.empty() ? own->second.textureCompression : textureCompression;
+}
+
+int ProjectGraphics::maxTextureSizeFor(const std::string& platform) const
+{
+    const auto own = platforms.find(platform);
+    return own != platforms.end() && own->second.maxTextureSize >= 0 ? own->second.maxTextureSize : maxTextureSize;
+}
+
 bool ProjectLibrary::load(const std::filesystem::path& path)
 {
     std::ifstream file(path);
@@ -413,6 +435,56 @@ bool ProjectLibrary::load(const std::filesystem::path& path)
                 }
                 parsed.lod = mh::sanitizeLod(parsed.lod);
             }
+            const auto textureSize = [](const nlohmann::json& value, const std::string& where) {
+                if (!value.is_number_integer() || !validMaxTextureSize(value.get<int>()))
+                {
+                    throw std::runtime_error(where + " must be 0 or a whole number from 16 to 16384");
+                }
+                return value.get<int>();
+            };
+            if (graphics.contains("maxTextureSize"))
+            {
+                parsed.maxTextureSize = textureSize(graphics["maxTextureSize"], "graphics.maxTextureSize");
+            }
+            if (graphics.contains("platforms"))
+            {
+                if (!graphics["platforms"].is_object())
+                {
+                    throw std::runtime_error("graphics.platforms must be an object");
+                }
+                for (auto it = graphics["platforms"].begin(); it != graphics["platforms"].end(); ++it)
+                {
+                    const std::string where = "graphics.platforms." + it.key();
+                    if (!isGraphicsPlatform(it.key()))
+                    {
+                        throw std::runtime_error(where + " is not a platform: \"windows\", \"mac\", \"linux\" or \"web\"");
+                    }
+                    const nlohmann::json& own = it.value();
+                    if (!own.is_object())
+                    {
+                        throw std::runtime_error(where + " must be an object");
+                    }
+                    ProjectPlatformGraphics platform;
+                    if (own.contains("textureCompression"))
+                    {
+                        const std::string mode =
+                            own["textureCompression"].is_string() ? own["textureCompression"].get<std::string>() : "";
+                        if (mode != "none" && mode != "bc7")
+                        {
+                            throw std::runtime_error(where + ".textureCompression must be \"none\" or \"bc7\"");
+                        }
+                        platform.textureCompression = mode;
+                    }
+                    if (own.contains("maxTextureSize"))
+                    {
+                        platform.maxTextureSize = textureSize(own["maxTextureSize"], where + ".maxTextureSize");
+                    }
+                    if (!platform.empty())
+                    {
+                        parsed.platforms[it.key()] = std::move(platform);
+                    }
+                }
+            }
             m_graphics = std::move(parsed);
         }
         catch (const std::exception& ex)
@@ -729,6 +801,40 @@ bool ProjectLibrary::save() const
                     block["animationStopDistance"] = std::round(static_cast<double>(lod.animationStopDistance));
                 }
                 graphics["lod"] = std::move(block);
+            }
+        }
+        // Omitted while there is no limit.
+        if (m_graphics.maxTextureSize > 0 && validMaxTextureSize(m_graphics.maxTextureSize))
+        {
+            graphics["maxTextureSize"] = m_graphics.maxTextureSize;
+        }
+        // Only what a platform has of its own.
+        {
+            nlohmann::json platforms = nlohmann::json::object();
+            for (const auto& entry : m_graphics.platforms)
+            {
+                const ProjectPlatformGraphics& platform = entry.second;
+                if (!isGraphicsPlatform(entry.first) || platform.empty())
+                {
+                    continue;
+                }
+                nlohmann::json own = nlohmann::json::object();
+                if (platform.textureCompression == "none" || platform.textureCompression == "bc7")
+                {
+                    own["textureCompression"] = platform.textureCompression;
+                }
+                if (platform.maxTextureSize >= 0 && validMaxTextureSize(platform.maxTextureSize))
+                {
+                    own["maxTextureSize"] = platform.maxTextureSize;
+                }
+                if (!own.empty())
+                {
+                    platforms[entry.first] = std::move(own);
+                }
+            }
+            if (!platforms.empty())
+            {
+                graphics["platforms"] = std::move(platforms);
             }
         }
         json["graphics"] = std::move(graphics);

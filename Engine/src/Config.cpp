@@ -283,7 +283,53 @@ bool savePlayerWindow(int width, int height, bool fullscreen)
     return static_cast<bool>(out);
 }
 
+const char* graphicsPlatform()
+{
+#if defined(__EMSCRIPTEN__)
+    return "web";
+#elif defined(_WIN32)
+    return "windows";
+#elif defined(__APPLE__)
+    return "mac";
+#else
+    return "linux";
+#endif
+}
+
+namespace
+{
+
+// graphics.platforms.<platform>: the values a platform has of its own go over the project's.
+void overlayPlatformGraphics(nlohmann::json& graphics, const std::string& platform)
+{
+    const auto platforms = graphics.find("platforms");
+    if (platforms == graphics.end() || !platforms->is_object())
+    {
+        return;
+    }
+    const auto own = platforms->find(platform);
+    if (own == platforms->end() || !own->is_object())
+    {
+        return;
+    }
+    const nlohmann::json values = *own;
+    for (const char* key : {"textureCompression"})
+    {
+        if (values.contains(key))
+        {
+            graphics[key] = values[key];
+        }
+    }
+}
+
+} // namespace
+
 bool applyProjectGraphics(EngineConfig& config, const std::filesystem::path& projectJsonPath)
+{
+    return applyProjectGraphics(config, projectJsonPath, graphicsPlatform());
+}
+
+bool applyProjectGraphics(EngineConfig& config, const std::filesystem::path& projectJsonPath, const std::string& platform)
 {
     mh::JsonFile file(projectJsonPath);
     if (!file)
@@ -300,7 +346,8 @@ bool applyProjectGraphics(EngineConfig& config, const std::filesystem::path& pro
             return false;
         }
 
-        const auto& graphics = json["graphics"];
+        nlohmann::json graphics = json["graphics"];
+        overlayPlatformGraphics(graphics, platform);
         if (graphics.contains("renderer") && graphics["renderer"].is_string())
         {
             const std::string raw = graphics["renderer"].get<std::string>();

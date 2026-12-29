@@ -3,6 +3,7 @@
 
 #include "ProjectFolder.h"
 
+#include "MostlyHarmless/Config.h"
 #include "MostlyHarmless/Log.h"
 #include "MostlyHarmless/Files.h"
 #include "MostlyHarmless/Image.h"
@@ -2109,6 +2110,23 @@ bool packageGame(
         error = "Build did not copy scene.json";
         return false;
     }
+    // What this platform has of its own for the textures of materials (graphics.platforms,
+    // graphics.maxTextureSize), in the copy: the project keeps its textures as they are. A
+    // texture that fails stays as it was copied, so it does not stop the package.
+    if (!packageTextureSettings(root, mh::graphicsPlatform()).asProject())
+    {
+        note.note(0.72f, "Preparing the textures");
+        PackageTextureReport textures;
+        applyPackageTextures(
+            root,
+            outDir,
+            mh::graphicsPlatform(),
+            textures,
+            [](void* user, float fraction, const char* label) {
+                static_cast<PackageNote*>(user)->note(0.72f + 0.03f * fraction, label);
+            },
+            &note);
+    }
     note.note(0.75f, "Copying the game");
     if (!copyRuntime(gameDir, outDir, exeName, inputs, error, &note))
     {
@@ -3409,6 +3427,23 @@ bool packageWebGame(
     }
     // The web renderer loads the images. Compressed copies would only add to the download.
     removeCompressedTextures(stage);
+    // What the web has of its own for the textures of materials (graphics.platforms.web,
+    // graphics.maxTextureSize), in the copy: images in place of the compressed copies the
+    // project is kept as, and none larger than the page is to download.
+    if (!packageTextureSettings(root, "web").asProject())
+    {
+        note.note(0.84f, "Preparing the textures");
+        PackageTextureReport textures;
+        applyPackageTextures(
+            root,
+            stage,
+            "web",
+            textures,
+            [](void* user, float fraction, const char* label) {
+                static_cast<PackageNote*>(user)->note(0.84f + 0.02f * fraction, label);
+            },
+            &note);
+    }
     for (const char* name : {"index.html", "index.js", "index.wasm"})
     {
         if (!copyOneFile(buildDir / name, stage / name, error))

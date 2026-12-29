@@ -83,7 +83,14 @@ MH_API const std::string& releaseGameTitle();
 
 // Overlay project.json "graphics" onto cfg when present. Returns true if a graphics
 // block was applied. Omits / missing file leave cfg unchanged (engine.json fallback).
+// What "graphics.platforms" has for the platform this runs on (graphicsPlatform) goes over
+// the project's own values.
 MH_API bool applyProjectGraphics(EngineConfig& config, const std::filesystem::path& projectJsonPath);
+// The same for a named platform, whatever this one is: what a package for it would read.
+MH_API bool applyProjectGraphics(EngineConfig& config, const std::filesystem::path& projectJsonPath, const std::string& platform);
+// The name of the platform this runs on, as "graphics.platforms" has it: "windows", "mac",
+// "linux" or "web".
+MH_API const char* graphicsPlatform();
 
 // project.json "scenes" (included, project-relative) and "startupScene".
 // present is false when the scenes key is absent: such a project keeps startup.txt.

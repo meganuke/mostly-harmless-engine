@@ -19406,6 +19406,148 @@ void testTextureCodecBc5()
     std::filesystem::remove(other, ec);
 }
 
+// What a platform has of its own in the project's graphics, and the two tools a package
+// makes its textures smaller with.
+void testPlatformTextures()
+{
+    std::error_code ec;
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "mh-engine-tests";
+    std::filesystem::create_directories(dir, ec);
+    const std::filesystem::path path = dir / "platform-graphics.json";
+    const auto write = [&](const char* text) {
+        std::ofstream out(path, std::ios::trunc);
+        out << text;
+    };
+    const auto compressedFor = [&](const char* platform) {
+        mh::EngineConfig config;
+        CHECK(mh::applyProjectGraphics(config, path, platform));
+        return config.textureCompression;
+    };
+    // A project kept compressed, with the images for the web.
+    write(R"({"graphics":{"textureCompression":"bc7","platforms":{"web":{"textureCompression":"none"},"linux":{"textureCompression":"nope"},"mac":{}}}})");
+    CHECK(compressedFor("windows") && !compressedFor("web") && compressedFor("mac"));
+    // A value that is none of the two is said in the log, and is none.
+    CHECK(!compressedFor("linux"));
+    // The other way round: only one platform compressed.
+    write(R"({"graphics":{"platforms":{"windows":{"textureCompression":"bc7"}}}})");
+    CHECK(compressedFor("windows") && !compressedFor("web") && !compressedFor("linux"));
+    // What is not an object, or is of another platform, changes nothing.
+    write(R"({"graphics":{"textureCompression":"bc7","platforms":[1,2]}})");
+    CHECK(compressedFor("windows") && compressedFor("web"));
+    write(R"({"graphics":{"textureCompression":"bc7","platforms":{"web":"none","phone":{"textureCompression":"none"}}}})");
+    CHECK(compressedFor("web") && compressedFor("windows"));
+    // With no platform named it is this one.
+    {
+        const std::string here = mh::graphicsPlatform();
+        CHECK(here == "windows" || here == "mac" || here == "linux" || here == "web");
+        write((R"({"graphics":{"platforms":{")" + here + R"(":{"textureCompression":"bc7"}}}})").c_str());
+        mh::EngineConfig config;
+        CHECK(mh::applyProjectGraphics(config, path) && config.textureCompression);
+    }
+    std::filesystem::remove(path, ec);
+
+    // ---- Half of an image. Colour is averaged as light, data as the numbers it is.
+    {
+        mh::Image image;
+        image.width = 4;
+        image.height = 2;
+        image.format = mh::PixelFormat::RGBA8Srgb;
+        image.pixels.assign(4u * 2u * 4u, 255);
+        // The left half black and white in a checker, the right half one grey.
+        const auto set = [&](int x, int y, std::uint8_t value) {
+            std::uint8_t* texel = &image.pixels[(static_cast<std::size_t>(y) * 4u + static_cast<std::size_t>(x)) * 4u];
+            texel[0] = texel[1] = texel[2] = value;
+        };
+        set(0, 0, 0);
+        set(1, 0, 255);
+        set(0, 1, 255);
+        set(1, 1, 0);
+        for (int y = 0; y < 2; ++y)
+        {
+            set(2, y, 100);
+            set(3, y, 100);
+        }
+        mh::Image half;
+        CHECK(mh::halveImage(image, half) && half.width == 2 && half.height == 1 && half.format == mh::PixelFormat::RGBA8Srgb);
+        // Half the light of white is 188 in sRGB, not 128.
+        CHECK(half.pixels.size() == 8u && std::abs(static_cast<int>(half.pixels[0]) - 188) <= 1 && half.pixels[3] == 255 && half.pixels[4] == 100);
+        image.format = mh::PixelFormat::RGBA8Unorm;
+        CHECK(mh::halveImage(image, half) && half.pixels[0] == 128 && half.pixels[4] == 100 && half.format == mh::PixelFormat::RGBA8Unorm);
+        // An odd side, down to one texel, and no further.
+        mh::Image row;
+        row.width = 3;
+        row.height = 1;
+        row.format = mh::PixelFormat::RGBA8Unorm;
+        row.pixels = {10, 0, 0, 255, 30, 0, 0, 255, 99, 0, 0, 255};
+        CHECK(mh::halveImage(row, half) && half.width == 1 && half.height == 1 && half.pixels[0] == 20);
+        mh::Image none;
+        CHECK(!mh::halveImage(half, none) && none.empty() && !mh::halveImage(mh::Image{}, none));
+    }
+
+    // ---- The first levels taken off a compressed copy.
+    {
+        mh::Image image;
+        image.width = 64;
+        image.height = 32;
+        image.format = mh::PixelFormat::RGBA8Srgb;
+        image.pixels.resize(64u * 32u * 4u);
+        for (std::size_t texel = 0; texel < 64u * 32u; ++texel)
+        {
+            image.pixels[texel * 4] = 200;
+            image.pixels[texel * 4 + 1] = 40;
+            image.pixels[texel * 4 + 2] = 90;
+            image.pixels[texel * 4 + 3] = 255;
+        }
+        mh::CompressedImage whole;
+        CHECK(mh::compressImageBc7(image, whole, 1) && whole.levels.size() == 7u && whole.sourceWidth == 64);
+        whole.sourceBytes = 1234;
+        whole.sourceHash = 77;
+        // No limit, or one it fits already: as it was.
+        mh::CompressedImage copy = whole;
+        CHECK(mh::dropCompressedLevels(copy, 0) == 0 && mh::dropCompressedLevels(copy, 64) == 0 && mh::dropCompressedLevels(copy, 4096) == 0);
+        CHECK(copy.width == 64 && copy.data == whole.data);
+        // Down to 16 on its longer side: two levels go.
+        CHECK(mh::dropCompressedLevels(copy, 16) == 2 && copy.width == 16 && copy.height == 8 && copy.levels.size() == 5u);
+        CHECK(copy.levels[0].offset == 0u && copy.levels[0].width == 16 && copy.levels[0].height == 8);
+        std::size_t bytes = 0;
+        bool packed = true;
+        for (const mh::CompressedImage::Level& level : copy.levels)
+        {
+            packed = packed && level.offset == bytes;
+            bytes += level.size;
+        }
+        CHECK(packed && bytes == copy.data.size());
+        // What is left is what was there: its first level is the third of the whole.
+        CHECK(std::equal(copy.data.begin(), copy.data.end(), whole.data.begin() + whole.levels[2].offset));
+        // It still says what it was made from, and how large that was.
+        CHECK(copy.sourceBytes == 1234u && copy.sourceHash == 77u && copy.sourceWidth == 64 && copy.sourceHeight == 32 && copy.srgb);
+        mh::Image decoded;
+        CHECK(mh::decodeCompressedImage(copy, decoded) && decoded.width == 16 && decoded.height == 8);
+        CHECK(!decoded.empty() && std::abs(static_cast<int>(decoded.pixels[0]) - 200) <= 2 && std::abs(static_cast<int>(decoded.pixels[1]) - 40) <= 2);
+        // Through a file and back.
+        const std::filesystem::path file = dir / "smaller.png.bc7s.dds";
+        mh::CompressedImage loaded;
+        CHECK(mh::saveCompressedImage(file, copy) && mh::loadCompressedImage(file, loaded));
+        CHECK(loaded.width == 16 && loaded.height == 8 && loaded.levels.size() == 5u && loaded.sourceWidth == 64 && loaded.sourceBytes == 1234u &&
+              loaded.data == copy.data);
+        std::filesystem::remove(file, ec);
+        // A limit under its last level leaves that one.
+        copy = whole;
+        CHECK(mh::dropCompressedLevels(copy, 1) == 6 && copy.levels.size() == 1u && copy.width == 1 && copy.height == 1);
+        CHECK(mh::dropCompressedLevels(copy, 1) == 0);
+        // A copy that does not say how large its image was is as large as it.
+        copy = whole;
+        copy.sourceWidth = 0;
+        copy.sourceHeight = 0;
+        CHECK(mh::dropCompressedLevels(copy, 32) == 1 && copy.width == 32 && copy.sourceWidth == 64 && copy.sourceHeight == 32);
+        // The two-channel kind the same.
+        mh::CompressedImage two;
+        CHECK(mh::compressImageBc5(image, two, 1) && mh::dropCompressedLevels(two, 8) == 3 && two.twoChannel && two.width == 8 && two.height == 4);
+        mh::CompressedImage empty;
+        CHECK(mh::dropCompressedLevels(empty, 16) == 0);
+    }
+}
+
 void testReactiveFog()
 {
     mh::Scene scene;
@@ -48279,6 +48421,7 @@ int main()
     testLensPasses();
     testTextureCodec();
     testTextureCodecBc5();
+    testPlatformTextures();
     testReverseZCamera();
     testTemporalJitter();
     testOrthoCameraAndSpriteOrder();

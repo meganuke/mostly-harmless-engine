@@ -660,6 +660,308 @@ void removeCompressedTextures(const std::filesystem::path& folder)
     }
 }
 
+PackageTextureSettings packageTextureSettings(const std::filesystem::path& projectRoot, const std::string& platform)
+{
+    PackageTextureSettings settings;
+    try
+    {
+        std::ifstream file(projectRoot / "project.json");
+        if (!file)
+        {
+            return settings;
+        }
+        nlohmann::json json;
+        file >> json;
+        if (!json.contains("graphics") || !json["graphics"].is_object())
+        {
+            return settings;
+        }
+        const nlohmann::json& graphics = json["graphics"];
+        const auto size = [](const nlohmann::json& object, int fallback) {
+            if (!object.contains("maxTextureSize") || !object["maxTextureSize"].is_number_integer())
+            {
+                return fallback;
+            }
+            const int value = object["maxTextureSize"].get<int>();
+            return value == 0 || (value >= 16 && value <= 16384) ? value : fallback;
+        };
+        settings.maxSize = size(graphics, 0);
+        if (graphics.contains("platforms") && graphics["platforms"].is_object() && graphics["platforms"].contains(platform) &&
+            graphics["platforms"][platform].is_object())
+        {
+            const nlohmann::json& own = graphics["platforms"][platform];
+            settings.maxSize = size(own, settings.maxSize);
+            const std::string mode =
+                own.contains("textureCompression") && own["textureCompression"].is_string() ? own["textureCompression"].get<std::string>() : "";
+            if (mode == "none" || mode == "bc7")
+            {
+                settings.ownCompression = true;
+                settings.compressed = mode == "bc7";
+            }
+        }
+    }
+    catch (const std::exception&)
+    {
+        // An unreadable project.json asks for nothing.
+        return PackageTextureSettings{};
+    }
+    return settings;
+}
+
+std::string PackageTextureReport::summary() const
+{
+    std::string text;
+    const auto add = [&text](int count, const char* what) {
+        if (count > 0)
+        {
+            text += (text.empty() ? "" : ", ") + std::to_string(count) + " " + what;
+        }
+    };
+    add(fromSource, "images cooked from Source");
+    add(fromCopies, "images decoded from their compressed copies");
+    add(copiesRemoved, "compressed copies left out");
+    add(compressed, "textures compressed");
+    add(imagesResized, "images made smaller");
+    add(copiesResized, "compressed copies made smaller");
+    add(failed, "failed");
+    return text;
+}
+
+namespace
+{
+
+// The image a compressed copy stands for: its name without ".bc7s.dds" or ".bc7l.dds".
+std::filesystem::path imageOfCopy(const std::filesystem::path& copy)
+{
+    std::filesystem::path image = copy;
+    image.replace_extension();
+    image.replace_extension();
+    return image;
+}
+
+void failPackage(PackageTextureReport& report, const std::string& what, const std::filesystem::path& file)
+{
+    ++report.failed;
+    if (report.firstError.empty())
+    {
+        report.firstError = what + ": " + mh::pathToUtf8(file);
+    }
+}
+
+// The copies give way to the images, in the package.
+void imagesInPlaceOfCopies(
+    const std::filesystem::path& projectRoot,
+    const std::filesystem::path& package,
+    int maxSize,
+    PackageTextureReport& report,
+    TextureCompressProgressFn progress,
+    void* progressUser)
+{
+    ProjectScan project;
+    collectSources(projectRoot, project);
+    std::vector<std::filesystem::path> copies;
+    std::error_code ec;
+    for (std::filesystem::recursive_directory_iterator it(package, ec), end; !ec && it != end; it.increment(ec))
+    {
+        std::error_code typeEc;
+        if (it->is_regular_file(typeEc) && isCompressedCopy(it->path()))
+        {
+            copies.push_back(it->path());
+        }
+    }
+    for (std::size_t index = 0; index < copies.size(); ++index)
+    {
+        const std::filesystem::path& copy = copies[index];
+        const std::filesystem::path image = imageOfCopy(copy);
+        if (progress)
+        {
+            const std::string label = "Writing " + mh::pathToUtf8(image.filename());
+            progress(progressUser, static_cast<float>(index) / static_cast<float>(copies.size()), label.c_str());
+        }
+        if (!fileExists(image))
+        {
+            // Where the project has that image, and what project.json records of it.
+            std::error_code relativeEc;
+            const std::filesystem::path relative = std::filesystem::relative(image, package, relativeEc);
+            const auto source = relativeEc ? project.sources.end() : project.sources.find(pathKey(projectRoot / relative));
+            std::string error;
+            if (source != project.sources.end() && fileExists(source->second.source) &&
+                cookImageFile(source->second.source, image, source->second.space, source->second.directXNormal, error))
+            {
+                ++report.fromSource;
+            }
+            else
+            {
+                // No original: what the copy holds, at the size the package asks for.
+                mh::CompressedImage compressed;
+                mh::Image pixels;
+                if (!mh::loadCompressedImage(copy, compressed))
+                {
+                    failPackage(report, "Could not read the compressed copy", copy);
+                    continue;
+                }
+                if (maxSize > 0)
+                {
+                    mh::dropCompressedLevels(compressed, maxSize);
+                }
+                if (!mh::decodeCompressedImage(compressed, pixels) || !mh::saveImage(image, pixels))
+                {
+                    // Blocks only the GPU reads, written by another tool: the copy stays.
+                    failPackage(report, "Could not write an image from the compressed copy", copy);
+                    continue;
+                }
+                ++report.fromCopies;
+            }
+        }
+        std::error_code removeEc;
+        if (std::filesystem::remove(copy, removeEc) && !removeEc)
+        {
+            ++report.copiesRemoved;
+        }
+    }
+}
+
+// The images of materials and their copies, no larger than the limit, in the package.
+void limitTextureSizes(
+    const std::filesystem::path& package,
+    int maxSize,
+    PackageTextureReport& report,
+    TextureCompressProgressFn progress,
+    void* progressUser)
+{
+    ProjectScan scan;
+    if (!scanProject(package, scan))
+    {
+        return;
+    }
+    // By image: its file, and whether any material reads it as data and not as colour.
+    struct Named
+    {
+        std::filesystem::path image;
+        bool data = false;
+    };
+    std::map<std::string, Named> images;
+    for (const TextureJob& job : scan.jobs)
+    {
+        Named& named = images[job.key];
+        named.image = job.texture;
+        named.data = named.data || job.space == mh::ColorSpace::Linear;
+    }
+    std::size_t index = 0;
+    for (const auto& entry : images)
+    {
+        const Named& named = entry.second;
+        if (progress)
+        {
+            const std::string label = "Sizing " + mh::pathToUtf8(named.image.filename());
+            progress(progressUser, static_cast<float>(index) / static_cast<float>(images.size()), label.c_str());
+        }
+        ++index;
+        // Something measures this image in pixels: a sprite, a tile map, the UI.
+        if (scan.otherReferences.count(entry.first) != 0)
+        {
+            continue;
+        }
+        int width = 0;
+        int height = 0;
+        if (fileExists(named.image) && lowered(mh::pathToUtf8(named.image.extension())) == ".png" &&
+            mh::imageSize(named.image, width, height) && std::max(width, height) > maxSize)
+        {
+            // As data when any material reads it so: its numbers are averaged as they are.
+            mh::Image pixels;
+            bool ok = mh::loadImage(named.image, pixels, named.data ? mh::ColorSpace::Linear : mh::ColorSpace::sRGB) && !pixels.empty();
+            while (ok && std::max(pixels.width, pixels.height) > maxSize)
+            {
+                mh::Image half;
+                ok = mh::halveImage(pixels, half);
+                pixels = std::move(half);
+            }
+            if (ok && mh::saveImage(named.image, pixels))
+            {
+                ++report.imagesResized;
+            }
+            else
+            {
+                failPackage(report, "Could not make smaller", named.image);
+            }
+        }
+        for (const mh::ColorSpace space : {mh::ColorSpace::sRGB, mh::ColorSpace::Linear})
+        {
+            const std::filesystem::path copy = mh::compressedTexturePath(named.image, space);
+            mh::CompressedImage compressed;
+            if (!fileExists(copy) || !mh::loadCompressedImage(copy, compressed) || mh::dropCompressedLevels(compressed, maxSize) == 0)
+            {
+                continue;
+            }
+            if (mh::saveCompressedImage(copy, compressed))
+            {
+                ++report.copiesResized;
+            }
+            else
+            {
+                failPackage(report, "Could not make smaller", copy);
+            }
+        }
+    }
+}
+
+} // namespace
+
+bool applyPackageTextures(
+    const std::filesystem::path& projectRoot,
+    const std::filesystem::path& package,
+    const std::string& platform,
+    PackageTextureReport& report,
+    TextureCompressProgressFn progress,
+    void* progressUser)
+{
+    report = PackageTextureReport{};
+    std::error_code ec;
+    if (!std::filesystem::is_directory(projectRoot, ec) || !std::filesystem::is_directory(package, ec))
+    {
+        return false;
+    }
+    const PackageTextureSettings settings = packageTextureSettings(projectRoot, platform);
+    if (settings.asProject())
+    {
+        return true;
+    }
+    if (settings.ownCompression && !settings.compressed)
+    {
+        imagesInPlaceOfCopies(projectRoot, package, settings.maxSize, report, progress, progressUser);
+    }
+    else if (settings.ownCompression && !projectWantsTextureCompression(projectRoot))
+    {
+        // The package is a project like the one it was copied from: compressed where it is.
+        TextureCompressReport made;
+        compressProjectTextures(package, made, progress, progressUser);
+        report.compressed = made.compressed;
+        report.failed += made.failed;
+        if (report.firstError.empty())
+        {
+            report.firstError = made.firstError;
+        }
+    }
+    if (settings.maxSize > 0)
+    {
+        limitTextureSizes(package, settings.maxSize, report, progress, progressUser);
+    }
+    if (progress)
+    {
+        progress(progressUser, 1.f, "Textures ready");
+    }
+    const std::string summary = report.summary();
+    if (!summary.empty())
+    {
+        mh::logInfo("Package textures (%s): %s", platform.c_str(), summary.c_str());
+    }
+    if (!report.firstError.empty())
+    {
+        mh::logError("Package textures (%s): %s", platform.c_str(), report.firstError.c_str());
+    }
+    return true;
+}
+
 namespace
 {
 
