@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -677,13 +678,19 @@ PackageTextureSettings packageTextureSettings(const std::filesystem::path& proje
             return settings;
         }
         const nlohmann::json& graphics = json["graphics"];
+        // A whole number, written as 2048 or as 2048.0: what the editor's library reads.
         const auto size = [](const nlohmann::json& object, int fallback) {
-            if (!object.contains("maxTextureSize") || !object["maxTextureSize"].is_number_integer())
+            if (!object.contains("maxTextureSize") || !object["maxTextureSize"].is_number())
             {
                 return fallback;
             }
-            const int value = object["maxTextureSize"].get<int>();
-            return value == 0 || (value >= 16 && value <= 16384) ? value : fallback;
+            const double number = object["maxTextureSize"].get<double>();
+            if (!(number >= 0.0 && number <= 16384.0) || std::floor(number) != number)
+            {
+                return fallback;
+            }
+            const int value = static_cast<int>(number);
+            return value == 0 || value >= 16 ? value : fallback;
         };
         settings.maxSize = size(graphics, 0);
         if (graphics.contains("platforms") && graphics["platforms"].is_object() && graphics["platforms"].contains(platform) &&
@@ -748,11 +755,58 @@ void failPackage(PackageTextureReport& report, const std::string& what, const st
     }
 }
 
-// The copies give way to the images, in the package.
+// What the game's code names, among what the package's JSON files name outside a material:
+// a file by its path from the package's root, or a texture of the library by its id.
+void collectAlsoNamed(const std::filesystem::path& package, const std::vector<std::string>& alsoNamed, ProjectScan& scan)
+{
+    if (alsoNamed.empty())
+    {
+        return;
+    }
+    std::set<std::string> names;
+    for (const std::string& text : alsoNamed)
+    {
+        if (text.empty() || text.size() >= 512)
+        {
+            continue;
+        }
+        names.insert(text);
+        scan.otherReferences.insert(pathKey(resolved(package, text)));
+    }
+    try
+    {
+        std::ifstream file(package / "project.json");
+        nlohmann::json json;
+        if (!file)
+        {
+            return;
+        }
+        file >> json;
+        if (!json.contains("assets") || !json["assets"].is_array())
+        {
+            return;
+        }
+        for (const nlohmann::json& asset : json["assets"])
+        {
+            if (asset.is_object() && asset.contains("id") && asset["id"].is_string() && asset.contains("file") && asset["file"].is_string() &&
+                names.count(asset["id"].get<std::string>()) != 0)
+            {
+                scan.otherReferences.insert(pathKey(resolved(package, asset["file"].get<std::string>())));
+            }
+        }
+    }
+    catch (const std::exception&)
+    {
+        // An unreadable project.json names no asset by its id.
+    }
+}
+
+// The copies give way to the images, in the package. `scan`: what the package's files name.
 void imagesInPlaceOfCopies(
     const std::filesystem::path& projectRoot,
     const std::filesystem::path& package,
     int maxSize,
+    const ProjectScan& scan,
     PackageTextureReport& report,
     TextureCompressProgressFn progress,
     void* progressUser)
@@ -785,8 +839,26 @@ void imagesInPlaceOfCopies(
             const std::filesystem::path relative = std::filesystem::relative(image, package, relativeEc);
             const auto source = relativeEc ? project.sources.end() : project.sources.find(pathKey(projectRoot / relative));
             std::string error;
-            if (source != project.sources.end() && fileExists(source->second.source) &&
-                cookImageFile(source->second.source, image, source->second.space, source->second.directXNormal, error))
+            bool cooked = source != project.sources.end() && fileExists(source->second.source) &&
+                          cookImageFile(source->second.source, image, source->second.space, source->second.directXNormal, error);
+            if (cooked)
+            {
+                // The copy records the image it was made from, which is what the game shows
+                // from the project. An original that cooks into another image is not that
+                // one (the image was changed after it was brought in): the copy is.
+                std::uint64_t madeBytes = 0;
+                std::uint32_t madeHash = 0;
+                std::uint64_t bytes = 0;
+                std::uint32_t hash = 0;
+                if (mh::compressedImageSource(copy, madeBytes, madeHash) && madeBytes != 0 &&
+                    !(mh::hashFile(image, bytes, hash) && bytes == madeBytes && hash == madeHash))
+                {
+                    std::error_code staleEc;
+                    std::filesystem::remove(image, staleEc);
+                    cooked = false;
+                }
+            }
+            if (cooked)
             {
                 ++report.fromSource;
             }
@@ -800,7 +872,8 @@ void imagesInPlaceOfCopies(
                     failPackage(report, "Could not read the compressed copy", copy);
                     continue;
                 }
-                if (maxSize > 0)
+                // Not of an image something measures in pixels: that one keeps its size.
+                if (maxSize > 0 && scan.otherReferences.count(pathKey(image)) == 0)
                 {
                     mh::dropCompressedLevels(compressed, maxSize);
                 }
@@ -822,18 +895,14 @@ void imagesInPlaceOfCopies(
 }
 
 // The images of materials and their copies, no larger than the limit, in the package.
+// `scan`: what the package's files name.
 void limitTextureSizes(
-    const std::filesystem::path& package,
     int maxSize,
+    const ProjectScan& scan,
     PackageTextureReport& report,
     TextureCompressProgressFn progress,
     void* progressUser)
 {
-    ProjectScan scan;
-    if (!scanProject(package, scan))
-    {
-        return;
-    }
     // By image: its file, and whether any material reads it as data and not as colour.
     struct Named
     {
@@ -857,7 +926,8 @@ void limitTextureSizes(
             progress(progressUser, static_cast<float>(index) / static_cast<float>(images.size()), label.c_str());
         }
         ++index;
-        // Something measures this image in pixels: a sprite, a tile map, the UI.
+        // Something measures this image in pixels: a sprite, a tile map, the UI, or the
+        // game's own code, which names it.
         if (scan.otherReferences.count(entry.first) != 0)
         {
             continue;
@@ -911,6 +981,7 @@ bool applyPackageTextures(
     const std::filesystem::path& projectRoot,
     const std::filesystem::path& package,
     const std::string& platform,
+    const std::vector<std::string>& alsoNamed,
     PackageTextureReport& report,
     TextureCompressProgressFn progress,
     void* progressUser)
@@ -926,9 +997,17 @@ bool applyPackageTextures(
     {
         return true;
     }
+    // What the package's files name, read once before anything in it is changed: which
+    // images are textures of materials, and which something else names too.
+    ProjectScan scan;
+    if (!scanProject(package, scan))
+    {
+        return false;
+    }
+    collectAlsoNamed(package, alsoNamed, scan);
     if (settings.ownCompression && !settings.compressed)
     {
-        imagesInPlaceOfCopies(projectRoot, package, settings.maxSize, report, progress, progressUser);
+        imagesInPlaceOfCopies(projectRoot, package, settings.maxSize, scan, report, progress, progressUser);
     }
     else if (settings.ownCompression && !projectWantsTextureCompression(projectRoot))
     {
@@ -944,7 +1023,7 @@ bool applyPackageTextures(
     }
     if (settings.maxSize > 0)
     {
-        limitTextureSizes(package, settings.maxSize, report, progress, progressUser);
+        limitTextureSizes(settings.maxSize, scan, report, progress, progressUser);
     }
     if (progress)
     {

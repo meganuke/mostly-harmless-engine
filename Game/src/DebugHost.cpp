@@ -21,6 +21,7 @@ static int closeSocket(SocketHandle socket)
 }
 #else
 #include <arpa/inet.h>
+#include <cerrno>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/select.h>
@@ -76,17 +77,62 @@ bool setNonBlocking(SocketHandle socket)
 #endif
 }
 
-bool sendAll(SocketHandle socket, const char* data, int length)
+// A client that left before its response was sent must not end the game with SIGPIPE.
+#if defined(__linux__)
+constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+// Windows has no such signal. macOS has no such flag for send: the socket is told (SO_NOSIGPIPE).
+constexpr int kSendFlags = 0;
+#endif
+
+// True when the last send stopped only because the system's buffer is full.
+bool sendWouldBlock()
 {
+#if defined(_WIN32)
+    return WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+    return errno == EWOULDBLOCK || errno == EAGAIN || errno == EINTR;
+#endif
+}
+
+// Sends all of it. The socket of a client can be non-blocking (on macOS it takes that from the
+// listening one), and then a long response goes out in parts, as the client reads it. False when
+// the client left, when it read nothing for kSendStall, or when the host is stopping.
+bool sendAll(SocketHandle socket, const char* data, int length, const std::atomic<bool>& stop)
+{
+    constexpr auto kSendStall = std::chrono::seconds(10);
+    auto lastProgress = std::chrono::steady_clock::now();
     int sent = 0;
     while (sent < length)
     {
-        const int n = static_cast<int>(::send(socket, data + sent, length - sent, 0));
-        if (n <= 0)
+        const int n = static_cast<int>(::send(socket, data + sent, length - sent, kSendFlags));
+        if (n > 0)
+        {
+            sent += n;
+            lastProgress = std::chrono::steady_clock::now();
+            continue;
+        }
+        if (n == 0 || !sendWouldBlock() || stop.load())
         {
             return false;
         }
-        sent += n;
+        if (std::chrono::steady_clock::now() - lastProgress > kSendStall)
+        {
+            mh::logError("Debug client stopped reading a response of %d bytes; disconnecting", length);
+            return false;
+        }
+
+        fd_set writeSet;
+        FD_ZERO(&writeSet);
+        FD_SET(socket, &writeSet);
+        timeval timeout{};
+        timeout.tv_sec = 0;
+        timeout.tv_usec = 200000;
+#if defined(_WIN32)
+        ::select(0, nullptr, &writeSet, nullptr, &timeout);
+#else
+        ::select(socket + 1, nullptr, &writeSet, nullptr, &timeout);
+#endif
     }
     return true;
 }
@@ -139,6 +185,10 @@ bool DebugHost::start(unsigned short port, std::string& error)
 
     int yes = 1;
     ::setsockopt(listenSocket, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof(yes));
+#if defined(__APPLE__)
+    // The sockets of the clients take this from the listening one (see kSendFlags).
+    ::setsockopt(listenSocket, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+#endif
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
@@ -438,7 +488,7 @@ void DebugHost::serveClient(std::uint64_t clientSocketRaw)
             {
                 response = nlohmann::json{{"status", "error"}, {"message", std::string("bad_json: ") + ex.what()}};
                 const std::string out = response.dump() + "\n";
-                if (!sendAll(client, out.data(), static_cast<int>(out.size())))
+                if (!sendAll(client, out.data(), static_cast<int>(out.size()), m_stop))
                 {
                     return;
                 }
@@ -451,7 +501,7 @@ void DebugHost::serveClient(std::uint64_t clientSocketRaw)
                 response = makeError(request, waitError.empty() ? "not_connected" : waitError);
             }
             const std::string out = response.dump() + "\n";
-            if (!sendAll(client, out.data(), static_cast<int>(out.size())))
+            if (!sendAll(client, out.data(), static_cast<int>(out.size()), m_stop))
             {
                 return;
             }

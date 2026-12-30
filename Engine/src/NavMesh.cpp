@@ -88,6 +88,9 @@ struct NavMesh::Impl
     std::vector<float> costs;
     // A path's working memory.
     mutable std::vector<dtPolyRef> polys;
+    // How many polygons of floor the tiles have, counted when it is first asked after the
+    // tiles changed: -1 until then. Whoever asks whether there is a floor asks often.
+    mutable int polygons = -1;
 
     ~Impl() { release(); }
 
@@ -97,6 +100,7 @@ struct NavMesh::Impl
         dtFreeNavMesh(mesh);
         query = nullptr;
         mesh = nullptr;
+        polygons = -1;
         tilesX = 0;
         tilesZ = 0;
         links.clear();
@@ -104,8 +108,12 @@ struct NavMesh::Impl
         costs.clear();
     }
 
-    int count(bool polygons) const
+    int count(bool ofPolygons) const
     {
+        if (ofPolygons && polygons >= 0)
+        {
+            return polygons;
+        }
         int total = 0;
         const dtNavMesh* built = mesh;
         for (int t = 0; built && t < built->getMaxTiles(); ++t)
@@ -114,8 +122,12 @@ struct NavMesh::Impl
             if (tile && tile->header)
             {
                 // The polygons of the floor: those after them stand for the links.
-                total += polygons ? tile->header->offMeshBase : 1;
+                total += ofPolygons ? tile->header->offMeshBase : 1;
             }
+        }
+        if (ofPolygons)
+        {
+            polygons = total;
         }
         return total;
     }
@@ -381,6 +393,8 @@ struct NavMesh::Impl
                 made[i].data = tileData(triangles, perTile[i], tx, tz, made[i].size);
             }
         });
+        // The tiles change: their polygons are counted again when next asked.
+        polygons = -1;
         for (std::size_t i = 0; i < made.size(); ++i)
         {
             const int tx = x0 + static_cast<int>(i % static_cast<std::size_t>(across));

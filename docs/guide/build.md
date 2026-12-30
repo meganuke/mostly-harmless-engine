@@ -79,7 +79,8 @@ The player applies `build.windows.icon` to its window with `SDL_SetWindowIcon` w
 - A desktop package's `engine.json` is written with the platform's renderer and window, and the package carries the shaders and libraries that renderer needs.
 - The editor's own view goes by the project's values, not by a platform's.
 - Project Settings → Graphics has them under "For each platform", for the platform the editor runs on and for the web: a value that is ticked is the platform's own. `set_build_settings(platforms=...)` writes them for any platform.
-- A value that a platform cannot have is refused: by `set_build_settings` with the reason, and when `project.json` is read, where that platform's block is left out and the log says why.
+- `set_build_settings(platforms=...)` puts the values it is given over those the platform has, as the game puts a platform's over the project's: `window` and `lod` key by key, so `{"web": {"window": {"width": 960}}}` leaves the height the web had.
+- A value that a platform cannot have is refused by `set_build_settings`, with the reason. One written by hand in `project.json` is left there as it is written: the editor does not go by it, says so in the log, reads the rest of the block and writes the value back unchanged when it saves.
 
 ```
 set_build_settings(platforms={"web": {"window": {"width": 960, "height": 540}, "shadowQuality": "low", "antiAliasing": "off"}})

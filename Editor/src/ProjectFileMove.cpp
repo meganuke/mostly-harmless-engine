@@ -44,10 +44,38 @@ std::string keyOf(const fs::path& path)
     return lowered(utf8(absolute.lexically_normal()));
 }
 
+// Whether a text is UTF-8 from end to end. One that is not (a name cut inside a character)
+// is no path: a path made of it is refused by the system, in its own way on each.
+bool validUtf8(const std::string& text)
+{
+    for (std::size_t i = 0; i < text.size();)
+    {
+        const unsigned char lead = static_cast<unsigned char>(text[i]);
+        const int more = lead < 0x80 ? 0 : (lead >= 0xC2 && lead < 0xE0) ? 1 : (lead >= 0xE0 && lead < 0xF0) ? 2 : (lead >= 0xF0 && lead < 0xF5) ? 3 : -1;
+        if (more < 0 || i + static_cast<std::size_t>(more) >= text.size() + (more == 0 ? 1u : 0u))
+        {
+            return false;
+        }
+        for (int k = 1; k <= more; ++k)
+        {
+            if ((static_cast<unsigned char>(text[i + static_cast<std::size_t>(k)]) & 0xC0) != 0x80)
+            {
+                return false;
+            }
+        }
+        i += static_cast<std::size_t>(more) + 1;
+    }
+    return true;
+}
+
 // A path from the project's folder as it is kept here: forward slashes, no "." parts. False
-// for one that is empty, absolute or leaves the folder.
+// for one that is empty, absolute, leaves the folder or is not text.
 bool cleaned(const std::string& given, std::string& out)
 {
+    if (!validUtf8(given) || given.find('\0') != std::string::npos)
+    {
+        return false;
+    }
     std::string text = given;
     std::replace(text.begin(), text.end(), '\\', '/');
     std::vector<std::string> parts;
@@ -79,10 +107,16 @@ bool cleaned(const std::string& given, std::string& out)
 
 // Folders of a project that hold what is built or imported, not what a game is made of, and
 // those a tool keeps for itself.
-bool reservedFolder(const std::string& name)
+// In any case of its letters: on a disk that does not tell them apart, source/ is Source/.
+bool namedAs(const std::string& name, const char* folder)
 {
-    return name.empty() || name[0] == '.' || name == kProjectSourceFolder || name == kProjectBuildFolder ||
-           name == kProjectBehavioursFolder || name == kProjectWebFolder;
+    return lowered(name) == lowered(folder);
+}
+
+// A folder of the project's top that is not its content.
+bool topReserved(const std::string& name)
+{
+    return namedAs(name, kProjectSourceFolder) || namedAs(name, kProjectBuildFolder) || namedAs(name, kProjectBehavioursFolder);
 }
 
 bool inReserved(const std::string& relative)
@@ -98,13 +132,40 @@ bool inReserved(const std::string& relative)
     {
         // Source, Build and Behaviours are the project's own, at its top; a Web folder and a
         // hidden one are left alone wherever they are.
-        if (parts[i][0] == '.' || parts[i] == kProjectWebFolder ||
-            (i == 0 && (parts[i] == kProjectSourceFolder || parts[i] == kProjectBuildFolder || parts[i] == kProjectBehavioursFolder)))
+        if (parts[i][0] == '.' || namedAs(parts[i], kProjectWebFolder) || (i == 0 && topReserved(parts[i])))
         {
             return true;
         }
     }
     return !parts.empty() && !parts.back().empty() && parts.back()[0] == '.';
+}
+
+// A file the engine opens by a name of its own, whatever a scene says (Files.cpp,
+// engineReads): moved or renamed, the engine would no longer find it.
+bool engineOpens(const std::string& relative)
+{
+    const std::string key = lowered(relative);
+    return key == "project.json" || key == "input.json" || key == "scene.json" || key == "startup.txt" || key == "ui/pause.json" ||
+           key == "ui/fonts/dejavusans.ttf" || key == "ui/fonts/default.fnt" || key.compare(0, 7, "locale/") == 0 ||
+           key.compare(0, 8, "shaders/") == 0;
+}
+
+// The image a compressed copy stands for, when the name is one of a copy: its name without
+// that ending, and the ending.
+bool copyOf(const std::string& relative, std::string& image, std::string& ending)
+{
+    const std::string key = lowered(relative);
+    for (const char* tail : {".bc7s.dds", ".bc7l.dds"})
+    {
+        const std::string end = tail;
+        if (key.size() > end.size() && key.compare(key.size() - end.size(), end.size(), end) == 0)
+        {
+            image = relative.substr(0, relative.size() - end.size());
+            ending = end;
+            return true;
+        }
+    }
+    return false;
 }
 
 std::string extensionOf(const std::string& relative)
@@ -158,21 +219,55 @@ std::string refusal(const fs::path& root, const std::string& fromGiven, const st
     {
         return "files in Source, Build, Behaviours, a Web folder or a hidden folder are not moved";
     }
-    const std::string fromKey = lowered(from);
-    if (fromKey == "project.json" || fromKey == "input.json" || fromKey == "scene.json")
+    // A compressed copy named: it is the texture, which the files of the project name by
+    // its image. The image is what moves, with both its copies.
     {
-        return from + " is found by its name in the project's folder, and stays there";
+        std::string fromImage;
+        std::string fromEnding;
+        std::string toImage;
+        std::string toEnding;
+        if (copyOf(from, fromImage, fromEnding))
+        {
+            if (!copyOf(to, toImage, toEnding) || toEnding != fromEnding)
+            {
+                return "a compressed copy keeps its ending (" + fromEnding + "): it is its image that is renamed";
+            }
+            from = fromImage;
+            to = toImage;
+        }
+        else if (copyOf(to, toImage, toEnding))
+        {
+            return "a name that ends in " + toEnding + " is kept for the compressed copy of an image";
+        }
     }
-    const std::string toKey = lowered(to);
-    if (toKey == "project.json" || toKey == "input.json" || toKey == "scene.json")
+    if (engineOpens(from))
     {
-        return to + " is a name the project keeps for a file of its own";
+        return from + " is found by its name by the engine, and stays where it is";
+    }
+    if (engineOpens(to))
+    {
+        return to + " is a name the engine keeps for a file of its own";
     }
     const fs::path fromPath = root / fs::u8path(from);
     const fs::path toPath = root / fs::u8path(to);
     if (!isFile(fromPath))
     {
-        return fs::is_directory(fromPath, ec) ? from + " is a folder: only a file is moved" : from + " is not there";
+        if (fs::is_directory(fromPath, ec))
+        {
+            return from + " is a folder: only a file is moved";
+        }
+        // An image that is only there as its compressed copies is there.
+        bool copied = false;
+        for (const auto& pair : companions(from, to))
+        {
+            std::string image;
+            std::string ending;
+            copied = copied || (copyOf(pair.first, image, ending) && isFile(root / fs::u8path(pair.first)));
+        }
+        if (!copied)
+        {
+            return from + " is not there";
+        }
     }
     if (lowered(from) == lowered(to))
     {
@@ -194,9 +289,9 @@ std::string refusal(const fs::path& root, const std::string& fromGiven, const st
     }
     // A JSON file names what it uses from where it is: in another folder those names would
     // point elsewhere, and which of its strings are such names is not known for sure.
-    if (extensionOf(from) == ".json" && keyOf(fromPath.parent_path()) != keyOf(toPath.parent_path()))
+    if ((extensionOf(from) == ".json" || extensionOf(from) == ".mhpuppet") && keyOf(fromPath.parent_path()) != keyOf(toPath.parent_path()))
     {
-        return "a JSON file (a scene, a prefab, a UI document) is renamed in its folder, not moved to another: it names its files from where it is";
+        return "a JSON file (a scene, a prefab, a UI document, a puppet) is renamed in its folder, not moved to another: it names its files from where it is";
     }
     for (const auto& pair : companions(from, to))
     {
@@ -206,6 +301,14 @@ std::string refusal(const fs::path& root, const std::string& fromGiven, const st
         }
     }
     return std::string();
+}
+
+// Whether a file is one this reads for names: JSON, under one of the endings the engine
+// writes it with (a puppet names its atlas, a clip the file it was taken from).
+bool namesFiles(const fs::path& file)
+{
+    const std::string extension = lowered(utf8(file.extension()));
+    return extension == ".json" || extension == ".mhpuppet" || extension == ".mhclip";
 }
 
 // The JSON files of a project, outside the folders that are not its content.
@@ -218,14 +321,13 @@ void jsonFiles(const fs::path& folder, bool top, std::vector<fs::path>& out)
         std::error_code typeEc;
         if (it->is_directory(typeEc))
         {
-            const bool skipped = name.empty() || name[0] == '.' || name == kProjectWebFolder ||
-                                 (top && (name == kProjectSourceFolder || name == kProjectBuildFolder || name == kProjectBehavioursFolder));
+            const bool skipped = name.empty() || name[0] == '.' || namedAs(name, kProjectWebFolder) || (top && topReserved(name));
             if (!skipped)
             {
                 jsonFiles(it->path(), false, out);
             }
         }
-        else if (it->is_regular_file(typeEc) && lowered(utf8(it->path().extension())) == ".json")
+        else if (it->is_regular_file(typeEc) && namesFiles(it->path()))
         {
             out.push_back(it->path());
         }
@@ -250,25 +352,27 @@ bool writeAll(const fs::path& file, const std::string& text)
     // Beside the file first, so a write that fails leaves the file as it was.
     fs::path temporary = file;
     temporary += ".moving";
+    bool written = false;
     {
         std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
         out.write(text.data(), static_cast<std::streamsize>(text.size()));
-        if (!out)
-        {
-            std::error_code ec;
-            fs::remove(temporary, ec);
-            return false;
-        }
+        // Asked once it is closed: what is still to be written when it closes may fail too.
+        out.close();
+        written = !out.fail();
     }
     std::error_code ec;
-    fs::rename(temporary, file, ec);
-    if (ec)
+    if (written)
     {
-        fs::remove(file, ec);
-        ec.clear();
+        // Over the file, which is whole until then: it is not taken away first.
         fs::rename(temporary, file, ec);
+        written = !ec;
     }
-    return !ec;
+    if (!written)
+    {
+        // Closed by now: a file that is open is not removed everywhere.
+        fs::remove(temporary, ec);
+    }
+    return written;
 }
 
 // What a JSON file names the old file by, and what it names it by from now on: each string
@@ -279,52 +383,112 @@ struct Naming
     int values = 0;
 };
 
+// What is asked of every string: where the project is, where the JSON file is, the file that
+// moves and where it goes.
+struct Asked
+{
+    fs::path root;
+    fs::path jsonFolder;
+    std::string oldKey;
+    fs::path newPath;
+    // The extension of the file when it is a font's, which a UI document may leave out.
+    std::string fontExtension;
+};
+
+// What a string of a JSON file names the old file by from now on, or empty when it does not
+// name it. Read as the engine reads a name: beside the JSON file first, then, for a bare
+// file name, under ui/, then from the project's folder. The first of those that is a file is
+// the one the string means, so a string that names a file of the JSON's own folder is not
+// taken for the one of the same path from the project's.
+std::string renamedString(const std::string& text, bool font, const Asked& asked)
+{
+    if (text.empty() || text.size() > 1024)
+    {
+        return std::string();
+    }
+    std::string slashed = text;
+    std::replace(slashed.begin(), slashed.end(), '\\', '/');
+    const fs::path named = fs::u8path(slashed);
+    if (named.is_absolute())
+    {
+        return keyOf(named) == asked.oldKey ? utf8(asked.newPath) : std::string();
+    }
+    // 0: from the JSON's folder. 1: under ui/. 2: from the project's folder.
+    const auto meant = [&](const fs::path& name, int& where) {
+        const fs::path tried[3] = {asked.jsonFolder / name, asked.root / "ui" / name, asked.root / name};
+        for (int i = 0; i < 3; ++i)
+        {
+            if (i == 1 && name.has_parent_path())
+            {
+                continue;
+            }
+            const bool old = keyOf(tried[i]) == asked.oldKey;
+            if (old || isFile(tried[i]))
+            {
+                where = i;
+                return old;
+            }
+        }
+        return false;
+    };
+    const auto from = [&](int where) {
+        if (where == 0)
+        {
+            return asked.newPath.lexically_relative(asked.jsonFolder);
+        }
+        // Under ui/ still: by its bare name, as it was. Elsewhere: from the project's folder.
+        if (where == 1 && keyOf(asked.newPath.parent_path()) == keyOf(asked.root / "ui"))
+        {
+            return asked.newPath.filename();
+        }
+        return asked.newPath.lexically_relative(asked.root);
+    };
+    int where = 0;
+    if (meant(named, where))
+    {
+        return utf8(from(where));
+    }
+    // A font named without its extension: the engine tries each a font's file may have.
+    if (font && !asked.fontExtension.empty() && lowered(utf8(named.extension())) != asked.fontExtension)
+    {
+        fs::path whole = named;
+        whole += asked.fontExtension;
+        if (meant(whole, where))
+        {
+            fs::path without = from(where);
+            without.replace_extension();
+            return utf8(without);
+        }
+    }
+    return std::string();
+}
+
 template <typename Json>
-void collect(const Json& value, const fs::path& jsonFolder, const fs::path& root, const std::string& oldKey, const fs::path& newPath, Naming& naming)
+void collect(const Json& value, bool font, const Asked& asked, Naming& naming)
 {
     if (value.is_string())
     {
         const std::string text = value.template get<std::string>();
-        if (text.empty() || text.size() > 1024)
-        {
-            return;
-        }
-        std::string slashed = text;
-        std::replace(slashed.begin(), slashed.end(), '\\', '/');
-        const fs::path named = fs::u8path(slashed);
-        std::string replacement;
-        if (named.is_absolute())
-        {
-            if (keyOf(named) != oldKey)
-            {
-                return;
-            }
-            replacement = utf8(newPath);
-        }
-        else if (keyOf(jsonFolder / named) == oldKey)
-        {
-            replacement = utf8(newPath.lexically_relative(jsonFolder));
-        }
-        else if (keyOf(root / named) == oldKey)
-        {
-            replacement = utf8(newPath.lexically_relative(root));
-        }
-        else
-        {
-            return;
-        }
-        if (!replacement.empty())
+        const std::string replacement = renamedString(text, font, asked);
+        if (!replacement.empty() && replacement != text)
         {
             naming.renamed[text] = replacement;
             ++naming.values;
         }
         return;
     }
-    if (value.is_structured())
+    if (value.is_object())
+    {
+        for (auto it = value.begin(); it != value.end(); ++it)
+        {
+            collect(it.value(), lowered(it.key()).find("font") != std::string::npos, asked, naming);
+        }
+    }
+    else if (value.is_array())
     {
         for (const auto& item : value)
         {
-            collect(item, jsonFolder, root, oldKey, newPath, naming);
+            collect(item, font, asked, naming);
         }
     }
 }
@@ -439,12 +603,42 @@ std::string checkProjectFileMove(const std::filesystem::path& projectRoot, const
 {
     std::string cleanFrom;
     std::string cleanTo;
-    return refusal(projectRoot, from, to, cleanFrom, cleanTo);
+    try
+    {
+        return refusal(projectRoot, from, to, cleanFrom, cleanTo);
+    }
+    catch (const std::exception& failure)
+    {
+        // A name the system will not make a path of.
+        return std::string("the name cannot be used: ") + failure.what();
+    }
+}
+
+namespace
+{
+ProjectFileMove moveFile(const std::filesystem::path& projectRoot, const std::string& fromGiven, const std::string& toGiven, ProjectFileMove& result);
 }
 
 ProjectFileMove moveProjectFile(const std::filesystem::path& projectRoot, const std::string& fromGiven, const std::string& toGiven)
 {
     ProjectFileMove result;
+    try
+    {
+        return moveFile(projectRoot, fromGiven, toGiven, result);
+    }
+    catch (const std::exception& failure)
+    {
+        // What was done until then stands: `moved` says whether the file is where it was asked to go.
+        result.ok = false;
+        result.error = std::string(result.moved ? "the file was moved, and then: " : "the name cannot be used: ") + failure.what();
+        return result;
+    }
+}
+
+namespace
+{
+ProjectFileMove moveFile(const std::filesystem::path& projectRoot, const std::string& fromGiven, const std::string& toGiven, ProjectFileMove& result)
+{
     std::string from;
     std::string to;
     result.error = refusal(projectRoot, fromGiven, toGiven, from, to);
@@ -452,10 +646,23 @@ ProjectFileMove moveProjectFile(const std::filesystem::path& projectRoot, const 
     {
         return result;
     }
+    result.from = from;
+    result.to = to;
     const fs::path root = projectRoot;
     const fs::path fromPath = root / fs::u8path(from);
     const fs::path toPath = root / fs::u8path(to);
     const std::string oldKey = keyOf(fromPath);
+    Asked asked;
+    asked.root = root;
+    asked.oldKey = oldKey;
+    asked.newPath = toPath;
+    {
+        const std::string extension = extensionOf(from);
+        if (extension == ".ttf" || extension == ".otf" || extension == ".ttc" || extension == ".fnt")
+        {
+            asked.fontExtension = extension;
+        }
+    }
 
     // What every JSON file would be, worked out before anything is touched: a file that
     // cannot be read as JSON names nothing, and one that cannot be written again stops it all.
@@ -474,7 +681,9 @@ ProjectFileMove moveProjectFile(const std::filesystem::path& projectRoot, const 
         std::string text;
         if (!readAll(file, text))
         {
-            continue;
+            // It may name the file: moved now, the file would be gone from under that name.
+            result.error = utf8(file.lexically_relative(root)) + " cannot be read now, and may name the file: nothing was moved";
+            return result;
         }
         const nlohmann::json parsed = nlohmann::json::parse(text, nullptr, false);
         if (parsed.is_discarded())
@@ -482,7 +691,8 @@ ProjectFileMove moveProjectFile(const std::filesystem::path& projectRoot, const 
             continue;
         }
         Naming naming;
-        collect(parsed, file.parent_path(), root, oldKey, toPath, naming);
+        asked.jsonFolder = file.parent_path();
+        collect(parsed, false, asked, naming);
         if (naming.values == 0)
         {
             continue;
@@ -498,13 +708,18 @@ ProjectFileMove moveProjectFile(const std::filesystem::path& projectRoot, const 
         rewrites.push_back(std::move(rewrite));
     }
 
-    // The file, and what goes with it.
+    // The file, and what goes with it. An image that is only there as its compressed copies
+    // moves as those.
     std::error_code ec;
-    fs::rename(fromPath, toPath, ec);
-    if (ec)
+    if (isFile(fromPath))
     {
-        result.error = "could not move " + from + ": " + ec.message();
-        return result;
+        fs::rename(fromPath, toPath, ec);
+        if (ec)
+        {
+            result.error = "could not move " + from + ": " + ec.message();
+            return result;
+        }
+        result.moved = true;
     }
     for (const auto& pair : companions(from, to))
     {
@@ -518,6 +733,12 @@ ProjectFileMove moveProjectFile(const std::filesystem::path& projectRoot, const 
         if (!besideEc)
         {
             result.alsoMoved.push_back(pair.second);
+            result.moved = true;
+        }
+        else if (!result.moved)
+        {
+            result.error = "could not move " + pair.first + ": " + besideEc.message();
+            return result;
         }
     }
     // Then the names. One of these files may be the file that moved.
@@ -538,3 +759,4 @@ ProjectFileMove moveProjectFile(const std::filesystem::path& projectRoot, const 
     result.ok = result.error.empty();
     return result;
 }
+} // namespace

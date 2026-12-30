@@ -350,13 +350,17 @@ public:
     // body is. After `update` and until then it is where the last tick left it.
     void placeChunksForDraw();
     // The tops of the blocks that stand, added to `floors`: what the scene's rubble comes to
-    // rest on before it reaches the ground (Rubble::setFloors). Each is the box round the
-    // block in the world, seen from above, and the height of its top. What has come off, in
-    // a chunk that falls or lies, is no floor.
+    // rest on before it reaches the ground (Rubble::setFloors). Each is the top face of the
+    // block in the world, turned as the block and its node are, and the height of its
+    // middle. A block that leans more than ten degrees has no face that is a floor. What
+    // has come off, in a chunk that falls or lies, is no floor.
     void standingTops(std::vector<RubbleFloor>& floors) const;
     // Changes whenever the blocks that stand do: built, built again, or one of them gone or
     // come off. The scene gives the rubble its floors again when it has changed.
     std::uint64_t standingRevision() const { return m_standingRevision; }
+    // A number no other destructible of this run has or had: what tells one from another
+    // that was made where it was.
+    std::uint64_t serial() const { return m_serial; }
 
 protected:
     void onDetached() override;
@@ -435,6 +439,9 @@ private:
         // 2 for one that was falling, 1 for one that lay where a heap of rubble may have
         // held it. 0 for any other.
         std::uint8_t fallAgain = 0;
+        // Woken by a state to come to rest again where it lay (fallAgain 1): this fall does
+        // not break it up, whatever shatterSpeed is.
+        bool settling = false;
     };
 
     void finishBlocks();
@@ -625,6 +632,8 @@ private:
     void wakeRestored();
     // Appended. standingRevision.
     std::uint64_t m_standingRevision = 1;
+    // Appended. serial.
+    std::uint64_t m_serial = 0;
 };
 
 } // namespace mh

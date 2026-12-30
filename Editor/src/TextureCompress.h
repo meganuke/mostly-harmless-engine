@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <string>
+#include <vector>
 
 // What one pass over a project's material textures did.
 struct TextureCompressReport
@@ -157,20 +158,26 @@ struct PackageTextureReport
 //
 // - A platform with textureCompression "none" of its own: every compressed copy in the
 //   package gives way to its image. An image that is not there is cooked again from the
-//   original project.json records for it, as Restore images does, and without one it is
-//   decoded from the copy, as a PNG whatever the file is called.
+//   original project.json records for it, as Restore images does, when that gives the image
+//   the copy was made from; with no original, or one that is not the image the game shows
+//   (the image was changed after it was brought in), it is decoded from the copy, as a PNG
+//   whatever the file is called.
 // - With "bc7" of its own, in a project that is not compressed: the textures are compressed
 //   in the package, as compressProjectTextures does in a project.
 // - A limit (maxTextureSize): an image a material names, and nothing else does, is halved
 //   until its longer side fits, when it is a PNG; a compressed copy loses its first levels.
 //   An image that a sprite, a tile map, a particle emitter or the UI names too is measured
-//   in pixels by them and stays as it is.
+//   in pixels by them and stays as it is, and so does one `alsoNamed` names.
+//
+// `alsoNamed`: the strings of the game's code (the packager's behaviourStrings), each read
+// as a file's path from the package's root, or as the id of a texture of the library.
 //
 // Returns false only when a folder cannot be read. Safe on a worker thread.
 bool applyPackageTextures(
     const std::filesystem::path& projectRoot,
     const std::filesystem::path& package,
     const std::string& platform,
+    const std::vector<std::string>& alsoNamed,
     PackageTextureReport& report,
     TextureCompressProgressFn progress = nullptr,
     void* progressUser = nullptr);

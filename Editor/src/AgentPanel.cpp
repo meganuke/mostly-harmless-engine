@@ -3,9 +3,12 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <cctype>
+#include <cfloat>
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <system_error>
 #include <utility>
 
 namespace
@@ -57,6 +60,337 @@ bool inputLines(const char* label, std::string& text, const ImVec2& size, ImGuiI
         label, text.data(), text.capacity() + 1, size, flags | ImGuiInputTextFlags_CallbackResize, resizeText, &text);
 }
 
+// The corners of the field the user writes in and of the buttons beside it, and the room
+// between the field's edge and its text.
+constexpr float kInputRounding = 8.f;
+const ImVec2 kInputPadding(8.f, 6.f);
+// The most lines of the queue that are shown, and the most files that go with a message.
+constexpr std::size_t kQueueLines = 3;
+constexpr std::size_t kMostFiles = 8;
+
+int letterBytes(const char* at, const char* end)
+{
+    const unsigned char lead = static_cast<unsigned char>(*at);
+    const int bytes = lead < 0x80 ? 1 : ((lead >> 5) == 6 ? 2 : ((lead >> 4) == 14 ? 3 : ((lead >> 3) == 30 ? 4 : 1)));
+    return static_cast<int>(std::min<std::ptrdiff_t>(bytes, end - at));
+}
+
+bool wordLetter(char c)
+{
+    const unsigned char letter = static_cast<unsigned char>(c);
+    return letter >= 0x80 || std::isalnum(letter) || letter == '_';
+}
+
+// The lines a text is drawn in when it has that much width: where each begins and ends, in
+// bytes from the text's start. Broken as the interface breaks a text it wraps: at each new
+// line, and before the word that would not fit, with the blanks there left out.
+void layOutLines(const char* begin, const char* end, float width, std::vector<std::pair<int, int>>& lines)
+{
+    lines.clear();
+    ImFont* font = ImGui::GetFont();
+    const float scale = ImGui::GetFontSize() / font->FontSize;
+    for (const char* at = begin; at < end;)
+    {
+        const char* lineEnd = static_cast<const char*>(std::memchr(at, '\n', static_cast<std::size_t>(end - at)));
+        if (!lineEnd)
+        {
+            lineEnd = end;
+        }
+        const char* shownEnd = (lineEnd > at && lineEnd[-1] == '\r') ? lineEnd - 1 : lineEnd;
+        if (at == shownEnd)
+        {
+            lines.emplace_back(static_cast<int>(at - begin), static_cast<int>(at - begin));
+        }
+        for (const char* from = at; from < shownEnd;)
+        {
+            const char* wrap = font->CalcWordWrapPositionA(scale, from, shownEnd, width);
+            if (wrap <= from)
+            {
+                // Narrower than one letter: a letter a line all the same.
+                wrap = from + letterBytes(from, shownEnd);
+            }
+            lines.emplace_back(static_cast<int>(from - begin), static_cast<int>(wrap - begin));
+            from = wrap;
+            while (from < shownEnd && (*from == ' ' || *from == '\t'))
+            {
+                ++from;
+            }
+        }
+        at = lineEnd < end ? lineEnd + 1 : end;
+    }
+    if (lines.empty())
+    {
+        lines.emplace_back(0, 0);
+    }
+}
+
+// The conversation's text as a frame draws it, for the pointer: each piece of text is a
+// run, numbered in the order it is drawn within its piece of the conversation. A run knows
+// where the pointer is on it, what of it is selected, and gives that to a Copy. The text of
+// a run is only there while it is drawn, so everything that needs its letters is done then.
+struct TextRuns
+{
+    using Spot = AgentPanel::TextSpot;
+
+    // Given for the frame.
+    int item = -1;
+    int run = 0;
+    // What is selected, the lower place first. The same twice: nothing.
+    Spot from;
+    Spot to;
+    // The button is held since it went down on a run: the pointer is followed wherever it is.
+    bool dragging = false;
+    bool control = false;
+    ImVec2 mouse;
+    std::filesystem::path project;
+
+    // Found in the frame. The run the pointer is on, or while dragging the nearest one,
+    // and how far that is.
+    float nearest = FLT_MAX;
+    Spot spot;
+    // A run was pressed in this frame, where, twice in a row or not, and the word there.
+    bool pressed = false;
+    bool pressedTwice = false;
+    Spot pressedAt;
+    int wordBegin = 0;
+    int wordEnd = 0;
+    // With the key held: the file the word under the pointer names.
+    std::filesystem::path link;
+    // The word last asked about, and what it named: the disk is asked once a word.
+    std::string askedWord;
+    std::filesystem::path askedPath;
+    // What is selected, as it is drawn.
+    std::string gathered;
+    bool anyGathered = false;
+    int gatheredItem = -1;
+
+    std::vector<std::pair<int, int>> lines;
+
+    void begin(int index)
+    {
+        item = index;
+        run = 0;
+    }
+
+    void take(const char* prefix, const char* begin, const char* end)
+    {
+        if (anyGathered)
+        {
+            // A line between two runs, and an empty one between two pieces of the conversation.
+            gathered += gatheredItem != item ? "\n\n" : "\n";
+        }
+        gathered += prefix;
+        gathered.append(begin, end);
+        anyGathered = true;
+        gatheredItem = item;
+    }
+
+    // A line that belongs to the text and takes no room of its own here: the empty line
+    // between two paragraphs, the fence of a block of code. It is in a Copy when what is
+    // selected goes from before it to after it.
+    void unseen(const char* words)
+    {
+        const Spot here{item, run++, 0};
+        if (from < here && here < to)
+        {
+            take("", words, words + std::strlen(words));
+        }
+    }
+
+    // How tall a text is in that width.
+    float heightOf(const char* begin, const char* end, float width)
+    {
+        layOutLines(begin, end, std::max(width, 40.f), lines);
+        return ImGui::GetTextLineHeight() * static_cast<float>(lines.size());
+    }
+
+    // Draws a text, wrapped to the width that is left or to `width`, where the cursor is.
+    // prefix: what stands before it in a Copy that begins before it (the mark of a list's
+    // entry, of a heading), and is not drawn.
+    void text(const char* begin, const char* end, const char* prefix = "", float width = 0.f)
+    {
+        const int index = run++;
+        const int length = static_cast<int>(end - begin);
+        ImFont* font = ImGui::GetFont();
+        const float size = ImGui::GetFontSize();
+        const float lineHeight = ImGui::GetTextLineHeight();
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const float wide = std::max(width > 0.f ? width : ImGui::GetContentRegionAvail().x, 40.f);
+        layOutLines(begin, end, wide, lines);
+        const float height = lineHeight * static_cast<float>(lines.size());
+        const ImVec2 corner(origin.x + wide, origin.y + height);
+
+        // Its place in the window, and the pointer's business with it: a press on it is its
+        // own, so that a drag over the text does not move the window.
+        ImGui::PushID(index);
+        ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+        ImGui::InvisibleButton("##text", ImVec2(wide, height));
+        ImGui::PopItemFlag();
+        const bool hovered = ImGui::IsItemHovered();
+        const bool pressedNow = ImGui::IsItemActivated();
+        ImGui::PopID();
+
+        const auto leftOf = [&](int line, int offset) {
+            const char* lineBegin = begin + lines[static_cast<std::size_t>(line)].first;
+            return origin.x + font->CalcTextSizeA(size, FLT_MAX, 0.f, lineBegin, begin + offset).x;
+        };
+        const auto lineAt = [&](float y) {
+            return std::clamp(static_cast<int>((y - origin.y) / lineHeight), 0, static_cast<int>(lines.size()) - 1);
+        };
+        // The place between two letters nearest a point.
+        const auto offsetAt = [&](const ImVec2& point) {
+            const std::pair<int, int>& line = lines[static_cast<std::size_t>(lineAt(point.y))];
+            const char* at = begin + line.first;
+            const char* lineEnd = begin + line.second;
+            float x = origin.x;
+            while (at < lineEnd)
+            {
+                const int bytes = letterBytes(at, lineEnd);
+                const float letter = font->CalcTextSizeA(size, FLT_MAX, 0.f, at, at + bytes).x;
+                if (point.x < x + letter * 0.5f)
+                {
+                    break;
+                }
+                x += letter;
+                at += bytes;
+            }
+            return static_cast<int>(at - begin);
+        };
+
+        // Where the pointer is: on this run, or over or under it.
+        const float distance = mouse.y < origin.y ? origin.y - mouse.y : (mouse.y >= corner.y ? mouse.y - corner.y + 0.01f : 0.f);
+        if ((hovered || dragging) && distance < nearest)
+        {
+            nearest = distance;
+            spot = Spot{item, index, distance > 0.f ? (mouse.y < origin.y ? 0 : length) : offsetAt(mouse)};
+        }
+        const std::pair<int, int>* underline = nullptr;
+        std::pair<int, int> named;
+        if (hovered)
+        {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
+            const int at = offsetAt(mouse);
+            if (pressedNow)
+            {
+                pressed = true;
+                pressedTwice = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+                pressedAt = Spot{item, index, at};
+                // The word there: its letters, or the one sign that is no letter.
+                int first = std::min(at, std::max(length - 1, 0));
+                int last = first;
+                if (length > 0 && wordLetter(begin[first]))
+                {
+                    while (first > 0 && wordLetter(begin[first - 1]))
+                    {
+                        --first;
+                    }
+                    while (last < length && wordLetter(begin[last]))
+                    {
+                        ++last;
+                    }
+                }
+                else if (length > 0)
+                {
+                    last = first + letterBytes(begin + first, end);
+                }
+                wordBegin = first;
+                wordEnd = last;
+            }
+            if (control && length > 0)
+            {
+                // What stands between two blanks where the pointer is: a file's name, maybe.
+                const auto blankAt = [&](int offset) {
+                    const char c = begin[offset];
+                    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+                };
+                int first = std::min(at, length - 1);
+                if (!blankAt(first))
+                {
+                    int last = first;
+                    while (first > 0 && !blankAt(first - 1))
+                    {
+                        --first;
+                    }
+                    while (last < length && !blankAt(last))
+                    {
+                        ++last;
+                    }
+                    const std::string word(begin + first, begin + last);
+                    if (word != askedWord)
+                    {
+                        askedWord = word;
+                        askedPath = agentPathNamed(word, project);
+                    }
+                    if (!askedPath.empty())
+                    {
+                        link = askedPath;
+                        named = {first, last};
+                        underline = &named;
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        ImGui::SetTooltip("Opens %s", askedPath.u8string().c_str());
+                    }
+                }
+            }
+        }
+
+        // What of it is selected.
+        const Spot runBegin{item, index, 0};
+        const Spot runEnd{item, index, length};
+        int selectedFrom = 0;
+        int selectedTo = -1;
+        if (from < to && from < runEnd && runBegin < to)
+        {
+            selectedFrom = from.item == item && from.run == index ? std::clamp(from.offset, 0, length) : 0;
+            selectedTo = to.item == item && to.run == index ? std::clamp(to.offset, 0, length) : length;
+        }
+        else if (from < to && length == 0 && from < runBegin && runBegin < to)
+        {
+            // An empty run in the middle of what is selected: its line is in a Copy.
+            selectedTo = 0;
+        }
+        if (selectedTo >= selectedFrom)
+        {
+            take(selectedFrom == 0 ? prefix : "", begin + selectedFrom, begin + selectedTo);
+        }
+
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const ImU32 colour = ImGui::GetColorU32(ImGuiCol_Text);
+        const ImU32 ground = ImGui::GetColorU32(ImGuiCol_TextSelectedBg);
+        for (int line = 0; line < static_cast<int>(lines.size()); ++line)
+        {
+            const ImVec2 at(origin.x, origin.y + lineHeight * static_cast<float>(line));
+            if (!ImGui::IsRectVisible(at, ImVec2(corner.x, at.y + lineHeight)))
+            {
+                continue;
+            }
+            const std::pair<int, int>& bounds = lines[static_cast<std::size_t>(line)];
+            const int a = std::max(selectedFrom, bounds.first);
+            const int b = std::min(selectedTo, bounds.second);
+            if (a < b)
+            {
+                draw->AddRectFilled(ImVec2(leftOf(line, a), at.y), ImVec2(leftOf(line, b), at.y + lineHeight), ground);
+            }
+            if (bounds.first < bounds.second)
+            {
+                draw->AddText(font, size, at, colour, begin + bounds.first, begin + bounds.second);
+            }
+            if (underline)
+            {
+                const int u0 = std::max(underline->first, bounds.first);
+                const int u1 = std::min(underline->second, bounds.second);
+                if (u0 < u1)
+                {
+                    const float y = at.y + lineHeight - 1.f;
+                    draw->AddLine(ImVec2(leftOf(line, u0), y), ImVec2(leftOf(line, u1), y), colour);
+                }
+            }
+        }
+    }
+};
+
+// The runs of the conversation that is being drawn. Null outside it: text is then only drawn.
+TextRuns* g_runs = nullptr;
+
 // Where a text is cut so that no more than `most` bytes of it are shown, between two letters.
 const char* cutAt(const char* begin, const char* end, std::size_t most)
 {
@@ -72,9 +406,8 @@ const char* cutAt(const char* begin, const char* end, std::size_t most)
     return cut;
 }
 
-void wrapped(const char* begin, const char* end)
+void wrapped(const char* begin, const char* end, const char* prefix = "")
 {
-    ImGui::PushTextWrapPos(0.f);
     // As one piece when no line of it is too long, which is nearly always.
     bool longLine = false;
     for (const char* at = begin; at < end && !longLine;)
@@ -87,9 +420,22 @@ void wrapped(const char* begin, const char* end)
         longLine = static_cast<std::size_t>(lineEnd - at) > kMostLine;
         at = lineEnd < end ? lineEnd + 1 : end;
     }
+    // In the conversation the text is a run: the pointer selects it, and a file it names
+    // is opened from it.
+    const auto shown = [&](const char* from, const char* to) {
+        if (g_runs)
+        {
+            g_runs->text(from, to, from == begin ? prefix : "");
+        }
+        else
+        {
+            ImGui::TextUnformatted(from, to);
+        }
+    };
+    ImGui::PushTextWrapPos(0.f);
     if (!longLine)
     {
-        ImGui::TextUnformatted(begin, end);
+        shown(begin, end);
         ImGui::PopTextWrapPos();
         return;
     }
@@ -101,7 +447,7 @@ void wrapped(const char* begin, const char* end)
             lineEnd = end;
         }
         const char* shownEnd = cutAt(at, lineEnd, kMostLine);
-        ImGui::TextUnformatted(at, shownEnd);
+        shown(at, shownEnd);
         if (shownEnd < lineEnd)
         {
             ImGui::TextDisabled("... %d more letters on this line", static_cast<int>(lineEnd - shownEnd));
@@ -154,6 +500,12 @@ void drawMarkdown(const std::string& text)
         if (end - first >= 3 && std::strncmp(first, "```", 3) == 0)
         {
             code = !code;
+            if (g_runs)
+            {
+                // Not drawn, and in a Copy of the block: what is pasted is still the block.
+                plain.assign(first, end);
+                g_runs->unseen(plain.c_str());
+            }
             continue;
         }
         if (code)
@@ -161,7 +513,14 @@ void drawMarkdown(const std::string& text)
             ImGui::PushStyleColor(ImGuiCol_Text, kCode);
             if (begin == end)
             {
-                ImGui::TextUnformatted(" ");
+                if (g_runs)
+                {
+                    g_runs->text(begin, end);
+                }
+                else
+                {
+                    ImGui::TextUnformatted(" ");
+                }
             }
             else
             {
@@ -173,6 +532,10 @@ void drawMarkdown(const std::string& text)
         if (first == end)
         {
             ImGui::Dummy(ImVec2(0.f, ImGui::GetTextLineHeight() * 0.35f));
+            if (g_runs)
+            {
+                g_runs->unseen("");
+            }
             continue;
         }
         if (*first == '#')
@@ -184,8 +547,9 @@ void drawMarkdown(const std::string& text)
             }
             if (words < end && *words == ' ')
             {
+                const std::string marks(first, words + 1);
                 ImGui::PushStyleColor(ImGuiCol_Text, kBright);
-                wrapped(words + 1, end);
+                wrapped(words + 1, end, marks.c_str());
                 ImGui::PopStyleColor();
                 continue;
             }
@@ -221,7 +585,7 @@ void drawMarkdown(const std::string& text)
         }
         else
         {
-            wrapped(shownBegin, shownEnd);
+            wrapped(shownBegin, shownEnd, bullet ? "- " : "");
         }
         if (indent > 0.f)
         {
@@ -378,6 +742,110 @@ const char* stateWords(State state)
 }
 } // namespace
 
+std::filesystem::path agentPathNamed(const std::string& given, const std::filesystem::path& project)
+{
+    std::string word = given;
+    // A Markdown link: what is between its round brackets.
+    if (const std::size_t open = word.find("]("); open != std::string::npos)
+    {
+        const std::size_t close = word.find(')', open + 2);
+        word = word.substr(open + 2, close == std::string::npos ? std::string::npos : close - open - 2);
+    }
+    // The marks round it.
+    static const std::string kBefore = "\"'`([{<*";
+    static const std::string kAfter = "\"'`)]}>*.,;:!?";
+    while (!word.empty() && kBefore.find(word.front()) != std::string::npos)
+    {
+        word.erase(word.begin());
+    }
+    while (!word.empty() && kAfter.find(word.back()) != std::string::npos)
+    {
+        word.pop_back();
+    }
+    if (word.compare(0, 7, "file://") == 0)
+    {
+        // An address of a file: its path, with what was written as %20 a blank again.
+        std::string path;
+        for (std::size_t at = 7; at < word.size(); ++at)
+        {
+            if (word[at] == '%' && at + 2 < word.size() && std::isxdigit(static_cast<unsigned char>(word[at + 1])) &&
+                std::isxdigit(static_cast<unsigned char>(word[at + 2])))
+            {
+                path.push_back(static_cast<char>(std::stoi(word.substr(at + 1, 2), nullptr, 16)));
+                at += 2;
+            }
+            else
+            {
+                path.push_back(word[at]);
+            }
+        }
+        // "/C:/folder" is C:/folder.
+        if (path.size() > 2 && path[0] == '/' && path[2] == ':')
+        {
+            path.erase(path.begin());
+        }
+        word = path;
+    }
+    // Something of a path about it, and no address of another kind.
+    if (word.size() < 2 || word.size() > 1024 || word.find("://") != std::string::npos ||
+        word.find_first_of("./\\") == std::string::npos)
+    {
+        return {};
+    }
+    const auto there = [&](const std::string& name) -> std::filesystem::path {
+        if (name.empty())
+        {
+            return {};
+        }
+        try
+        {
+            std::filesystem::path path = std::filesystem::u8path(name);
+            if (path.is_relative())
+            {
+                if (project.empty())
+                {
+                    return {};
+                }
+                path = project / path;
+            }
+            path = path.lexically_normal();
+            // "src/" is the folder src.
+            if (!path.has_filename() && path.has_parent_path())
+            {
+                path = path.parent_path();
+            }
+            std::error_code ec;
+            return std::filesystem::exists(path, ec) && !ec ? path : std::filesystem::path();
+        }
+        catch (const std::exception&)
+        {
+            // Not a name the system makes a path of.
+            return {};
+        }
+    };
+    std::filesystem::path found = there(word);
+    // A place in the file after its name: "a.cpp#L42", "a.cpp:42", "a.cpp:42:7", "a.cpp(42".
+    if (found.empty())
+    {
+        if (const std::size_t hash = word.rfind('#'); hash != std::string::npos && hash > 0)
+        {
+            found = there(word.substr(0, hash));
+        }
+    }
+    for (int times = 0; times < 2 && found.empty(); ++times)
+    {
+        const std::size_t mark = word.find_last_of(":(");
+        if (mark == std::string::npos || mark < 2 || mark + 1 >= word.size() ||
+            word.find_first_not_of("0123456789", mark + 1) != std::string::npos)
+        {
+            break;
+        }
+        word.erase(mark);
+        found = there(word);
+    }
+    return found;
+}
+
 AgentSettings& AgentPanel::settings()
 {
     if (!m_settingsRead)
@@ -468,25 +936,31 @@ bool AgentPanel::start(const AgentPanelContext& context)
     return true;
 }
 
-void AgentPanel::submit(const AgentPanelContext& context, const std::string& words)
+void AgentPanel::submit(const AgentPanelContext& context, const std::string& words, const std::vector<AgentClient::Attachment>& files)
 {
-    if (blank(words))
+    if (blank(words) && files.empty())
     {
         return;
     }
+    // Back where the user can send it again: what could not go.
+    const auto back = [&]() {
+        m_input = words;
+        m_attached = files;
+    };
     switch (m_client.state())
     {
     case State::Ready:
     {
         std::string error;
-        if (m_client.prompt(words, error, m_tellSelection ? context.selection : std::string()))
+        if (m_client.prompt(words, error, m_tellSelection ? context.selection : std::string(), files))
         {
+            m_startError.clear();
             m_forceEnd = 3;
         }
         else
         {
             m_startError = error;
-            m_input = words;
+            back();
         }
         return;
     }
@@ -496,25 +970,39 @@ void AgentPanel::submit(const AgentPanelContext& context, const std::string& wor
         if (start(context))
         {
             m_waiting = words;
+            m_waitingFiles = files;
         }
         else
         {
-            m_input = words;
+            back();
         }
         return;
     case State::Starting:
     case State::SignIn:
-        m_waiting = m_waiting.empty() ? words : m_waiting + "\n\n" + words;
+        m_waiting = m_waiting.empty() ? words : (blank(words) ? m_waiting : m_waiting + "\n\n" + words);
+        m_waitingFiles.insert(m_waitingFiles.end(), files.begin(), files.end());
         return;
     case State::Working:
-        m_input = words;
+        // The agent is answering: the message waits its turn, after those that wait already.
+        m_queue.push_back(Queued{words, files});
         return;
     }
 }
 
+void AgentPanel::setWritten(std::string words)
+{
+    if (words == m_input)
+    {
+        return;
+    }
+    m_input = std::move(words);
+    ++m_inputEpoch;
+    m_focusInput = m_focusInput || m_inputActive;
+}
+
 void AgentPanel::sendWaiting(const AgentPanelContext& context)
 {
-    if (m_waiting.empty())
+    if (m_waiting.empty() && m_waitingFiles.empty())
     {
         return;
     }
@@ -522,14 +1010,236 @@ void AgentPanel::sendWaiting(const AgentPanelContext& context)
     if (state == State::Ready)
     {
         const std::string words = std::move(m_waiting);
+        const std::vector<AgentClient::Attachment> files = std::move(m_waitingFiles);
         m_waiting.clear();
-        submit(context, words);
+        m_waitingFiles.clear();
+        submit(context, words, files);
     }
     else if (state == State::Failed || state == State::Stopped)
     {
         // Not sent: back where the user can send it again.
-        m_input = m_input.empty() ? m_waiting : m_waiting + "\n\n" + m_input;
+        setWritten(m_input.empty() ? m_waiting : (m_waiting.empty() ? m_input : m_waiting + "\n\n" + m_input));
+        m_attached.insert(m_attached.begin(), m_waitingFiles.begin(), m_waitingFiles.end());
         m_waiting.clear();
+        m_waitingFiles.clear();
+    }
+}
+
+void AgentPanel::sendQueued(const AgentPanelContext& context)
+{
+    if (m_queue.empty())
+    {
+        return;
+    }
+    const State state = m_client.state();
+    if (state == State::Ready)
+    {
+        // The turn ended, however it did: the next message goes, one a turn.
+        const Queued next = std::move(m_queue.front());
+        m_queue.erase(m_queue.begin());
+        const std::string written = m_input;
+        const std::vector<AgentClient::Attachment> attachedNow = std::move(m_attached);
+        m_input.clear();
+        m_attached.clear();
+        submit(context, next.words, next.files);
+        // What did not go is what submit left in the field: what was being written comes
+        // after it. What went leaves the field as it was.
+        std::string now = m_input;
+        if (!blank(written))
+        {
+            now = blank(now) ? written : now + "\n\n" + written;
+        }
+        m_input = written;
+        setWritten(now);
+        m_attached.insert(m_attached.end(), attachedNow.begin(), attachedNow.end());
+    }
+    else if (state == State::Failed || state == State::Stopped)
+    {
+        // The agent is gone: what waited is back where the user can send it again, before
+        // what was being written.
+        std::string words;
+        std::vector<AgentClient::Attachment> files;
+        for (const Queued& queued : m_queue)
+        {
+            if (!blank(queued.words))
+            {
+                words += (words.empty() ? "" : "\n\n") + queued.words;
+            }
+            files.insert(files.end(), queued.files.begin(), queued.files.end());
+        }
+        m_queue.clear();
+        if (!blank(m_input))
+        {
+            words += (words.empty() ? "" : "\n\n") + m_input;
+        }
+        setWritten(words);
+        m_attached.insert(m_attached.begin(), files.begin(), files.end());
+    }
+}
+
+void AgentPanel::attach(const std::filesystem::path& file)
+{
+    std::error_code ec;
+    const std::string name = file.filename().u8string();
+    if (!std::filesystem::is_regular_file(file, ec))
+    {
+        m_attachNote = std::filesystem::is_directory(file, ec) ? name + " is a folder: a file goes with a message, not a folder."
+                                                              : name + " is not a file that is there.";
+        return;
+    }
+    for (const AgentClient::Attachment& have : m_attached)
+    {
+        if (std::filesystem::equivalent(have.file, file, ec) && !ec)
+        {
+            m_attachNote.clear();
+            return;
+        }
+    }
+    if (m_attached.size() >= kMostFiles)
+    {
+        m_attachNote = "No more than " + std::to_string(kMostFiles) + " files go with a message.";
+        return;
+    }
+    m_attached.push_back(AgentClient::Attachment{file});
+    m_attachNote.clear();
+    m_focusInput = true;
+}
+
+void AgentPanel::takeDropped(const AgentPanelContext& context)
+{
+    if (context.droppedFiles.empty())
+    {
+        return;
+    }
+    // Those let go of over this window. Called between its Begin and End.
+    const ImVec2 low = ImGui::GetWindowPos();
+    const ImVec2 size = ImGui::GetWindowSize();
+    if (context.dropX < low.x || context.dropY < low.y || context.dropX >= low.x + size.x || context.dropY >= low.y + size.y)
+    {
+        return;
+    }
+    for (const std::filesystem::path& file : context.droppedFiles)
+    {
+        attach(file);
+    }
+}
+
+float AgentPanel::inputAreaHeight() const
+{
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float line = ImGui::GetTextLineHeightWithSpacing();
+    const std::size_t queueLines = std::min(m_queue.size(), kQueueLines) + (m_queue.size() > kQueueLines ? 1u : 0u);
+    const std::size_t lines = commandHints().size() + queueLines + (m_attached.empty() ? 0u : 1u) + (m_attachNote.empty() ? 0u : 1u);
+    const float inputHeight = ImGui::GetTextLineHeight() * 3.f + kInputPadding.y * 2.f;
+    return inputHeight + ImGui::GetFrameHeightWithSpacing() + style.ItemSpacing.y * 2.f + static_cast<float>(lines) * line;
+}
+
+void AgentPanel::beginText(const AgentPanelContext& context)
+{
+    static TextRuns runs;
+    const bool lower = m_selectFrom < m_selectTo;
+    runs.item = -1;
+    runs.run = 0;
+    runs.from = lower ? m_selectFrom : m_selectTo;
+    runs.to = lower ? m_selectTo : m_selectFrom;
+    runs.dragging = m_selecting;
+    runs.control = ImGui::GetIO().KeyCtrl;
+    runs.mouse = ImGui::GetIO().MousePos;
+    runs.project = context.project;
+    runs.nearest = FLT_MAX;
+    runs.pressed = false;
+    runs.pressedTwice = false;
+    runs.link.clear();
+    runs.gathered.clear();
+    runs.anyGathered = false;
+    runs.gatheredItem = -1;
+    g_runs = &runs;
+}
+
+void AgentPanel::endText(const AgentPanelContext& context)
+{
+    TextRuns* runs = g_runs;
+    g_runs = nullptr;
+    if (!runs)
+    {
+        return;
+    }
+    const ImGuiIO& io = ImGui::GetIO();
+    if (runs->pressed)
+    {
+        if (runs->control && !runs->link.empty())
+        {
+            // The file the word names, and no selection begun by it.
+            if (context.openPath)
+            {
+                context.openPath(runs->link);
+            }
+            m_selecting = false;
+        }
+        else if (runs->pressedTwice)
+        {
+            m_selectFrom = TextSpot{runs->pressedAt.item, runs->pressedAt.run, runs->wordBegin};
+            m_selectTo = TextSpot{runs->pressedAt.item, runs->pressedAt.run, runs->wordEnd};
+            m_selecting = false;
+        }
+        else
+        {
+            m_selectFrom = runs->pressedAt;
+            m_selectTo = runs->pressedAt;
+            m_selecting = true;
+        }
+    }
+    else if (m_selecting)
+    {
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
+        {
+            m_selecting = false;
+        }
+        else if (runs->nearest < FLT_MAX)
+        {
+            m_selectTo = runs->spot;
+            // Past the top or the bottom of what shows: the conversation follows the pointer.
+            const float top = ImGui::GetWindowPos().y;
+            const float bottom = top + ImGui::GetWindowSize().y;
+            if (io.MousePos.y < top)
+            {
+                ImGui::SetScrollY(std::max(ImGui::GetScrollY() - 12.f, 0.f));
+            }
+            else if (io.MousePos.y > bottom)
+            {
+                ImGui::SetScrollY(std::min(ImGui::GetScrollY() + 12.f, ImGui::GetScrollMaxY()));
+            }
+        }
+    }
+    else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered())
+    {
+        // A press on the conversation where there is no text: nothing is selected.
+        m_selectTo = m_selectFrom;
+    }
+    // Escape lets go of what is selected.
+    if (!(m_selectFrom == m_selectTo) && !m_selecting && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+    {
+        m_selectTo = m_selectFrom;
+    }
+    m_selectedText = m_selectFrom == m_selectTo ? std::string() : runs->gathered;
+    // Copy: the key, with the conversation the window the keys go to and no field being
+    // written in, or the menu of the frame before.
+    const bool key = !m_selectedText.empty() && !io.WantTextInput &&
+                     ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_C);
+    if (m_copyNow && !m_selectedText.empty())
+    {
+        // Asked for a frame ago, so that what is selected and off the window was drawn too.
+        ImGui::SetClipboardText(m_selectedText.c_str());
+        m_copyNow = false;
+    }
+    else if (key)
+    {
+        m_copyNow = true;
+    }
+    else if (m_selectedText.empty())
+    {
+        m_copyNow = false;
     }
 }
 
@@ -538,6 +1248,7 @@ void AgentPanel::draw(const AgentPanelContext& context)
     settings();
     m_client.update();
     sendWaiting(context);
+    sendQueued(context);
     drawSettingsWindow(context);
     if (!open)
     {
@@ -549,6 +1260,7 @@ void AgentPanel::draw(const AgentPanelContext& context)
         ImGui::End();
         return;
     }
+    takeDropped(context);
     drawHeader(context);
     drawOptions();
 
@@ -557,15 +1269,15 @@ void AgentPanel::draw(const AgentPanelContext& context)
     {
         ImGui::PushFont(context.textFont);
     }
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const float inputHeight = ImGui::GetTextLineHeight() * 3.f + style.FramePadding.y * 2.f;
-    // Under the conversation: the commands hinted at, the input and the line under it.
-    const float below = inputHeight + ImGui::GetFrameHeightWithSpacing() + style.ItemSpacing.y * 2.f +
-                        static_cast<float>(commandHints().size()) * ImGui::GetTextLineHeightWithSpacing();
+    // Under the conversation: the commands hinted at, the queue, the files, the input and
+    // the line under it.
+    const float below = inputAreaHeight();
     if (ImGui::BeginChild("conversation", ImVec2(0.f, -below), ImGuiChildFlags_Borders))
     {
         // What the agent's state asks of the user comes last, next to where they write.
+        beginText(context);
         drawConversation();
+        endText(context);
         drawState(context);
         const AgentClient::State state = m_client.state();
         if (state != m_shownState)
@@ -919,14 +1631,59 @@ void AgentPanel::drawItem(const Item& item, std::size_t, float width)
         const ImVec2 at = ImGui::GetCursorScreenPos();
         const char* begin = item.text.data();
         const char* end = cutAt(begin, begin + item.text.size(), kMostLine);
-        const ImVec2 size = ImGui::CalcTextSize(begin, end, false, std::max(width - pad * 2.f, 40.f));
+        const float inner = std::max(width - pad * 2.f, 40.f);
+        // The files that went with the words, on a line under them.
+        std::string files;
+        for (const std::string& name : item.attached)
+        {
+            files += (files.empty() ? "[" : "  [") + name + "]";
+        }
+        const bool words = begin < end;
+        float height = 0.f;
+        if (g_runs)
+        {
+            height = (words ? g_runs->heightOf(begin, end, inner) : 0.f) +
+                     (files.empty() ? 0.f : g_runs->heightOf(files.data(), files.data() + files.size(), inner));
+        }
+        else
+        {
+            height = (words ? ImGui::CalcTextSize(begin, end, false, inner).y : 0.f) +
+                     (files.empty() ? 0.f : ImGui::CalcTextSize(files.data(), files.data() + files.size(), false, inner).y);
+        }
         ImGui::GetWindowDrawList()->AddRectFilled(
-            at, ImVec2(at.x + width, at.y + size.y + pad * 2.f), IM_COL32(50, 56, 70, 255), 4.f);
+            at, ImVec2(at.x + width, at.y + height + pad * 2.f), IM_COL32(50, 56, 70, 255), 4.f);
         ImGui::SetCursorScreenPos(ImVec2(at.x + pad, at.y + pad));
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + std::max(width - pad * 2.f, 40.f));
-        ImGui::TextUnformatted(begin, end);
+        // One under the other with nothing between them: the ground was measured so.
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 0.f));
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + inner);
+        if (words)
+        {
+            if (g_runs)
+            {
+                g_runs->text(begin, end, "", inner);
+            }
+            else
+            {
+                ImGui::TextUnformatted(begin, end);
+            }
+        }
+        if (!files.empty())
+        {
+            ImGui::SetCursorScreenPos(ImVec2(at.x + pad, ImGui::GetCursorScreenPos().y));
+            ImGui::PushStyleColor(ImGuiCol_Text, kDim);
+            if (g_runs)
+            {
+                g_runs->text(files.data(), files.data() + files.size(), "", inner);
+            }
+            else
+            {
+                ImGui::TextUnformatted(files.data(), files.data() + files.size());
+            }
+            ImGui::PopStyleColor();
+        }
         ImGui::PopTextWrapPos();
-        ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + size.y + pad * 2.f));
+        ImGui::PopStyleVar();
+        ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + height + pad * 2.f));
         ImGui::Dummy(ImVec2(width, 0.f));
         break;
     }
@@ -966,14 +1723,8 @@ void AgentPanel::drawItem(const Item& item, std::size_t, float width)
         {
             for (const AgentClient::Location& location : item.locations)
             {
-                if (location.line > 0)
-                {
-                    ImGui::TextColored(kDim, "%s:%d", location.path.c_str(), location.line);
-                }
-                else
-                {
-                    ImGui::TextColored(kDim, "%s", location.path.c_str());
-                }
+                // As text of the conversation: it is selected as any, and its file is opened from it.
+                wrappedColored(kDim, location.line > 0 ? location.path + ":" + std::to_string(location.line) : location.path);
             }
             for (const AgentClient::ToolPart& part : item.parts)
             {
@@ -1054,23 +1805,34 @@ void AgentPanel::drawConversation()
             }
         }
         // What is off the window and has not changed keeps its place without being laid out.
+        // But for what a Copy is about to take: its text is only there while it is drawn.
         const bool known = shown.height > 0.f && shown.signature == signature && shown.width == width;
-        if (known && !ImGui::IsRectVisible(ImVec2(width, shown.height)))
+        const int at = static_cast<int>(index);
+        const bool copied = m_copyNow && at >= std::min(m_selectFrom.item, m_selectTo.item) && at <= std::max(m_selectFrom.item, m_selectTo.item);
+        if (known && !copied && !ImGui::IsRectVisible(ImVec2(width, shown.height)))
         {
             ImGui::Dummy(ImVec2(width, shown.height));
             continue;
         }
         const float top = ImGui::GetCursorPosY();
-        ImGui::PushID(static_cast<int>(index));
+        ImGui::PushID(at);
+        if (g_runs)
+        {
+            g_runs->begin(at);
+        }
         ImGui::BeginGroup();
         drawItem(item, index, width);
         ImGui::EndGroup();
-        const std::string& copied = item.text.empty() ? item.title : item.text;
-        if (!copied.empty() && ImGui::BeginPopupContextItem("copy"))
+        const std::string& whole = item.text.empty() ? item.title : item.text;
+        if (!whole.empty() && ImGui::BeginPopupContextItem("copy"))
         {
+            if (!m_selectedText.empty() && ImGui::MenuItem("Copy what is selected"))
+            {
+                m_copyNow = true;
+            }
             if (ImGui::MenuItem("Copy"))
             {
-                ImGui::SetClipboardText(copied.c_str());
+                ImGui::SetClipboardText(whole.c_str());
             }
             ImGui::EndPopup();
         }
@@ -1120,7 +1882,7 @@ void AgentPanel::drawInput(const AgentPanelContext& context)
 {
     const State state = m_client.state();
     const ImGuiStyle& style = ImGui::GetStyle();
-    const float inputHeight = ImGui::GetTextLineHeight() * 3.f + style.FramePadding.y * 2.f;
+    const float inputHeight = ImGui::GetTextLineHeight() * 3.f + kInputPadding.y * 2.f;
     const float buttonWidth = 62.f;
 
     // The agent's commands that begin as what is being written does: a line each, so that
@@ -1134,53 +1896,181 @@ void AgentPanel::drawInput(const AgentPanelContext& context)
         ImGui::PopStyleColor();
     }
 
+    // The messages that wait for the turn to end, the first to go first: a line each, with
+    // a cross that takes it out.
+    std::size_t taken = m_queue.size();
+    for (std::size_t index = 0; index < std::min(m_queue.size(), kQueueLines); ++index)
+    {
+        const Queued& queued = m_queue[index];
+        ImGui::PushID(static_cast<int>(index));
+        if (ImGui::SmallButton("x##queued"))
+        {
+            taken = index;
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Takes this message out of the queue.");
+        }
+        ImGui::SameLine();
+        std::string line = "Queued: " + queued.words.substr(0, std::min(queued.words.find('\n'), queued.words.size()));
+        if (!queued.files.empty())
+        {
+            line += "  [" + std::to_string(queued.files.size()) + (queued.files.size() == 1 ? " file]" : " files]");
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, kDim);
+        ImGui::TextUnformatted(line.c_str());
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Goes to the agent when it ends its turn:\n%.600s", queued.words.c_str());
+        }
+        ImGui::PopID();
+    }
+    if (m_queue.size() > kQueueLines)
+    {
+        ImGui::TextColored(kDim, "... and %d more in the queue", static_cast<int>(m_queue.size() - kQueueLines));
+    }
+    if (taken < m_queue.size())
+    {
+        m_queue.erase(m_queue.begin() + static_cast<std::ptrdiff_t>(taken));
+    }
+    // The files that go with the message that is being written, on one line.
+    if (!m_attached.empty())
+    {
+        std::size_t removed = m_attached.size();
+        for (std::size_t index = 0; index < m_attached.size(); ++index)
+        {
+            const AgentClient::Attachment& file = m_attached[index];
+            ImGui::PushID(static_cast<int>(index));
+            if (index > 0)
+            {
+                ImGui::SameLine();
+            }
+            if (ImGui::SmallButton("x##file"))
+            {
+                removed = index;
+            }
+            ImGui::SameLine(0.f, style.ItemInnerSpacing.x);
+            ImGui::TextUnformatted(file.file.filename().u8string().c_str());
+            if (ImGui::IsItemHovered())
+            {
+                const bool whole = m_client.takesImages() && !AgentClient::imageType(file.file).empty();
+                ImGui::SetTooltip(
+                    "%s\n%s", file.file.u8string().c_str(),
+                    whole ? "Goes to the agent as a picture."
+                          : (AgentClient::imageType(file.file).empty()
+                                 ? "Goes to the agent as a link to the file, which it reads by itself."
+                                 : "Goes as a link to the file unless the agent says it takes pictures: it then reads it by itself."));
+            }
+            ImGui::PopID();
+        }
+        if (removed < m_attached.size())
+        {
+            m_attached.erase(m_attached.begin() + static_cast<std::ptrdiff_t>(removed));
+        }
+    }
+    if (!m_attachNote.empty())
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, kWarn);
+        ImGui::TextUnformatted(m_attachNote.c_str());
+        ImGui::PopStyleColor();
+    }
+
+    // The field and the buttons beside it, with round corners.
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, kInputRounding);
+    float beside = buttonWidth + style.ItemSpacing.x;
+    if (context.pickFile)
+    {
+        if (ImGui::Button("+##attach", ImVec2(ImGui::GetFrameHeight() + 8.f, inputHeight)))
+        {
+            std::filesystem::path file;
+            if (context.pickFile(file))
+            {
+                attach(file);
+            }
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Sends a picture or another file with the message. A file can also be let go of over this window.");
+        }
+        ImGui::SameLine();
+    }
     if (m_focusInput)
     {
         ImGui::SetKeyboardFocusHere();
         m_focusInput = false;
     }
+    // Enter sends. With Ctrl, Shift or the system's own key (Cmd, or Ctrl on a Mac, where
+    // the interface has the two the other way round) it begins a new line: the field
+    // knows the first of them, so the others are shown to it as that one while it reads
+    // the key.
+    ImGuiIO& io = ImGui::GetIO();
+    const bool enterKey = ImGui::IsKeyPressed(ImGuiKey_Enter, true) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, true);
+    const bool wasControl = io.KeyCtrl;
+    if (enterKey && (io.KeyShift || io.KeySuper))
+    {
+        io.KeyCtrl = true;
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, kInputPadding);
+    ImGui::PushID(m_inputEpoch);
     const bool entered = inputLines(
-        "##prompt", m_input, ImVec2(-(buttonWidth + style.ItemSpacing.x), inputHeight),
-        ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CtrlEnterForNewLine);
+        "##prompt", m_input, ImVec2(-beside, inputHeight), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CtrlEnterForNewLine);
+    m_inputActive = ImGui::IsItemActive();
+    ImGui::PopID();
+    ImGui::PopStyleVar();
+    io.KeyCtrl = wasControl;
     if (ImGui::IsItemHovered() && m_input.empty())
     {
-        ImGui::SetTooltip("Enter sends. Ctrl+Enter begins a new line.");
+        ImGui::SetTooltip("Enter sends. Shift+Enter or Ctrl+Enter begins a new line.");
     }
     ImGui::SameLine();
+    const bool nothing = (blank(m_input) && m_attached.empty()) || m_settings.current() == nullptr;
     bool send = false;
     if (state == State::Working)
     {
-        if (ImGui::Button("Stop", ImVec2(buttonWidth, inputHeight)))
+        // The agent is answering: what is written goes to the queue, and Stop is beside it.
+        const float half = (inputHeight - style.ItemSpacing.y) * 0.5f;
+        ImGui::BeginGroup();
+        ImGui::BeginDisabled(nothing);
+        send = ImGui::Button("Queue", ImVec2(buttonWidth, half));
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        {
+            ImGui::SetTooltip("The agent is answering. The message waits, and goes when it ends its turn. Enter does the same.");
+        }
+        if (ImGui::Button("Stop", ImVec2(buttonWidth, half)))
         {
             m_client.cancel();
+            // What comes next is written: the keys are the field's again.
+            m_focusInput = true;
         }
         if (ImGui::IsItemHovered())
         {
-            ImGui::SetTooltip("Asks the agent to stop what it is doing. The agent stays.");
+            ImGui::SetTooltip(
+                m_queue.empty() ? "Asks the agent to stop what it is doing. The agent stays."
+                                : "Asks the agent to stop what it is doing. The agent stays, and the next message of the queue goes to it.");
         }
-        // Enter keeps the field: what is written waits for the turn to end.
-        if (entered)
-        {
-            m_focusInput = true;
-        }
+        ImGui::EndGroup();
     }
     else
     {
-        const bool nothing = blank(m_input) || m_settings.current() == nullptr;
         ImGui::BeginDisabled(nothing);
         send = ImGui::Button("Send", ImVec2(buttonWidth, inputHeight));
         ImGui::EndDisabled();
-        send = (send || entered) && !nothing;
-        if (entered && nothing)
-        {
-            m_focusInput = true;
-        }
+    }
+    ImGui::PopStyleVar();
+    send = (send || entered) && !nothing;
+    if (entered && nothing)
+    {
+        m_focusInput = true;
     }
     if (send)
     {
         const std::string words = std::move(m_input);
+        const std::vector<AgentClient::Attachment> files = std::move(m_attached);
         m_input.clear();
-        submit(context, words);
+        m_attached.clear();
+        submit(context, words, files);
         m_focusInput = true;
     }
 

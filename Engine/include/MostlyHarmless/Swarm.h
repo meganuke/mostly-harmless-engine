@@ -423,14 +423,22 @@ public:
     // The navigation is the one of the scene made for the narrowest agents at least as wide
     // as agentRadius (else the widest), a mesh or a grid, on the XZ plane. It is looked for
     // when the map is made and about once a second after; the floor is read from it once it
-    // is baked, and again whenever it changes (Navigation::revision), and the ways are then
-    // worked out again a little each frame. With no navigation, or one not baked yet, the
-    // way is as with this off. Its links are not read.
+    // is baked, and again whenever it changes (Navigation::revision), a little each update,
+    // and the ways are then worked out again a little each frame. A cell is floor where
+    // the navigation has floor under its middle or under one of four points toward its
+    // corners, at the height of the map's ground there. While the navigation has a bake to
+    // do (Navigation::bakePending, baking) its floor is not read: once it has. With no
+    // navigation, or one not baked yet, the way is as with this off. Its links are not read.
     void setNavMesh(bool follow);
     bool navMesh() const { return m_navMesh; }
     // How many cells of the map are on the navigation's floor, as it was last read. -1
     // while none has been read.
     int navFloorCells() const;
+    // How far the goal is from a place by the cheapest way, in metres of walking: what an
+    // agent's getting on is measured by (setPatience). Ground that costs more to cross (a
+    // navigation area) counts for more; being off the navigation's floor does not. -1
+    // outside the box, where no way leads to the goal and before the first update.
+    float goalDistanceAt(const vector3& world) const;
     // The way an agent standing at a place is told to walk to reach the goal: a unit vector
     // on XZ, zero at the goal, outside the box and before the first update.
     vector3 flowAt(const vector3& world) const;
@@ -532,8 +540,10 @@ public:
     // following the one they had until it is ready. Boxes asked for before an update are
     // done as one.
     void rebake(const vector3& boxMin, const vector3& boxMax);
-    // Whether a way asked for with rebake(boxMin, boxMax) is still being worked out.
-    bool rebaking() const { return m_patchNeeded || (m_flowRunning && !m_flowCrowdOnly); }
+    // Whether a way asked for with rebake(boxMin, boxMax) is still being worked out. With
+    // setNavMesh, also while the scene's navigation has a bake to do or its floor is being
+    // read: the way is not the last one until then.
+    bool rebaking() const { return m_patchNeeded || (m_flowRunning && !m_flowCrowdOnly) || m_navWaiting; }
     // The ground under a point of the world as the swarm has it (the bottom of the box
     // before the first bake and outside it).
     float groundHeight(float x, float z) const;
@@ -761,6 +771,12 @@ private:
         int pass = 0;
         int row = 0;
         std::vector<float> areaCost;
+        // With setNavMesh: areaCost with what is off the navigation's floor made dear. Empty
+        // when the navigation's floor is not in it.
+        std::vector<float> stepCost;
+        // What the way to the goal is from each cell, as `cost`, with the navigation's floor
+        // left out of it: the metres of walking the held up are measured by.
+        std::vector<float> plain;
         std::vector<float> cost;
         std::vector<std::int32_t> toward;
         std::vector<std::pair<float, std::uint32_t>> open;
@@ -784,6 +800,8 @@ private:
     std::vector<float> m_crowdUsed;
     // What the cheapest way costs from each cell of the map, in metres of walking.
     std::vector<float> m_cheapestCost;
+    // The same with the navigation's floor left out of the cost (FlowJob::plain).
+    std::vector<float> m_cheapestPlain;
     float m_crowdClock = 0.f;
     int m_mapWidth = 0;
     int m_mapDepth = 0;
@@ -996,17 +1014,30 @@ private:
     bool m_meshMade = false;
 
     // Appended. setNavMesh: for each cell of the map, 1 when its ground is floor of the
-    // navigation that was read; which navigation that was (only compared) and its
+    // navigation that was read; which navigation that was (Navigation::serial) and its
     // revision then; and how long until it is looked for again.
     bool m_navMesh = false;
     std::vector<std::uint8_t> m_navFloor;
-    const Navigation* m_navRead = nullptr;
+    std::uint64_t m_navSerial = 0;
     std::uint64_t m_navSeen = 0;
     float m_navLookIn = 0.f;
+    // A reading that goes on, a little each update: the floor as far as it is read, the
+    // cell it goes on from, and the navigation and revision it is of.
+    std::vector<std::uint8_t> m_navReading;
+    bool m_navReadingOn = false;
+    std::size_t m_navNext = 0;
+    std::uint64_t m_navReadingSerial = 0;
+    std::uint64_t m_navReadingSeen = 0;
+    // The navigation has a bake to do, or its floor is being read (rebaking).
+    bool m_navWaiting = false;
+    // A part of the map whose ground was looked at again (rebake with a box), in cells:
+    // the navigation's floor is to be read again there.
+    bool m_navPatch = false;
+    int m_navPatchBox[4] = {0, 0, 0, 0};
     const Navigation* findNavigation() const;
-    // Reads the navigation's floor under the cells of a part of the map. False when there
-    // is none to read.
-    bool readNavigation(const Navigation* navigation, int x0, int z0, int x1, int z1);
+    // Whether the navigation has floor in a cell of the map, at its ground.
+    bool navFloorIn(const Navigation& navigation, std::size_t cell) const;
+    void watchNavigation(float dt);
 };
 
 // Where agents come into a swarm, a few at a time: a node under the swarm's node (at any

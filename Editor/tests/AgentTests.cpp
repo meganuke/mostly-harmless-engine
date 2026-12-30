@@ -414,11 +414,39 @@ struct SimulatedAgent
         std::string words;
         std::string told;
         int pieces = 0;
+        // What came with the words that is no text: a picture given whole, a link to a file.
+        std::string files;
         if (params.contains("prompt") && params["prompt"].is_array() && !params["prompt"].empty())
         {
             pieces = static_cast<int>(params["prompt"].size());
-            words = params["prompt"][pieces - 1].value("text", std::string());
-            told = pieces > 1 ? params["prompt"][0].value("text", std::string()) : std::string();
+            int texts = 0;
+            for (const json& block : params["prompt"])
+            {
+                const std::string type = block.value("type", std::string());
+                if (type == "text")
+                {
+                    if (texts++ == 0 && pieces > 1)
+                    {
+                        told = block.value("text", std::string());
+                    }
+                    words = block.value("text", std::string());
+                }
+                else if (type == "image")
+                {
+                    files += "[image " + block.value("mimeType", std::string()) + " " +
+                             std::to_string(block.value("data", std::string()).size()) + " letters " + block.value("uri", std::string()) + "]";
+                }
+                else if (type == "resource_link")
+                {
+                    files += "[link " + block.value("name", std::string()) + " " + block.value("mimeType", std::string("-")) + " " +
+                             block.value("uri", std::string()) + "]";
+                }
+            }
+            // One piece of text is the user's words, with nothing told before them.
+            if (texts < 2)
+            {
+                told.clear();
+            }
         }
 
         if (words == "hello")
@@ -561,6 +589,11 @@ struct SimulatedAgent
         {
             endTurn("max_tokens");
         }
+        else if (words == "files" || (words.empty() && !files.empty()))
+        {
+            chunk("agent_message_chunk", std::to_string(pieces) + " pieces " + files);
+            endTurn();
+        }
         else if (words == "pieces" || words == "/pieces" || words == "  /pieces now")
         {
             chunk("agent_message_chunk", std::to_string(pieces) + " pieces, told: " + told);
@@ -689,6 +722,10 @@ struct SimulatedAgent
             json result = json::object();
             result["protocolVersion"] = scenario == "v2" ? 2 : 1;
             result["agentCapabilities"]["loadSession"] = false;
+            if (scenario == "images")
+            {
+                result["agentCapabilities"]["promptCapabilities"]["image"] = true;
+            }
             result["agentInfo"]["name"] = "sim";
             result["agentInfo"]["title"] = "Simulated Agent";
             result["agentInfo"]["version"] = "0.1";
@@ -1405,6 +1442,57 @@ void testHandshakeAndTurns()
     CHECK(client.items().back().text == "1 pieces, told: ");
     CHECK(client.items()[client.items().size() - 2].text == "  /pieces now");
 
+    // Files that go with the words. This agent said nothing of pictures: a picture goes as
+    // a link to its file, as any other file does, after the words.
+    {
+        const std::filesystem::path picture = g_project / "a picture.png";
+        const std::filesystem::path notes = g_project / "notes.txt";
+        {
+            std::ofstream out(picture, std::ios::binary);
+            out << std::string("\x89PNG\r\n\x1a\n-not a real picture-", 28);
+            std::ofstream words(notes, std::ios::binary);
+            words << "notes";
+        }
+        CHECK(!client.takesImages());
+        CHECK(AgentClient::imageType(picture) == "image/png" && AgentClient::imageType("a.JPG") == "image/jpeg" &&
+              AgentClient::imageType("a.webp") == "image/webp" && AgentClient::imageType(notes).empty() && AgentClient::imageType("a.bmp").empty());
+        CHECK(client.prompt("files", error, "The node Player is selected.", {{picture}, {notes}}));
+        CHECK(pump(client, [&]() { return client.state() == AgentClient::State::Ready; }));
+        const std::string answer = client.items().back().text;
+        CHECK(answer.find("4 pieces [link a picture.png image/png file:///") == 0 && answer.find("a%20picture.png][link notes.txt - file:///") != std::string::npos);
+        const AgentClient::Item& sent = client.items()[client.items().size() - 2];
+        CHECK(sent.kind == AgentClient::Item::Kind::User && sent.text == "files" && (sent.attached == std::vector<std::string>{"a picture.png", "notes.txt"}));
+        // With files the words may be none; with neither there is nothing to send.
+        CHECK(client.prompt("", error, "", {{notes}}));
+        CHECK(pump(client, [&]() { return client.state() == AgentClient::State::Ready; }));
+        CHECK(client.items().back().text.find("1 pieces [link notes.txt") == 0);
+        CHECK(!client.prompt("  ", error) && error == "There is nothing to send.");
+        // A file that is not there stops the message: nothing of it is kept or sent.
+        const std::size_t before = client.items().size();
+        CHECK(!client.prompt("files", error, "", {{g_project / "no such file.png"}}) && error.find("no such file.png") != std::string::npos);
+        CHECK(client.items().size() == before && client.state() == AgentClient::State::Ready);
+
+        // An agent that takes pictures is given the picture whole, and a link for the file
+        // that is none and for a picture too large to send.
+        AgentClient seeing;
+        CHECK(startReady(seeing, "images") && seeing.takesImages());
+        const std::filesystem::path large = g_project / "large.png";
+        {
+            std::ofstream out(large, std::ios::binary);
+            out << std::string(static_cast<std::size_t>(AgentClient::kMostImageBytes) + 1, 'x');
+        }
+        CHECK(seeing.prompt("files", error, "", {{picture}, {notes}, {large}}));
+        CHECK(pump(seeing, [&]() { return seeing.state() == AgentClient::State::Ready; }));
+        const std::string seen = seeing.items().back().text;
+        // 28 bytes are 40 letters of base64.
+        CHECK(seen.find("4 pieces [image image/png 40 letters file:///") == 0 && seen.find("][link notes.txt - ") != std::string::npos &&
+              seen.find("][link large.png image/png ") != std::string::npos);
+        seeing.stop();
+        // Started again with the first agent's program, it no longer says it takes them.
+        CHECK(startReady(seeing, "basic") && !seeing.takesImages());
+        seeing.stop();
+    }
+
     // Options: the agent's answer is the whole list again, and one may go with another.
     CHECK(!client.setOption("model", "no such model"));
     CHECK(!client.setOption("no such option", "slow"));
@@ -1882,6 +1970,22 @@ void testSettings()
         CHECK(names(mergeAgentSettings(base, base, base)) == names(base));
         CHECK(mergeAgentSettings(AgentSettings(), AgentSettings(), AgentSettings()).agents.empty());
         CHECK(sameAgent(base.agents[0], base.agents[0]) && !sameAgent(base.agents[0], base.agents[1]));
+        // An agent whose variables were written in no order of names: the file gives them
+        // back by name, and that is no change of this editor's. What another editor made of
+        // the agent is taken.
+        mine = base;
+        mine.agents[0].environment = {{"ZED", "1"}, {"ALPHA", "2"}};
+        const AgentSettings written = agentSettingsFromJson(agentSettingsToJson(mine));
+        CHECK(written.agents.size() == 3 && written.agents[0].environment.size() == 2 && written.agents[0].environment[0].first == "ALPHA");
+        CHECK(sameAgent(mine.agents[0], written.agents[0]));
+        theirs = written;
+        theirs.agents[0].command = "claude-there";
+        merged = mergeAgentSettings(written, mine, theirs);
+        CHECK(names(merged) == "Claude=claude-there,Codex=npx,Goose=goose");
+        // A variable with another value is another agent.
+        AgentProfile other = mine.agents[0];
+        other.environment = {{"ALPHA", "2"}, {"ZED", "3"}};
+        CHECK(!sameAgent(mine.agents[0], other));
     }
 }
 

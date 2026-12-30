@@ -109,6 +109,120 @@ bool ProjectPlatformGraphics::empty() const
     return !values.is_object() || values.empty();
 }
 
+namespace
+{
+
+// A whole number of pixels, written as 2048 or as 2048.0.
+bool wholeTextureSize(const nlohmann::json& value, int& size)
+{
+    if (!value.is_number())
+    {
+        return false;
+    }
+    const double number = value.get<double>();
+    if (!(number >= 0.0 && number <= 16384.0) || std::floor(number) != number)
+    {
+        return false;
+    }
+    size = static_cast<int>(number);
+    return validMaxTextureSize(size);
+}
+
+// Puts `from` over `into`: a value takes the place of the one there and null takes it out.
+// The two blocks of values are gone over key by key, and one left with nothing goes.
+void putOver(nlohmann::json& into, const nlohmann::json& from)
+{
+    for (auto it = from.begin(); it != from.end(); ++it)
+    {
+        const std::string& key = it.key();
+        if (it.value().is_null())
+        {
+            into.erase(key);
+        }
+        else if ((key == "window" || key == "lod") && it.value().is_object())
+        {
+            nlohmann::json block = into.contains(key) && into[key].is_object() ? into[key] : nlohmann::json::object();
+            for (auto part = it.value().begin(); part != it.value().end(); ++part)
+            {
+                if (part.value().is_null())
+                {
+                    block.erase(part.key());
+                }
+                else
+                {
+                    block[part.key()] = part.value();
+                }
+            }
+            if (block.empty())
+            {
+                into.erase(key);
+            }
+            else
+            {
+                into[key] = std::move(block);
+            }
+        }
+        else
+        {
+            into[key] = it.value();
+        }
+    }
+}
+
+// A platform's block as project.json has it, in two: what the editor takes of it, and what
+// it leaves as it is written. Each value is judged alone, so one that is refused does not
+// take the others with it.
+void splitPlatformGraphics(const std::string& platform, const nlohmann::json& block, nlohmann::json& own, nlohmann::json& unread)
+{
+    own = nlohmann::json::object();
+    unread = nlohmann::json::object();
+    const auto taken = [&](const nlohmann::json& one, const std::string& where) {
+        std::string error;
+        if (checkPlatformGraphics(platform, one.dump(), error))
+        {
+            return true;
+        }
+        mh::logError(
+            "project.json graphics.platforms.%s.%s is left as it is written, and the editor does not go by it: %s", platform.c_str(),
+            where.c_str(), error.c_str());
+        return false;
+    };
+    for (auto it = block.begin(); it != block.end(); ++it)
+    {
+        const std::string& key = it.key();
+        if ((key == "window" || key == "lod") && it.value().is_object())
+        {
+            for (auto part = it.value().begin(); part != it.value().end(); ++part)
+            {
+                nlohmann::json one = nlohmann::json::object();
+                one[key][part.key()] = part.value();
+                (taken(one, key + "." + part.key()) ? own : unread)[key][part.key()] = part.value();
+            }
+            continue;
+        }
+        nlohmann::json one = nlohmann::json::object();
+        one[key] = it.value();
+        (taken(one, key) ? own : unread)[key] = it.value();
+    }
+}
+
+} // namespace
+
+std::string mergedPlatformGraphics(const std::string& own, const std::string& given)
+{
+    nlohmann::json merged = nlohmann::json::parse(own, nullptr, false);
+    if (!merged.is_object())
+    {
+        merged = nlohmann::json::object();
+    }
+    const nlohmann::json values = nlohmann::json::parse(given, nullptr, false);
+    if (values.is_object())
+    {
+        putOver(merged, values);
+    }
+    return merged.dump();
+}
+
 bool checkPlatformGraphics(const std::string& platform, const std::string& own, std::string& error)
 {
     error.clear();
@@ -200,7 +314,8 @@ bool checkPlatformGraphics(const std::string& platform, const std::string& own, 
         }
         else if (key == "maxTextureSize")
         {
-            if (!value.is_number_integer() || !validMaxTextureSize(value.get<int>()))
+            int size = 0;
+            if (!wholeTextureSize(value, size))
             {
                 error = "maxTextureSize must be 0 or a whole number from 16 to 16384";
                 return false;
@@ -257,8 +372,9 @@ bool checkPlatformGraphics(const std::string& platform, const std::string& own, 
 }
 
 // A "graphics" block read into its values. Throws, with what is wrong, for a value of the
-// wrong kind. What a platform has of its own is checked apart: one that is refused is left
-// out, with the reason in the log, and the rest of the block is kept.
+// wrong kind. What a platform has of its own is checked apart, value by value: one that is
+// refused is kept as it is written (ProjectPlatformGraphics::unread), with the reason in the
+// log, and the rest is read.
 static ProjectGraphics parseGraphics(const nlohmann::json& graphics)
 {
     ProjectGraphics parsed;
@@ -414,39 +530,50 @@ static ProjectGraphics parseGraphics(const nlohmann::json& graphics)
         }
         parsed.lod = mh::sanitizeLod(parsed.lod);
     }
-    const auto textureSize = [](const nlohmann::json& value, const std::string& where) {
-        if (!value.is_number_integer() || !validMaxTextureSize(value.get<int>()))
-        {
-            throw std::runtime_error(where + " must be 0 or a whole number from 16 to 16384");
-        }
-        return value.get<int>();
-    };
-    if (graphics.contains("maxTextureSize"))
+    // A limit that cannot be read is no limit, and the rest of the block is kept: it is not
+    // a reason to forget the renderer and the window.
+    if (graphics.contains("maxTextureSize") && !wholeTextureSize(graphics["maxTextureSize"], parsed.maxTextureSize))
     {
-        parsed.maxTextureSize = textureSize(graphics["maxTextureSize"], "graphics.maxTextureSize");
+        parsed.maxTextureSize = 0;
+        mh::logError("project.json graphics.maxTextureSize must be 0 or a whole number from 16 to 16384: no limit is read");
     }
     if (graphics.contains("platforms") && graphics["platforms"].is_object())
     {
+        nlohmann::json others = nlohmann::json::object();
         for (auto it = graphics["platforms"].begin(); it != graphics["platforms"].end(); ++it)
         {
-            std::string error;
-            const std::string own = it.value().dump();
-            if (!checkPlatformGraphics(it.key(), own, error))
+            if (!isGraphicsPlatform(it.key()) || !it.value().is_object())
             {
-                mh::logError("project.json graphics.platforms.%s is left out: %s", it.key().c_str(), error.c_str());
+                mh::logError(
+                    "project.json graphics.platforms.%s is left as it is written: %s", it.key().c_str(),
+                    isGraphicsPlatform(it.key()) ? "what a platform has of its own is an object"
+                                                 : "it is not a platform (\"windows\", \"mac\", \"linux\" or \"web\")");
+                others[it.key()] = it.value();
                 continue;
             }
-            if (it.value().is_object() && !it.value().empty())
+            nlohmann::json own;
+            nlohmann::json unread;
+            splitPlatformGraphics(it.key(), it.value(), own, unread);
+            if (own.empty() && unread.empty())
             {
-                parsed.platforms[it.key()].own = own;
+                continue;
             }
+            ProjectPlatformGraphics& kept = parsed.platforms[it.key()];
+            kept.own = own.empty() ? std::string() : own.dump();
+            kept.unread = unread.empty() ? std::string() : unread.dump();
+        }
+        if (!others.empty())
+        {
+            parsed.otherPlatforms = others.dump();
         }
     }
     return parsed;
 }
 
-// The values of a "graphics" block as project.json has them.
-static nlohmann::json writeGraphics(const ProjectGraphics& from)
+// The values of a "graphics" block as project.json has them. `asWritten`: with what the
+// file had under "platforms" that the editor does not take, as it was. Without it, only what
+// the editor goes by.
+static nlohmann::json writeGraphics(const ProjectGraphics& from, bool asWritten = true)
 {
     nlohmann::json graphics = nlohmann::json::object();
     graphics["renderer"] = from.renderer;
@@ -520,13 +647,31 @@ static nlohmann::json writeGraphics(const ProjectGraphics& from)
     }
     // Only what a platform has of its own.
     nlohmann::json platforms = nlohmann::json::object();
+    if (asWritten)
+    {
+        const nlohmann::json others = nlohmann::json::parse(from.otherPlatforms, nullptr, false);
+        if (others.is_object())
+        {
+            platforms = others;
+        }
+    }
     for (const auto& entry : from.platforms)
     {
         std::string error;
+        // What the editor does not take, as it was written, under what it does.
+        nlohmann::json block = asWritten ? nlohmann::json::parse(entry.second.unread, nullptr, false) : nlohmann::json();
+        if (!block.is_object())
+        {
+            block = nlohmann::json::object();
+        }
         const nlohmann::json own = nlohmann::json::parse(entry.second.own, nullptr, false);
         if (own.is_object() && !own.empty() && checkPlatformGraphics(entry.first, entry.second.own, error))
         {
-            platforms[entry.first] = own;
+            putOver(block, own);
+        }
+        if (!block.empty())
+        {
+            platforms[entry.first] = std::move(block);
         }
     }
     if (!platforms.empty())
@@ -542,13 +687,16 @@ ProjectGraphics ProjectGraphics::forPlatform(const std::string& platform) const
     ProjectGraphics merged = *this;
     try
     {
-        merged = parseGraphics(nlohmann::json::parse(mh::platformGraphicsJson(writeGraphics(*this).dump(), platform)));
+        // Of the platform's block, only what the editor takes: a value it refuses is not
+        // one to judge the whole of the graphics by.
+        merged = parseGraphics(nlohmann::json::parse(mh::platformGraphicsJson(writeGraphics(*this, false).dump(), platform)));
     }
     catch (const std::exception&)
     {
     }
     merged.present = present;
     merged.platforms.clear();
+    merged.otherPlatforms.clear();
     return merged;
 }
 
@@ -557,6 +705,14 @@ bool ProjectLibrary::load(const std::filesystem::path& path)
     std::ifstream file(path);
     if (!file)
     {
+        // There and not to be opened now (another program has it, or it may not be read):
+        // not a project with no library. Taken for one, it would be written over, empty.
+        std::error_code existsEc;
+        if (std::filesystem::exists(path, existsEc) || existsEc)
+        {
+            mh::logError("project.json is there and could not be opened: %s", mh::pathToUtf8(path).c_str());
+            return false;
+        }
         // Missing file: start an empty catalog and write it. A parse failure must not
         // get here — that path leaves the in-memory library pointed at the previous file.
         m_path = path;

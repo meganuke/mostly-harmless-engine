@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <deque>
 #include <limits>
@@ -109,6 +110,8 @@ const char* eventName(DestructibleEventType type)
 Destructible::Destructible()
     : NodeObject(NodeObjectKind::Destructible)
 {
+    static std::atomic<std::uint64_t> made{0};
+    m_serial = ++made;
 }
 
 Destructible::~Destructible()
@@ -1290,6 +1293,7 @@ void Destructible::wakeChunk(Chunk& chunk, Node* by)
     chunk.moving = true;
     chunk.still = 0;
     chunk.shatter = false;
+    chunk.settling = false;
     // It falls: a state that left it to fall again asks no more of it.
     chunk.fallAgain = 0;
     // This fall is the doing of whoever broke the block, not of whoever felled the chunk
@@ -2270,6 +2274,7 @@ void Destructible::layDown(Chunk& chunk, bool gone)
     }
     chunk.body = 0;
     chunk.moving = false;
+    chunk.settling = false;
     if (!gone)
     {
         // The heavy ones lie as a part of one static body; the light ones as nothing.
@@ -2369,7 +2374,10 @@ void Destructible::wakeRestored()
             {
                 break;
             }
-            if (g_movingChunks >= g_maxMovingChunks)
+            // Those that only lay take half of the room at most: the rest is for what
+            // falls, here and in every other destructible.
+            const int room = wanted == 2 ? g_maxMovingChunks : (g_maxMovingChunks + 1) / 2;
+            if (g_movingChunks >= room)
             {
                 // One more may not fall now: asked again at the next update.
                 left = true;
@@ -2378,6 +2386,8 @@ void Destructible::wakeRestored()
             // One that cannot be given a body stays as it lies, and is not asked again.
             next->fallAgain = 0;
             wakeChunk(*next, nullptr);
+            // One that lay comes to rest again: it is not a fall that breaks it up.
+            next->settling = wanted == 1 && next->moving;
         }
         if (left)
         {
@@ -2414,8 +2424,11 @@ void Destructible::updateChunks()
                     continue;
                 }
                 // Hard enough, and it breaks up: after the frame's hits are told.
-                chunk.shatter = chunk.shatter || (m_shatterSpeed > 0.f && chunk.moving && contact.speed >= m_shatterSpeed);
-                if (contact.other == owner)
+                chunk.shatter =
+                    chunk.shatter || (m_shatterSpeed > 0.f && chunk.moving && !chunk.settling && contact.speed >= m_shatterSpeed);
+                // One that only comes to rest again where it lay, after a state was put back,
+                // tells nothing of it: putting a state back tells nothing.
+                if (contact.other == owner || chunk.settling)
                 {
                     break;
                 }
@@ -2966,23 +2979,43 @@ void Destructible::standingTops(std::vector<RubbleFloor>& floors) const
         {
             continue;
         }
-        // The box round it in the world: its own box, turned and placed as the node is.
-        const Bounds bounds = boundsOf(block);
-        vector3 low = worldPoint(bounds.low);
-        vector3 high = low;
-        for (int corner = 1; corner < 8; ++corner)
+        // Its own box in the world, turned and placed as the block and the node are: its
+        // middle, and half of each of its three sides.
+        const quaternion turn = block.rotation.normalized();
+        const vector3 middle = worldPoint(block.position);
+        const vector3 sides[3] = {
+            worldPoint(block.position + turn.rotate({block.halfExtents.x, 0.f, 0.f})) - middle,
+            worldPoint(block.position + turn.rotate({0.f, block.halfExtents.y, 0.f})) - middle,
+            worldPoint(block.position + turn.rotate({0.f, 0.f, block.halfExtents.z})) - middle};
+        // The side that stands: its top face is the floor, the other two its sides on the
+        // ground. One that leans has no face that holds a piece as level ground does.
+        int up = 0;
+        float steepest = -1.f;
+        for (int i = 0; i < 3; ++i)
         {
-            const vector3 at = worldPoint(
-                {(corner & 1) ? bounds.high.x : bounds.low.x, (corner & 2) ? bounds.high.y : bounds.low.y, (corner & 4) ? bounds.high.z : bounds.low.z});
-            low = {std::min(low.x, at.x), std::min(low.y, at.y), std::min(low.z, at.z)};
-            high = {std::max(high.x, at.x), std::max(high.y, at.y), std::max(high.z, at.z)};
+            const float length = sides[i].length();
+            const float share = length > 1.0e-6f ? std::fabs(sides[i].y) / length : 0.f;
+            if (share > steepest)
+            {
+                steepest = share;
+                up = i;
+            }
         }
+        // The cosine of ten degrees.
+        if (!(steepest >= 0.9848f))
+        {
+            continue;
+        }
+        const vector3& a = sides[(up + 1) % 3];
+        const vector3& b = sides[(up + 2) % 3];
         RubbleFloor floor;
-        floor.lowX = low.x;
-        floor.lowZ = low.z;
-        floor.highX = high.x;
-        floor.highZ = high.z;
-        floor.top = high.y;
+        floor.x = middle.x;
+        floor.z = middle.z;
+        floor.ax = a.x;
+        floor.az = a.z;
+        floor.bx = b.x;
+        floor.bz = b.z;
+        floor.top = middle.y + std::fabs(sides[up].y);
         floors.push_back(floor);
     }
 }
@@ -3043,7 +3076,8 @@ std::string Destructible::brokenState() const
             at.push_back(value);
         }
         came["at"] = std::move(at);
-        if (chunk.moving)
+        // One a state left to fall again, and that still waits for its turn, falls too.
+        if (chunk.moving || chunk.fallAgain == 2)
         {
             came["falling"] = true;
         }

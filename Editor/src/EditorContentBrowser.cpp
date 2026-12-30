@@ -11,12 +11,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <unordered_map>
 
 // The content browser: the project's folder as a tree, and the files of one folder with what
@@ -351,17 +353,53 @@ bool Editor::moveContentFile(const std::string& from, const std::string& to, std
             scenePath = root / mh::pathFromUtf8(to);
         }
     }
+    // The UI document that is open may be another than the scene's own, which reading the
+    // scene again puts in its place: it is opened again after, under its new name if it is
+    // the file that moves. It has no changes to lose: with any, the move was refused above.
+    std::filesystem::path uiPath = m_uiDocumentOpen ? m_uiDocumentPath : std::filesystem::path();
+    {
+        std::error_code ec;
+        std::filesystem::path uiFile = uiPath;
+        if (!uiFile.empty() && uiFile.is_relative())
+        {
+            uiFile = root / uiFile;
+        }
+        if (!uiFile.empty() && std::filesystem::equivalent(uiFile, root / mh::pathFromUtf8(from), ec) && !ec)
+        {
+            uiPath = root / mh::pathFromUtf8(to);
+        }
+    }
     const ProjectFileMove result = moveProjectFile(root, from, to);
     if (done)
     {
         *done = result;
     }
+    if (!result.moved)
+    {
+        // Nothing was changed: there is nothing to read again.
+        error = "move_refused: " + result.error;
+        return false;
+    }
     // What is on disk is what counts from here on, whether or not every name was written:
     // the library and the open scene are read again, and the view stays where it was.
-    if (!m_library.path().empty())
+    bool libraryRead = m_library.path().empty();
+    for (int attempt = 0; attempt < 5 && !libraryRead; ++attempt)
     {
-        m_library.load(m_library.path());
+        // project.json was written a moment ago, and something may still have it open.
+        if (attempt > 0)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        }
+        libraryRead = m_library.load(m_library.path());
     }
+    // What the library says of its files changed: the prefabs the scene has by their file,
+    // and the windows that show the project's own paths (its icons, its scenes, its splash).
+    scene().clearPrefabCatalog();
+    m_generalSettingsLoaded = false;
+    m_splashSettingsLoaded = false;
+    m_generalIcon = m_library.buildSettings().windowsIcon;
+    m_generalWebIcon = m_library.buildSettings().webIcon;
+    loadBuildGameForm();
     if (!scenePath.empty())
     {
         const mh::vector3 target = m_target;
@@ -374,16 +412,46 @@ bool Editor::moveContentFile(const std::string& from, const std::string& to, std
             m_distance = distance;
             m_yaw = yaw;
             m_pitch = pitch;
+            // The UI document that was open, when reading the scene put another in its place.
+            std::error_code ec;
+            const bool same = uiPath.empty() || (m_uiDocumentOpen && std::filesystem::equivalent(
+                                                                         uiPath.is_relative() ? root / uiPath : uiPath,
+                                                                         m_uiDocumentPath.is_relative() ? root / m_uiDocumentPath : m_uiDocumentPath, ec) &&
+                                                 !ec);
+            if (!same)
+            {
+                mh::ui::Document loaded;
+                std::string uiError;
+                if (mh::ui::loadDocument(uiPath.string(), loaded, uiError))
+                {
+                    teardownUiPreview();
+                    m_uiDocument = std::move(loaded);
+                    m_uiDocumentOpen = true;
+                    m_uiDocumentPath = uiPath;
+                    m_uiDocumentDiskDirty = false;
+                    clearUiSelection();
+                    markUiPreviewDirty();
+                }
+            }
+            // The scene is as its file has it: what the history starts from, and what it is
+            // compared with to say whether it has changes.
             resetEditorHistory();
+            m_sceneBaselineRevision = m_historyCurrent.sceneRevision;
         }
     }
     m_selectedLibrary = -1;
     m_inspectAsset = false;
-    m_contentSelected = result.ok ? to : std::string();
+    m_contentSelected = result.ok ? result.to : std::string();
     m_contentStale = true;
     if (!result.ok)
     {
         error = "move_failed: " + result.error;
+        return false;
+    }
+    if (!libraryRead)
+    {
+        error = "move_failed: the file was moved and the names rewritten, but project.json could not be read again: the editor still has the "
+                "library as it was. Open the project again";
         return false;
     }
     return true;
@@ -589,9 +657,11 @@ void Editor::drawContentBrowser()
                     contentThumbnail(file.relative, file.stamp, picture, pictureWidth, pictureHeight))
                 {
                     const float scale = kPictureSide / static_cast<float>(std::max(pictureWidth, pictureHeight));
+                    // The image's first row is its top, and the first row of the texture: drawn
+                    // as it is, not turned over as a picture the renderer drew is.
                     ImGui::Image(
                         static_cast<ImTextureID>(picture), ImVec2(static_cast<float>(pictureWidth) * scale, static_cast<float>(pictureHeight) * scale),
-                        ImVec2(0.f, 1.f), ImVec2(1.f, 0.f));
+                        ImVec2(0.f, 0.f), ImVec2(1.f, 1.f));
                 }
                 else
                 {
@@ -637,7 +707,7 @@ void Editor::drawContentBrowser()
                 const float scale = 128.f / static_cast<float>(std::max(pictureWidth, pictureHeight));
                 ImGui::Image(
                     static_cast<ImTextureID>(picture), ImVec2(static_cast<float>(pictureWidth) * scale, static_cast<float>(pictureHeight) * scale),
-                    ImVec2(0.f, 1.f), ImVec2(1.f, 0.f));
+                    ImVec2(0.f, 0.f), ImVec2(1.f, 1.f));
                 ImGui::EndTooltip();
             }
             if (isPrefab && ImGui::BeginDragDropSource())
@@ -714,7 +784,15 @@ void Editor::drawContentBrowser()
         m_contentRenaming = rename;
         m_contentMoveError.clear();
         const std::size_t slash = rename.find_last_of('/');
-        std::snprintf(m_contentNewName, sizeof(m_contentNewName), "%s", (slash == std::string::npos ? rename : rename.substr(slash + 1)).c_str());
+        // All of it, or cut between two characters: half of one is no name.
+        std::string name = slash == std::string::npos ? rename : rename.substr(slash + 1);
+        std::size_t fits = std::min(name.size(), sizeof(m_contentNewName) - 1);
+        while (fits > 0 && fits < name.size() && (static_cast<unsigned char>(name[fits]) & 0xC0) == 0x80)
+        {
+            --fits;
+        }
+        name.resize(fits);
+        std::snprintf(m_contentNewName, sizeof(m_contentNewName), "%s", name.c_str());
         ImGui::OpenPopup("Rename file");
     }
     if (!moveTo.empty())

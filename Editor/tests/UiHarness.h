@@ -69,6 +69,15 @@ public:
     void click(const Item& item) { click(item.middle()); }
     void type(const std::string& utf8);
     void press(ImGuiKey key);
+    // With a key of the kind that is held with another: ImGuiMod_Ctrl, ImGuiMod_Shift,
+    // ImGuiMod_Super. They are given as the keyboard has them: with asMac(true) the interface
+    // takes Ctrl for Super and Super for Ctrl, as it does on a Mac.
+    void press(ImGuiKey key, ImGuiKey held);
+    void click(const ImVec2& at, ImGuiKey held);
+    void doubleClick(const ImVec2& at);
+    // The button down at one place, the pointer taken to another, and the button let go.
+    void drag(const ImVec2& from, const ImVec2& to);
+    void asMac(bool mac);
     // What a Copy in the interface left, which is never the user's clipboard.
     const std::string& clipboard() const;
 

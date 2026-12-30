@@ -3,6 +3,7 @@
 
 #include "Editor.h"
 
+#include "NativeDialog.h"
 #include "ProjectFolder.h"
 
 #include "MostlyHarmless/Log.h"
@@ -11,12 +12,42 @@
 
 #include <imgui.h>
 
+#include <algorithm>
+#include <cctype>
 #include <system_error>
 
 namespace
 {
 // Beside the editor's list of projects, outside every project.
 const char* const kAgentSettingsFile = "agents.json";
+
+// A file the conversation names, opened as the user asked by a click on its name. The name
+// came from the agent's text, so only what is read or looked at is opened with the program
+// the system has for it; anything else, a program or a script among them, is shown in its
+// folder and not started.
+void openNamedPath(const std::filesystem::path& path)
+{
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec))
+    {
+        openFolderInFileManager(path);
+        return;
+    }
+    std::string extension = pathToUtf8(path.extension());
+    std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    static const char* const kRead[] = {
+        ".txt",  ".md",   ".markdown", ".json", ".yaml", ".yml",  ".toml", ".ini",  ".cfg",  ".xml",  ".csv",  ".log",
+        ".cpp",  ".cc",   ".cxx",      ".c",    ".h",    ".hpp",  ".hxx",  ".inl",  ".glsl", ".vert", ".frag", ".comp",
+        ".wgsl", ".hlsl", ".cmake",    ".cs",   ".java", ".rs",   ".go",   ".ts",   ".tsx",  ".jsx",  ".css",  ".scss",
+        ".png",  ".jpg",  ".jpeg",     ".gif",  ".webp", ".bmp",  ".tga",  ".tif",  ".tiff", ".svg",  ".psd",  ".pdf",
+        ".wav",  ".ogg",  ".mp3",      ".flac", ".mp4",  ".mov",  ".webm", ".mpg",  ".avi",  ".mkv",  ".fbx",  ".obj",
+        ".gltf", ".glb",  ".blend",    ".dae"};
+    const bool read = std::any_of(std::begin(kRead), std::end(kRead), [&](const char* known) { return extension == known; });
+    if (!read || !openPathInDefaultApp(path))
+    {
+        revealPathInFileManager(path);
+    }
+}
 
 std::string nodePathOf(const mh::Node& node)
 {
@@ -141,5 +172,11 @@ void Editor::drawAgentPanel()
     context.selection = agentSelectionNote();
     context.textFont = m_agentFont;
     context.mcpServers = [this](std::string& note) { return agentMcpServers(note); };
+    context.droppedFiles = std::move(m_droppedFiles);
+    m_droppedFiles.clear();
+    context.dropX = m_dropX;
+    context.dropY = m_dropY;
+    context.pickFile = [](std::filesystem::path& file) { return openAnyFileDialog(file); };
+    context.openPath = [](const std::filesystem::path& path) { openNamedPath(path); };
     m_agentPanel.draw(context);
 }

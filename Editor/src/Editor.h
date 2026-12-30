@@ -593,6 +593,8 @@ private:
         // Scene::rubbleSolid and Scene::rubbleLayer.
         bool rubbleSolid = false;
         std::uint32_t rubbleLayer = 1u;
+        // Scene::rubbleFloors.
+        bool rubbleFloors = false;
         std::string levelScript;
         nlohmann::json levelScriptFields = nlohmann::json::object();
         nlohmann::json scenePools = nlohmann::json::array();
@@ -1020,6 +1022,11 @@ private:
     // The file that says where the windows are. The interface keeps a pointer to this text.
     std::string m_layoutFile;
     AgentPanel m_agentPanel;
+    // The files let go of over the editor's window since the agent panel was last drawn,
+    // and where the pointer was, in the window.
+    std::vector<std::filesystem::path> m_droppedFiles;
+    float m_dropX = 0.f;
+    float m_dropY = 0.f;
     // The font of the conversation; null when its file is not found.
     ImFont* m_agentFont = nullptr;
     int m_newSceneKind = 0; // 0=world3d, 1=world2d, 2=ui
@@ -1161,7 +1168,8 @@ private:
     // last try answered.
     std::string m_contentRenaming;
     std::string m_contentMoving;
-    char m_contentNewName[256]{};
+    // A file's name is 255 characters at most, each of up to four bytes.
+    char m_contentNewName[1024]{};
     std::string m_contentMoveError;
     // Moves the file and says how it went in the status line. False when it was refused.
     bool moveContentFileSaying(const std::string& from, const std::string& to);
@@ -1209,6 +1217,7 @@ private:
     bool m_sceneBaselineVirtualMeshOcclusion = false;
     bool m_sceneBaselineRubbleSolid = false;
     std::uint32_t m_sceneBaselineRubbleLayer = 1u;
+    bool m_sceneBaselineRubbleFloors = false;
     std::string m_sceneBaselineLevelScript;
     nlohmann::json m_sceneBaselineLevelScriptFields = nlohmann::json::object();
     nlohmann::json m_sceneBaselinePools = nlohmann::json::array();

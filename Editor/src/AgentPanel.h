@@ -26,7 +26,25 @@ struct AgentPanelContext
     // Asked when an agent is started: the MCP servers its session is given, and in note why
     // the editor's own is not among them, to tell the user. May be empty.
     std::function<std::vector<AgentClient::McpServer>(std::string& note)> mcpServers;
+    // The files the user let go of over the editor's window since the last frame, and where,
+    // in the interface's own coordinates. The panel takes those let go of over its window.
+    std::vector<std::filesystem::path> droppedFiles;
+    float dropX = 0.f;
+    float dropY = 0.f;
+    // Asks the user for a file to send with a message, with the system's own dialog. False
+    // when none was chosen. May be empty: the panel then has no button for it.
+    std::function<bool(std::filesystem::path& file)> pickFile;
+    // Opens a file or a folder that the conversation names. May be empty: a name is then
+    // no more than text.
+    std::function<void(const std::filesystem::path& path)> openPath;
 };
+
+// The file or the folder a word of the conversation names, or nothing when it names none
+// that is there. The word is as it stands between two blanks: the marks round it go (quotes,
+// brackets, a full stop after it), so does a line after a colon or a '#' ("a.cpp:42",
+// "a.cpp#L42"), and of a Markdown link it is what is between its round brackets. A name
+// that does not begin at a disk's root is looked for from the project's folder.
+std::filesystem::path agentPathNamed(const std::string& word, const std::filesystem::path& project);
 
 // The editor's window for working with a coding agent: which agent, the conversation, what
 // the agent asks leave for, and what the user writes to it. A second window, "Agents", is
@@ -52,9 +70,32 @@ public:
     // For the editor and for tests.
     AgentClient& client() { return m_client; }
     AgentSettings& settings();
-    // Sends the text as the user would with the Send button: starts the agent first when
-    // none runs.
-    void submit(const AgentPanelContext& context, const std::string& words);
+    // Sends the text as the user would with the Send button, and the files with it: starts
+    // the agent first when none runs, and while the agent answers it is put in the queue,
+    // to go when the turn ends.
+    void submit(const AgentPanelContext& context, const std::string& words, const std::vector<AgentClient::Attachment>& files = {});
+    // The messages that wait for the agent to end its turn, in the order they go.
+    std::size_t queued() const { return m_queue.size(); }
+    // The files that go with the next message.
+    const std::vector<AgentClient::Attachment>& attached() const { return m_attached; }
+    // What of the conversation's text is selected, as a Copy gives it. Empty: nothing.
+    const std::string& selectedText() const { return m_selectedText; }
+    // What is written in the field and not sent yet.
+    const std::string& written() const { return m_input; }
+
+    // A place in the conversation's text: which piece of the conversation, which run of
+    // text of it as it is drawn, and how many bytes into that run.
+    struct TextSpot
+    {
+        int item = -1;
+        int run = 0;
+        int offset = 0;
+        bool operator==(const TextSpot& other) const { return item == other.item && run == other.run && offset == other.offset; }
+        bool operator<(const TextSpot& other) const
+        {
+            return item != other.item ? item < other.item : (run != other.run ? run < other.run : offset < other.offset);
+        }
+    };
 
 private:
     struct Shown
@@ -63,9 +104,26 @@ private:
         float width = 0.f;
         float height = 0.f;
     };
+    // A message that waits its turn.
+    struct Queued
+    {
+        std::string words;
+        std::vector<AgentClient::Attachment> files;
+    };
 
     bool start(const AgentPanelContext& context);
     void sendWaiting(const AgentPanelContext& context);
+    void sendQueued(const AgentPanelContext& context);
+    void takeDropped(const AgentPanelContext& context);
+    void attach(const std::filesystem::path& file);
+    // Puts a text in the field from outside it. A field that is being written in keeps
+    // its own text, so the field is made anew, with the keys if it had them.
+    void setWritten(std::string words);
+    // How tall what is under the conversation is: the commands hinted at, the queue, the
+    // files, the field and the line under it.
+    float inputAreaHeight() const;
+    void beginText(const AgentPanelContext& context);
+    void endText(const AgentPanelContext& context);
     void drawHeader(const AgentPanelContext& context);
     void drawOptions();
     void drawState(const AgentPanelContext& context);
@@ -97,6 +155,23 @@ private:
     // What the user wrote, and what waits for the agent to be ready.
     std::string m_input;
     std::string m_waiting;
+    std::vector<AgentClient::Attachment> m_waitingFiles;
+    // The files that go with what is being written, and the messages that wait for the
+    // turn to end.
+    std::vector<AgentClient::Attachment> m_attached;
+    std::vector<Queued> m_queue;
+    // Why a file was not taken, said under the field until the next one is.
+    std::string m_attachNote;
+    // Which field the field is (setWritten), and whether it had the keys in the last frame.
+    int m_inputEpoch = 0;
+    bool m_inputActive = false;
+    // The selection of the conversation's text: from where the button went down to where
+    // the pointer is. The same place twice: nothing.
+    TextSpot m_selectFrom;
+    TextSpot m_selectTo;
+    bool m_selecting = false;
+    bool m_copyNow = false;
+    std::string m_selectedText;
     bool m_tellSelection = true;
     bool m_focusInput = false;
     // The conversation as it was last drawn: what is off the window is not laid out again.

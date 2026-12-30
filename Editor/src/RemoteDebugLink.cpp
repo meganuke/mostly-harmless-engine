@@ -185,7 +185,8 @@ void RemoteDebugLink::closeSocket()
 
 void RemoteDebugLink::gaveUp(const nlohmann::json& asked)
 {
-    if (isReload(asked))
+    // A reload queued since is of a scene saved later: that one is the one to tell.
+    if (isReload(asked) && !reloadQueued)
     {
         reloadQueued = true;
         reloadQueuedScene = textOf(asked, "scene");
@@ -461,7 +462,10 @@ bool RemoteDebugLink::exchange(
     nlohmann::json payload = body;
     payload["id"] = requestId++;
     const std::string line = payload.dump() + "\n";
-    if (!sendLine(line, deadline))
+    // The time may be all but spent on the answer that was on its way: the line has its own
+    // to be sent in, and a connection is not closed for an answer that came at the last moment.
+    const auto sendBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(kRequestWaitMs);
+    if (!sendLine(line, deadline > sendBy ? deadline : sendBy))
     {
         error = "debug_timeout";
         closeSocket();

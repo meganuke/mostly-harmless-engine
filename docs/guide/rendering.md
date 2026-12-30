@@ -241,10 +241,11 @@ The project is kept one way, images or compressed copies, and that is what Play 
 
 The platforms are `windows`, `mac`, `linux` and `web`. Project Settings → Graphics has them under "For each platform", for the computer the editor runs on and for the web, and `set_build_settings` writes them. A platform has a renderer, a window size and quality settings of its own in the same block: `guide(topic="build")`, "Graphics for each platform".
 
-- `none` for a platform, in a project kept as `bc7`: each compressed copy in the package gives way to its image. An image that has an original in `Source` is cooked again from it, as `Restore images from Source` does; one that has none is decoded from the copy.
+- `none` for a platform, in a project kept as `bc7`: each compressed copy in the package gives way to its image. An image that has an original in `Source` is cooked again from it, as `Restore images from Source` does, when that gives the image the copy was made from; one that has no original, or whose image was changed after it was brought in, is decoded from the copy, so the package shows what Play shows.
 - `bc7` for a platform, in a project that is not compressed: the textures are compressed in the package at each build, which takes as long as compressing the project does.
 - A texture over the limit is halved until it fits: a compressed copy loses its first levels, and an image is written again smaller when it is a PNG. An image of another format stays as it is.
-- Only the textures of materials are touched, and of those only the ones nothing else names: an image that a sprite, a tile map, a particle emitter or the UI names too is measured in pixels by them, and stays as it is.
+- Only the textures of materials are touched, and of those only the ones nothing else names: an image that a sprite, a tile map, a particle emitter or the UI names too is measured in pixels by them, and stays as it is. So does one the game's code names, by its path or by the id of a texture of the library, in a string of the sources under `Behaviours`.
+- A limit is a whole number of pixels; `2048.0` is read as `2048`, and one that cannot be read is no limit.
 - The web player cannot sample a compressed copy: it decodes each one whole when it loads, four bytes a texel. So for the web the limit is what lowers both the download and the memory. With `none` the page downloads PNG images, which are exact and usually larger than the copies; with the copies it downloads less and shows what BC7 kept.
 - The game reads the platform's own `textureCompression` when it starts, so an image that is in the package together with its copy is loaded as the platform says.
 

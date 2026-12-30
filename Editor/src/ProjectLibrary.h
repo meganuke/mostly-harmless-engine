@@ -104,9 +104,20 @@ struct ProjectPlatformGraphics
 {
     // The JSON text of that object, as checkPlatformGraphics takes it. Empty: nothing.
     std::string own;
+    // What project.json has there that the editor does not take (a key it does not know, a
+    // value of the wrong kind), as the JSON text of an object. The editor does not go by
+    // it, and writes it back as it was. Empty: nothing.
+    std::string unread;
 
+    // Nothing of its own that the editor takes.
     bool empty() const;
 };
+
+// What a platform has of its own, with `given` (the JSON text of an object) put over it as
+// the engine puts a platform's values over the project's: a value takes the place of the
+// one there, null takes it out, and `window` and `lod` are gone over key by key. Returns
+// the JSON text of the object that is left, "{}" for nothing.
+std::string mergedPlatformGraphics(const std::string& own, const std::string& given);
 
 // The names "graphics.platforms" takes: one for each kind of package.
 bool isGraphicsPlatform(const std::string& name);
@@ -159,6 +170,9 @@ struct ProjectGraphics
     // "platforms": what each platform has of its own, by its name ("windows", "mac", "linux",
     // "web"). One with nothing of its own is not kept.
     std::map<std::string, ProjectPlatformGraphics> platforms;
+    // What "platforms" has under a name that is no platform, or that is no object, as the
+    // JSON text of an object: written back as it was. Empty: nothing.
+    std::string otherPlatforms;
 
     // The graphics a game on that platform goes by: the project's, with what the platform
     // has of its own over them, as the engine reads the block (mh::platformGraphicsJson).

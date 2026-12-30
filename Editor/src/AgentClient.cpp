@@ -1,8 +1,11 @@
 #include "AgentClient.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstddef>
+#include <fstream>
+#include <iterator>
 #include <system_error>
 
 namespace
@@ -49,6 +52,54 @@ std::string text(const json& object, const char* key)
         return {};
     }
     return found->get<std::string>();
+}
+
+// Bytes as the text a JSON message carries them in.
+std::string base64(const std::string& bytes)
+{
+    static const char kLetters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((bytes.size() + 2) / 3 * 4);
+    for (std::size_t at = 0; at < bytes.size(); at += 3)
+    {
+        const unsigned a = static_cast<unsigned char>(bytes[at]);
+        const unsigned b = at + 1 < bytes.size() ? static_cast<unsigned char>(bytes[at + 1]) : 0u;
+        const unsigned c = at + 2 < bytes.size() ? static_cast<unsigned char>(bytes[at + 2]) : 0u;
+        out.push_back(kLetters[a >> 2]);
+        out.push_back(kLetters[((a & 3u) << 4) | (b >> 4)]);
+        out.push_back(at + 1 < bytes.size() ? kLetters[((b & 15u) << 2) | (c >> 6)] : '=');
+        out.push_back(at + 2 < bytes.size() ? kLetters[c & 63u] : '=');
+    }
+    return out;
+}
+
+// A file's place as an address: file:///C:/folder/a%20name.png.
+std::string fileUri(const std::filesystem::path& file)
+{
+    std::error_code ec;
+    std::filesystem::path whole = std::filesystem::absolute(file, ec);
+    if (ec)
+    {
+        whole = file;
+    }
+    const std::string path = whole.lexically_normal().generic_u8string();
+    std::string uri = path.empty() || path[0] != '/' ? "file:///" : "file://";
+    static const char kHex[] = "0123456789ABCDEF";
+    for (const char letter : path)
+    {
+        const unsigned char c = static_cast<unsigned char>(letter);
+        if (std::isalnum(c) || c == '/' || c == ':' || c == '-' || c == '_' || c == '.' || c == '~')
+        {
+            uri.push_back(letter);
+        }
+        else
+        {
+            uri.push_back('%');
+            uri.push_back(kHex[c >> 4]);
+            uri.push_back(kHex[c & 15u]);
+        }
+    }
+    return uri;
 }
 
 // One line, whatever bytes the text holds.
@@ -265,6 +316,7 @@ bool AgentClient::start(const Settings& settings, std::string& error)
     m_settings = std::move(taken);
     m_error.clear();
     m_agentName.clear();
+    m_takesImages = false;
     m_agentVersion.clear();
     m_sessionId.clear();
     m_stopReason.clear();
@@ -414,7 +466,30 @@ bool AgentClient::update()
     return m_revision != before;
 }
 
-bool AgentClient::prompt(const std::string& words, std::string& error, const std::string& note)
+std::string AgentClient::imageType(const std::filesystem::path& file)
+{
+    std::string extension = file.extension().u8string();
+    std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (extension == ".png")
+    {
+        return "image/png";
+    }
+    if (extension == ".jpg" || extension == ".jpeg")
+    {
+        return "image/jpeg";
+    }
+    if (extension == ".gif")
+    {
+        return "image/gif";
+    }
+    if (extension == ".webp")
+    {
+        return "image/webp";
+    }
+    return {};
+}
+
+bool AgentClient::prompt(const std::string& words, std::string& error, const std::string& note, const std::vector<Attachment>& files)
 {
     error.clear();
     if (m_state != State::Ready)
@@ -422,21 +497,68 @@ bool AgentClient::prompt(const std::string& words, std::string& error, const std
         error = m_state == State::Working ? "The agent is still answering." : "The agent is not ready.";
         return false;
     }
-    if (words.find_first_not_of(" \t\r\n") == std::string::npos)
+    const std::size_t first = words.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos && files.empty())
     {
         error = "There is nothing to send.";
         return false;
     }
+    // The files first, so that one that cannot be read stops the message before any of it
+    // is kept or sent.
+    json blocks = json::array();
+    std::vector<std::string> names;
+    for (const Attachment& attachment : files)
+    {
+        std::error_code ec;
+        const std::uintmax_t size = std::filesystem::file_size(attachment.file, ec);
+        if (ec || !std::filesystem::is_regular_file(attachment.file, ec))
+        {
+            error = "The file is not there: " + attachment.file.u8string();
+            return false;
+        }
+        const std::string name = attachment.file.filename().u8string();
+        const std::string type = imageType(attachment.file);
+        json block = json::object();
+        if (m_takesImages && !type.empty() && size <= kMostImageBytes)
+        {
+            std::ifstream in(attachment.file, std::ios::binary);
+            const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            if (!in.good() && !in.eof())
+            {
+                error = "The file could not be read: " + attachment.file.u8string();
+                return false;
+            }
+            block["type"] = "image";
+            block["mimeType"] = type;
+            block["data"] = base64(bytes);
+            block["uri"] = fileUri(attachment.file);
+        }
+        else
+        {
+            // Every agent takes a link: it reads the file by itself, if it can.
+            block["type"] = "resource_link";
+            block["uri"] = fileUri(attachment.file);
+            block["name"] = name;
+            if (!type.empty())
+            {
+                block["mimeType"] = type;
+            }
+            block["size"] = size;
+        }
+        blocks.push_back(std::move(block));
+        names.push_back(name);
+    }
     m_items.emplace_back();
     m_items.back().kind = Item::Kind::User;
     m_items.back().text = words;
+    m_items.back().attached = std::move(names);
 
     json params = json::object();
     params["sessionId"] = m_sessionId;
     params["prompt"] = json::array();
     // A command is told from other words by the '/' the message begins with: nothing goes
     // before it.
-    const bool command = words[words.find_first_not_of(" \t\r\n")] == '/';
+    const bool command = first != std::string::npos && words[first] == '/';
     const std::string none;
     for (const std::string* piece : {command ? &none : &note, &words})
     {
@@ -447,6 +569,10 @@ bool AgentClient::prompt(const std::string& words, std::string& error, const std
         json block = json::object();
         block["type"] = "text";
         block["text"] = *piece;
+        params["prompt"].push_back(std::move(block));
+    }
+    for (json& block : blocks)
+    {
         params["prompt"].push_back(std::move(block));
     }
     request("session/prompt", std::move(params), Call::Prompt);
@@ -756,6 +882,16 @@ void AgentClient::handleResult(const Pending& pending, const json& result)
                 m_agentName = text(*info, "name");
             }
             m_agentVersion = text(*info, "version");
+        }
+        // What it takes in a prompt beside text and links, which every agent takes.
+        m_takesImages = false;
+        if (const json* capabilities = member(result, "agentCapabilities"))
+        {
+            if (const json* inPrompt = member(*capabilities, "promptCapabilities"))
+            {
+                const json* image = member(*inPrompt, "image");
+                m_takesImages = image && image->is_boolean() && image->get<bool>();
+            }
         }
         m_signInMethods.clear();
         if (const json* methods = member(result, "authMethods"); methods && methods->is_array())

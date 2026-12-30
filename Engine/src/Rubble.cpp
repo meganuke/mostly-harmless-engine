@@ -1024,43 +1024,96 @@ void Rubble::layFloors()
     {
         return;
     }
-    // Two tops closer than this are one floor: a wall's top under the slab that lies on it.
+    // Two tops closer than this are one floor: a wall's top under the slab that lies on it,
+    // or two slabs side by side that meet inside a cell.
     constexpr float kSame = 0.3f;
+    // Nine points of a cell, its middle and eight toward its sides: a floor holds a piece
+    // anywhere in the cell only where it is under all of them.
+    constexpr std::uint16_t kWhole = 0x1FF;
+    constexpr float kToward = 0.4f;
+    struct Part
+    {
+        std::uint32_t cell = 0;
+        float top = 0.f;
+        std::uint16_t covers = 0;
+    };
+    std::vector<Part> parts;
     for (const RubbleFloor& box : m_floorBoxes)
     {
-        if (!(box.top == box.top) || !(box.lowX <= box.highX) || !(box.lowZ <= box.highZ))
+        // Its two sides as the axes of the rectangle: a point is in it where it is no
+        // further than one along each.
+        const float across = box.ax * box.bz - box.az * box.bx;
+        const float reachX = std::fabs(box.ax) + std::fabs(box.bx);
+        const float reachZ = std::fabs(box.az) + std::fabs(box.bz);
+        if (!std::isfinite(box.top) || !std::isfinite(box.x) || !std::isfinite(box.z) || !std::isfinite(across) || !std::isfinite(reachX) ||
+            !std::isfinite(reachZ) || std::fabs(across) < 1.0e-8f)
         {
             continue;
         }
-        // The cells whose middle it covers: a wall thinner than a cell is no floor.
-        const int x0 = std::max(static_cast<int>(std::ceil((box.lowX - m_low.x) / m_cell - 0.5f)), 0);
-        const int x1 = std::min(static_cast<int>(std::floor((box.highX - m_low.x) / m_cell - 0.5f)), m_mapWidth - 1);
-        const int z0 = std::max(static_cast<int>(std::ceil((box.lowZ - m_low.z) / m_cell - 0.5f)), 0);
-        const int z1 = std::min(static_cast<int>(std::floor((box.highZ - m_low.z) / m_cell - 0.5f)), m_mapDepth - 1);
+        const int x0 = std::max(static_cast<int>(std::floor((box.x - reachX - m_low.x) / m_cell)), 0);
+        const int x1 = std::min(static_cast<int>(std::floor((box.x + reachX - m_low.x) / m_cell)), m_mapWidth - 1);
+        const int z0 = std::max(static_cast<int>(std::floor((box.z - reachZ - m_low.z) / m_cell)), 0);
+        const int z1 = std::min(static_cast<int>(std::floor((box.z + reachZ - m_low.z) / m_cell)), m_mapDepth - 1);
         for (int z = z0; z <= z1; ++z)
         {
             for (int x = x0; x <= x1; ++x)
             {
-                float* tops = &m_floorTops[(static_cast<std::size_t>(z) * static_cast<std::size_t>(m_mapWidth) + static_cast<std::size_t>(x)) *
-                                           static_cast<std::size_t>(kFloors)];
-                int lowest = 0;
-                bool placed = false;
-                for (int i = 0; i < kFloors && !placed; ++i)
+                std::uint16_t covers = 0;
+                for (int point = 0; point < 9; ++point)
                 {
-                    if (tops[i] > none + 1.f && std::fabs(tops[i] - box.top) < kSame)
+                    const float px = m_low.x + (static_cast<float>(x) + 0.5f + static_cast<float>(point % 3 - 1) * kToward) * m_cell - box.x;
+                    const float pz = m_low.z + (static_cast<float>(z) + 0.5f + static_cast<float>(point / 3 - 1) * kToward) * m_cell - box.z;
+                    const float alongA = (px * box.bz - pz * box.bx) / across;
+                    const float alongB = (box.ax * pz - box.az * px) / across;
+                    if (std::fabs(alongA) <= 1.0001f && std::fabs(alongB) <= 1.0001f)
                     {
-                        tops[i] = std::max(tops[i], box.top);
-                        placed = true;
+                        covers = static_cast<std::uint16_t>(covers | (1u << point));
                     }
-                    lowest = tops[i] < tops[lowest] ? i : lowest;
                 }
-                // The highest are kept: a place with none is the lowest there is.
-                if (!placed && box.top > tops[lowest])
+                if (covers != 0)
                 {
-                    tops[lowest] = box.top;
+                    Part part;
+                    part.cell = static_cast<std::uint32_t>(z) * static_cast<std::uint32_t>(m_mapWidth) + static_cast<std::uint32_t>(x);
+                    part.top = box.top;
+                    part.covers = covers;
+                    parts.push_back(part);
                 }
             }
         }
+    }
+    // By cell, from the lowest top up: those of one height together make one floor.
+    std::sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) { return a.cell != b.cell ? a.cell < b.cell : a.top < b.top; });
+    for (std::size_t first = 0; first < parts.size();)
+    {
+        const std::uint32_t cell = parts[first].cell;
+        // Less than a step over the ground it is no floor: the ground takes the piece
+        // there, and its heap, as with nothing standing on it.
+        const float clear = m_heights[cell] + kFloorClear;
+        float* tops = &m_floorTops[static_cast<std::size_t>(cell) * static_cast<std::size_t>(kFloors)];
+        int kept = 0;
+        std::size_t at = first;
+        while (at < parts.size() && parts[at].cell == cell)
+        {
+            float top = parts[at].top;
+            std::uint16_t covers = 0;
+            for (; at < parts.size() && parts[at].cell == cell && parts[at].top - top < kSame; ++at)
+            {
+                top = std::max(top, parts[at].top);
+                covers = static_cast<std::uint16_t>(covers | parts[at].covers);
+            }
+            if (covers != kWhole || top < clear)
+            {
+                continue;
+            }
+            // They come from the lowest up: with no room left, the lowest kept gives way.
+            if (kept == kFloors)
+            {
+                std::copy(tops + 1, tops + kFloors, tops);
+                --kept;
+            }
+            tops[kept++] = top;
+        }
+        first = at;
     }
 }
 
@@ -1258,6 +1311,9 @@ void Rubble::submit(RenderSystem& renderSystem, PhysicsWorld* physics, const std
             m_floorsStale = false;
             // The pieces that lie on a floor look, at the next step, whether it is still there.
             m_floorsChanged = true;
+            // One whose floor is gone falls again: the rubble is not at rest, for the shadow
+            // that keeps it as for the heap that is read back, as after new pieces.
+            m_sinceSpawn = 0.f;
         }
     }
     const std::uint32_t spawnProgram = compute->program("rubble_spawn");

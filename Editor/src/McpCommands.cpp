@@ -14661,11 +14661,16 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         const bool hasVirtualMeshOcclusion = params.contains("virtualGeometryMeshOcclusion");
         const bool hasRubbleSolid = params.contains("rubbleSolid");
         const bool hasRubbleLayer = params.contains("rubbleLayer");
+        const bool hasRubbleFloors = params.contains("rubbleFloors");
         if (!hasAmbient && !hasPhysics && !backgroundJson && !hasFog && !hasSky && !hasSoftToon && !hasWatercolor &&
             !hasPencil && !hasComic && !hasToon && !hasGrade && !hasDisney && !hasShafts && !hasVirtualMemory &&
-            !hasVirtualMeshOcclusion && !hasRubbleSolid && !hasRubbleLayer)
+            !hasVirtualMeshOcclusion && !hasRubbleSolid && !hasRubbleLayer && !hasRubbleFloors)
         {
             return errResult(request, "settings_required");
+        }
+        if (hasRubbleFloors && !params["rubbleFloors"].is_boolean())
+        {
+            return errResult(request, "bad_rubble_floors");
         }
         if (hasRubbleSolid && !params["rubbleSolid"].is_boolean())
         {
@@ -15301,6 +15306,10 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             scene().setRubbleSolid(params["rubbleSolid"].get<bool>());
         }
+        if (hasRubbleFloors)
+        {
+            scene().setRubbleFloors(params["rubbleFloors"].get<bool>());
+        }
         if (hasGrade)
         {
             scene().lighting().grade = grade;
@@ -15368,6 +15377,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         result["virtualGeometryMeshOcclusion"] = scene().virtualGeometryMeshOcclusion();
         result["rubbleSolid"] = scene().rubbleSolid();
         result["rubbleLayer"] = layerMaskName(scene().rubbleLayer());
+        result["rubbleFloors"] = scene().rubbleFloors();
         result["ambient"] = vec3Json(scene().lighting().ambient);
         {
             const mh::SkySettings& live = scene().lighting().sky;
@@ -15718,41 +15728,22 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 {
                     return errResult(request, where + " has to be an object, or null to clear it");
                 }
-                // Over what it has: a value given takes the place of the one there, and null
-                // takes it out, back to the project's.
-                nlohmann::json own = nlohmann::json::object();
+                // Over what it has, as the engine puts a platform's values over the
+                // project's: a value given takes the place of the one there, null takes it
+                // out, back to the project's, and window and lod are gone over key by key.
                 const auto had = graphics.platforms.find(it.key());
-                if (had != graphics.platforms.end())
-                {
-                    nlohmann::json kept = nlohmann::json::parse(had->second.own, nullptr, false);
-                    if (kept.is_object())
-                    {
-                        own = std::move(kept);
-                    }
-                }
-                for (auto value = it.value().begin(); value != it.value().end(); ++value)
-                {
-                    if (value.value().is_null())
-                    {
-                        own.erase(value.key());
-                    }
-                    else
-                    {
-                        own[value.key()] = value.value();
-                    }
-                }
+                const std::string own =
+                    mergedPlatformGraphics(had != graphics.platforms.end() ? had->second.own : std::string(), it.value().dump());
                 std::string refused;
-                if (!checkPlatformGraphics(it.key(), own.dump(), refused))
+                if (!checkPlatformGraphics(it.key(), own, refused))
                 {
                     return errResult(request, where + ": " + refused);
                 }
-                if (own.empty())
+                ProjectPlatformGraphics& kept = graphics.platforms[it.key()];
+                kept.own = own == "{}" ? std::string() : own;
+                if (kept.own.empty() && kept.unread.empty())
                 {
                     graphics.platforms.erase(it.key());
-                }
-                else
-                {
-                    graphics.platforms[it.key()].own = own.dump();
                 }
                 texturesSet = true;
             }
@@ -15786,11 +15777,33 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         m_generalIcon = build.windowsIcon;
         m_generalWebIcon = build.webIcon;
         loadBuildGameForm();
-        if (texturesSet)
+        // What Project Settings > Graphics shows of them: the values this call gave, and no
+        // other. What is being edited there and is not saved yet stays as it is.
+        if (params.contains("maxTextureSize"))
         {
-            // What Project Settings > Graphics shows of them, whatever else is being edited there.
             m_graphicsMaxTextureSize = graphics.maxTextureSize;
-            m_graphicsPlatforms = graphics.platforms;
+        }
+        if (params.contains("platforms"))
+        {
+            for (auto it = params["platforms"].begin(); it != params["platforms"].end(); ++it)
+            {
+                if (it.value().is_null())
+                {
+                    m_graphicsPlatforms.erase(it.key());
+                    continue;
+                }
+                const auto shown = m_graphicsPlatforms.find(it.key());
+                const std::string own =
+                    mergedPlatformGraphics(shown != m_graphicsPlatforms.end() ? shown->second.own : std::string(), it.value().dump());
+                ProjectPlatformGraphics& kept = m_graphicsPlatforms[it.key()];
+                kept.own = own == "{}" ? std::string() : own;
+                const auto saved = graphics.platforms.find(it.key());
+                kept.unread = saved != graphics.platforms.end() ? saved->second.unread : std::string();
+                if (kept.own.empty() && kept.unread.empty())
+                {
+                    m_graphicsPlatforms.erase(it.key());
+                }
+            }
         }
         setStatus("Build settings saved", 2.5);
         nlohmann::json platforms = platformGraphicsAnswer(graphics);
@@ -15821,10 +15834,11 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             return errResult(request, error);
         }
+        // As it was moved: the image, when one of its compressed copies was named.
         return okResult(
             request,
-            {{"file", from},
-             {"to", to},
+            {{"file", done.from.empty() ? from : done.from},
+             {"to", done.to.empty() ? to : done.to},
              {"alsoMoved", done.alsoMoved},
              {"rewritten", done.rewritten},
              {"references", done.references},
@@ -15848,7 +15862,8 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"visualStyle", mh::visualStyleJsonId(scene().visualStyle())},
              {"levelScript", scene().levelScript()},
              {"pools", scene().scenePoolsJson()},
-             {"rubble", {{"solid", scene().rubbleSolid()}, {"layer", layerMaskName(scene().rubbleLayer())}}},
+             {"rubble",
+              {{"solid", scene().rubbleSolid()}, {"layer", layerMaskName(scene().rubbleLayer())}, {"floors", scene().rubbleFloors()}}},
              {"virtualGeometry",
               {{"memory", scene().virtualGeometryMemory()},
                {"meshOcclusion", scene().virtualGeometryMeshOcclusion()},

@@ -221,6 +221,8 @@ struct PendingScene
     // rubbleSolid and rubbleLayer.
     bool rubbleSolid = false;
     std::uint32_t rubbleLayer = kLayerDefault;
+    // rubbleFloors.
+    bool rubbleFloors = false;
     // globalLighting.grade.blendLut and .blend.
     ColorGradeBlend gradeBlend;
     // Declared before root: C++ destroys members in reverse order, so root dies first and
@@ -8168,6 +8170,10 @@ bool buildScene(PendingScene& pending, const nlohmann::json& json, const std::fi
     {
         pending.rubbleSolid = json["rubbleSolid"].get<bool>();
     }
+    if (json.contains("rubbleFloors") && json["rubbleFloors"].is_boolean())
+    {
+        pending.rubbleFloors = json["rubbleFloors"].get<bool>();
+    }
     if (json.contains("rubbleLayer") && json["rubbleLayer"].is_number_unsigned())
     {
         // One layer bit, as a collider's: anything else is the default.
@@ -12268,6 +12274,11 @@ bool Scene::rubbleSolid() const
     return m_rubbleSystem ? m_rubbleSystem->heapSolid() : m_rubbleSolid;
 }
 
+void Scene::setRubbleFloors(bool floors)
+{
+    m_rubbleFloors = floors;
+}
+
 void Scene::setRubbleLayer(std::uint32_t layer)
 {
     if (layer == 0 || (layer & (layer - 1)) != 0)
@@ -14411,10 +14422,14 @@ void Scene::submitEffects(RenderSystem& renderSystem)
           {
               // Its falling chunks, where they are between the last two physics ticks.
               destructible->placeChunksForDraw();
-              standing.push_back(destructible);
-              floorsNow = (floorsNow ^ (destructible->standingRevision() + node->worldRevision() * 0x9E3779B97F4A7C15ull +
-                                        static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(destructible)))) *
-                          0x100000001B3ull + 1u;
+              if (m_rubbleFloors)
+              {
+                  // Which it is by its own number: another made where one was is another.
+                  standing.push_back(destructible);
+                  floorsNow = (floorsNow ^ (destructible->standingRevision() + node->worldRevision() * 0x9E3779B97F4A7C15ull +
+                                            destructible->serial() * 0xC2B2AE3D27D4EB4Full)) *
+                              0x100000001B3ull + 1u;
+              }
               // Where the scene's rubble has to know the ground: round every destructible.
               vector3 middle;
               float reach = 0.f;
@@ -14556,9 +14571,13 @@ void Scene::submitEffects(RenderSystem& renderSystem)
             all.setFloor(rubbleFloor);
         }
         // The floors of what still stands, given again when what stands has changed: rubble
-        // comes to rest on them, and falls from one that is gone.
-        if (floorsNow != m_rubbleFloorsSeen)
+        // comes to rest on them, and falls from one that is gone. While blocks go one after
+        // another, as a building does that comes down, not at every one of them: the first
+        // at once, and then ten times a second.
+        constexpr float kFloorsEvery = 0.1f;
+        if (floorsNow != m_rubbleFloorsSeen && (m_rubbleFloorsSince >= kFloorsEvery || m_rubbleFloorsSeen == 0 || floorsNow == 0))
         {
+            m_rubbleFloorsSince = 0.f;
             std::vector<RubbleFloor> floors;
             for (const Destructible* destructible : standing)
             {
@@ -14579,6 +14598,10 @@ void Scene::update(float dt)
 {
     // The pool root exists before any update runs, so creating it never lands mid-loop.
     ensurePoolRoot();
+    if (dt > 0.f && m_rubbleFloorsSince < 1.0e8f)
+    {
+        m_rubbleFloorsSince += dt;
+    }
     // Rubble falls while the scene runs, and its heap, when it is ground, is made the
     // physics world's here: between steps, with every node where the last step left it.
     if (m_rubbleSystem && m_physicsStepping)
@@ -16001,9 +16024,11 @@ bool Scene::load(const nlohmann::json& json, const std::filesystem::path& source
         // Its floors went with it: the next scene's are given when it is drawn.
         m_rubbleFloorsSeen = 0;
     }
-    // Whether its heap is ground is the scene's own, read from its file.
+    // Whether its heap is ground is the scene's own, read from its file, and whether what
+    // stands is a floor for it.
     setRubbleLayer(pending.rubbleLayer);
     setRubbleSolid(pending.rubbleSolid);
+    setRubbleFloors(pending.rubbleFloors);
     m_pieceBatches.reset();
     m_meshAssets = std::move(pending.meshAssets);
     m_materials = std::move(pending.materials);
@@ -16510,6 +16535,10 @@ bool Scene::save(const std::filesystem::path& path) const
         {
             json["rubbleLayer"] = rubbleLayer();
         }
+    }
+    if (m_rubbleFloors)
+    {
+        json["rubbleFloors"] = true;
     }
     if (!m_levelScript.empty())
     {

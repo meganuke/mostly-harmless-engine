@@ -514,7 +514,11 @@ struct Navigation::Job
     std::chrono::steady_clock::time_point began;
 };
 
-Navigation::Navigation() : NodeObject(NodeObjectKind::Navigation) {}
+Navigation::Navigation() : NodeObject(NodeObjectKind::Navigation)
+{
+    static std::atomic<std::uint64_t> made{0};
+    m_serial = ++made;
+}
 
 Navigation::~Navigation()
 {

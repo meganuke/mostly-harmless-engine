@@ -401,6 +401,9 @@ public:
     }
     // The height of the floor under a point. False where there is none.
     bool floorAt(const vector3& at, float& y) const;
+    // A number no other navigation of this run has or had: what tells one from another
+    // that was made where it was.
+    std::uint64_t serial() const { return m_serial; }
     // A path that keeps clear of some things that stand still (NavGrid::findPath).
     bool findPathRound(
         const vector3& from,
@@ -444,6 +447,7 @@ private:
     NavGrid m_grid;
     NavMesh m_mesh;
     std::uint64_t m_meshRevision = 1;
+    std::uint64_t m_serial = 0;
     bool m_baked = false;
     bool m_bakePending = false;
     bool m_started = false;

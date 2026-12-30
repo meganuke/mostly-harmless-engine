@@ -11359,7 +11359,9 @@ void Editor::drawTilemapInspector(mh::Tilemap& map)
             const ImVec2 to = ImGui::GetItemRectMax();
             ImDrawList* draw = ImGui::GetWindowDrawList();
             draw->AddRectFilled(from, to, IM_COL32(32, 32, 36, 255));
-            draw->AddImage(static_cast<ImTextureID>(sheetTexture), from, to, ImVec2(0.f, 1.f), ImVec2(1.f, 0.f));
+            // The sheet as its file has it, the top row at the top: tile 0 is its top-left
+            // cell (Tilemap.h), and the rows are counted from the top here below.
+            draw->AddImage(static_cast<ImTextureID>(sheetTexture), from, to, ImVec2(0.f, 0.f), ImVec2(1.f, 1.f));
             for (int column = 1; column < columns; ++column)
             {
                 const float x = from.x + cell * static_cast<float>(column);

@@ -2131,6 +2131,7 @@ bool packageGame(
             root,
             outDir,
             mh::graphicsPlatform(),
+            behaviourStrings(root),
             textures,
             [](void* user, float fraction, const char* label) {
                 static_cast<PackageNote*>(user)->note(0.72f + 0.03f * fraction, label);
@@ -3458,6 +3459,7 @@ bool packageWebGame(
             root,
             stage,
             "web",
+            behaviourStrings(root),
             textures,
             [](void* user, float fraction, const char* label) {
                 static_cast<PackageNote*>(user)->note(0.84f + 0.02f * fraction, label);

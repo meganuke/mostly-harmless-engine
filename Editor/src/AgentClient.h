@@ -157,7 +157,20 @@ public:
         // The tool's arguments as JSON text, when the agent gives them.
         std::string input;
         std::vector<PlanEntry> plan;
+        // User: the files that went with the words, by their names.
+        std::vector<std::string> attached;
     };
+
+    // A file that goes to the agent with the user's words.
+    struct Attachment
+    {
+        std::filesystem::path file;
+    };
+    // What a file is sent as: "image/png" and the like for a picture an agent that takes
+    // pictures is given whole, empty for anything else, which goes as a link to the file.
+    static std::string imageType(const std::filesystem::path& file);
+    // The most of a picture that is sent whole. A larger one goes as a link to its file.
+    static constexpr std::uintmax_t kMostImageBytes = 3750000;
 
     struct PermissionChoice
     {
@@ -211,6 +224,9 @@ public:
     const std::deque<std::string>& log() const { return m_log; }
     // How the last turn ended: end_turn, max_tokens, max_turn_requests, refusal, cancelled.
     const std::string& stopReason() const { return m_stopReason; }
+    // Whether the agent said it takes pictures in a prompt. One that does not is given a
+    // link to the picture's file, which it may read by itself.
+    bool takesImages() const { return m_takesImages; }
     // Tokens of the session's context in use and its size; 0 until the agent tells.
     long long usedTokens() const { return m_usedTokens; }
     long long contextTokens() const { return m_contextTokens; }
@@ -220,8 +236,11 @@ public:
     // Sends the user's text. Only when Ready. note goes to the agent before the text and is
     // not kept among the items: what the editor tells of itself, such as what is selected.
     // A text that begins with '/' is a command of the agent's and has to open its message:
-    // it goes without the note.
-    bool prompt(const std::string& text, std::string& error, const std::string& note = {});
+    // it goes without the note. The files go after the words: a picture whole when the agent
+    // takes pictures and it is no larger than kMostImageBytes, any other file as a link to
+    // it. With files the words may be none.
+    bool prompt(
+        const std::string& text, std::string& error, const std::string& note = {}, const std::vector<Attachment>& files = {});
     // Asks the agent to stop the turn. The state stays Working until it has.
     void cancel();
     // The user's answer to a permission: one of its choices.
@@ -302,6 +321,7 @@ private:
     std::deque<std::string> m_log;
     long long m_usedTokens = 0;
     long long m_contextTokens = 0;
+    bool m_takesImages = false;
     unsigned m_revision = 0;
     // The options are the agent's modes of the older kind, set with session/set_mode.
     bool m_modesAsOption = false;

@@ -38,15 +38,31 @@ struct RubbleShape
     float volume = 0.f;
 };
 
-// The top of something that still stands, as rubble takes it for a floor: where it is seen
-// from above (its low and its high corner in x and z, in the world) and how high its top is.
+// The top of something that still stands, as rubble takes it for a floor: a rectangle seen
+// from above, turned any way, and how high it is. All in the world.
 struct RubbleFloor
 {
-    float lowX = 0.f;
-    float lowZ = 0.f;
-    float highX = 0.f;
-    float highZ = 0.f;
+    // Its middle.
+    float x = 0.f;
+    float z = 0.f;
+    // Half of each of its two sides, as they lie on the ground: (ax, az) and (bx, bz).
+    float ax = 0.f;
+    float az = 0.f;
+    float bx = 0.f;
+    float bz = 0.f;
     float top = 0.f;
+
+    // One whose sides lie along x and z, from its low corner to its high one.
+    static RubbleFloor box(float lowX, float lowZ, float highX, float highZ, float top)
+    {
+        RubbleFloor floor;
+        floor.x = (lowX + highX) * 0.5f;
+        floor.z = (lowZ + highZ) * 0.5f;
+        floor.ax = (highX - lowX) * 0.5f;
+        floor.bz = (highZ - lowZ) * 0.5f;
+        floor.top = top;
+        return floor;
+    }
 };
 
 // The rubble of a scene (Scene::rubble): the pieces what breaks turns into, each a small
@@ -140,16 +156,22 @@ public:
     // unless set.
     void setFloor(float height);
     // The floors of what still stands: the tops of the standing blocks of the scene's
-    // destructibles, which the scene gives again whenever what stands changes. A piece comes
-    // to rest on the highest floor that was under it, before the ground; it raises no heap
-    // there and does not slide. When the floor a piece lies on is no longer among those
-    // given, the piece falls again. A floor counts in the cells of the map whose middle it
-    // covers, kFloors heights a cell (the highest are kept, and two within 0.3 m are one),
-    // so it needs the map: with no physics world there are no floors. What comes up from
-    // under a floor passes through it.
+    // destructibles, which a scene whose rubble has floors (Scene::setRubbleFloors) gives
+    // again when what stands changes. A piece comes to rest on the highest floor that was
+    // under it, before the ground; it raises no heap there and does not slide. When the
+    // floor a piece lies on is no longer among those given, the piece falls again.
+    //
+    // A floor counts in the cells of the map it covers from side to side, alone or with
+    // others whose tops are within 0.3 m of its own: a cell that is only partly under a
+    // floor has none, so a piece beside the edge of a slab, or on a wall thinner than a
+    // cell, falls past it. kFloors heights a cell, the highest. One less than kFloorClear
+    // over the map's ground is no floor: the ground under it takes the piece, and its heap.
+    // It needs the map: with no physics world there are no floors. What comes up from under
+    // a floor passes through it.
     void setFloors(std::vector<RubbleFloor> floors);
     int floorCount() const { return static_cast<int>(m_floorBoxes.size()); }
     static constexpr int kFloors = 8;
+    static constexpr float kFloorClear = 0.6f;
     // Called by the scene: time passes, and the frame's work is given to the renderer.
     // materialOf gives the material of a library id.
     void update(float dt);

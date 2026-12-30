@@ -159,11 +159,19 @@ tower->setBrokenState(broken.value("Tower", std::string()));
 ```
 
 - The text has the blocks that have gone, what the others have left to take, and the chunks that came off, each where it lies. It is empty while nothing has broken.
-- Putting it back tells nothing: no event, no dust or sound, no rubble. A chunk that was falling falls again from where it was. In a scene whose heap of rubble is ground (`rubbleSolid`) the chunks that lay fall again too: the heap is not in the text.
+- Putting it back tells nothing: no event, no dust or sound, no rubble. A chunk that was falling falls again from where it was. In a scene whose heap of rubble is ground (`rubbleSolid`) the chunks that lay fall again too, a few at a time and without breaking up: the heap is not in the text.
 - Given to a destructible that is not built yet, or not on a node yet, it is kept and put at the next update.
 - It is for the same building as it is loaded: one with another number of blocks refuses it, and so does one of which something has broken already. `setBrokenState` answers false and the log says why.
 - The rubble is not kept: the pieces that lay about are gone, and the ground their heap made with them.
 - A scene saved while it runs (`Scene::save`) writes the text with the destructible, and a scene loaded from that file is broken as it was once it runs. The editor shows such a building whole, and keeps the text when it saves the scene.
+
+## Rubble on floors
+
+`set_scene_settings(rubbleFloors=true)` makes the rubble come to rest on what still stands of the scene's destructibles: the tops of their standing blocks, a slab, a roof. It is off by default and saved in the scene; in the editor it is under Rubble in Scene Settings. With it off, rubble falls through what stands, to the ground.
+
+- The rubble of an upper storey lies on the storey under it while that one stands, and falls again, to the next floor down or to the ground, when the block it lies on breaks or comes off.
+- On a floor the pieces lie and do not heap, and they are no ground for the physics. A floor less than 0.6 m over the ground does not count: the slab a building stands on leaves the rubble to the ground under it, where it heaps.
+- A floor holds a piece where it covers a cell of the rubble's map (half a metre or more) from side to side. A piece beside the edge of a slab falls past it, and a wall thinner than a cell is no floor. A block that leans more than ten degrees is none either.
 
 ## Rubble as ground
 
@@ -179,7 +187,7 @@ tower->setBrokenState(broken.value("Tower", std::string()));
 
 ## What it does not do
 
-- Rubble is for the eye: nothing collides with a piece. It lies on the ground, where it heaps, and on the floors of a building that still stands: the tops of its standing blocks, from which it falls again when the block goes. On a floor it does not heap. Its heap is ground for the physics only when the scene says so (Rubble as ground). It needs a renderer that computes on the GPU.
+- Rubble is for the eye: nothing collides with a piece. It lies on the ground, where it heaps. With `set_scene_settings(rubbleFloors=true)` it also lies on the floors of a building that still stands (Rubble on floors); on a floor it does not heap. Its heap is ground for the physics only when the scene says so (Rubble as ground). It needs a renderer that computes on the GPU.
 - Every shape of rubble that has pieces is a draw, and one more in each shadow map while anything moves. A building made of many kinds of piece leaves many shapes: lower `fragments`, or have game code call `scene.rubble().setCastShadows(false)`.
 - The rubble of a block cut from one model is plain pieces of the inside material, not pieces of the model's own surface.
 - Nothing of a destructible shows in the editor's viewport as blocks: the pieces are plain nodes there.

@@ -14634,7 +14634,7 @@ CaseResult runT68(Session* session)
     const fs::path scenePath = dir / "floors.json";
     {
         std::ofstream out(scenePath, std::ios::binary | std::ios::trunc);
-        out << R"({"name": "floors", "kind": "world3d", "assets": [
+        out << R"({"name": "floors", "kind": "world3d", "rubbleFloors": true, "assets": [
             {"id": "Red", "type": "material", "shader": "gbuffer", "albedoColor": [0.8, 0.15, 0.1], "roughness": 0.9}], "nodes": []})";
     }
     mh::Scene scene;

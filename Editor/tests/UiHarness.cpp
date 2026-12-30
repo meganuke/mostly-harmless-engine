@@ -412,6 +412,71 @@ void UiHarness::press(ImGuiKey key)
     frames(2);
 }
 
+void UiHarness::press(ImGuiKey key, ImGuiKey held)
+{
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddKeyEvent(held, true);
+    frames(1);
+    io.AddKeyEvent(key, true);
+    frames(1);
+    io.AddKeyEvent(key, false);
+    frames(1);
+    io.AddKeyEvent(held, false);
+    frames(2);
+}
+
+void UiHarness::click(const ImVec2& at, ImGuiKey held)
+{
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(at.x, at.y);
+    io.AddKeyEvent(held, true);
+    frames(2);
+    io.AddMouseButtonEvent(0, true);
+    frames(1);
+    io.AddMouseButtonEvent(0, false);
+    frames(1);
+    io.AddKeyEvent(held, false);
+    frames(2);
+}
+
+void UiHarness::doubleClick(const ImVec2& at)
+{
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(at.x, at.y);
+    frames(2);
+    for (int press = 0; press < 2; ++press)
+    {
+        io.AddMouseButtonEvent(0, true);
+        frames(1);
+        io.AddMouseButtonEvent(0, false);
+        frames(1);
+    }
+    frames(1);
+}
+
+void UiHarness::drag(const ImVec2& from, const ImVec2& to)
+{
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(from.x, from.y);
+    frames(2);
+    io.AddMouseButtonEvent(0, true);
+    frames(1);
+    for (int step = 1; step <= 4; ++step)
+    {
+        const float part = static_cast<float>(step) / 4.f;
+        io.AddMousePosEvent(from.x + (to.x - from.x) * part, from.y + (to.y - from.y) * part);
+        frames(1);
+    }
+    frames(1);
+    io.AddMouseButtonEvent(0, false);
+    frames(2);
+}
+
+void UiHarness::asMac(bool mac)
+{
+    ImGui::GetIO().ConfigMacOSXBehaviors = mac;
+}
+
 const std::string& UiHarness::clipboard() const
 {
     return kept()->clipboard;

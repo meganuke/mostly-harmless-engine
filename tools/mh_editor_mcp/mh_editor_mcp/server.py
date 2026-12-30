@@ -2224,7 +2224,7 @@ def set_swarm(
     made for agents at least as wide as agentRadius); ground that is not its floor (beside a wall,
     a gap its agents do not fit through, under a low ceiling) costs a thousand times more, so it
     is crossed only where there is no other way; read in the game once the navigation is baked,
-    and again when its floor changes. ragdolls (0 to
+    and again when its floor changes, a little each update. ragdolls (0 to
     4096, 0 none): how many of the dead are a rag doll at a time instead of
     playing deathClip. The GPU throws them as a blast threw them and stops them at the ground and walls
     of the swarm's own map (nothing passes under a bridge; they touch no physics body and nobody gets up).
@@ -4073,8 +4073,16 @@ def set_scene_settings(
     virtualGeometryMeshOcclusion: bool | None = None,
     rubbleSolid: bool | None = None,
     rubbleLayer: str | int | None = None,
+    rubbleFloors: bool | None = None,
 ) -> str:
     """Set scene ambient, the saved physics flag, and the active camera background.
+
+    rubbleFloors (false by default) makes the rubble of the scene's destructibles come to
+    rest on the blocks that still stand: on the slab of a storey, and it falls again when
+    the slab goes. Only where a floor is 0.6 m or more over the ground and covers a cell of
+    the rubble's map from side to side; rubble raises no heap on a floor and is no ground
+    for the physics there. Off, rubble falls through what stands, to the ground. Saved in the
+    scene when true. Not a bool is bad_rubble_floors.
 
     rubbleSolid (false by default) makes the heap the rubble of the scene's destructibles
     (set_destructible) comes to rest in ground for the game's physics: a character walks up
@@ -4323,6 +4331,8 @@ def set_scene_settings(
         params["rubbleSolid"] = rubbleSolid
     if rubbleLayer is not None:
         params["rubbleLayer"] = rubbleLayer
+    if rubbleFloors is not None:
+        params["rubbleFloors"] = rubbleFloors
     return _call("set_scene_settings", params)
 
 
@@ -4470,21 +4480,33 @@ def move_file(file: str, to: str) -> str:
 
     file and to are paths from the project folder ("Content/stone.png" to "Content/walls/stone.png").
     The folder of to has to be there, and the name keeps its extension. An image takes its
-    compressed copies with it, and a mesh its virtualized form. The library and the open scene are
-    read again afterwards, so save the scene first: with unsaved changes the call answers
-    scene_dirty, and prefab_edit_open while a prefab is edited.
+    compressed copies with it, and a mesh its virtualized form. In a project that keeps its
+    textures compressed the image is no longer there, only its copies: name the image all the
+    same, or either copy (both names with the copy's ending), and the texture moves. The JSON
+    files read for names are the .json, the puppets and the clips; a name is read as the engine
+    reads it (beside the file, under ui/ for a bare name, from the project folder), and a font
+    named without its extension stays named without it. The library and the open scene are read
+    again afterwards, so save the scene first: with unsaved changes the call answers scene_dirty,
+    and prefab_edit_open while a prefab is edited. The UI document that was open stays open.
 
     Refused with move_refused and the reason, nothing changed: a path outside the project or in
-    Source, Build, Behaviours, a Web folder or a hidden folder; project.json, input.json and the
-    project's scene.json; a file that is not there, or a folder; a place that is taken; another
-    extension; and a JSON file (a scene, a prefab, a UI document) to another folder, since it
-    names its own files from where it is (it can be renamed in its folder).
+    Source, Build, Behaviours, a Web folder or a hidden folder; a file the engine opens by a name
+    of its own (project.json, input.json, the project's scene.json and startup.txt,
+    ui/pause.json, ui/fonts/DejaVuSans.ttf, ui/fonts/default.fnt, and what is under locale/ and
+    shaders/); a file that is not there, or a folder; a place that is taken; another extension; a
+    JSON file (a scene, a prefab, a UI document, a puppet) to another folder, since it names its
+    own files from where it is (it can be renamed in its folder); and a JSON file of the project
+    that cannot be read at that moment. move_failed is only when the file did move and something
+    after it went wrong (a JSON file that could not be written and still has the old name, or
+    project.json not read again): the message says what.
 
-    Returns alsoMoved (the files that went with it), rewritten (the JSON files that named it),
-    references (how many times they named it), and code: the sources under Behaviours that still
-    have the old path in a string. Those are not changed: change them and compile.
+    Returns file and to (as it was moved: the image, when a copy was named), alsoMoved (the files
+    that went with it), rewritten (the JSON files that named it), references (how many times they
+    named it), and code: the sources under Behaviours that still have the old path in a string.
+    Those are not changed: change them and compile.
     """
-    return _call("move_file", {"file": file, "to": to})
+    # Every JSON file of the project is read, and the scene read again: longer than the 8s default.
+    return _call("move_file", {"file": file, "to": to}, timeout=IMPORT_CALL_TIMEOUT_S)
 
 
 @mcp.tool()
@@ -4498,8 +4520,9 @@ def get_scene_state() -> str:
     many the meshes drawn have, and how many are on the GPU) and pageBytes. All 0 with none in view, on
     a renderer that draws it whole, and in the first frames after it comes into view.
 
-    rubble is whether the heap of the scene's rubble is ground for the game's physics (solid) and
-    the collision layer of that ground (layer): set_scene_settings rubbleSolid and rubbleLayer.
+    rubble is whether the heap of the scene's rubble is ground for the game's physics (solid), the
+    collision layer of that ground (layer) and whether rubble comes to rest on what still stands
+    (floors): set_scene_settings rubbleSolid, rubbleLayer and rubbleFloors.
     """
     return _call("get_scene_state")
 

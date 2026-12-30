@@ -355,6 +355,13 @@ public:
     bool rubbleSolid() const;
     void setRubbleLayer(std::uint32_t layer);
     std::uint32_t rubbleLayer() const;
+    // The scene's rubble comes to rest on what still stands of its destructibles
+    // (Rubble::setFloors): on the slab of a storey, and falls again when the slab goes. Off
+    // by default: rubble falls through what stands, to the ground. While it is on the scene
+    // gives the rubble the tops of the standing blocks when they change, ten times a
+    // second at most. Saved with the scene (`rubbleFloors`) when on.
+    void setRubbleFloors(bool floors);
+    bool rubbleFloors() const { return m_rubbleFloors; }
     // Damage at a point of the world to every Destructible of the scene it reaches
     // (Destructible::damage). Returns how many blocks it broke.
     int damage(const vector3& point, float radius, float amount, Node* by = nullptr);
@@ -931,6 +938,9 @@ private:
     // Appended. What the destructibles that stood were when the rubble was last given its
     // floors (Rubble::setFloors): 0 when it has none.
     std::uint64_t m_rubbleFloorsSeen = 0;
+    // Appended. setRubbleFloors, and the time since the rubble was last given its floors.
+    bool m_rubbleFloors = false;
+    float m_rubbleFloorsSince = 1.0e9f;
 };
 
 } // namespace mh

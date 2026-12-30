@@ -5025,6 +5025,8 @@ bool Editor::saveGraphicsSettingsEditModel()
     graphics.normalMapCompression = m_graphicsNormalMapBc5 ? "bc5" : "bc7";
     graphics.maxTextureSize = m_graphicsMaxTextureSize;
     graphics.platforms = m_graphicsPlatforms;
+    // What project.json has under "platforms" that is no platform's block stays as written.
+    graphics.otherPlatforms = m_library.graphics().otherPlatforms;
     graphics.antiAliasing =
         kAntiAliasingNames[m_graphicsAntiAliasing >= 0 && m_graphicsAntiAliasing < 3 ? m_graphicsAntiAliasing : 0];
     graphics.renderScale = mh::clampRenderScale(m_graphicsRenderScale);
@@ -5309,13 +5311,12 @@ void Editor::drawPlatformGraphicsSettings(const char* platform, const char* titl
     ImGui::PopID();
     if (changed)
     {
-        if (own.empty())
+        // What project.json has there that the editor does not take stays with it.
+        ProjectPlatformGraphics& kept = m_graphicsPlatforms[platform];
+        kept.own = own.empty() ? std::string() : own.dump();
+        if (kept.own.empty() && kept.unread.empty())
         {
             m_graphicsPlatforms.erase(platform);
-        }
-        else
-        {
-            m_graphicsPlatforms[platform].own = own.dump();
         }
         m_graphicsSettingsDirty = true;
     }
@@ -7632,6 +7633,18 @@ void Editor::drawSceneSettingsModal()
                 "game's physics: a character walks up it, a ray stops at it, a box rests on it. Only\n"
                 "where rubble lies 10 cm deep or more; nothing is added anywhere else. Off: rubble is\n"
                 "for the eye only. Saved in this scene.");
+        }
+        bool rubbleFloors = scene().rubbleFloors();
+        if (ImGui::Checkbox("Rests on what still stands##Rubble", &rubbleFloors))
+        {
+            scene().setRubbleFloors(rubbleFloors);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip(
+                "The rubble of this scene's destructibles comes to rest on the blocks that still stand:\n"
+                "on the slab of a storey, and falls again when the slab goes. It heaps on the ground\n"
+                "only. Off: rubble falls through what stands, to the ground. Saved in this scene.");
         }
         if (scene().rubbleSolid())
         {
@@ -10870,11 +10883,14 @@ void Editor::drawLibrarySelectionPreview()
                     drawW = std::max(1.f, side * aspect);
                 }
             }
+            // An image read from a file has its top row first, and so has its texture:
+            // drawn as it is. What the renderer drew (the mesh preview below) is the other
+            // way up, and is turned over.
             ImGui::Image(
                 static_cast<ImTextureID>(thumb.texture),
                 ImVec2(drawW, drawH),
-                ImVec2(0.f, 1.f),
-                ImVec2(1.f, 0.f));
+                ImVec2(0.f, 0.f),
+                ImVec2(1.f, 1.f));
         }
         else
         {
@@ -11325,12 +11341,13 @@ void Editor::drawAssetLibrary()
                 pictureSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - pictureStart).count();
                 if (thumb.texture != 0)
                 {
+                    // The image's first row is its top: drawn as it is.
                     drawList->AddImage(
                         static_cast<ImTextureID>(thumb.texture),
                         thumbMin,
                         thumbMax,
-                        ImVec2(0.f, 1.f),
-                        ImVec2(1.f, 0.f));
+                        ImVec2(0.f, 0.f),
+                        ImVec2(1.f, 1.f));
                     drewThumb = true;
                 }
             }
@@ -13536,8 +13553,61 @@ bool Editor::reimportMeshFiles(const std::string& meshId, std::string* error, bo
             }
             return false;
         }
+        // A mesh the library had somewhere else than where the importer writes it (moved or
+        // renamed since it was brought in, with the content browser or move_file) goes back
+        // there: the scenes and the prefabs name it by that file.
+        const auto keepPlace = [&](const std::string& was, const std::string& cooked) -> std::string {
+            if (was.empty() || cooked.empty())
+            {
+                return cooked;
+            }
+            const auto absolute = [&](const std::string& file) {
+                std::filesystem::path path = pathFromUtf8(file);
+                return (path.is_relative() ? contentDir / path : path).lexically_normal();
+            };
+            const std::filesystem::path wasPath = absolute(was);
+            const std::filesystem::path cookedPath = absolute(cooked);
+            std::error_code ec;
+            const auto key = [](const std::filesystem::path& path) {
+                std::string text = pathToUtf8(path);
+                std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                return text;
+            };
+            if (key(wasPath) == key(cookedPath) || !std::filesystem::is_regular_file(cookedPath, ec))
+            {
+                return cooked;
+            }
+            std::filesystem::create_directories(wasPath.parent_path(), ec);
+            ec.clear();
+            std::filesystem::rename(cookedPath, wasPath, ec);
+            if (ec)
+            {
+                return cooked;
+            }
+            // Its virtualized form is found beside it, by its name.
+            std::filesystem::path cookedVirtual = cookedPath;
+            std::filesystem::path wasVirtual = wasPath;
+            cookedVirtual.replace_extension(".mhvmesh");
+            wasVirtual.replace_extension(".mhvmesh");
+            if (std::filesystem::is_regular_file(cookedVirtual, ec))
+            {
+                std::filesystem::rename(cookedVirtual, wasVirtual, ec);
+            }
+            return was;
+        };
+        for (LibraryPart& part : nextParts)
+        {
+            for (const LibraryPart& had : meshAsset->parts)
+            {
+                if (!part.meshId.empty() && had.meshId == part.meshId)
+                {
+                    part.meshFile = keepPlace(had.meshFile, part.meshFile);
+                    break;
+                }
+            }
+        }
         meshAsset->parts = nextParts;
-        meshAsset->file = imported.meshFile;
+        meshAsset->file = keepPlace(meshAsset->file, imported.meshFile);
         meshAsset->importScale = imported.importScale > 0.f ? imported.importScale : 1.f;
         if (!m_library.save())
         {
@@ -14869,7 +14939,8 @@ bool Editor::openSceneIsDirty()
         scene().indirectBounces() != m_sceneBaselineIndirectBounces ||
         scene().virtualGeometryMemory() != m_sceneBaselineVirtualMemoryMb ||
         scene().virtualGeometryMeshOcclusion() != m_sceneBaselineVirtualMeshOcclusion ||
-        scene().rubbleSolid() != m_sceneBaselineRubbleSolid || scene().rubbleLayer() != m_sceneBaselineRubbleLayer)
+        scene().rubbleSolid() != m_sceneBaselineRubbleSolid || scene().rubbleLayer() != m_sceneBaselineRubbleLayer ||
+        scene().rubbleFloors() != m_sceneBaselineRubbleFloors)
     {
         return true;
     }
@@ -14936,6 +15007,7 @@ void Editor::captureSceneBaseline()
     m_sceneBaselineVirtualMeshOcclusion = scene().virtualGeometryMeshOcclusion();
     m_sceneBaselineRubbleSolid = scene().rubbleSolid();
     m_sceneBaselineRubbleLayer = scene().rubbleLayer();
+    m_sceneBaselineRubbleFloors = scene().rubbleFloors();
     m_sceneBaselineLevelScript = scene().levelScript();
     m_sceneBaselineLevelScriptFields = scene().levelScriptFields();
     m_sceneBaselinePools = scene().scenePoolsJson();
@@ -15090,6 +15162,7 @@ Editor::EditorHistoryState Editor::captureEditorState()
     state.virtualMeshOcclusion = scene().virtualGeometryMeshOcclusion();
     state.rubbleSolid = scene().rubbleSolid();
     state.rubbleLayer = scene().rubbleLayer();
+    state.rubbleFloors = scene().rubbleFloors();
     state.levelScript = scene().levelScript();
     state.levelScriptFields = scene().levelScriptFields();
     state.scenePools = scene().scenePoolsJson();
@@ -15181,7 +15254,7 @@ bool Editor::historySceneSame(const EditorHistoryState& a, const EditorHistorySt
         && sameGrade(a.grade, b.grade) && sameGradeBlend(a.gradeBlend, b.gradeBlend)
         && a.visualStyle == b.visualStyle && a.indirectBounces == b.indirectBounces
         && a.virtualMemoryMb == b.virtualMemoryMb && a.virtualMeshOcclusion == b.virtualMeshOcclusion
-        && a.rubbleSolid == b.rubbleSolid && a.rubbleLayer == b.rubbleLayer
+        && a.rubbleSolid == b.rubbleSolid && a.rubbleLayer == b.rubbleLayer && a.rubbleFloors == b.rubbleFloors
         && a.levelScript == b.levelScript
         && a.levelScriptFields == b.levelScriptFields && a.scenePools == b.scenePools;
 }
@@ -15521,6 +15594,7 @@ void Editor::applyEditorState(const EditorHistoryState& state)
         || live.visualStyle != state.visualStyle || live.indirectBounces != state.indirectBounces
         || live.virtualMemoryMb != state.virtualMemoryMb || live.virtualMeshOcclusion != state.virtualMeshOcclusion
         || live.rubbleSolid != state.rubbleSolid || live.rubbleLayer != state.rubbleLayer
+        || live.rubbleFloors != state.rubbleFloors
         || live.levelScript != state.levelScript
         || live.levelScriptFields != state.levelScriptFields || live.scenePools != state.scenePools)
     {
@@ -15544,6 +15618,7 @@ void Editor::applyEditorState(const EditorHistoryState& state)
         scene().setVirtualGeometryMeshOcclusion(state.virtualMeshOcclusion);
         scene().setRubbleLayer(state.rubbleLayer);
         scene().setRubbleSolid(state.rubbleSolid);
+        scene().setRubbleFloors(state.rubbleFloors);
         scene().setLevelScript(state.levelScript);
         scene().setLevelScriptFields(state.levelScriptFields);
         std::vector<mh::ScenePoolDesc> restored;
@@ -19900,7 +19975,25 @@ void Editor::onEvent(const void* nativeEvent)
 {
     if (m_imgui && nativeEvent)
     {
-        ImGui_ImplSDL2_ProcessEvent(static_cast<const SDL_Event*>(nativeEvent));
+        const SDL_Event* event = static_cast<const SDL_Event*>(nativeEvent);
+        ImGui_ImplSDL2_ProcessEvent(event);
+        if (event->type == SDL_DROPFILE && event->drop.file)
+        {
+            // A file let go of over the window: kept for the panel it was let go of over
+            // (the agent's). Where: the pointer as the system has it now, since the
+            // window is told nothing of it while something is dragged over it.
+            m_droppedFiles.push_back(pathFromUtf8(event->drop.file));
+            int pointerX = 0;
+            int pointerY = 0;
+            int windowX = 0;
+            int windowY = 0;
+            SDL_GetGlobalMouseState(&pointerX, &pointerY);
+            SDL_GetWindowPosition(window().native(), &windowX, &windowY);
+            m_dropX = static_cast<float>(pointerX - windowX);
+            m_dropY = static_cast<float>(pointerY - windowY);
+            // The name is the event's to give away, and whoever takes the event frees it.
+            SDL_free(event->drop.file);
+        }
     }
 }
 

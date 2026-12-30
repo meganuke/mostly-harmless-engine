@@ -9,6 +9,7 @@
 #include "AgentPanel.h"
 #include "AssetUse.h"
 #include "ProjectLibrary.h"
+#include "NativeDialog.h"
 #include "ProjectFileMove.h"
 #include "RemoteDebugLink.h"
 #include "RemoteDebugView.h"
@@ -391,6 +392,25 @@ void testMeshUse()
 
 // ---- A file of the project moved or renamed, and the JSON files that name it (ProjectFileMove).
 
+// What the Mac's own panel is told to let through for each of the editor's dialogs.
+void testMacFileTypes()
+{
+    // A scene or a UI document: the extension has four letters, which the panel would read as
+    // an old file type code and grey every .json out for. It goes by its type identifier.
+    CHECK(macFileTypes("*.json") == "\"public.json\"");
+    // Images: those of three letters as they are, the two of four by their identifiers.
+    CHECK(macFileTypes("*.png *.jpg *.jpeg *.bmp *.tga *.tif *.tiff") ==
+          "\"png\", \"jpg\", \"public.jpeg\", \"bmp\", \"tga\", \"tif\", \"public.tiff\"");
+    CHECK(macFileTypes("*.wav *.ogg") == "\"wav\", \"ogg\"" && macFileTypes("*.efkefc *.efkproj") == "\"efkefc\", \"efkproj\"");
+    CHECK(macFileTypes("*.JSON  *.Png") == "\"public.json\", \"png\"");
+    // One of four letters that has no identifier here cannot be named to the panel: the
+    // dialog shows every file as one that can be chosen, and greys none out by mistake.
+    CHECK(macFileTypes("*.blend *.fbx *.obj *.gltf *.glb").empty() && macFileTypes("*.mpg *.mpeg *.mp4 *.webm").empty());
+    CHECK(macFileTypes("*.mpg *.mpeg *.mp4") == "\"mpg\", \"public.mpeg\", \"mp4\"");
+    // Nothing to filter by, every file, and what cannot be written in the script.
+    CHECK(macFileTypes("").empty() && macFileTypes("*").empty() && macFileTypes("*.*").empty() && macFileTypes("*.a\"b").empty());
+}
+
 void testProjectFileMove()
 {
     namespace fs = std::filesystem;
@@ -515,9 +535,120 @@ void testProjectFileMove()
     // A file nothing names: moved, and nothing is rewritten.
     {
         const ProjectFileMove result = moveProjectFile(root, "tex/other.png", "art/other.png");
-        CHECK(result.ok && result.references == 0 && result.rewritten.empty() && result.alsoMoved.empty() &&
+        CHECK(result.ok && result.moved && result.references == 0 && result.rewritten.empty() && result.alsoMoved.empty() &&
               (result.code == std::vector<std::string>{"Behaviours/Other.cpp"}));
+        CHECK(result.from == "tex/other.png" && result.to == "art/other.png");
     }
+
+    // ---- The folders that are not the project's content, in any case of their letters; the
+    // files the engine opens by a name of its own; and a name that is not text.
+    {
+        write("startup.txt", "scene.json");
+        write("ui/pause.json", "{}");
+        write("ui/fonts/default.fnt", "font");
+        write("locale/en.json", "{}");
+        write("art/note.txt", "note");
+        CHECK(refused("art/other.png", "source/other.png") && refused("art/other.png", "BUILD/other.png") && refused("art/other.png", "behaviours/other.png"));
+        CHECK(refused("SOURCE/stone.tga", "art/stone.tga") && refused("art/other.png", "art/WEB/other.png"));
+        CHECK(refused("startup.txt", "begin.txt") && refused("ui/pause.json", "ui/stop.json") && refused("ui/fonts/default.fnt", "ui/fonts/plain.fnt"));
+        CHECK(refused("locale/en.json", "locale/english.json") && refused("art/note.txt", "startup.txt") && refused("art/note.txt", "Startup.TXT"));
+        const std::string cut = std::string("art/oth\xC3") + ".png";
+        const ProjectFileMove result = moveProjectFile(root, "art/other.png", cut);
+        CHECK(!result.ok && !result.moved && !result.error.empty() && !checkProjectFileMove(root, "art/other.png", cut).empty() && there("art/other.png"));
+        CHECK(!moveProjectFile(root, cut, "art/x.png").moved);
+    }
+
+    // ---- A texture of a project that keeps its textures compressed: the image is no longer
+    // there, only its copies, and the files name it by the image. It moves by the image's
+    // name, or by the name of either copy.
+    {
+        write("tex/gone.png.bc7s.dds", "colour");
+        write("tex/gone.png.bc7l.dds", "data");
+        write("mats.json", "{\"textures\": {\"albedo\": \"tex/gone.png\"}}");
+        CHECK(checkProjectFileMove(root, "tex/gone.png", "art/gone.png").empty());
+        ProjectFileMove result = moveProjectFile(root, "tex/gone.png", "art/gone.png");
+        CHECK(result.ok && result.moved && result.references == 1 && (result.rewritten == std::vector<std::string>{"mats.json"}));
+        CHECK((result.alsoMoved == std::vector<std::string>{"art/gone.png.bc7s.dds", "art/gone.png.bc7l.dds"}) && !there("tex/gone.png.bc7s.dds"));
+        CHECK(read("mats.json") == "{\"textures\": {\"albedo\": \"art/gone.png\"}}" && read("art/gone.png.bc7l.dds") == "data" && !there("art/gone.png"));
+        // By the name of a copy: the image is what is renamed, and both copies go.
+        result = moveProjectFile(root, "art/gone.png.bc7s.dds", "art/back.png.bc7s.dds");
+        CHECK(result.ok && result.from == "art/gone.png" && result.to == "art/back.png" && result.references == 1);
+        CHECK(there("art/back.png.bc7s.dds") && there("art/back.png.bc7l.dds") && !there("art/gone.png.bc7l.dds"));
+        CHECK(read("mats.json") == "{\"textures\": {\"albedo\": \"art/back.png\"}}");
+        // A copy keeps its ending, and no other file takes one.
+        CHECK(refused("art/back.png.bc7s.dds", "art/x.png") && refused("art/back.png.bc7s.dds", "art/x.png.bc7l.dds"));
+        CHECK(refused("art/missing.png", "art/there.png") && refused("art/missing.png.bc7s.dds", "art/there.png.bc7s.dds"));
+    }
+
+    // ---- A puppet is JSON under another ending: it is read for names, renamed where it is,
+    // and not moved to another folder.
+    {
+        write("puppets/face.mhpuppet", "{\"texture\": \"../art/slate.png\", \"name\": \"face\"}");
+        ProjectFileMove result = moveProjectFile(root, "art/slate.png", "art/chalk.png");
+        CHECK(result.ok && std::find(result.rewritten.begin(), result.rewritten.end(), "puppets/face.mhpuppet") != result.rewritten.end());
+        CHECK(read("puppets/face.mhpuppet") == "{\"texture\": \"../art/chalk.png\", \"name\": \"face\"}");
+        CHECK(refused("puppets/face.mhpuppet", "art/face.mhpuppet"));
+        result = moveProjectFile(root, "puppets/face.mhpuppet", "puppets/head.mhpuppet");
+        CHECK(result.ok && there("puppets/head.mhpuppet"));
+    }
+
+    // ---- A name is read as the engine reads it. A font named without its extension, by a
+    // value whose key says it is a font; a bare file name that is found under ui/; and a
+    // string that names a file of the JSON's own folder, which is not the one of the same
+    // path from the project's folder.
+    {
+        write("ui/fonts/title.ttf", "face");
+        write("ui/sheet.png", "sheet");
+        write("ui/hud.json", "{\"widgets\": [{\"font\": \"fonts/title\"}], \"image\": \"sheet.png\"}");
+        // The same text where no key says it is a font: some words, not a name.
+        write("ui/label.json", "{\"text\": \"fonts/title\"}");
+        write("prefabs/card.json", "{\"image\": \"sheet.png\", \"titleFont\": \"ui/fonts/title\", \"font\": \"ui/fonts/title.ttf\"}");
+        ProjectFileMove result = moveProjectFile(root, "ui/fonts/title.ttf", "ui/fonts/head.ttf");
+        CHECK(result.ok && result.references == 3);
+        CHECK(read("ui/hud.json") == "{\"widgets\": [{\"font\": \"fonts/head\"}], \"image\": \"sheet.png\"}");
+        CHECK(read("ui/label.json") == "{\"text\": \"fonts/title\"}");
+        CHECK(read("prefabs/card.json") == "{\"image\": \"sheet.png\", \"titleFont\": \"ui/fonts/head\", \"font\": \"ui/fonts/head.ttf\"}");
+        // Under ui/ still: by its bare name, as before.
+        result = moveProjectFile(root, "ui/sheet.png", "ui/atlas.png");
+        CHECK(result.ok && result.references == 2);
+        CHECK(json::parse(read("ui/hud.json"), nullptr, false)["image"] == "atlas.png" && json::parse(read("prefabs/card.json"), nullptr, false)["image"] == "atlas.png");
+        // Out of ui/: from where each file is, or from the project's folder.
+        result = moveProjectFile(root, "ui/atlas.png", "art/atlas.png");
+        CHECK(result.ok && result.references == 2);
+        CHECK(json::parse(read("ui/hud.json"), nullptr, false)["image"] == "../art/atlas.png" &&
+              json::parse(read("prefabs/card.json"), nullptr, false)["image"] == "art/atlas.png");
+        // Two files of the same path, one from the project's folder and one from a scene's own.
+        write("tex/own.png", "the project's");
+        write("levels/tex/own.png", "the level's");
+        write("levels/four.json", "{\"image\": \"tex/own.png\"}");
+        write("five.json", "{\"image\": \"tex/own.png\"}");
+        result = moveProjectFile(root, "tex/own.png", "tex/theirs.png");
+        CHECK(result.ok && result.references == 1 && (result.rewritten == std::vector<std::string>{"five.json"}));
+        CHECK(read("levels/four.json") == "{\"image\": \"tex/own.png\"}" && read("five.json") == "{\"image\": \"tex/theirs.png\"}" && there("levels/tex/own.png"));
+    }
+
+#ifdef _WIN32
+    // ---- A JSON file of the project that cannot be read now may name the file: nothing is
+    // moved. And one that cannot be written again: the file has moved, that JSON is whole and
+    // still has the old name, nothing is left beside it, and the answer says so.
+    {
+        write("held.json", "{\"image\": \"art/other.png\"}");
+        const fs::path held = root / "held.json";
+        const HANDLE lock = CreateFileW(held.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        CHECK(lock != INVALID_HANDLE_VALUE);
+        ProjectFileMove result = moveProjectFile(root, "art/other.png", "art/another.png");
+        CHECK(!result.ok && !result.moved && result.error.find("held.json") != std::string::npos && there("art/other.png") && !there("art/another.png"));
+        if (lock != INVALID_HANDLE_VALUE)
+        {
+            CloseHandle(lock);
+        }
+        fs::permissions(held, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write, fs::perm_options::remove, ec);
+        result = moveProjectFile(root, "art/other.png", "art/another.png");
+        CHECK(!result.ok && result.moved && result.error.find("held.json") != std::string::npos && there("art/another.png") && !there("art/other.png"));
+        CHECK(read("held.json") == "{\"image\": \"art/other.png\"}" && !there("held.json.moving"));
+        fs::permissions(held, fs::perms::owner_write, fs::perm_options::add, ec);
+    }
+#endif
     fs::remove_all(root, ec);
 }
 
@@ -1017,14 +1148,31 @@ void testRemoteDebugLink()
         reloads = game.count("reload_scene");
         droppedAsked = 0;
         CHECK(link.reloadScene("dropped.json", 150) && link.notAnswering());
-        bool kept = false;
-        CHECK(tickUntil([&]() {
-            kept = kept || (link.reloadQueued && link.reloadQueuedScene == "dropped.json");
-            return game.count("reload_scene") == reloads + 2 && !link.awaitingGame;
-        }));
-        CHECK(kept && !link.reloadQueued && link.connected && link.status == "Reloading dropped.json");
+        // Told twice: the queue it waited in between may be filled and emptied in one tick.
+        CHECK(tickUntil([&]() { return game.count("reload_scene") == reloads + 2 && !link.awaitingGame; }));
+        CHECK(droppedAsked == 2 && !link.reloadQueued && link.connected && link.status == "Reloading dropped.json");
         link.gameCameBack = false;
         link.takeAnswer(asked, answer);
+        // One the game's port gives up while a later one waits to be told: the later one is
+        // of a scene saved since, and it is the one the game reads.
+        reloads = game.count("reload_scene");
+        droppedAsked = 0;
+        CHECK(link.reloadScene("dropped.json", 150) && link.notAnswering());
+        CHECK(link.reloadScene("newer.json") && link.reloadQueued && link.reloadQueuedScene == "newer.json");
+        CHECK(tickUntil([&]() { return game.count("reload_scene") == reloads + 2 && !link.awaitingGame; }));
+        CHECK(!link.reloadQueued && link.connected && link.status == "Reloading newer.json" && droppedAsked == 1);
+        link.gameCameBack = false;
+        link.takeAnswer(asked, answer);
+        // A request made with no time left, when the answer to a posted one has come and is
+        // not read yet: that answer is read, the request is sent all the same, and the
+        // connection is not closed for it.
+        CHECK(link.post(stats));
+        sleepFor(150);
+        CHECK(!link.request({{"type", "frame"}}, response, error, 0) && error == "debug_timeout" && link.connected && link.awaitingGame);
+        CHECK(link.takeAnswer(asked, answer) && asked == stats);
+        CHECK(waitForGame(link));
+        CHECK(link.takeAnswer(asked, answer) && asked.value("type", std::string()) == "frame" && answer.value("type", std::string()) == "frame");
+        link.gameCameBack = false;
         // One asked for while the game reads another: kept, without a wait, and told when
         // the game is back.
         slowPing = true;
@@ -1365,6 +1513,42 @@ void testHarness()
     keepPicture(ui, "harness");
 }
 
+// What a word of the conversation names, for a click that opens it.
+void testAgentPathNamed()
+{
+    namespace fs = std::filesystem;
+    const fs::path project = g_project / "named";
+    std::error_code ec;
+    fs::create_directories(project / "src" / "deep folder", ec);
+    {
+        std::ofstream(project / "src" / "main.cpp") << "int main() {}";
+        std::ofstream(project / "scene.json") << "{}";
+        std::ofstream(project / "src" / "deep folder" / "a b.txt") << "x";
+    }
+    const auto named = [&](const char* word) { return agentPathNamed(word, project); };
+    const fs::path main = (project / "src" / "main.cpp").lexically_normal();
+    // From the project's folder, with either slash, and from a disk's root.
+    CHECK(named("src/main.cpp") == main && named("src\\main.cpp") == main && named(main.u8string().c_str()) == main);
+    CHECK(named("scene.json") == (project / "scene.json").lexically_normal() && named("src/") == (project / "src").lexically_normal());
+    // The marks round it, a line after it, a link of Markdown, an address of a file.
+    CHECK(named("`src/main.cpp`,") == main && named("(src/main.cpp)") == main && named("\"src/main.cpp\".") == main && named("**src/main.cpp**") == main);
+    CHECK(named("src/main.cpp:42") == main && named("src/main.cpp:42:7") == main && named("src/main.cpp#L42") == main && named("src/main.cpp(42)") == main);
+    CHECK(named("[the source](src/main.cpp)") == main && named("[main.cpp](src/main.cpp):") == main);
+    {
+        std::string address = "file:///" + (project / "src" / "deep folder" / "a b.txt").generic_u8string();
+        for (std::size_t at = address.find(' '); at != std::string::npos; at = address.find(' '))
+        {
+            address.replace(at, 1, "%20");
+        }
+        CHECK(agentPathNamed(address, project) == (project / "src" / "deep folder" / "a b.txt").lexically_normal());
+    }
+    // What is not there, what is no path, an address of another kind, and a name with no project to look in.
+    CHECK(named("src/other.cpp").empty() && named("main").empty() && named("src").empty() && named("").empty() && named(".").empty());
+    CHECK(named("https://example.com/src/main.cpp").empty() && named("12:30").empty() && named("...").empty());
+    CHECK(agentPathNamed("src/main.cpp", fs::path()).empty() && agentPathNamed(std::string("src/ma\xC3"), project).empty());
+    fs::remove_all(project, ec);
+}
+
 // ---- The agent panel (AgentPanel), with the simulated agent of AgentTests.
 
 template <typename Until>
@@ -1469,6 +1653,24 @@ void testAgentPanel()
     CHECK(reachable(ui.find("Tell it what is selected", "Agent"), window));
     CHECK(reachable(ui.find("Stop agent", "Agent"), window));
     keepPicture(ui, "agent-1-conversation");
+    // The field and the button beside it have round corners: at a corner of each the
+    // window shows through, and a little way in it is the field, or the button.
+    {
+        const std::vector<std::uint8_t> picture = ui.picture();
+        const Pixel ground = pixelAt(picture, ui.width(), static_cast<int>(window->min.x) + 4, static_cast<int>(window->max.y) - 30);
+        for (const char* label : {"##prompt", "Send"})
+        {
+            const UiHarness::Item* item = ui.find(label, "Agent");
+            CHECK(item != nullptr);
+            if (item)
+            {
+                const Pixel corner = pixelAt(picture, ui.width(), static_cast<int>(item->min.x), static_cast<int>(item->min.y));
+                const Pixel inside = pixelAt(picture, ui.width(), static_cast<int>(item->min.x) + 9, static_cast<int>(item->min.y) + 9);
+                CHECK(corner.r == ground.r && corner.g == ground.g && corner.b == ground.b);
+                CHECK(inside.r != ground.r || inside.g != ground.g || inside.b != ground.b);
+            }
+        }
+    }
 
     // Written in the field and sent with Enter, as the user does.
     if (const UiHarness::Item* prompt = ui.find("##prompt", "Agent"))
@@ -1542,6 +1744,307 @@ void testAgentPanel()
         CHECK(panel.client().state() == AgentClient::State::Ready);
     }
     panelWidth = 470.f;
+
+    // What the agent wrote last, and the run of text it is drawn as: the last of the window.
+    const auto lastAgentText = [&]() {
+        const std::vector<AgentClient::Item>& items = panel.client().items();
+        for (auto it = items.rbegin(); it != items.rend(); ++it)
+        {
+            if (it->kind == AgentClient::Item::Kind::Agent)
+            {
+                return it->text;
+            }
+        }
+        return std::string();
+    };
+    const auto runs = [&]() { return ui.findAll("##text", "Agent"); };
+    const auto answered = [&](const std::string& words) {
+        return drawUntil(ui, [&]() { return settled() && lastAgentText() == words; });
+    };
+    const auto write = [&](const char* words) {
+        ui.type(words);
+    };
+
+    // ---- Enter sends. With Shift or Ctrl it begins a new line; and on a Mac, where the
+    // interface has Ctrl and the system's key the other way round, with either of those two.
+    if (const UiHarness::Item* prompt = ui.find("##prompt", "Agent"))
+    {
+        ui.click(*prompt);
+        write("one");
+        ui.press(ImGuiKey_Enter, ImGuiMod_Shift);
+        CHECK(panel.written() == "one\n" && panel.client().state() == AgentClient::State::Ready);
+        write("two");
+        ui.press(ImGuiKey_Enter);
+        CHECK(answered("echo: one\ntwo") && panel.written().empty());
+        write("a");
+        ui.press(ImGuiKey_Enter, ImGuiMod_Ctrl);
+        write("b");
+        CHECK(panel.written() == "a\nb");
+        ui.press(ImGuiKey_Enter);
+        CHECK(answered("echo: a\nb"));
+        ui.asMac(true);
+        write("c");
+        ui.press(ImGuiKey_Enter, ImGuiMod_Ctrl);
+        write("d");
+        ui.press(ImGuiKey_Enter, ImGuiMod_Super);
+        write("e");
+        CHECK(panel.written() == "c\nd\ne");
+        ui.press(ImGuiKey_Enter);
+        CHECK(answered("echo: c\nd\ne"));
+        ui.asMac(false);
+    }
+    else
+    {
+        CHECK(false);
+    }
+
+    // ---- The conversation's text is selected with the pointer and copied.
+    panel.submit(context, "alpha beta");
+    CHECK(answered("echo: alpha beta"));
+    ui.frames(3);
+    {
+        const std::vector<const UiHarness::Item*> all = runs();
+        CHECK(all.size() >= 2);
+        if (all.size() >= 2)
+        {
+            const UiHarness::Item answer = *all.back();
+            const UiHarness::Item asked = *all[all.size() - 2];
+            const float y = answer.middle().y;
+            const auto across = [](const char* words) { return ImGui::CalcTextSize(words).x; };
+            // All of the answer, from its first letter to after its last.
+            ui.drag(ImVec2(answer.min.x + 1.f, y), ImVec2(answer.min.x + across("echo: alpha beta") + 3.f, y));
+            CHECK(panel.selectedText() == "echo: alpha beta");
+            keepPicture(ui, "agent-5-selected");
+            // A part of it, and backwards.
+            ui.drag(ImVec2(answer.min.x + across("echo: ") + 1.f, y), ImVec2(answer.min.x + across("echo: alpha") + 1.f, y));
+            CHECK(panel.selectedText() == "alpha");
+            ui.drag(ImVec2(answer.min.x + across("echo: alpha") + 1.f, y), ImVec2(answer.min.x + across("echo: ") + 1.f, y));
+            CHECK(panel.selectedText() == "alpha");
+            // From the user's words to the agent's: two pieces of the conversation, with a line between them.
+            ui.drag(ImVec2(asked.min.x + 1.f, asked.middle().y), ImVec2(answer.min.x + across("echo: alpha beta") + 3.f, y));
+            CHECK(panel.selectedText() == "alpha beta\n\necho: alpha beta");
+            // A word, by pressing twice on it; and Copy takes it.
+            ui.doubleClick(ImVec2(answer.min.x + across("echo: alpha b") + 1.f, y));
+            CHECK(panel.selectedText() == "beta");
+            ui.press(ImGuiKey_C, ImGuiMod_Ctrl);
+            ui.frames(2);
+            CHECK(ui.clipboard() == "beta");
+            // One press on the text: nothing is selected any more. And Escape lets go of what is.
+            ui.click(ImVec2(answer.min.x + across("echo: al") + 1.f, y));
+            CHECK(panel.selectedText().empty());
+            ui.doubleClick(ImVec2(answer.min.x + across("echo: alpha b") + 1.f, y));
+            CHECK(panel.selectedText() == "beta");
+            ui.press(ImGuiKey_Escape);
+            CHECK(panel.selectedText().empty());
+            // And the field takes what is written after all of it.
+            if (const UiHarness::Item* prompt = ui.find("##prompt", "Agent"))
+            {
+                ui.click(*prompt);
+                write("x");
+                CHECK(panel.written() == "x");
+                ui.press(ImGuiKey_Backspace);
+            }
+        }
+    }
+
+    // ---- A file the conversation names is opened by a click on its name with Ctrl held.
+    {
+        std::error_code made;
+        std::filesystem::create_directories(g_project / "notes", made);
+        std::ofstream(g_project / "notes" / "readme.md") << "read me";
+        std::vector<std::filesystem::path> opened;
+        context.openPath = [&](const std::filesystem::path& path) { opened.push_back(path); };
+        panel.submit(context, "see notes/readme.md and nothing.txt now");
+        CHECK(answered("echo: see notes/readme.md and nothing.txt now"));
+        ui.frames(3);
+        const std::vector<const UiHarness::Item*> all = runs();
+        CHECK(!all.empty());
+        if (!all.empty())
+        {
+            const UiHarness::Item answer = *all.back();
+            const float y = answer.middle().y;
+            const ImVec2 onName(answer.min.x + ImGui::CalcTextSize("echo: see notes/re").x, y);
+            const ImVec2 onNothing(answer.min.x + ImGui::CalcTextSize("echo: see notes/readme.md and noth").x, y);
+            // Without the key it is text as any other.
+            ui.click(onName);
+            CHECK(opened.empty());
+            ui.click(onName, ImGuiMod_Ctrl);
+            CHECK(opened.size() == 1 && opened[0] == (g_project / "notes" / "readme.md").lexically_normal() && panel.selectedText().empty());
+            // A name of nothing that is there opens nothing.
+            ui.click(onNothing, ImGuiMod_Ctrl);
+            CHECK(opened.size() == 1);
+            // On a Mac the key is the system's own.
+            ui.asMac(true);
+            ui.click(onName, ImGuiMod_Super);
+            CHECK(opened.size() == 2);
+            ui.asMac(false);
+        }
+        context.openPath = nullptr;
+    }
+
+    // ---- Files go with a message: let go of over the window, or chosen with the button.
+    {
+        const std::filesystem::path shot = g_project / "shot one.png";
+        const std::filesystem::path notes = g_project / "notes" / "readme.md";
+        {
+            std::ofstream out(shot, std::ios::binary);
+            out << "\x89PNG-not a real picture";
+        }
+        window = ui.findWindow("Agent");
+        const ImVec2 over = window ? window->middle() : ImVec2(100.f, 100.f);
+        const auto letGo = [&](const std::filesystem::path& file, const ImVec2& where) {
+            context.droppedFiles = {file};
+            context.dropX = where.x;
+            context.dropY = where.y;
+            ui.frames(1);
+            context.droppedFiles.clear();
+            ui.frames(2);
+        };
+        // Not over the panel: not its file. A folder is none either.
+        letGo(shot, ImVec2(900.f, 400.f));
+        CHECK(panel.attached().empty());
+        letGo(g_project, over);
+        CHECK(panel.attached().empty());
+        letGo(shot, over);
+        CHECK(panel.attached().size() == 1 && panel.attached()[0].file == shot);
+        // The same again is the same file once.
+        letGo(shot, over);
+        CHECK(panel.attached().size() == 1);
+        // The button asks for one.
+        CHECK(ui.find("+##attach", "Agent") == nullptr);
+        context.pickFile = [&](std::filesystem::path& file) {
+            file = notes;
+            return true;
+        };
+        ui.frames(2);
+        if (const UiHarness::Item* add = ui.find("+##attach", "Agent"))
+        {
+            ui.click(*add);
+            CHECK(panel.attached().size() == 2);
+        }
+        else
+        {
+            CHECK(false);
+        }
+        window = ui.findWindow("Agent");
+        CHECK(reachable(ui.find("##prompt", "Agent"), window) && reachable(ui.find("Send", "Agent"), window) &&
+              reachable(ui.find("Tell it what is selected", "Agent"), window));
+        CHECK(ui.findAll("x##file", "Agent").size() == 2);
+        keepPicture(ui, "agent-6-files");
+        // One is taken out by its cross.
+        if (const UiHarness::Item* cross = ui.find("x##file", "Agent"))
+        {
+            ui.click(*cross);
+            CHECK(panel.attached().size() == 1 && panel.attached()[0].file == notes);
+        }
+        letGo(shot, over);
+        CHECK(panel.attached().size() == 2);
+        // Sent with the words. This agent takes no pictures: each goes as a link to its file.
+        if (const UiHarness::Item* prompt = ui.find("##prompt", "Agent"))
+        {
+            ui.click(*prompt);
+            write("files");
+            ui.press(ImGuiKey_Enter);
+            CHECK(drawUntil(ui, [&]() { return settled() && lastAgentText().find("pieces [link") != std::string::npos; }));
+            CHECK(lastAgentText().find("[link readme.md - file:///") != std::string::npos &&
+                  lastAgentText().find("[link shot one.png image/png file:///") != std::string::npos);
+            CHECK(panel.attached().empty() && panel.written().empty());
+            const std::vector<AgentClient::Item>& items = panel.client().items();
+            bool told = false;
+            for (const AgentClient::Item& item : items)
+            {
+                told = told || (item.kind == AgentClient::Item::Kind::User && item.text == "files" &&
+                                item.attached == std::vector<std::string>{"readme.md", "shot one.png"});
+            }
+            CHECK(told);
+            ui.frames(3);
+            keepPicture(ui, "agent-7-files-sent");
+        }
+        context.pickFile = nullptr;
+    }
+
+    // ---- While the agent answers, what is sent waits in a queue and goes when the turn ends.
+    if (const UiHarness::Item* prompt = ui.find("##prompt", "Agent"))
+    {
+        ui.click(*prompt);
+        write("wait");
+        ui.press(ImGuiKey_Enter);
+        CHECK(drawUntil(ui, [&]() { return panel.client().state() == AgentClient::State::Working; }));
+        ui.frames(3);
+        window = ui.findWindow("Agent");
+        CHECK(reachable(ui.find("Queue", "Agent"), window) && reachable(ui.find("Stop", "Agent"), window) && ui.find("Send", "Agent") == nullptr);
+        CHECK(panel.queued() == 0);
+        write("first in line");
+        ui.press(ImGuiKey_Enter);
+        CHECK(panel.queued() == 1 && panel.written().empty() && panel.client().state() == AgentClient::State::Working);
+        write("to take out");
+        if (const UiHarness::Item* queue = ui.find("Queue", "Agent"))
+        {
+            ui.click(*queue);
+            // The field has the keys again a frame after the button is let go.
+            ui.frames(2);
+        }
+        CHECK(panel.queued() == 2);
+        write("second in line");
+        ui.press(ImGuiKey_Enter);
+        CHECK(panel.queued() == 3);
+        ui.frames(2);
+        window = ui.findWindow("Agent");
+        CHECK(reachable(ui.find("##prompt", "Agent"), window) && reachable(ui.find("Tell it what is selected", "Agent"), window));
+        CHECK(ui.findAll("x##queued", "Agent").size() == 3);
+        keepPicture(ui, "agent-8-queue");
+        // The second is taken out by its cross.
+        {
+            const std::vector<const UiHarness::Item*> crosses = ui.findAll("x##queued", "Agent");
+            if (crosses.size() == 3)
+            {
+                ui.click(*crosses[1]);
+            }
+            CHECK(panel.queued() == 2);
+        }
+        // The turn is stopped: the first of the queue goes, and when that turn ends the next.
+        const std::size_t before = panel.client().items().size();
+        if (const UiHarness::Item* stop = ui.find("Stop", "Agent"))
+        {
+            ui.click(*stop);
+        }
+        CHECK(drawUntil(ui, [&]() { return panel.queued() == 0 && settled() && lastAgentText() == "echo: second in line"; }));
+        {
+            std::vector<std::string> said;
+            const std::vector<AgentClient::Item>& items = panel.client().items();
+            for (std::size_t index = before; index < items.size(); ++index)
+            {
+                if (items[index].kind == AgentClient::Item::Kind::User || items[index].kind == AgentClient::Item::Kind::Agent)
+                {
+                    said.push_back(items[index].text);
+                }
+            }
+            const std::vector<std::string> expected{"first in line", "echo: first in line", "second in line", "echo: second in line"};
+            CHECK(said.size() >= 4 && std::vector<std::string>(said.end() - 4, said.end()) == expected);
+        }
+        CHECK(panel.client().state() == AgentClient::State::Ready && ui.find("Send", "Agent") != nullptr && ui.find("Queue", "Agent") == nullptr);
+
+        // The agent's program ends while messages wait: they are back in the field, before
+        // what was being written, to be sent again. (Stop left the keys with the field.)
+        ui.frames(2);
+        write("wait");
+        ui.press(ImGuiKey_Enter);
+        CHECK(drawUntil(ui, [&]() { return panel.client().state() == AgentClient::State::Working; }));
+        write("kept one");
+        ui.press(ImGuiKey_Enter);
+        write("kept two");
+        ui.press(ImGuiKey_Enter);
+        write("being written");
+        CHECK(panel.queued() == 2 && panel.written() == "being written");
+        panel.client().stop();
+        ui.frames(3);
+        CHECK(panel.queued() == 0 && panel.written() == "kept one\n\nkept two\n\nbeing written");
+        CHECK(panel.client().state() == AgentClient::State::Stopped);
+    }
+    else
+    {
+        CHECK(false);
+    }
 
     // The Agents window. An agent another editor added to the file since it was read is
     // there when the window is opened, and a name written with blanks round it is kept
@@ -1659,9 +2162,11 @@ int runTests(const std::vector<std::string>& arguments)
 
     testMaterialUse();
     testMeshUse();
+    testMacFileTypes();
     testProjectFileMove();
     testRemoteDebugLink();
     testHarness();
+    testAgentPathNamed();
     testAgentPanel();
 
     std::filesystem::remove_all(g_project.parent_path(), ec);

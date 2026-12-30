@@ -38,9 +38,11 @@ When the editor loads a scene it opens the document named by the scene's `uiFile
 
 - `file` and `to` are paths from the project folder. The folder of `to` has to be there, and the name keeps its extension.
 - An image takes its compressed copies with it, and a mesh its virtualized form.
-- Save the scene first: the library and the open scene are read again from disk, and with unsaved changes the call answers `scene_dirty`.
-- A JSON file (a scene, a prefab, a UI document) is renamed in its folder but not moved to another: it names its own files from where it is.
-- `project.json`, `input.json` and the project's `scene.json` stay where they are, and so does what is in `Source`, `Build` and `Behaviours`.
+- A texture of a project that keeps its textures compressed has no image any more, only its copies (`stone.png.bc7s.dds`). Name the image (`Content/stone.png`) as the scenes do, and the texture moves with both copies.
+- Save the scene first: the library and the open scene are read again from disk, and with unsaved changes the call answers `scene_dirty`. The UI document that was open stays open.
+- A JSON file (a scene, a prefab, a UI document, a puppet) is renamed in its folder but not moved to another: it names its own files from where it is.
+- The files the engine opens by a name of its own stay where they are: `project.json`, `input.json`, the project's `scene.json` and `startup.txt`, `ui/pause.json`, the fonts `ui/fonts/DejaVuSans.ttf` and `ui/fonts/default.fnt`, and what is under `locale/` and `shaders/`. So does what is in `Source`, `Build` and `Behaviours`.
+- `move_refused` means nothing was changed. `move_failed` means the file did move and something after it went wrong; the message says what is left to do.
 - The answer's `code` lists the sources under `Behaviours` that still have the old path in a string. Change them and compile.
 
 In the editor the same is in View → Content browser: a right click on a file has Rename and Move to, and a file dragged onto a folder of the tree goes there. The content browser shows each image with its picture.

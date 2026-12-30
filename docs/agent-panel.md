@@ -53,7 +53,9 @@ View → Agent shows the panel. The first time it goes beside the Inspector; whe
 
 - **The agent and Start.** The list at the top chooses the agent that Start runs. Writing a message while no agent runs starts the chosen one, and the message goes to it when it is ready. "Stop agent" ends the agent's program; the conversation stays to be read, and Start begins a new one.
 - **Options.** Under the agent's name are the options the agent offers for the session, such as its mode, its model and how much it thinks: a list each, or a switch. They are the agent's, so they differ from one agent to another.
-- **Writing.** Enter sends, and Ctrl+Enter begins a new line. While the agent answers, the button is Stop, which asks it to stop what it is doing and keeps the agent. A message that begins with `/` lists the agent's commands that begin the same way.
+- **Writing.** Enter sends. Shift+Enter and Ctrl+Enter begin a new line; on a Mac, Cmd+Enter and Ctrl+Enter do. A message that begins with `/` lists the agent's commands that begin the same way.
+- **While the agent answers.** The buttons are Queue and Stop. A message sent then, with Enter or with Queue, waits in a queue shown over the field, and goes by itself when the agent ends its turn, one message a turn, in the order they were sent. The cross beside a message takes it out. Stop asks the agent to stop what it is doing and keeps the agent; the turn then ends, and the next message of the queue goes. If the agent's program ends while messages wait, they are put back in the field, before what was being written.
+- **Files.** A file let go of over the panel, or chosen with the `+` button, goes with the next message: its name is shown over the field, with a cross that takes it out, and up to eight go with one message. A picture (PNG, JPEG, GIF, WebP, up to 3.75 MB) is given whole to an agent that says it takes pictures. Any other file, a larger picture, and every file for an agent that does not take pictures, goes as a link to the file, which the agent reads by itself.
 - **"Tell it what is selected".** With it on, a message goes with a line that says which scene is open and which node is selected, marked as context and not as a request. The line is not shown in the conversation. A message that begins with `/` goes without it: a command has to open its message.
 - **Tokens.** Once the agent tells, the bottom right shows how much of its context the session uses.
 
@@ -62,6 +64,13 @@ View → Agent shows the panel. The first time it goes beside the Inspector; whe
 - The project's folder, where its program starts and its session works.
 - The editor's MCP server, the same one the project's `.mcp.json` names, on the port this editor listens on. The panel says so when the session has no tools of the editor's, and why: the editor's MCP server is off, `tools/mh_editor_mcp` of the engine's folder is not found, or `uv` is not found in `PATH`. `uv` is looked for in the editor's `PATH` and given to the agent by its whole path, so an agent whose own `PATH` is set in its Environment needs no `uv` there.
 - None of the editor's files and no terminal: the agent reads, writes and runs with its own tools.
+
+### The conversation's text
+
+- The text of the conversation is selected with the pointer: a drag selects from where the button went down to where it is, across paragraphs and across pieces of the conversation, and a double click selects a word. Ctrl+C copies what is selected, and so does "Copy what is selected" in the menu of the right button; "Copy" there copies the whole piece. One press on the text, or Escape, lets go of the selection.
+- What is copied is the text as it is drawn, a line for each paragraph, with the mark of a list's entry, of a heading and of a block of code put back.
+- A file or a folder the text names is opened by a click on its name with Ctrl held (Cmd on a Mac): the name is underlined while the pointer is on it. A name is a word with a `.` or a slash in it that is a file or a folder that is there, from the project's folder or from a disk's root. The marks round it do not count (quotes, brackets, a full stop), nor a line after it (`a.cpp:42`, `a.cpp#L42`); of a Markdown link it is what is between the round brackets, and a `file://` address is its path.
+- What is opened is opened with the program the system has for it when it is something to read or to look at: text, code, a picture, a sound, a film, a model. A folder is shown in the file manager. Anything else, a program or a script among them, is shown in its folder and not started.
 
 ### The conversation
 
@@ -176,7 +185,8 @@ What it keeps, with `revision()` going up at every change:
 
 | Call | What it does |
 | --- | --- |
-| `prompt(text, error, note)` | Sends the user's text. Only when `Ready`. `note` goes to the agent before the text, as a piece of its own, and is not kept among the items. A text that begins with `/` is a command and goes without the note. |
+| `prompt(text, error, note, files)` | Sends the user's text. Only when `Ready`. `note` goes to the agent before the text, as a piece of its own, and is not kept among the items. A text that begins with `/` is a command and goes without the note. `files` go after the text: a picture as an `image` block (base64, with its `mimeType` and the file's address) when `takesImages()` and it is no larger than `kMostImageBytes`, any other file as a `resource_link`. With files the text may be empty. A file that is not there stops the message: nothing of it is kept or sent. The `User` item keeps the files' names in `attached`. |
+| `takesImages()` | Whether the agent said, in its answer to `initialize`, that it takes pictures in a prompt (`agentCapabilities.promptCapabilities.image`). |
 | `cancel()` | Sends `session/cancel`, answers every permission the agent waits for as cancelled and marks the tools that were running as cancelled. The state stays `Working` until the agent ends the turn; what it still tells of a tool is taken. |
 | `answerPermission(key, choice)` | The user's answer: one of the permission's choices. |
 | `setOption(id, value)`, `setSwitch(id, on)` | Ask the agent to change an option. `options()` changes when the agent answers with the whole list. |
@@ -215,10 +225,14 @@ When the program ends:
 
 `AgentPanel` owns the client and the settings and draws two windows, "Agent" and "Agents". The editor calls `draw(context)` once a frame whether the panel is shown or not, which is also where the client's `update()` is called.
 
-`AgentPanelContext` is what the editor tells it: the project's folder, the editor's version, the line about the selection, the font of the conversation, and a function that gives the MCP servers of a session when an agent is started.
+`AgentPanelContext` is what the editor tells it: the project's folder, the editor's version, the line about the selection, the font of the conversation, a function that gives the MCP servers of a session when an agent is started, the files let go of over the editor's window in the frame and where, a function that asks the user for a file (`pickFile`) and one that opens a file or a folder the conversation names (`openPath`). Without `pickFile` the panel has no `+` button, and without `openPath` a name is no more than text.
 
 - `load` and `save` read and write the user's agents; the editor sets them to the `agents.json` file. The panel reads the file again when the Agents window is opened and before every write, and writes what `mergeAgentSettings` gives: the file may have been written by another editor that is open. What it takes as last written is what a reading of the file gives back, so an agent added empty, which has no command yet and is not read from the file, stays in the window until it has one.
 - A message sent while no agent runs starts the chosen agent and waits in the panel until the state is `Ready`. If the agent does not start, the message goes back to the field.
+- A message sent while the state is `Working` goes to the queue (`queued()`), and `sendQueued` sends the first of it in the frame the state is `Ready` again. With the state `Stopped` or `Failed` the queue goes back to the field.
+- A text put in the field from outside it (`setWritten`) makes the field anew: a field that is being written in keeps its own text, and would write it over what was put.
+- Each text of the conversation is a run (`TextRuns`): laid out in lines as the interface wraps a text, with a button of no look over it that takes the press, so that a drag selects and does not move the window. A place in the text is a piece of the conversation, a run of it and a byte of the run (`TextSpot`), and what is selected is from one place to another. The letters of a run are only there while it is drawn, so what is selected is gathered as the runs are drawn (`selectedText()`), and a Copy is taken a frame after it is asked for, with the selected pieces that are off the window drawn for it.
+- `agentPathNamed(word, project)` gives the file or the folder a word names, or nothing. The disk is asked once for each word the pointer comes to with the key held.
 - A piece of the conversation that is off the window and has not changed keeps its height and is not laid out again.
 - The conversation stays at its end while the user is there, and is brought to it by a message sent and by a change of state.
 
@@ -229,4 +243,7 @@ When the program ends:
 - `setUpAgentPanel` runs once, after the interface is made. It sets the panel's `load` and `save`, and adds a second font, DejaVu Sans at 15 pixels, for the conversation: the interface's own font has only Latin-1, and an agent writes arrows, dashes and ticks. The font is the player's `ui/fonts/DejaVuSans.ttf`, looked for beside the game the editor packages and in the engine's `Content` folder. Without the file the conversation uses the interface's font.
 - `agentSelectionNote` writes the line about the open scene and the selected node, with the node's path as the MCP tools take it.
 - `agentMcpServers` gives the editor's server as `.mcp.json` does (`uv run --directory <engine>/tools/mh_editor_mcp python -m mh_editor_mcp`, with `MH_EDITOR_HOST` and `MH_EDITOR_PORT`), `uv` by the whole path it has in the editor's `PATH`, or says why not.
+- `Editor::onEvent` keeps the files let go of over the editor's window (`SDL_DROPFILE`) with where the pointer was, and `drawAgentPanel` gives them to the panel, which takes those let go of over its own window. No other window of the editor takes a file that way.
+- `pickFile` is the system's dialog for any file (`openAnyFileDialog`), with pictures offered first.
+- `openPath` is `openNamedPath`: the program the system has for the file when its extension is one of those that are read or looked at, the file manager for a folder, and the file shown in its folder for anything else.
 - The panel is closed with the editor: `onShutDown` stops the agent before the interface is taken down.

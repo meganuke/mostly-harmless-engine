@@ -117,7 +117,17 @@ std::string trimmedAgentText(const std::string& text)
 
 bool sameAgent(const AgentProfile& a, const AgentProfile& b)
 {
-    return a.name == b.name && a.command == b.command && a.arguments == b.arguments && a.environment == b.environment;
+    if (a.name != b.name || a.command != b.command || a.arguments != b.arguments || a.environment.size() != b.environment.size())
+    {
+        return false;
+    }
+    // The variables in any order: the file gives them back by name, whatever order they
+    // were written in.
+    auto mine = a.environment;
+    auto theirs = b.environment;
+    std::sort(mine.begin(), mine.end());
+    std::sort(theirs.begin(), theirs.end());
+    return mine == theirs;
 }
 
 AgentSettings mergeAgentSettings(const AgentSettings& base, const AgentSettings& mine, const AgentSettings& theirs)

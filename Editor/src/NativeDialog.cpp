@@ -162,24 +162,9 @@ bool linuxFileDialog(
         script += " with prompt " + quoted(title ? title : "");
         if (kind == DialogKind::Open && patterns && patterns[0] != '\0')
         {
-            // "*.png *.jpg" becomes {"png", "jpg"}.
-            std::string types;
-            std::string word;
-            const std::string all = std::string(patterns) + " ";
-            for (const char c : all)
-            {
-                if (c != ' ')
-                {
-                    word += c;
-                    continue;
-                }
-                const std::size_t dot = word.rfind('.');
-                if (dot != std::string::npos && dot + 1 < word.size())
-                {
-                    types += (types.empty() ? "" : ", ") + quoted(word.substr(dot + 1));
-                }
-                word.clear();
-            }
+            // "*.png *.json" becomes {"png", "public.json"}: an extension of four letters goes
+            // by its type identifier, or the panel greys out the files that have it.
+            const std::string types = macFileTypes(patterns);
             if (!types.empty())
             {
                 script += " of type {" + types + "}";
@@ -334,6 +319,52 @@ bool openImageFileDialog(std::filesystem::path& outPath)
         DialogKind::Open, "Select texture", "Images", "*.png *.jpg *.jpeg *.bmp *.tga *.tif *.tiff", {}, outPath);
 #else
     (void)outPath;
+    return false;
+#endif
+}
+
+bool openAnyFileDialog(std::filesystem::path& outPath)
+{
+#ifdef _WIN32
+    wchar_t file[MAX_PATH]{};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFilter = L"Pictures (*.png;*.jpg;*.jpeg;*.gif;*.webp)\0*.png;*.jpg;*.jpeg;*.gif;*.webp\0All files (*.*)\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    ofn.lpstrTitle = L"Send a file with the message";
+    if (!GetOpenFileNameW(&ofn))
+    {
+        return false;
+    }
+    outPath = std::filesystem::path(file);
+    return true;
+#elif defined(__linux__) || defined(__APPLE__)
+    // Every file can be chosen: no filter.
+    return linuxFileDialog(DialogKind::Open, "Send a file with the message", "", "", {}, outPath);
+#else
+    (void)outPath;
+    return false;
+#endif
+}
+
+bool openFolderInFileManager(const std::filesystem::path& folder)
+{
+    std::error_code ec;
+    if (folder.empty() || !std::filesystem::is_directory(folder, ec))
+    {
+        return false;
+    }
+#ifdef _WIN32
+    const std::wstring wide = folder.wstring();
+    const HINSTANCE result = ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<intptr_t>(result) > 32;
+#elif defined(__APPLE__)
+    return startDetached({"open", folder.string()});
+#elif defined(__linux__)
+    return startDetached({"xdg-open", folder.string()});
+#else
     return false;
 #endif
 }
