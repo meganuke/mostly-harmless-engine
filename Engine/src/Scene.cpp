@@ -4195,6 +4195,10 @@ MH_SCENE_NOINLINE bool loadVehicleObject(
     {
         vehicle->setCenterOfMass(value);
     }
+    if (const auto keep = json.find("keepInertia"); keep != json.end() && keep->is_boolean())
+    {
+        vehicle->setKeepInertia(keep->get<bool>());
+    }
     Vehicle::WheelCast cast = vehicle->wheelCast();
     if (json.contains("wheelCast") && json["wheelCast"].is_string() &&
         !Vehicle::wheelCastFromName(toLower(json["wheelCast"].get<std::string>()).c_str(), cast))
@@ -7399,6 +7403,11 @@ nlohmann::json writeNodeObject(
         json["antiRoll"] = jsonNumber(vehicle->antiRoll());
         json["maxTilt"] = jsonNumber(vehicle->maxTilt());
         json["centerOfMass"] = jsonVec3(vehicle->centerOfMass());
+        // Written when it is on.
+        if (vehicle->keepInertia())
+        {
+            json["keepInertia"] = true;
+        }
         json["wheelCast"] = Vehicle::wheelCastName(vehicle->wheelCast());
         nlohmann::json wheels = nlohmann::json::array();
         for (const VehicleWheel& wheel : vehicle->wheels())

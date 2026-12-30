@@ -2236,7 +2236,42 @@ void testAgentPanel()
             }
             CHECK(told);
             ui.frames(3);
-            keepPicture(ui, "agent-7-files-sent");
+            // The picture that went with the words is shown in the message, whole, in a
+            // square of its own; the other file is a name. (Here a picture is drawn as a
+            // white rectangle: one of 120 by 60 fits its square as 72 by 36.)
+            {
+                const auto white = [&]() {
+                    const std::vector<std::uint8_t> picture = ui.picture();
+                    int count = 0;
+                    for (std::size_t at = 0; at + 3 < picture.size(); at += 4)
+                    {
+                        count += picture[at] == 255 && picture[at + 1] == 255 && picture[at + 2] == 255 ? 1 : 0;
+                    }
+                    return count;
+                };
+                for (const AgentClient::Item& item : items)
+                {
+                    if (item.kind == AgentClient::Item::Kind::User && item.text == "files")
+                    {
+                        CHECK(item.attachedFiles.size() == 2 && item.attachedFiles[1] == shot);
+                    }
+                }
+                const int before = white();
+                int asked = 0;
+                context.picture = [&](const std::filesystem::path& file, std::uint64_t& texture, int& width, int& height) {
+                    ++asked;
+                    texture = 99;
+                    width = 120;
+                    height = 60;
+                    return file == shot;
+                };
+                ui.frames(3);
+                CHECK(asked > 0 && white() - before > 72 * 36 * 9 / 10 && white() - before < 72 * 36 * 11 / 10);
+                keepPicture(ui, "agent-7-files-sent");
+                context.picture = nullptr;
+                ui.frames(2);
+                CHECK(std::abs(white() - before) < 72 * 36 / 10);
+            }
         }
         context.pickFile = nullptr;
     }
@@ -2355,8 +2390,9 @@ void testAgentPanel()
         window = ui.findWindow("Agent");
         const AgentKeptSession* last = panel.keptSession(context);
         CHECK(last != nullptr && last->sessionId == "sess_1" && last->title == "hello");
-        const UiHarness::Item* goOn = ui.find("Go on with it", "Agent");
-        CHECK(reachable(goOn, window) && reachable(ui.find("Forget it", "Agent"), window));
+        // In the list of those kept, known by its words, with a cross that forgets it.
+        const UiHarness::Item* goOn = ui.find("hello##sess_1", "Agent");
+        CHECK(reachable(goOn, window) && reachable(ui.find("x##forget", "Agent"), window));
         keepPicture(ui, "agent-9-go-on");
         if (goOn)
         {
@@ -2368,7 +2404,7 @@ void testAgentPanel()
         const std::vector<AgentClient::Item>& items = panel.client().items();
         CHECK(items.size() == 5 && items[0].kind == AgentClient::Item::Kind::User && items[0].text == "an earlier question" &&
               items[4].text == "the last answer");
-        CHECK(ui.find("Go on with it", "Agent") == nullptr);
+        CHECK(ui.find("hello##sess_1", "Agent") == nullptr && ui.find("x##forget", "Agent") == nullptr);
         // It goes on: the next message is part of it, and it is still the one kept.
         panel.submit(context, "alpha beta");
         CHECK(answered("echo: alpha beta") && panel.client().items().size() == 7);
@@ -2378,7 +2414,8 @@ void testAgentPanel()
         // Forgotten: the offer goes, and so does what was kept.
         panel.client().stop();
         ui.frames(3);
-        if (const UiHarness::Item* forget = ui.find("Forget it", "Agent"))
+        CHECK(ui.find("an earlier question##sess_1", "Agent") != nullptr);
+        if (const UiHarness::Item* forget = ui.find("x##forget", "Agent"))
         {
             ui.click(*forget);
             ui.frames(2);
@@ -2387,7 +2424,7 @@ void testAgentPanel()
         {
             CHECK(false);
         }
-        CHECK(keptOnDisk.sessions.empty() && panel.keptSession(context) == nullptr && ui.find("Go on with it", "Agent") == nullptr);
+        CHECK(keptOnDisk.sessions.empty() && panel.keptSession(context) == nullptr && ui.find("x##forget", "Agent") == nullptr);
 
         // A conversation asked for that the agent no longer has. A message written while it
         // was looked for was meant for it: it is not sent by itself to the one the agent
@@ -2407,7 +2444,7 @@ void testAgentPanel()
             shown = &gone;
             ui.frames(3);
             CHECK(gone.open && gone.keptSession(context) != nullptr);
-            const UiHarness::Item* again = ui.find("Go on with it", "Agent");
+            const UiHarness::Item* again = ui.find("of before##sess_gone", "Agent");
             CHECK(again != nullptr);
             if (again)
             {
@@ -2427,11 +2464,101 @@ void testAgentPanel()
             CHECK(keptOnDisk.sessions.size() == 1 && keptOnDisk.sessions[0].sessionId == "sess_gone");
             // Sent by the user, it goes to the new conversation, which is then the one kept.
             gone.submit(context, "hello");
-            CHECK(drawUntil(ui, [&]() { return keptOnDisk.sessions.size() == 1 && keptOnDisk.sessions[0].sessionId == "sess_1"; }));
-            CHECK(keptOnDisk.sessions.size() == 1 && keptOnDisk.sessions[0].title == "hello");
+            CHECK(drawUntil(ui, [&]() { return keptOnDisk.sessions.size() == 2 && keptOnDisk.sessions.back().sessionId == "sess_1"; }));
+            CHECK(keptOnDisk.sessions.size() == 2 && keptOnDisk.sessions.back().title == "hello" && keptOnDisk.sessions.back().when > 0 &&
+                  keptOnDisk.sessions.front().sessionId == "sess_gone");
             shown = &panel;
             gone.shutdown();
             keptOnDisk.sessions.clear();
+        }
+
+        // Several conversations kept: those of the chosen agent in this project are listed,
+        // the last one first, and not those of another agent or of another project. One
+        // chosen is gone on with, and is then the last; one is forgotten by its cross.
+        {
+            AgentPanel many;
+            many.load = panel.load;
+            const AgentProfile* chosen = many.settings().current();
+            const std::string agent = chosen ? chosen->name : std::string();
+            const std::string project = context.project.lexically_normal().generic_u8string();
+            const auto keptAs = [&](const std::string& ofProject, const std::string& ofAgent, const char* id, const char* title, long long when) {
+                AgentKeptSession session;
+                session.project = ofProject;
+                session.agent = ofAgent;
+                session.sessionId = id;
+                session.title = title;
+                session.when = when;
+                keptOnDisk.sessions.push_back(session);
+            };
+            keptAs(project, agent, "sess_kept", "older words", 1700000000);
+            keptAs(project, "Another agent", "sess_other", "of another agent", 1700000100);
+            keptAs(project + "/elsewhere", agent, "sess_far", "of another project", 1700000200);
+            keptAs(project, agent, "sess_1", "newer words", 1700000300);
+            keptFor(many);
+            shown = &many;
+            ui.frames(3);
+            const std::vector<AgentKeptSession> listed = many.keptSessions(context);
+            CHECK(listed.size() == 2 && listed[0].sessionId == "sess_1" && listed[1].sessionId == "sess_kept");
+            const UiHarness::Item* newer = ui.find("newer words##sess_1", "Agent");
+            const UiHarness::Item* older = ui.find("older words##sess_kept", "Agent");
+            CHECK(newer != nullptr && older != nullptr && newer->min.y < older->min.y && ui.findAll("x##forget", "Agent").size() == 2);
+            CHECK(ui.find("of another agent##sess_other", "Agent") == nullptr && ui.find("of another project##sess_far", "Agent") == nullptr);
+            keepPicture(ui, "agent-11-earlier");
+            if (older)
+            {
+                ui.click(*older);
+            }
+            CHECK(drawUntil(ui, [&]() { return many.client().state() == AgentClient::State::Ready; }));
+            CHECK(many.client().resumed() && many.client().sessionId() == "sess_kept");
+            // Brought back, it is the last one kept, by the words it was begun with, which
+            // the agent told again; and it stays so as it goes on.
+            ui.frames(2);
+            CHECK(keptOnDisk.sessions.size() == 4 && keptOnDisk.sessions.back().sessionId == "sess_kept" &&
+                  keptOnDisk.sessions.back().title == "an earlier question" && keptOnDisk.sessions.back().when > 1700000300);
+            many.submit(context, "alpha beta");
+            CHECK(drawUntil(ui, [&]() { return many.client().state() == AgentClient::State::Ready && many.client().items().size() >= 7; }));
+            CHECK(keptOnDisk.sessions.size() == 4 && keptOnDisk.sessions.back().sessionId == "sess_kept");
+            // Stopped, it is the first of the list; its cross forgets it and nothing else.
+            many.client().stop();
+            ui.frames(3);
+            const std::vector<const UiHarness::Item*> crosses = ui.findAll("x##forget", "Agent");
+            CHECK(crosses.size() == 2 && ui.find("an earlier question##sess_kept", "Agent") != nullptr);
+            if (!crosses.empty())
+            {
+                ui.click(*crosses.front());
+                ui.frames(2);
+            }
+            CHECK(keptOnDisk.sessions.size() == 3 && many.keptSessions(context).size() == 1 && many.keptSessions(context)[0].sessionId == "sess_1");
+            CHECK(ui.find("an earlier question##sess_kept", "Agent") == nullptr && ui.find("newer words##sess_1", "Agent") != nullptr);
+            shown = &panel;
+            many.shutdown();
+            keptOnDisk.sessions.clear();
+        }
+
+        // What is kept, by itself: no more than twenty for an agent in a project, the
+        // oldest of them going first; one kept again is the last; and when each was kept
+        // is written and read back.
+        {
+            AgentPanelKept kept;
+            for (int i = 0; i < 25; ++i)
+            {
+                AgentKeptSession session;
+                session.project = "p";
+                session.agent = i == 3 ? "other" : "a";
+                session.sessionId = "s" + std::to_string(i);
+                session.title = "words " + std::to_string(i);
+                session.when = 100 + i;
+                CHECK(kept.keep(session));
+            }
+            CHECK(kept.of("p", "a").size() == AgentPanelKept::kMostEach && kept.of("p", "other").size() == 1 && kept.sessions.size() == 21);
+            CHECK(kept.of("p", "a").front().sessionId == "s24" && kept.of("p", "a").back().sessionId == "s5" && kept.find("p", "a")->sessionId == "s24");
+            AgentKeptSession again = kept.of("p", "a").back();
+            again.when = 999;
+            CHECK(kept.keep(again) && !kept.keep(again) && kept.find("p", "a")->sessionId == "s5" && kept.of("p", "a").size() == AgentPanelKept::kMostEach);
+            CHECK(kept.forget("p", "a", "s24") && !kept.forget("p", "a", "s24") && !kept.forget("p", "other", "s5"));
+            const AgentPanelKept read = agentPanelKeptFromJson(agentPanelKeptToJson(kept));
+            CHECK(read.sessions.size() == kept.sessions.size() && read.find("p", "a")->sessionId == "s5" && read.find("p", "a")->when == 999);
+            CHECK(read.of("p", "other").size() == 1 && read.of("p", "other")[0].when == 103);
         }
     }
 

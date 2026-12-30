@@ -184,7 +184,16 @@ bool DebugHost::start(unsigned short port, std::string& error)
     }
 
     int yes = 1;
+#if defined(_WIN32)
+    // The port for this game alone. On Windows a socket that lets its address be used again
+    // (SO_REUSEADDR) is given a port another game listens on when that one let it too: both
+    // would listen, and what the editor sends to the port would reach either.
+    ::setsockopt(listenSocket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&yes), sizeof(yes));
+#else
+    // Here the option only lets a port be taken that a closed connection still holds for a
+    // while: a port a program listens on is refused all the same.
     ::setsockopt(listenSocket, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof(yes));
+#endif
 #if defined(__APPLE__)
     // The sockets of the clients take this from the listening one (see kSendFlags).
     ::setsockopt(listenSocket, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
@@ -201,8 +210,15 @@ bool DebugHost::start(unsigned short port, std::string& error)
     }
     if (::bind(listenSocket, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0)
     {
+#if defined(_WIN32)
+        const int why = WSAGetLastError();
+        const bool taken = why == WSAEADDRINUSE || why == WSAEACCES;
+#else
+        const bool taken = errno == EADDRINUSE;
+#endif
         closeSocket(listenSocket);
-        error = "bind(127.0.0.1:" + std::to_string(port) + ") failed";
+        error = taken ? "port " + std::to_string(port) + " is in use by another program: this game does not listen on it"
+                      : "bind(127.0.0.1:" + std::to_string(port) + ") failed";
         return false;
     }
     if (::listen(listenSocket, 1) != 0)

@@ -258,11 +258,11 @@ What is not built yet. Nothing here is scheduled.
 
 ### Editor
 
-- The agent panel: the earlier conversations of an agent to choose among (the last one with
-  each agent in each project is kept), the second version of the protocol, a change the user
-  takes or refuses piece by piece, an agent that works in a copy of the project, a sign-in of
-  the kind done in a terminal, the pictures of a message shown in the conversation, and the
-  user's voice: dictation into the field and a spoken conversation.
+- The agent panel: the second version of the protocol, a change the user takes or refuses
+  piece by piece, an agent that works in a copy of the project, a sign-in of the kind done in
+  a terminal, the conversations an agent keeps by itself listed beside those the editor kept,
+  the pictures of a conversation brought back and those an agent sends, and the user's
+  voice: dictation into the field and a spoken conversation.
 - An MCP tool to change projects.
 - Plugins.
 - The content browser: pictures of meshes, materials and prefabs; folders made, renamed and

@@ -405,7 +405,7 @@ In a packaged game this file wins over the project.
 
 ## Remote debugger
 
-A game started with `--debug-port 1314` listens on `127.0.0.1` only. A packaged game stays silent without the flag.
+A game started with `--debug-port 1314` listens on `127.0.0.1` only. A packaged game stays silent without the flag. The port is one game's alone: a second game started on it does not listen, and its log says "Debug port: port 1314 is in use by another program".
 
 The editor panel is View → Remote debugger. Play on the menu bar starts `Game.exe` from the editor's config with `--debug-port` and the open project, and then the panel connects. If a game is already listening, Play only connects. Stop closes the game that Play started.
 

@@ -4305,6 +4305,63 @@ void testVehicleJoints()
         CHECK(near(hung.x, 0.f, 0.03f) && near(hung.y, 0.f, 0.03f) && near(hung.z, 4.4f, 0.03f));
     }
 
+    // A car whose centre of mass is moved rests a little higher than one whose is not: its
+    // body is harder to turn, and its springs stiffer for it. With keepInertia it rests
+    // where the other does, and two such cars welded stand level whatever centre each has.
+    {
+        mh::Scene scene;
+        scene.physics().setSingleThreaded(true);
+        addFloor(scene);
+        const Car plain = addCar(scene, "Plain", 0.f, {0.f, 0.f, 0.f});
+        const Car low = addCar(scene, "Low", 10.f, {0.f, -0.4f, 0.f});
+        const Car kept = addCar(scene, "Kept", 20.f, {0.f, -0.4f, 0.f});
+        CHECK(!kept.vehicle->keepInertia());
+        kept.vehicle->setKeepInertia(true);
+        CHECK(kept.vehicle->keepInertia());
+        ticks(scene, 400);
+        CHECK(plain.vehicle->built() && low.vehicle->built() && kept.vehicle->built());
+        CHECK(low.node->position().y - plain.node->position().y > 0.01f);
+        CHECK(near(kept.node->position().y, plain.node->position().y, 0.002f));
+        // Set in the middle of play, the vehicle is made again and comes to rest there too.
+        low.vehicle->setKeepInertia(true);
+        CHECK(!low.vehicle->built());
+        ticks(scene, 400);
+        CHECK(low.vehicle->built() && near(low.node->position().y, plain.node->position().y, 0.002f));
+        // It is written to the scene when it is on, and read back.
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "mh_vehicle_inertia_test.json";
+        CHECK(scene.save(path));
+        {
+            std::ifstream file(path);
+            const nlohmann::json saved = nlohmann::json::parse(file, nullptr, false);
+            const std::string text = saved.dump();
+            CHECK(text.find("\"keepInertia\":true") != std::string::npos && text.find("\"keepInertia\":false") == std::string::npos);
+            std::size_t written = 0;
+            for (std::size_t at = text.find("\"keepInertia\""); at != std::string::npos; at = text.find("\"keepInertia\"", at + 1))
+            {
+                ++written;
+            }
+            CHECK(written == 2u);
+        }
+        std::error_code ignored;
+        std::filesystem::remove(path, ignored);
+    }
+    {
+        mh::Scene scene;
+        scene.physics().setSingleThreaded(true);
+        addFloor(scene);
+        const Car front = addCar(scene, "Front", 0.f, {0.f, 0.f, 0.f});
+        const Car back = addCar(scene, "Back", 4.4f, {0.f, -0.4f, 0.f});
+        front.vehicle->setKeepInertia(true);
+        back.vehicle->setKeepInertia(true);
+        mh::Joint* weld = scene.addJoint(back.node);
+        weld->setKind(mh::Joint::Kind::Fixed);
+        weld->setOther("Front");
+        weld->setAnchor({0.f, 0.f, -2.2f});
+        ticks(scene, 400);
+        CHECK(weld->built() && tiltOf(*front.node) < 0.05f && tiltOf(*back.node) < 0.05f);
+        CHECK(near(back.node->position().y, front.node->position().y, 0.003f));
+    }
+
     // A car pinned to the world by the middle of its body: moving its centre of mass forward
     // does not drag it along the floor.
     {

@@ -7,6 +7,7 @@
 #include <cfloat>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <functional>
 #include <system_error>
 #include <utility>
@@ -702,7 +703,8 @@ const char* statusWords(const std::string& status)
 std::size_t signatureOf(const Item& item)
 {
     const std::hash<std::string> hash;
-    std::size_t sum = item.text.size() * 31u + item.title.size() * 7u + item.input.size() + item.locations.size();
+    std::size_t sum = item.text.size() * 31u + item.title.size() * 7u + item.input.size() + item.locations.size() +
+                      item.attachedFiles.size() * 131u;
     sum = sum * 33u + hash(item.status);
     for (const AgentClient::ToolPart& part : item.parts)
     {
@@ -994,6 +996,30 @@ std::string projectKey(const std::filesystem::path& project)
 {
     return project.lexically_normal().generic_u8string();
 }
+
+// A moment as the day and the time of this computer ("2026-12-30 14:05"). Empty for none.
+std::string dateOf(long long seconds)
+{
+    if (seconds <= 0)
+    {
+        return std::string();
+    }
+    const std::time_t moment = static_cast<std::time_t>(seconds);
+    std::tm local{};
+#ifdef _WIN32
+    if (localtime_s(&local, &moment) != 0)
+    {
+        return std::string();
+    }
+#else
+    if (!localtime_r(&moment, &local))
+    {
+        return std::string();
+    }
+#endif
+    char text[32] = "";
+    return std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M", &local) > 0 ? std::string(text) : std::string();
+}
 } // namespace
 
 void AgentPanel::readKept()
@@ -1030,6 +1056,13 @@ const AgentKeptSession* AgentPanel::keptSession(const AgentPanelContext& context
     readKept();
     const AgentProfile* profile = settings().current();
     return profile ? m_kept.find(projectKey(context.project), profile->name) : nullptr;
+}
+
+std::vector<AgentKeptSession> AgentPanel::keptSessions(const AgentPanelContext& context)
+{
+    readKept();
+    const AgentProfile* profile = settings().current();
+    return profile ? m_kept.of(projectKey(context.project), profile->name) : std::vector<AgentKeptSession>();
 }
 
 void AgentPanel::keepSession(const AgentPanelContext& context)
@@ -1071,6 +1104,8 @@ void AgentPanel::keepSession(const AgentPanelContext& context)
     {
         return;
     }
+    session.when = static_cast<long long>(
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
     storeKept([&](AgentPanelKept& kept) { return kept.keep(session); });
 }
 
@@ -1433,6 +1468,7 @@ void AgentPanel::draw(const AgentPanelContext& context)
 {
     // Said anew by the conversation when it is drawn with the keys and something selected.
     m_wantsCopyKey = false;
+    m_picture = context.picture;
     settings();
     readKept();
     m_client.update();
@@ -1689,25 +1725,60 @@ void AgentPanel::drawState(const AgentPanelContext& context)
     // brings it back.
     if (state == State::Stopped || state == State::Failed)
     {
-        if (const AgentKeptSession* last = keptSession(context))
+        const std::vector<AgentKeptSession> earlier = keptSessions(context);
+        if (!earlier.empty())
         {
-            const std::string agent = last->agent;
-            const std::string session = last->sessionId;
-            wrappedColored(kDim, "The last conversation with " + agent + " in this project: " + last->title);
-            if (ImGui::Button("Go on with it"))
+            wrappedColored(
+                kDim, "Earlier conversations with " + earlier.front().agent +
+                          " in this project, the last one first. One chosen is gone on with; a message written below begins a new one.");
+            // No taller than five of them: the others are a scroll away.
+            const float row = ImGui::GetTextLineHeightWithSpacing();
+            const float height = static_cast<float>(std::min<std::size_t>(earlier.size(), 5)) * row + ImGui::GetStyle().WindowPadding.y * 2.f;
+            std::string goOn;
+            std::string forget;
+            if (ImGui::BeginChild("earlier", ImVec2(0.f, height), ImGuiChildFlags_Borders))
             {
-                start(context, session);
+                for (std::size_t index = 0; index < earlier.size(); ++index)
+                {
+                    const AgentKeptSession& session = earlier[index];
+                    ImGui::PushID(static_cast<int>(index));
+                    if (ImGui::SmallButton("x##forget"))
+                    {
+                        forget = session.sessionId;
+                    }
+                    if (ImGui::IsItemHovered())
+                    {
+                        ImGui::SetTooltip("Takes it out of this list. What the agent keeps of it is the agent's.");
+                    }
+                    ImGui::SameLine();
+                    const std::string when = dateOf(session.when);
+                    if (!when.empty())
+                    {
+                        ImGui::TextColored(kDim, "%s", when.c_str());
+                        ImGui::SameLine();
+                    }
+                    const std::string label = (session.title.empty() ? std::string("(no words)") : session.title) + "##" + session.sessionId;
+                    if (ImGui::Selectable(label.c_str()))
+                    {
+                        goOn = session.sessionId;
+                    }
+                    if (ImGui::IsItemHovered())
+                    {
+                        ImGui::SetTooltip("Starts the agent and asks it to bring this conversation back.");
+                    }
+                    ImGui::PopID();
+                }
             }
-            if (ImGui::IsItemHovered())
+            ImGui::EndChild();
+            if (!goOn.empty())
             {
-                ImGui::SetTooltip(
-                    "Starts the agent and asks it to bring that conversation back.\nA message written below begins a new one instead.");
+                start(context, goOn);
             }
-            ImGui::SameLine();
-            if (ImGui::Button("Forget it"))
+            else if (!forget.empty())
             {
                 const std::string project = projectKey(context.project);
-                storeKept([&](AgentPanelKept& kept) { return kept.forget(project, agent); });
+                const std::string agent = earlier.front().agent;
+                storeKept([&](AgentPanelKept& kept) { return kept.forget(project, agent, forget); });
             }
         }
     }
@@ -1873,6 +1944,26 @@ void AgentPanel::drawItem(const Item& item, std::size_t, float width)
             height = (words ? ImGui::CalcTextSize(begin, end, false, inner).y : 0.f) +
                      (files.empty() ? 0.f : ImGui::CalcTextSize(files.data(), files.data() + files.size(), false, inner).y);
         }
+        // The pictures among the files, each shown in a square of its own under the names:
+        // of one size whatever the picture's, so the message is as tall before the picture
+        // is read as after.
+        constexpr float kSquare = 72.f;
+        constexpr float kBetween = 6.f;
+        std::vector<std::size_t> pictures;
+        for (std::size_t index = 0; index < item.attachedFiles.size(); ++index)
+        {
+            if (!AgentClient::imageType(item.attachedFiles[index]).empty())
+            {
+                pictures.push_back(index);
+            }
+        }
+        const int inRow = std::max(1, static_cast<int>((inner + kBetween) / (kSquare + kBetween)));
+        const int rows = pictures.empty() ? 0 : (static_cast<int>(pictures.size()) + inRow - 1) / inRow;
+        const float picturesTop = height + kBetween;
+        if (rows > 0)
+        {
+            height += kBetween + static_cast<float>(rows) * kSquare + static_cast<float>(rows - 1) * kBetween;
+        }
         ImGui::GetWindowDrawList()->AddRectFilled(
             at, ImVec2(at.x + width, at.y + height + pad * 2.f), IM_COL32(50, 56, 70, 255), 4.f);
         ImGui::SetCursorScreenPos(ImVec2(at.x + pad, at.y + pad));
@@ -1906,6 +1997,49 @@ void AgentPanel::drawItem(const Item& item, std::size_t, float width)
         }
         ImGui::PopTextWrapPos();
         ImGui::PopStyleVar();
+        for (std::size_t shown = 0; shown < pictures.size(); ++shown)
+        {
+            const std::filesystem::path& file = item.attachedFiles[pictures[shown]];
+            const ImVec2 corner(at.x + pad + static_cast<float>(shown % static_cast<std::size_t>(inRow)) * (kSquare + kBetween),
+                                at.y + pad + picturesTop + static_cast<float>(shown / static_cast<std::size_t>(inRow)) * (kSquare + kBetween));
+            const ImVec2 far(corner.x + kSquare, corner.y + kSquare);
+            ImGui::SetCursorScreenPos(corner);
+            ImGui::PushID(static_cast<int>(shown) + 4096);
+            ImGui::InvisibleButton("##picture", ImVec2(kSquare, kSquare));
+            const bool over = ImGui::IsItemHovered();
+            ImGui::PopID();
+            ImDrawList* list = ImGui::GetWindowDrawList();
+            list->AddRectFilled(corner, far, IM_COL32(30, 34, 44, 255), 3.f);
+            std::uint64_t texture = 0;
+            int wide = 0;
+            int tall = 0;
+            const bool read = m_picture && m_picture(file, texture, wide, tall) && texture != 0 && wide > 0 && tall > 0;
+            if (read)
+            {
+                // Whole, in the middle of its square.
+                const float scale = std::min(kSquare / static_cast<float>(wide), kSquare / static_cast<float>(tall));
+                const ImVec2 size(std::floor(static_cast<float>(wide) * scale), std::floor(static_cast<float>(tall) * scale));
+                const ImVec2 from(std::floor(corner.x + (kSquare - size.x) * 0.5f), std::floor(corner.y + (kSquare - size.y) * 0.5f));
+                list->AddImage(static_cast<ImTextureID>(texture), from, ImVec2(from.x + size.x, from.y + size.y), ImVec2(0.f, 0.f), ImVec2(1.f, 1.f));
+            }
+            else
+            {
+                list->AddRect(corner, far, IM_COL32(90, 96, 110, 255), 3.f);
+            }
+            if (over)
+            {
+                ImGui::BeginTooltip();
+                if (read)
+                {
+                    const float larger = std::min(1.f, 320.f / static_cast<float>(std::max(wide, tall)));
+                    ImGui::Image(
+                        static_cast<ImTextureID>(texture), ImVec2(static_cast<float>(wide) * larger, static_cast<float>(tall) * larger),
+                        ImVec2(0.f, 0.f), ImVec2(1.f, 1.f));
+                }
+                ImGui::TextUnformatted(file.u8string().c_str());
+                ImGui::EndTooltip();
+            }
+        }
         ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + height + pad * 2.f));
         ImGui::Dummy(ImVec2(width, 0.f));
         break;

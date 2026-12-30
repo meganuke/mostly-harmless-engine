@@ -558,6 +558,10 @@ bool AgentClient::prompt(const std::string& words, std::string& error, const std
     m_items.back().kind = Item::Kind::User;
     m_items.back().text = words;
     m_items.back().attached = std::move(names);
+    for (const Attachment& attachment : files)
+    {
+        m_items.back().attachedFiles.push_back(attachment.file);
+    }
 
     json params = json::object();
     params["sessionId"] = m_sessionId;

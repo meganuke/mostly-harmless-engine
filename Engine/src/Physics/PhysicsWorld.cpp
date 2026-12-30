@@ -3956,8 +3956,9 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
 
     // Puts a shape on a body and keeps the mass it had. A joint keeps its anchor measured from
     // the centre of mass of the body, so the joints of this one are told how far it went:
-    // their anchors stay where they are in the body.
-    void swapBodyShape(JPH::BodyID id, const JPH::Shape* shape)
+    // their anchors stay where they are in the body. The inertia is the new shape's, or that
+    // of `inertiaOf` when one is given.
+    void swapBodyShape(JPH::BodyID id, const JPH::Shape* shape, const JPH::Shape* inertiaOf = nullptr)
     {
         JPH::BodyInterface& bodies = m_system.GetBodyInterfaceNoLock();
         JPH::Body* body = m_system.GetBodyLockInterfaceNoLock().TryGetBody(id);
@@ -3971,7 +3972,7 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
         bodies.SetShape(id, shape, false, JPH::EActivation::DontActivate);
         if (motion && inverseMass > 0.f)
         {
-            JPH::MassProperties mass = shape->GetMassProperties();
+            JPH::MassProperties mass = (inertiaOf ? inertiaOf : shape)->GetMassProperties();
             mass.ScaleToMass(1.f / inverseMass);
             motion->SetMassProperties(motion->GetAllowedDOFs(), mass);
         }
@@ -4108,7 +4109,9 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
                 bodyRotation.Conjugated() * physics::toJolt(nodePose.rotation.rotate(shift));
             record.plainShape = plain->GetShape();
             const JPH::Ref<JPH::Shape> moved = new JPH::OffsetCenterOfMassShape(record.plainShape.GetPtr(), offset);
-            swapBodyShape(id, moved.GetPtr());
+            // The shape with its centre moved counts its inertia from the new centre, which is
+            // more than the collider's own; with keepInertia it stays the collider's.
+            swapBodyShape(id, moved.GetPtr(), vehicle.keepInertia() ? record.plainShape.GetPtr() : nullptr);
         }
 
         JPH::Body* body = m_system.GetBodyLockInterfaceNoLock().TryGetBody(id);

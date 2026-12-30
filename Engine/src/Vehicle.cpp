@@ -369,6 +369,15 @@ void Vehicle::setCenterOfMass(const vector3& offset)
     }
 }
 
+void Vehicle::setKeepInertia(bool keep)
+{
+    if (m_keepInertia != keep)
+    {
+        m_keepInertia = keep;
+        changed();
+    }
+}
+
 void Vehicle::setWheelCast(WheelCast cast)
 {
     if (m_wheelCast != cast)

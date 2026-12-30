@@ -6112,6 +6112,10 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
         {
             return errResult(request, "bad_vector");
         }
+        if (params.contains("keepInertia") && !params["keepInertia"].is_boolean())
+        {
+            return errResult(request, "keepInertia_invalid: true or false");
+        }
         mh::Vehicle::WheelCast cast = mh::Vehicle::WheelCast::Cylinder;
         const bool hasCast = params.contains("wheelCast");
         if (hasCast && (!params["wheelCast"].is_string() ||
@@ -6223,6 +6227,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
             const auto& value = params["centerOfMass"];
             vehicle->setCenterOfMass({value[0].get<float>(), value[1].get<float>(), value[2].get<float>()});
         }
+        if (params.contains("keepInertia")) { vehicle->setKeepInertia(params["keepInertia"].get<bool>()); }
         if (hasCast) { vehicle->setWheelCast(cast); }
         if (params.contains("wheels"))
         {
@@ -6334,6 +6339,7 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
              {"antiRoll", vehicle->antiRoll()},
              {"maxTilt", vehicle->maxTilt()},
              {"centerOfMass", {mass.x, mass.y, mass.z}},
+             {"keepInertia", vehicle->keepInertia()},
              {"wheelCast", mh::Vehicle::wheelCastName(vehicle->wheelCast())},
              {"wheels", wheelList},
              {"positionsMoved", moved},

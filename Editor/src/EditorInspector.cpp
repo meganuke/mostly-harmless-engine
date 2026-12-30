@@ -9238,6 +9238,18 @@ void Editor::drawVehicleInspector(mh::Vehicle& vehicle)
                 "Metres from the middle of the collider, along the node's axes.\n"
                 "A car that rolls over in corners wants it lower: 0, -0.3, 0.");
         }
+        bool keepInertia = vehicle.keepInertia();
+        if (ImGui::Checkbox("Keep the collider's inertia", &keepInertia))
+        {
+            vehicle.setKeepInertia(keepInertia);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip(
+                "With the centre of mass moved, the body is harder to turn and its springs a little\n"
+                "stiffer: it rests a few centimetres higher. With this on it rests as with the centre\n"
+                "in the middle, and vehicles tied by a joint stand level whatever centre each has.");
+        }
         float antiRoll = vehicle.antiRoll();
         if (ImGui::DragFloat("Anti-roll bar (N/m)", &antiRoll, 10.f, 0.f, 1.0e6f))
         {

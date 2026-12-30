@@ -77,7 +77,7 @@ View → Agent shows the panel. The first time it goes beside the Inspector; whe
 
 | What | How it is shown |
 | --- | --- |
-| The user's messages | On a ground of their own. |
+| The user's messages | On a ground of their own, with the names of the files that went with them. The pictures among those files are shown too, each whole in a small square of its own, and larger while the pointer is on one. That is for a message sent in this run: of one an agent tells again, a file is a link in the text. |
 | The agent's answer | Its Markdown as far as one letter of one weight goes: headings, lists, blocks of code and paragraphs. The marks of bold are left out; tables and links are shown as written. |
 | The agent's reasoning | Folded under "Thinking". |
 | A tool the agent uses | A line with its title and its state (waiting, running, done, failed, cancelled). Unfolded: the files it touches, what it gave back, a change as the lines taken out and put in, and its arguments. |
@@ -101,12 +101,12 @@ The panel shows why: the program's exit code and the last line it wrote to its e
 
 ### Going on with a conversation
 
-The panel keeps the last conversation with each agent in each project, from one run of the editor to the next. While no agent runs and the chosen agent has one in the open project, the panel names it by the user's first words in it, with two buttons:
+The panel keeps the conversations with each agent in each project, from one run of the editor to the next: the last twenty. While no agent runs and the chosen agent has some in the open project, the panel lists them, the last one first, each by when it was last gone on with and the user's first words in it:
 
-- **Go on with it** starts the agent and asks it to bring that conversation back. The agent tells it again, and it is shown as it was: the user's messages, the answers, the tools.
-- **Forget it** takes it out of what is kept. The agent's own copy is the agent's.
+- A click on one starts the agent and asks it to bring that conversation back. The agent tells it again, and it is shown as it was: the user's messages, the answers, the tools. It is then the last of the list.
+- The cross beside one takes it out of what is kept. The agent's own copy is the agent's.
 
-A message written in the field begins a new conversation instead, which is then the one kept. Not every agent brings a conversation back, and an agent may no longer have one: the agent then begins a new conversation, and a notice says so. A message written while the conversation was being asked for was meant for it: it is put back in the field and not sent to the new one by itself, and the conversation kept stays kept until the user sends something.
+A message written in the field begins a new conversation instead, which is kept beside the others. Not every agent brings a conversation back, and an agent may no longer have one: the agent then begins a new conversation, and a notice says so. A message written while the conversation was being asked for was meant for it: it is put back in the field and not sent to the new one by itself, and the conversation kept stays kept until the user sends something.
 
 What is kept is the agent's name for the conversation and the user's first words, not the conversation: that stays with the agent. It is in `agent-panel.json`, beside `agents.json`, with whether the panel was shown. The editor writes its user files whole, into a file beside the one that then takes its place, so an editor that reads one while another writes it has it as it was or as it is, never half of it.
 
@@ -206,7 +206,7 @@ What it keeps, with `revision()` going up at every change:
 
 | Call | What it does |
 | --- | --- |
-| `prompt(text, error, note, files)` | Sends the user's text. Only when `Ready`. `note` goes to the agent before the text, as a piece of its own, and is not kept among the items; it begins with `kNoteOpening`, by which it is known when an agent tells a conversation again. A text that begins with `/` is a command and goes without the note. `files` go after the text: a picture as an `image` block (base64, with its `mimeType` and the file's address) when `takesImages()` and it is no larger than `kMostImageBytes`, any other file as a `resource_link`. With files the text may be empty. A file that is not there stops the message: nothing of it is kept or sent. The `User` item keeps the files' names in `attached`. |
+| `prompt(text, error, note, files)` | Sends the user's text. Only when `Ready`. `note` goes to the agent before the text, as a piece of its own, and is not kept among the items; it begins with `kNoteOpening`, by which it is known when an agent tells a conversation again. A text that begins with `/` is a command and goes without the note. `files` go after the text: a picture as an `image` block (base64, with its `mimeType` and the file's address) when `takesImages()` and it is no larger than `kMostImageBytes`, any other file as a `resource_link`. With files the text may be empty. A file that is not there stops the message: nothing of it is kept or sent. The `User` item keeps the files' names in `attached` and the files in `attachedFiles`, by which the panel shows the pictures among them. |
 | `takesImages()` | Whether the agent said, in its answer to `initialize`, that it takes pictures in a prompt (`agentCapabilities.promptCapabilities.image`). |
 | `cancel()` | Sends `session/cancel`, answers every permission the agent waits for as cancelled and marks the tools that were running as cancelled. The state stays `Working` until the agent ends the turn; what it still tells of a tool is taken. |
 | `answerPermission(key, choice)` | The user's answer: one of the permission's choices. |
@@ -242,11 +242,11 @@ When the program ends:
 - `splitArguments` and `joinArguments` turn the Arguments field into a list and back. Inside double quotes a backslash keeps the quote or the backslash after it; anywhere else it is a backslash, as in a Windows path.
 - `splitEnvironment` and `joinEnvironment` do the same for the Environment field. A line with no `=` or no name is left out, and a name given twice keeps the last value.
 
-`AgentPanelKept` is what the panel keeps beside the agents: `open`, whether it was shown, and `sessions`, the last conversation of each agent in each project as an `AgentKeptSession` (the project's folder, the agent's name, the agent's id of the session and the user's first words in it).
+`AgentPanelKept` is what the panel keeps beside the agents: `open`, whether it was shown, and `sessions`, the conversations of each agent in each project as an `AgentKeptSession` each (the project's folder, the agent's name, the agent's id of the session, the user's first words in it and when it was last kept, in seconds since 1970).
 
-- `keep` puts a conversation last in the list, in the place of the one its agent had in its project. The list holds 200: the oldest go.
-- `find` and `forget` take the project and the agent.
-- `agentPanelKeptToJson` and `agentPanelKeptFromJson` are the file's form: `{ "open": true, "sessions": [ { "project", "agent", "sessionId", "title" } ] }`. Reading takes what is well formed and leaves the rest out.
+- `keep` puts a conversation last in the list, in the place of the one of its id when that is kept already. An agent has twenty in a project and the list holds 200: the oldest go.
+- `find` gives the last one of an agent in a project, `of` all of them, the last one first, and `forget` takes one out by its id.
+- `agentPanelKeptToJson` and `agentPanelKeptFromJson` are the file's form: `{ "open": true, "sessions": [ { "project", "agent", "sessionId", "title", "when" } ] }`. Reading takes what is well formed and leaves the rest out.
 
 ### AgentPanel
 
@@ -256,7 +256,7 @@ When the program ends:
 
 - `load` and `save` read and write the user's agents; the editor sets them to the `agents.json` file. The panel reads the file again when the Agents window is opened and before every write, and writes what `mergeAgentSettings` gives: the file may have been written by another editor that is open. What it takes as last written is what a reading of the file gives back, so an agent added empty, which has no command yet and is not read from the file, stays in the window until it has one.
 - `loadKept` and `saveKept` read and write the `AgentPanelKept`; the editor sets them to the `agent-panel.json` file. The panel reads it at its first `draw`, which is where `open` becomes true when it was kept so, and writes it when `open` changes and when the conversation to keep does. A write is made over what the file has at that moment: another editor that is open keeps its own conversations there.
-- A conversation is kept once the user has said something in it, under the project's folder and the name of the agent that runs, and known by the first line of the user's first message, up to 80 letters. `keptSession(context)` gives the one of the chosen agent in the project, and `start(context, resume)` starts the agent with a session to go on with.
+- A conversation is kept once the user has said something in it, under the project's folder and the name of the agent that runs, and known by the first line of the user's first message, up to 80 letters. `keptSession(context)` gives the last one of the chosen agent in the project, `keptSessions(context)` all of them, and `start(context, resume)` starts the agent with a session to go on with.
 - A message sent while no agent runs starts the chosen agent and waits in the panel until the state is `Ready`. If the agent does not start, the message goes back to the field.
 - A message sent while the state is `Working` goes to the queue (`queued()`), and `sendQueued` sends the first of it in the frame the state is `Ready` again. With the state `Stopped` or `Failed`, or `Ready` after a turn that ended in `error`, the queue goes back to the field.
 - What could not be sent goes back to the field through `setWritten`, before what is being written there.

@@ -31,9 +31,11 @@
 #include "Render/TemporalJitter.h"
 
 #include <algorithm>
+#include <atomic>
 #include <vector>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -66,9 +68,33 @@ OpenGLRenderSystem::~OpenGLRenderSystem()
     shutdown();
 }
 
+namespace
+{
+// MH_GL_DEBUG: what OpenGL says of a call it does not take, in the log. The first of them
+// is the one to read: after an invalid call the driver's state is no longer what the
+// renderer takes it for, and a later call may be the one that fails.
+void GLAD_API_PTR logGlMessage(GLenum, GLenum type, GLuint id, GLenum severity, GLsizei, const GLchar* message, const void*)
+{
+    static std::atomic<int> told{0};
+    const bool serious = type == GL_DEBUG_TYPE_ERROR || type == GL_DEBUG_TYPE_UNDEFINED_BEHAVIOR || severity == GL_DEBUG_SEVERITY_HIGH;
+    if (!serious || told.fetch_add(1) >= 200)
+    {
+        return;
+    }
+    logError("OpenGL (%u): %s", static_cast<unsigned>(id), message ? message : "");
+}
+} // namespace
+
 bool OpenGLRenderSystem::init(Window& window)
 {
     m_window = &window;
+    // A context that checks its calls, when asked for: slower, and for looking into a fault.
+    const char* debugAsked = std::getenv("MH_GL_DEBUG");
+    const bool debugContext = debugAsked && debugAsked[0] != '\0' && debugAsked[0] != '0';
+    if (debugContext)
+    {
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);
+    }
 
     // 3.3 is the floor; take the newest core context the driver will give us.
     constexpr int kVersions[][2] = {
@@ -115,6 +141,14 @@ bool OpenGLRenderSystem::init(Window& window)
 
     logInfo("OpenGL %s", reinterpret_cast<const char*>(glGetString(GL_VERSION)));
     logInfo("Renderer %s", reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
+    if (debugContext && glDebugMessageCallback)
+    {
+        // Told in the call that is at fault, on the thread that made it.
+        glEnable(GL_DEBUG_OUTPUT);
+        glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+        glDebugMessageCallback(logGlMessage, nullptr);
+        logInfo("OpenGL debug output is on (MH_GL_DEBUG)");
+    }
 
     // Share names with the load thread. The new context becomes current; put the main one back.
     SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);

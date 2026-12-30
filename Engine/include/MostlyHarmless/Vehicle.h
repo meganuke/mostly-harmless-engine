@@ -145,6 +145,14 @@ public:
     // axes. A car that rolls over in corners wants it lower: (0, -0.3, 0).
     void setCenterOfMass(const vector3& offset);
     const vector3& centerOfMass() const { return m_centerOfMass; }
+    // With the centre of mass moved, the body is harder to turn the farther it goes: its
+    // inertia is the collider's, counted from the new centre. That makes the springs a
+    // little stiffer, and the vehicle rests a few centimetres higher. With this on, the
+    // inertia stays the collider's own, so the vehicle rests where it does with the centre
+    // in the middle, and two vehicles tied by a joint stand level whatever centre each
+    // has. Off by default.
+    void setKeepInertia(bool keep);
+    bool keepInertia() const { return m_keepInertia; }
     void setWheelCast(WheelCast cast);
     WheelCast wheelCast() const { return m_wheelCast; }
 
@@ -199,6 +207,8 @@ private:
     float m_brake = 0.f;
     float m_handBrake = 0.f;
     int m_gear = 1;
+    // Appended.
+    bool m_keepInertia = false;
 };
 
 } // namespace mh

@@ -2072,6 +2072,7 @@ The first call on a node adds the vehicle with four wheels at the corners of its
 | `antiRoll` | number, N/m, default 1000 | The bar that ties the two suspensions of an axle. 0 is none. |
 | `maxTilt` | number, degrees, default 180 | The most the vehicle may lean from upright. 180 lets it roll over. |
 | `centerOfMass` | `[x, y, z]`, metres | Moves the centre of mass from the middle of the collider, along the node's axes. A car that rolls over in corners wants `[0, -0.3, 0]`. |
+| `keepInertia` | bool | Off by default. With the centre of mass moved the body is harder to turn, its springs a little stiffer, and the vehicle rests a few centimetres higher; `true` keeps the collider's own inertia, so it rests as with the centre in the middle. |
 | `wheelCast` | string, default `cylinder` | `cylinder` casts the wheel's own shape and climbs kerbs; `ray` casts one ray down its middle and is cheaper. |
 
 Each item of `wheels` is an object. A key left out keeps what the wheel of that index had, or the default for a new index.

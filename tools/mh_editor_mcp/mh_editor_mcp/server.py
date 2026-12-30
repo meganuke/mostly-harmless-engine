@@ -3287,6 +3287,7 @@ def set_vehicle(
     antiRoll: float | None = None,
     maxTilt: float | None = None,
     centerOfMass: list[float] | None = None,
+    keepInertia: bool | None = None,
     wheelCast: str | None = None,
 ) -> str:
     """Vehicle on a node: a car, a truck, a three-wheeler. The node's dynamic Collider (set_collider,
@@ -3317,7 +3318,10 @@ def set_vehicle(
     (1 locks the two wheels of an axle together, a large number lets one spin).
     antiRoll (N/m, 0 none), maxTilt (degrees it may lean from upright; 180 lets it roll over),
     centerOfMass ([x, y, z] metres from the middle of the collider along the node's axes; a car that
-    rolls over in corners wants [0, -0.3, 0]), wheelCast ("cylinder" climbs kerbs, "ray" is cheaper).
+    rolls over in corners wants [0, -0.3, 0]), keepInertia (off by default: with the centre of mass
+    moved the body is harder to turn and rests a few centimetres higher; true keeps the collider's
+    own inertia, so it rests as with the centre in the middle, which is what two vehicles tied by a
+    joint with different centres want), wheelCast ("cylinder" climbs kerbs, "ray" is cheaper).
     Returns the settings, the wheels (nodeFound says whether each wheel's node exists) and problem: ""
     or why the vehicle would not be made or would not move (node_has_no_collider,
     collider_not_dynamic, no_wheels, wheel_node_not_found, no_driven_wheel).
@@ -3341,6 +3345,7 @@ def set_vehicle(
         ("antiRoll", antiRoll),
         ("maxTilt", maxTilt),
         ("centerOfMass", centerOfMass),
+        ("keepInertia", keepInertia),
         ("wheelCast", wheelCast),
     ):
         if val is not None:

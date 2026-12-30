@@ -162,8 +162,10 @@ public:
         // The tool's arguments as JSON text, when the agent gives them.
         std::string input;
         std::vector<PlanEntry> plan;
-        // User: the files that went with the words, by their names.
+        // User: the files that went with the words, by their names, and the files
+        // themselves, one for each name, for a message sent in this run.
         std::vector<std::string> attached;
+        std::vector<std::filesystem::path> attachedFiles;
     };
 
     // A file that goes to the agent with the user's words.

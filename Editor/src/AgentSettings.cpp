@@ -371,19 +371,51 @@ const AgentKeptSession* AgentPanelKept::find(const std::string& project, const s
     return nullptr;
 }
 
+std::vector<AgentKeptSession> AgentPanelKept::of(const std::string& project, const std::string& agent) const
+{
+    std::vector<AgentKeptSession> found;
+    for (auto it = sessions.rbegin(); it != sessions.rend(); ++it)
+    {
+        if (it->project == project && it->agent == agent)
+        {
+            found.push_back(*it);
+        }
+    }
+    return found;
+}
+
 bool AgentPanelKept::keep(const AgentKeptSession& session)
 {
     if (session.project.empty() || session.agent.empty() || session.sessionId.empty())
     {
         return false;
     }
-    if (!sessions.empty() && sessions.back().project == session.project && sessions.back().agent == session.agent &&
-        sessions.back().sessionId == session.sessionId && sessions.back().title == session.title)
+    // The last of its agent in its project already, and known by the same words.
+    const AgentKeptSession* last = find(session.project, session.agent);
+    if (last && last->sessionId == session.sessionId && last->title == session.title)
     {
         return false;
     }
-    forget(session.project, session.agent);
+    forget(session.project, session.agent, session.sessionId);
     sessions.push_back(session);
+    // No more than kMostEach of one agent in one project: the oldest of them goes.
+    std::size_t same = 0;
+    for (const AgentKeptSession& kept : sessions)
+    {
+        same += kept.project == session.project && kept.agent == session.agent ? 1 : 0;
+    }
+    for (auto it = sessions.begin(); same > kMostEach && it != sessions.end();)
+    {
+        if (it->project == session.project && it->agent == session.agent)
+        {
+            it = sessions.erase(it);
+            --same;
+        }
+        else
+        {
+            ++it;
+        }
+    }
     if (sessions.size() > kMost)
     {
         sessions.erase(sessions.begin(), sessions.begin() + static_cast<std::ptrdiff_t>(sessions.size() - kMost));
@@ -391,13 +423,13 @@ bool AgentPanelKept::keep(const AgentKeptSession& session)
     return true;
 }
 
-bool AgentPanelKept::forget(const std::string& project, const std::string& agent)
+bool AgentPanelKept::forget(const std::string& project, const std::string& agent, const std::string& sessionId)
 {
     const std::size_t before = sessions.size();
     sessions.erase(
         std::remove_if(
             sessions.begin(), sessions.end(),
-            [&](const AgentKeptSession& kept) { return kept.project == project && kept.agent == agent; }),
+            [&](const AgentKeptSession& kept) { return kept.project == project && kept.agent == agent && kept.sessionId == sessionId; }),
         sessions.end());
     return sessions.size() != before;
 }
@@ -414,6 +446,10 @@ nlohmann::json agentPanelKeptToJson(const AgentPanelKept& kept)
         entry["agent"] = session.agent;
         entry["sessionId"] = session.sessionId;
         entry["title"] = session.title;
+        if (session.when > 0)
+        {
+            entry["when"] = session.when;
+        }
         stored["sessions"].push_back(std::move(entry));
     }
     return stored;
@@ -448,7 +484,12 @@ AgentPanelKept agentPanelKeptFromJson(const nlohmann::json& stored)
         session.agent = words(entry, "agent");
         session.sessionId = words(entry, "sessionId");
         session.title = words(entry, "title");
-        // One for each agent in each project: the later of two is the one kept.
+        if (const auto when = entry.find("when"); when != entry.end() && when->is_number_integer())
+        {
+            session.when = std::max<long long>(when->get<long long>(), 0);
+        }
+        // In the order they were kept: of two of one id, the later is the one kept.
+        kept.forget(session.project, session.agent, session.sessionId);
         kept.keep(session);
     }
     return kept;

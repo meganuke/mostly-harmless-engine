@@ -112,6 +112,8 @@ public:
     const std::string& written() const { return m_input; }
     // The conversation kept for the chosen agent in that project, to go on with; null: none.
     const AgentKeptSession* keptSession(const AgentPanelContext& context);
+    // All those kept for the chosen agent in that project, the last one first.
+    std::vector<AgentKeptSession> keptSessions(const AgentPanelContext& context);
 
     // A place in the conversation's text: which piece of the conversation, which run of
     // text of it as it is drawn, and how many bytes into that run.
@@ -221,6 +223,8 @@ private:
     bool m_resumeAsked = false;
     std::string m_selectedText;
     bool m_tellSelection = true;
+    // The editor's way to a picture's texture, as the frame being drawn was given it.
+    std::function<bool(const std::filesystem::path& file, std::uint64_t& texture, int& width, int& height)> m_picture;
     bool m_focusInput = false;
     // The conversation as it was last drawn: what is off the window is not laid out again.
     std::vector<Shown> m_shown;

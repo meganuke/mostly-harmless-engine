@@ -192,6 +192,7 @@ A wheel with `x` below 0 and one with `x` above 0 at the same `z` are an axle. T
 - `automatic` (the default) changes gear by itself and reverses when the throttle is negative. With `false` the behaviour calls `setGear`.
 - `gearRatios`, `reverseRatio`, `shiftUpRpm`, `shiftDownRpm`, `differentialRatio`, `limitedSlip`: the gear box and the differentials.
 - `centerOfMass`: a car that rolls over in corners wants it lower, `[0, -0.3, 0]`. It also makes the car rest a few centimetres higher, so two vehicles tied by a joint stand level with the same `centerOfMass` and lean a little (a quarter of a degree for 40 cm of difference) with different ones.
+- `keepInertia` (off by default): with it the car rests at the same height wherever its centre of mass is, and vehicles tied by a joint stand level with different ones. Turn it on for both.
 - `antiRoll`: the bar between the two wheels of an axle. `maxTilt` below 180 keeps the car from rolling over at all.
 - `wheelCast`: `cylinder` climbs kerbs and steps; `ray` is cheaper and sinks into them.
 

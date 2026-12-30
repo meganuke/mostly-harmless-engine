@@ -62,30 +62,39 @@ nlohmann::json agentSettingsToJson(const AgentSettings& settings);
 AgentSettings agentSettingsFromJson(const nlohmann::json& stored);
 
 // What the agent panel keeps from one run of the editor to the next beside the agents:
-// whether it was shown, and the last conversation with each agent in each project, for the
-// user to go on with.
+// whether it was shown, and the conversations with each agent in each project, for the
+// user to go on with one of them.
 struct AgentKeptSession
 {
-    // The project's folder and the agent's name: one conversation is kept for the two.
+    // The project's folder and the agent's name: the conversations are kept for the two.
     std::string project;
     std::string agent;
     // The agent's id of the session (AgentClient::sessionId), and the user's first words
     // in it, to know it by.
     std::string sessionId;
     std::string title;
+    // When it was last kept, in seconds since 1970. 0: not known.
+    long long when = 0;
 };
 
 struct AgentPanelKept
 {
     bool open = false;
-    // The last one kept is the last of the list. No more than kMost: the oldest go.
+    // The last one kept is the last of the list. No more than kMostEach for an agent in a
+    // project, nor than kMost in all: the oldest go.
     std::vector<AgentKeptSession> sessions;
     static constexpr std::size_t kMost = 200;
+    static constexpr std::size_t kMostEach = 20;
 
+    // The last conversation kept for an agent in a project. Null: none.
     const AgentKeptSession* find(const std::string& project, const std::string& agent) const;
-    // Keeps a conversation as the last of its agent in its project. False when it was so already.
+    // Those kept for an agent in a project, the last one first.
+    std::vector<AgentKeptSession> of(const std::string& project, const std::string& agent) const;
+    // Keeps a conversation as the last of its agent in its project, in the place of the
+    // one of its id when that is kept already. False when it was so already.
     bool keep(const AgentKeptSession& session);
-    bool forget(const std::string& project, const std::string& agent);
+    // Takes one out, by its id.
+    bool forget(const std::string& project, const std::string& agent, const std::string& sessionId);
 };
 
 // As it is written to a file and read back. Reading takes what is well formed.
