@@ -1212,6 +1212,9 @@ int Destructible::damageChunks(const vector3& point, float reach, float amount, 
         else if (!lying)
         {
             remakeChunkBody(chunk);
+            // Hit on its way down, it is no longer one that only comes to rest again: it
+            // breaks up where it lands as any chunk that falls.
+            chunk.settling = false;
         }
         else
         {
@@ -3008,9 +3011,12 @@ void Destructible::standingTops(std::vector<RubbleFloor>& floors) const
         }
         const vector3& a = sides[(up + 1) % 3];
         const vector3& b = sides[(up + 2) % 3];
+        // Under the face that is its top: in a block that leans a little, that is not over
+        // its middle.
+        const float toTop = sides[up].y >= 0.f ? 1.f : -1.f;
         RubbleFloor floor;
-        floor.x = middle.x;
-        floor.z = middle.z;
+        floor.x = middle.x + toTop * sides[up].x;
+        floor.z = middle.z + toTop * sides[up].z;
         floor.ax = a.x;
         floor.az = a.z;
         floor.bx = b.x;
@@ -3076,8 +3082,10 @@ std::string Destructible::brokenState() const
             at.push_back(value);
         }
         came["at"] = std::move(at);
-        // One a state left to fall again, and that still waits for its turn, falls too.
-        if (chunk.moving || chunk.fallAgain == 2)
+        // One a state left to fall again, and that still waits for its turn, falls too. One
+        // that only comes to rest again where it lay does not: read back as falling, its
+        // way down would be a fall, which may break it up.
+        if ((chunk.moving && !chunk.settling) || chunk.fallAgain == 2)
         {
             came["falling"] = true;
         }

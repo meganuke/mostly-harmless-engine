@@ -2089,6 +2089,9 @@ nlohmann::json platformGraphicsAnswer(const ProjectGraphics& graphics)
     for (const char* platform : {"windows", "mac", "linux", "web"})
     {
         nlohmann::json own = nlohmann::json::object();
+        // What project.json has for the platform that the editor does not take: the values
+        // given here are without it, and the game reads the file as it is.
+        nlohmann::json unread = nlohmann::json::object();
         const auto kept = graphics.platforms.find(platform);
         if (kept != graphics.platforms.end())
         {
@@ -2097,9 +2100,15 @@ nlohmann::json platformGraphicsAnswer(const ProjectGraphics& graphics)
             {
                 own = std::move(parsed);
             }
+            parsed = nlohmann::json::parse(kept->second.unread, nullptr, false);
+            if (parsed.is_object())
+            {
+                unread = std::move(parsed);
+            }
         }
         const ProjectGraphics there = graphics.forPlatform(platform);
         platforms[platform] = {{"own", std::move(own)},
+                               {"unread", std::move(unread)},
                                // The page of a web package draws with WebGPU whatever the project says.
                                {"renderer", std::string(platform) == "web" ? std::string("webgpu") : there.renderer},
                                {"width", there.width},
@@ -15717,10 +15726,20 @@ nlohmann::json Editor::handleMcpRequest(const nlohmann::json& request)
                 {
                     return errResult(request, where + " is not a platform: windows, mac, linux or web");
                 }
-                // null: the platform has nothing of its own any more.
+                // null: the platform has nothing of its own any more, of what the editor takes.
+                // What project.json has there that it does not take (a key written by hand)
+                // is not the editor's to take away, and stays as it was written.
                 if (it.value().is_null())
                 {
-                    graphics.platforms.erase(it.key());
+                    const auto had = graphics.platforms.find(it.key());
+                    if (had != graphics.platforms.end())
+                    {
+                        had->second.own.clear();
+                        if (had->second.unread.empty())
+                        {
+                            graphics.platforms.erase(had);
+                        }
+                    }
                     texturesSet = true;
                     continue;
                 }

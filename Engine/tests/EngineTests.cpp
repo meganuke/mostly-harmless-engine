@@ -13284,10 +13284,21 @@ void testDestructibleKept()
             CHECK(put->setBrokenState(text));
             bool fell = false;
             int told = 0;
+            bool keptAsFalling = false;
             for (int i = 0; i < 1500 && !(fell && mh::Destructible::movingChunks() == 0); ++i)
             {
                 world.scene.update(1.f / 60.f);
                 fell = fell || mh::Destructible::movingChunks() > 0;
+                if (mh::Destructible::movingChunks() > 0)
+                {
+                    // On its way to rest again, a state taken now does not have it as one
+                    // that falls: read back, that would be a fall that may break it up.
+                    const nlohmann::json now = nlohmann::json::parse(put->brokenState(), nullptr, false);
+                    for (const auto& chunk : now.value("chunks", nlohmann::json::array()))
+                    {
+                        keptAsFalling = keptAsFalling || chunk.value("falling", false);
+                    }
+                }
                 for (const mh::DestructibleEvent& event : put->events())
                 {
                     told += event.type == mh::DestructibleEventType::Impact ? 1 : 0;
@@ -13295,6 +13306,7 @@ void testDestructibleKept()
             }
             // And nothing is told of it: no impact where it lands, as nothing is of a state put back.
             CHECK(fell && mh::Destructible::movingChunks() == 0 && told == 0);
+            CHECK(!keptAsFalling);
             const nlohmann::json after = nlohmann::json::parse(put->brokenState(), nullptr, false);
             CHECK(after.is_object() && after["chunks"].size() == 2 && after["chunks"][0]["blocks"].size() == 2 &&
                   after["chunks"][1]["blocks"].size() == 1 && after["gone"].size() == 1);
@@ -13911,6 +13923,26 @@ void testRubble()
         rubble.submit(renderer, &scene.physics(), materialOf);
         CHECK(read() == 1 && flooredCells() == 32);
 
+        // Planks with a gap of two centimetres between them, right under the middle of a
+        // row of cells: one floor all the same, with no cell lost to the gap.
+        rubble.setFloors({slabOf(0.f, 0.f, 0.24f, 2.f, 3.2f), slabOf(0.26f, 0.f, 4.f, 2.f, 3.2f)});
+        rubble.submit(renderer, &scene.physics(), materialOf);
+        CHECK(read() == 1 && flooredCells() == 32 && of(0.25f, 1.f) == std::vector<float>{3.2f});
+        // Blocks piled a quarter of a metre over one another are not all one floor: those
+        // within reach of the lowest are, and the next begin another.
+        rubble.setFloors({slabOf(0.f, 0.f, 2.f, 2.f, 3.f), slabOf(0.f, 0.f, 2.f, 2.f, 3.25f), slabOf(0.f, 0.f, 2.f, 2.f, 3.5f),
+                          slabOf(0.f, 0.f, 2.f, 2.f, 3.75f), slabOf(0.f, 0.f, 2.f, 2.f, 1.5f)});
+        rubble.submit(renderer, &scene.physics(), materialOf);
+        {
+            CHECK(read() == 1);
+            const std::vector<float> piled = of(1.f, 1.f);
+            CHECK(piled.size() == 3u);
+            if (piled.size() == 3u)
+            {
+                CHECK(near(piled[0], 3.75f, 0.01f) && near(piled[1], 3.25f, 0.01f) && near(piled[2], 1.5f, 0.01f));
+            }
+        }
+
         // Storeys over one another, a wall's top just under the slab that lies on it, and more
         // floors in a cell than it has room for: the highest are kept.
         std::vector<mh::RubbleFloor> storeys;
@@ -13982,6 +14014,113 @@ void testRubble()
         CHECK(other.gpu.sizes.back() == static_cast<std::size_t>(kFloors) * sizeof(float) && near(other.gpu.floors[other.gpu.floors.size() - 2], 0.f));
     }
 
+    // ---- Floors under a roof that does not break, and in a place so large that the cells
+    // of its map are over a metre wide.
+    {
+        constexpr int kFloors = mh::Rubble::kFloors;
+        const auto slabOf = [](float lowX, float lowZ, float highX, float highZ, float top) {
+            return mh::RubbleFloor::box(lowX, lowZ, highX, highZ, top);
+        };
+        // The floors as they were last written for a map of that many cells, and the
+        // heights of the cell a point is in, from the top.
+        const auto written = [&](Gpu& gpu, std::size_t cells, std::vector<float>& tops) {
+            bool any = false;
+            for (const Write& write : gpu.writes)
+            {
+                if (write.bytes.size() == cells * kFloors * sizeof(float))
+                {
+                    tops.resize(write.bytes.size() / sizeof(float));
+                    std::memcpy(tops.data(), write.bytes.data(), tops.size() * sizeof(float));
+                    any = true;
+                }
+            }
+            gpu.writes.clear();
+            return any;
+        };
+        const auto of = [&](const std::vector<float>& tops, int side, float low, float cell, float x, float z) {
+            const int cx = static_cast<int>(std::floor((x - low) / cell));
+            const int cz = static_cast<int>(std::floor((z - low) / cell));
+            std::vector<float> heights;
+            const std::size_t first = (static_cast<std::size_t>(cz) * static_cast<std::size_t>(side) + static_cast<std::size_t>(cx)) * kFloors;
+            for (int i = 0; i < kFloors && first + i < tops.size(); ++i)
+            {
+                if (tops[first + i] > -500.f)
+                {
+                    heights.push_back(tops[first + i]);
+                }
+            }
+            std::sort(heights.begin(), heights.end(), std::greater<float>());
+            return heights;
+        };
+        const auto floored = [&](const std::vector<float>& tops) {
+            int count = 0;
+            for (std::size_t i = 0; i < tops.size(); i += kFloors)
+            {
+                bool any = false;
+                for (int k = 0; k < kFloors; ++k)
+                {
+                    any = any || tops[i + k] > -500.f;
+                }
+                count += any ? 1 : 0;
+            }
+            return count;
+        };
+        {
+            // The ground at 0, and over the middle of it a roof 6 m square whose top is at
+            // 8.25: the map's ground there is the roof, with the ground under it.
+            mh::Scene scene;
+            scene.physics().setSingleThreaded(true);
+            mh::Node* ground = scene.createEmptyNode(&scene.root(), "Ground");
+            ground->setPosition({0.f, -0.5f, 0.f});
+            scene.addCollider(ground)->setHalfExtents({40.f, 0.5f, 40.f});
+            mh::Node* roof = scene.createEmptyNode(&scene.root(), "Roof");
+            roof->setPosition({0.f, 8.f, 0.f});
+            scene.addCollider(roof)->setHalfExtents({3.f, 0.25f, 3.f});
+            scene.update(1.f / 60.f);
+            Drawer renderer;
+            mh::Rubble rubble;
+            const int shape = rubble.addShape(shapeOf(0.f));
+            rubble.setRegion({-8.f, -2.f, -8.f}, {8.f, 10.f, 8.f});
+            rubble.spawn(shape, mh::Matrix4::identity(), {}, {});
+            // A storey under the roof and the same beside it; under the roof, one less than
+            // a step over the ground there; and over the roof, one less than a step over
+            // it and one well over it.
+            rubble.setFloors({slabOf(0.f, 0.f, 2.f, 2.f, 3.2f), slabOf(5.f, 0.f, 7.f, 2.f, 3.2f), slabOf(-2.f, 0.f, 0.f, 2.f, 0.4f),
+                              slabOf(0.f, -2.f, 2.f, 0.f, 8.5f), slabOf(-2.f, -2.f, 0.f, 0.f, 9.5f)});
+            rubble.submit(renderer, &scene.physics(), materialOf);
+            std::vector<float> tops;
+            CHECK(written(renderer.gpu, 64u * 64u, tops));
+            CHECK(of(tops, 64, -16.f, 0.5f, 1.f, 1.f) == std::vector<float>{3.2f} && of(tops, 64, -16.f, 0.5f, 6.f, 1.f) == std::vector<float>{3.2f});
+            CHECK(of(tops, 64, -16.f, 0.5f, -1.f, 1.f).empty() && of(tops, 64, -16.f, 0.5f, 1.f, -1.f).empty());
+            CHECK(of(tops, 64, -16.f, 0.5f, -1.f, -1.f) == std::vector<float>{9.5f} && floored(tops) == 16 * 3);
+        }
+        {
+            // 320 m across: 256 cells of a metre and a quarter, from -160. A slab that does
+            // not lie on their lines still holds what it covers the middle of, and a small
+            // one holds the cell whose middle it is over.
+            mh::Scene scene;
+            scene.physics().setSingleThreaded(true);
+            mh::Node* ground = scene.createEmptyNode(&scene.root(), "Ground");
+            ground->setPosition({0.f, -0.5f, 0.f});
+            scene.addCollider(ground)->setHalfExtents({400.f, 0.5f, 400.f});
+            scene.update(1.f / 60.f);
+            Drawer renderer;
+            mh::Rubble rubble;
+            const int shape = rubble.addShape(shapeOf(0.f));
+            rubble.setRegion({-160.f, -2.f, -160.f}, {160.f, 10.f, 160.f});
+            rubble.spawn(shape, mh::Matrix4::identity(), {}, {});
+            rubble.setFloors({slabOf(0.3f, 0.3f, 5.3f, 5.3f, 3.2f)});
+            rubble.submit(renderer, &scene.physics(), materialOf);
+            std::vector<float> tops;
+            CHECK(written(renderer.gpu, 256u * 256u, tops));
+            CHECK(floored(tops) == 16 && of(tops, 256, -160.f, 1.25f, 0.6f, 0.6f) == std::vector<float>{3.2f} &&
+                  of(tops, 256, -160.f, 1.25f, 4.4f, 4.4f) == std::vector<float>{3.2f} && of(tops, 256, -160.f, 1.25f, 5.6f, 0.6f).empty());
+            rubble.setFloors({slabOf(0.3f, 0.3f, 0.95f, 0.95f, 3.2f)});
+            rubble.submit(renderer, &scene.physics(), materialOf);
+            CHECK(written(renderer.gpu, 256u * 256u, tops) && floored(tops) == 1);
+        }
+    }
+
     // ---- A destructible's standing blocks are the floors the scene gives its rubble.
     {
         mh::Scene scene;
@@ -14048,6 +14187,10 @@ void testRubble()
         node->setRotation(mh::quaternion::fromAxisAngle({0.f, 0.f, 1.f}, 5.f));
         frame->standingTops(tops);
         CHECK(tops.size() == 9u);
+        // The floor of one that leans a little is under its top face, not under its middle:
+        // the top of a column 3 m tall that leans by five degrees is 26 cm to the side.
+        CHECK(tops.size() == 9u && near(std::fabs(tops[0].x), 3.f * std::sin(5.f * 3.14159265f / 180.f), 0.003f) &&
+              near(tops[0].top, 3.f * std::cos(5.f * 3.14159265f / 180.f), 0.003f));
         node->setRotation(mh::quaternion::identity());
         scene.update(1.f / 60.f);
         // Drawn in a scene whose rubble has no floors, as any is until it is told: none.
@@ -44288,6 +44431,75 @@ void testNavMesh()
 // A swarm's way to its goal minds the scene's "NavArea" boxes, as a navigation mesh does.
 // A swarm that keeps to the floor of the scene's navigation (Swarm::setNavMesh): a wall
 // with a gap too narrow for the navigation's agents, and a wide one farther along.
+// A wall thinner than a cell of the swarm's map, under no middle of one: the swarm's own
+// ground does not have it, and the navigation's floor is in the cells either side of it.
+// What tells it is that the navigation is not walked across between them.
+void testSwarmNavThinWall()
+{
+    mh::Scene scene;
+    scene.physics().setSingleThreaded(true);
+    mh::Node* ground = scene.createEmptyNode(&scene.root(), "Floor");
+    ground->setPosition({0.f, -0.5f, 0.f});
+    scene.addCollider(ground)->setHalfExtents({20.f, 0.5f, 20.f});
+    // 0.2 m thick at z 0.3, with a gap of 4 m from x 10 to x 14. The cells are 2 m: their
+    // middles are at z -1 and z 1.
+    const auto wall = [&](const char* name, float from, float to) {
+        mh::Node* piece = scene.createEmptyNode(&scene.root(), name);
+        piece->setPosition({(from + to) * 0.5f, 1.5f, 0.3f});
+        scene.addCollider(piece)->setHalfExtents({(to - from) * 0.5f, 1.5f, 0.1f});
+    };
+    wall("Wall A", -20.f, 10.f);
+    wall("Wall B", 14.f, 20.f);
+    mh::Node* navNode = scene.createNavigationNode(&scene.root(), "Navigation");
+    mh::Navigation* navigation = navNode->objects().front()->asNavigation();
+    navigation->setMethod(mh::NavMethod::Grid);
+    navigation->setSize({40.f, 40.f});
+    navigation->setAgentRadius(0.3f);
+    navigation->setCellSize(0.4f);
+    mh::Node* node = scene.createSwarmNode(&scene.root(), "Horde");
+    node->setPosition({0.f, 2.f, 0.f});
+    mh::Swarm* swarm = nullptr;
+    for (const auto& object : node->objects())
+    {
+        swarm = object && object->asSwarm() ? object->asSwarm() : swarm;
+    }
+    CHECK(swarm != nullptr && navigation != nullptr);
+    if (!swarm || !navigation)
+    {
+        return;
+    }
+    swarm->setExtents({20.f, 4.f, 20.f});
+    swarm->setCellSize(2.f);
+    swarm->setAgentRadius(0.3f);
+    swarm->setGoal({0.f, 0.f, 10.f});
+    const auto run = [&](int frames) {
+        for (int i = 0; i < frames; ++i)
+        {
+            scene.update(1.f / 60.f);
+        }
+    };
+    run(40);
+    CHECK(navigation->baked());
+    const mh::vector3 start{0.f, 0.f, -10.f};
+    // By itself the swarm goes straight through where the wall is: its map has no wall.
+    CHECK(swarm->flowAt(start).z > 0.9f && std::fabs(swarm->flowAt({0.f, 0.f, -1.f}).x) < 0.2f);
+    swarm->setNavMesh(true);
+    run(2);
+    for (int i = 0; i < 1200 && swarm->rebaking(); ++i)
+    {
+        run(1);
+    }
+    run(1);
+    // Keeping to the navigation it goes round by the gap, though every cell beside the
+    // wall has floor: along the wall toward the gap, and through it where the gap is.
+    CHECK(!swarm->rebaking() && swarm->navFloorCells() > 300);
+    CHECK(swarm->flowAt({0.f, 0.f, -1.f}).x > 0.9f && swarm->flowAt({6.f, 0.f, -1.f}).x > 0.9f);
+    CHECK(std::fabs(swarm->flowAt({0.f, 0.f, -1.f}).z) < 0.3f && std::fabs(swarm->flowAt({6.f, 0.f, -1.f}).z) < 0.3f);
+    CHECK(swarm->flowAt({12.f, 0.f, -1.f}).z > 0.6f && swarm->flowAt(start).x > 0.2f);
+    // In metres of walking: round by the gap, not the twenty there are straight through.
+    CHECK(swarm->goalDistanceAt(start) > 24.f && swarm->goalDistanceAt(start) < 40.f);
+}
+
 void testSwarmNavFloor()
 {
     mh::Scene scene;
@@ -49187,6 +49399,31 @@ int main()
         std::printf(g_failed ? "%d check(s) failed\n" : "tail checks passed\n", g_failed);
         return g_failed ? 1 : 0;
     }
+    // MH_TEST_ONLY=destruction runs the checks of destructibles and rubble alone.
+    if (const char* only = std::getenv("MH_TEST_ONLY"); only && std::string(only) == "destruction")
+    {
+        testDestructible();
+        testDestructibleCollapse();
+        testDestructibleKept();
+        testRubble();
+        std::printf(g_failed ? "%d check(s) failed\n" : "destruction checks passed\n", g_failed);
+        return g_failed ? 1 : 0;
+    }
+    // MH_TEST_ONLY=swarm runs the checks of the swarm's map and of the navigation alone.
+    if (const char* only = std::getenv("MH_TEST_ONLY"); only && std::string(only) == "swarm")
+    {
+        testSwarmMap();
+        testSwarmPartialRebake();
+        testNavigation();
+        testNavigationAvoidance();
+        testNavMesh();
+        testNavMeshLinks();
+        testSwarmNavAreas();
+        testSwarmNavFloor();
+        testSwarmNavThinWall();
+        std::printf(g_failed ? "%d check(s) failed\n" : "swarm checks passed\n", g_failed);
+        return g_failed ? 1 : 0;
+    }
     // MH_TEST_ONLY=vehicles runs the vehicle checks alone.
     if (const char* only = std::getenv("MH_TEST_ONLY"); only && std::string(only) == "vehicles")
     {
@@ -49272,6 +49509,7 @@ int main()
     testNavMeshLinks();
     testSwarmNavAreas();
     testSwarmNavFloor();
+    testSwarmNavThinWall();
     testDungeonBuilder();
     testDungeonTiles();
     testDungeonCaves();

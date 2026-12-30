@@ -4446,7 +4446,8 @@ def set_build_settings(
     indirectBounces, lod, textureCompression ("none": the package carries the images in place
     of the compressed copies; "bc7": the copies), maxTextureSize and compressedUiSheets. A value
     given takes the place of the one the platform had; null for a value goes back to the
-    project's, null for a platform clears all it has. Only what is given changes. The game reads
+    project's, null for a platform clears all it has that the editor takes (what project.json has
+    there that it does not take stays as written). Only what is given changes. The game reads
     its platform's values when it starts: Play those of the computer's platform, a package those
     of the platform it was built for. A browser cannot sample a compressed copy and decodes each
     one whole, so for a web package of a project kept as bc7:
@@ -4484,20 +4485,25 @@ def move_file(file: str, to: str) -> str:
     textures compressed the image is no longer there, only its copies: name the image all the
     same, or either copy (both names with the copy's ending), and the texture moves. The JSON
     files read for names are the .json, the puppets and the clips; a name is read as the engine
-    reads it (beside the file, under ui/ for a bare name, from the project folder), and a font
-    named without its extension stays named without it. The library and the open scene are read
-    again afterwards, so save the scene first: with unsaved changes the call answers scene_dirty,
-    and prefab_edit_open while a prefab is edited. The UI document that was open stays open.
+    reads it (a UI document: beside itself, under ui/ for a bare name, then from the project
+    folder; any other file: from the project folder), a font named without its extension stays
+    named without it, and a string is changed in the place it was found, not wherever the same
+    text is. A move is done whole or taken back. The library and the open scene are read again
+    afterwards, so save the scene first: with unsaved changes the call answers scene_dirty,
+    puppet_dirty with unsaved changes in the puppet editor, and prefab_edit_open while a prefab
+    is edited. The UI document that was open stays open.
 
     Refused with move_refused and the reason, nothing changed: a path outside the project or in
-    Source, Build, Behaviours, a Web folder or a hidden folder; a file the engine opens by a name
+    Source, Build, Behaviours or Web of the project folder, or in a hidden folder; a name with a
+    part that ends in a full stop or a blank; a file the engine opens by a name
     of its own (project.json, input.json, the project's scene.json and startup.txt,
     ui/pause.json, ui/fonts/DejaVuSans.ttf, ui/fonts/default.fnt, and what is under locale/ and
     shaders/); a file that is not there, or a folder; a place that is taken; another extension; a
-    JSON file (a scene, a prefab, a UI document, a puppet) to another folder, since it names its
-    own files from where it is (it can be renamed in its folder); and a JSON file of the project
-    that cannot be read at that moment. move_failed is only when the file did move and something
-    after it went wrong (a JSON file that could not be written and still has the old name, or
+    JSON file (a scene, a prefab, a UI document) to another folder, since it names its own files
+    from where it is (it can be renamed in its folder; a puppet goes to another unless it names
+    a file from its own); a JSON file of the project that cannot be read at that moment; and a
+    move that could not be finished, which is taken back. move_failed is only when the file did
+    move and something after it went wrong (what was done could not all be taken back, or
     project.json not read again): the message says what.
 
     Returns file and to (as it was moved: the image, when a copy was named), alsoMoved (the files

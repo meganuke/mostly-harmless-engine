@@ -1,5 +1,7 @@
 #include "McpHost.h"
 
+#include "LocalPort.h"
+
 #include "MostlyHarmless/Log.h"
 
 #include <chrono>
@@ -172,53 +174,23 @@ bool McpHost::start(unsigned short port, std::string& error)
     }
 #endif
 
-    const SocketHandle listenSocket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (listenSocket == kInvalidSocket)
+    // The port is this editor's alone: a second editor on it is refused, and says so, where
+    // it would otherwise listen beside this one and take some of what is sent to it. On
+    // macOS the sockets of the clients take from the listening one that a client which left
+    // raises no SIGPIPE (see kSendFlags).
+    const unsigned long long listener = listenOnLocalPort(port, error);
+    if (listener == kNoLocalListener)
     {
-        error = "socket() failed";
         return false;
     }
-
-    int yes = 1;
-    ::setsockopt(
-        listenSocket, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof(yes));
-#if defined(__APPLE__)
-    // The sockets of the clients take this from the listening one (see kSendFlags).
-    ::setsockopt(listenSocket, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
-#endif
-
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    if (::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr) != 1)
+    if (!setNonBlocking(static_cast<SocketHandle>(listener)))
     {
-        closeSocket(listenSocket);
-        error = "inet_pton(127.0.0.1) failed";
-        return false;
-    }
-
-    if (::bind(listenSocket, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0)
-    {
-        closeSocket(listenSocket);
-        error = "bind(127.0.0.1:" + std::to_string(port) + ") failed";
-        return false;
-    }
-
-    if (::listen(listenSocket, 4) != 0)
-    {
-        closeSocket(listenSocket);
-        error = "listen() failed";
-        return false;
-    }
-
-    if (!setNonBlocking(listenSocket))
-    {
-        closeSocket(listenSocket);
+        closeLocalListener(listener);
         error = "setNonBlocking failed";
         return false;
     }
 
-    m_listenSocket = static_cast<unsigned long long>(listenSocket);
+    m_listenSocket = listener;
     m_port = port;
     m_stop.store(false);
     m_listening.store(true);
@@ -234,7 +206,7 @@ void McpHost::stop()
 
     if (m_listenSocket != static_cast<unsigned long long>(-1))
     {
-        closeSocket(static_cast<SocketHandle>(m_listenSocket));
+        closeLocalListener(m_listenSocket);
         m_listenSocket = static_cast<unsigned long long>(-1);
     }
 
@@ -444,7 +416,9 @@ void McpHost::serveClient(unsigned long long clientSocketRaw)
                     {"status", "error"},
                     {"message", std::string("bad_json: ") + ex.what()},
                 };
-                const std::string out = response.dump() + "\n";
+                // A reply may carry what the system said of a file, in letters of its own
+                // that are no UTF-8: they are written as a mark, where dump would throw.
+                const std::string out = response.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
                 if (!sendAll(client, out.data(), static_cast<int>(out.size()), m_stop))
                 {
                     return;
@@ -458,7 +432,7 @@ void McpHost::serveClient(unsigned long long clientSocketRaw)
                 response = makeError(request, waitError.empty() ? "not_connected" : waitError);
             }
 
-            const std::string out = response.dump() + "\n";
+            const std::string out = response.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
             if (!sendAll(client, out.data(), static_cast<int>(out.size()), m_stop))
             {
                 return;

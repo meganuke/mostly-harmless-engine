@@ -61,6 +61,8 @@ Every tool can return these two errors:
 
 The default port is `1313` on `127.0.0.1`. A second `Editor.exe`, or another local tool on that port, needs a different one.
 
+The port is one editor's alone. An editor whose port another program has does not listen: it says "MCP is not listening: port N is in use by another program" over its viewport, and in Project Settings → MCP, where another port is chosen and Start MCP tries again. Calls to that port go on reaching the program that has it.
+
 At launch the editor takes its port from the first of these that is set:
 
 1. `--mcp-port <1-65535>` or `--mcp-port=<port>` on the command line. The project folder argument can sit before or after the flag. An invalid flag is logged and the next rule applies.
@@ -73,6 +75,18 @@ In a running editor, Project Settings → MCP changes the port. Apply rebinds wh
 The sidecar reads `MH_EDITOR_PORT` (default `1313`). Point each sidecar at the editor it drives.
 
 The editor listens on IPv4 only. The sidecar accepts `::1` as a host name, but a connection through `::1` does not reach the editor's socket. Use `127.0.0.1`.
+
+### Which project
+
+`Editor.exe <project folder>` opens that project. With no folder named, the editor shows its start window before it reads any project:
+
+- The user's recent projects, the last one first, and under them the projects found in the folders the recent ones are kept in: each folder there that holds `project.json` and `scene.json`, or whose `Content` folder does. From a checkout the engine's sample project is listed too. A filter keeps the rows whose name or folder has what is written.
+- Each row shows the port the project would be opened on, by the rules above, and says "in use" when a program listens there already: an editor with that project open, or with another project on the same port.
+- New Project makes a project, beside the last one unless another folder is written, and opens it. Open Project takes any folder that holds a project.
+- A click on a row opens the project. Refresh reads the folders and the ports again, and so does coming back to the window.
+- Quit, or closing the window, ends the editor.
+
+Until a project is chosen the editor listens on no port and writes nothing in any project. If the window cannot be shown, the editor opens the project that was open the last time.
 
 ### Changing projects
 
@@ -146,7 +160,7 @@ Returns the open project in one call and changes nothing. It takes no arguments.
 | `engineDir` | The engine checkout, where `docs/` is. |
 | `mcpPort` | The port the editor listens on. |
 | `editorRenderer` | What the editor draws with. |
-| `game` | What the Game and a build use, from the `graphics` block of `project.json`: `renderer`, `width`, `height`, `title`, `antiAliasing`, `renderScale`, `shadowQuality`, `lod`, `textureCompression`, `compressedUiSheets`, `normalMapCompression`, `indirectBounces`, `maxTextureSize`, `platforms`, and `executable` when it is set. `platforms` has `windows`, `mac`, `linux` and `web`, each with `own` (what the platform has of its own, as `set_build_settings` wrote it) and what the game goes by there with it: `renderer`, `width`, `height`, `fullscreen`, `antiAliasing`, `renderScale`, `shadowQuality`, `lodBias`, `textureCompression` and `maxTextureSize`. |
+| `game` | What the Game and a build use, from the `graphics` block of `project.json`: `renderer`, `width`, `height`, `title`, `antiAliasing`, `renderScale`, `shadowQuality`, `lod`, `textureCompression`, `compressedUiSheets`, `normalMapCompression`, `indirectBounces`, `maxTextureSize`, `platforms`, and `executable` when it is set. `platforms` has `windows`, `mac`, `linux` and `web`, each with `own` (what the platform has of its own, as `set_build_settings` wrote it), `unread` (what `project.json` has for the platform that the editor does not take: a key it does not know, a value of a kind it refuses; the values beside it are without those, and the game reads the file as it is) and what the game goes by there with `own`: `renderer`, `width`, `height`, `fullscreen`, `antiAliasing`, `renderScale`, `shadowQuality`, `lodBias`, `textureCompression` and `maxTextureSize`. |
 | `game.lod` | The level of detail, edited in Project Settings → Graphics: `bias`, `animation` (`on` or `off`), `animationDistance`, `animationStopDistance`. |
 | `build` | `icon`, `version`, `webTitle`, `webIcon`, `webVersion`: what `set_build_settings` writes. |
 | `scenes`, `startupScene` | The scene files the project includes and the one the game starts in. |
@@ -167,7 +181,7 @@ Writes the `build` block of `project.json`, the limit on a package's textures, a
 | `webTitle` | string | The title of the web page. `""` uses the window title. |
 | `webVersion` | string | The version of the web page. |
 | `maxTextureSize` | int | The longest side in pixels of a material texture in a package: 0 for no limit, or 16 to 16384. A larger texture is halved in the package until it fits; the project keeps its textures. Written as `graphics.maxTextureSize`. |
-| `platforms` | object | What the game has of its own on a platform, by the platform's name: `windows`, `mac`, `linux`, `web`. Each is an object of keys of the graphics block: `renderer` (not for `web`), `window` (`width`, `height`, `fullscreen`), `antiAliasing`, `renderScale`, `shadowQuality`, `indirectBounces`, `lod`, `textureCompression` (`"none"`: the package carries the images in place of the compressed copies; `"bc7"`: the copies), `maxTextureSize` and `compressedUiSheets`. A value given takes the place of the one the platform had, `window` and `lod` key by key (a `width` alone leaves the `height` there was); `null` for a value, or for a key of `window` or `lod`, goes back to the project's; `null` for a platform clears all it has. Written as `graphics.platforms`. |
+| `platforms` | object | What the game has of its own on a platform, by the platform's name: `windows`, `mac`, `linux`, `web`. Each is an object of keys of the graphics block: `renderer` (not for `web`), `window` (`width`, `height`, `fullscreen`), `antiAliasing`, `renderScale`, `shadowQuality`, `indirectBounces`, `lod`, `textureCompression` (`"none"`: the package carries the images in place of the compressed copies; `"bc7"`: the copies), `maxTextureSize` and `compressedUiSheets`. A value given takes the place of the one the platform had, `window` and `lod` key by key (a `width` alone leaves the `height` there was); `null` for a value, or for a key of `window` or `lod`, goes back to the project's; `null` for a platform clears all it has that the editor takes, and what `project.json` has there that it does not take stays as written. Written as `graphics.platforms`. |
 
 - A browser cannot sample a compressed copy and decodes each one whole. For the web package of a project kept as `bc7`: `set_build_settings(platforms={"web": {"textureCompression": "none", "maxTextureSize": 1024}})`.
 - The game reads its platform's values when it starts: Play goes by those of the computer's platform, a package by those of the platform it was built for. `set_build_settings(platforms={"web": {"window": {"width": 960, "height": 540}, "shadowQuality": "low"}})` gives the web page a smaller picture and cheaper shadows.
@@ -190,14 +204,22 @@ Moves a file of the project to another place in it, or gives it another name, an
 
 - An image takes its compressed copies with it (`.bc7s.dds`, `.bc7l.dds`), and a mesh its virtualized form (`.mhvmesh`).
 - In a project that keeps its textures compressed (`textureCompression` `bc7`) the image of a material's texture is no longer there, only its copies, and the files still name the image. Name the image all the same, or either copy with the copy's ending in both names: the texture moves, both copies with it.
-- The JSON files read for names are the `.json`, the puppets (`.mhpuppet`) and the clips (`.mhclip`). Each names the file as the engine reads a name: from its own folder, or for a bare file name under `ui/`, or from the project's folder, with either slash, and goes on naming it the same way. A string that names another file of the JSON's own folder is left alone. A font named without its extension, by a value whose key has `font` in it, stays named without it. Nothing else of those files changes.
+- The JSON files read for names are the `.json`, the puppets (`.mhpuppet`) and the clips (`.mhclip`). Each names the file as the engine reads a name, with either slash, and goes on naming it the same way:
+  - A UI document (a JSON file with `widgets`) looks beside itself first, then for a bare file name under `ui/`, then from the project's folder.
+  - Any other file names what it uses from the project's folder, and from its own folder only what is not found there. A scene's `document` is the exception: it is beside the scene.
+  - The first of those places that has a file is the one a string means, so a string that names another file of that path is left alone.
+  - A font named without its extension, by a value whose key has `font` in it, is the first the engine finds among `.ttf`, `.otf`, `.ttc` and `.fnt`: it is renamed only when that one is the file, and stays named without the extension.
+  - A compressed copy named by its own name (`stone.png.bc7s.dds`) is named by the copy's new name.
+  - A string is changed in the place it was found. The same text elsewhere in the file, where it names nothing (a widget's own words, a key), stays. Nothing else of those files changes.
+- A move is done whole or not at all: when a file that goes with it does not move, or a JSON file that names it cannot be written, what was done is taken back and the answer is `move_refused`.
+- A puppet goes to another folder unless it names a file from its own. The puppet editor, when it has the puppet that moved or one that names the file, has it as it is now; with unsaved changes in it the call answers `puppet_dirty`.
 - The library and the open scene are read again afterwards, with the view where it was, the undo history started again and the scene without changes. The UI document that was open stays open. Save the scene first.
 - The sources under `Behaviours` are not changed. `code` lists those that still have the old path in a string.
 - A mesh reimported after it was moved or renamed is written where it is now.
 
 Returns `file` and `to` (as it was moved: the image, when a copy was named), `alsoMoved` (the files that went with it), `rewritten` (the JSON files that named it), `references` (how many times they named it) and `code`.
 
-Errors: `file_and_to_required`; `scene_dirty` with unsaved changes in the scene; `prefab_edit_open` while a prefab is edited; `move_refused: <reason>`, with nothing changed, for a path outside the project or in `Source`, `Build`, `Behaviours` (in any case of their letters), a `Web` folder or a hidden folder, for a file the engine opens by a name of its own (`project.json`, `input.json`, the project's `scene.json` and `startup.txt`, `ui/pause.json`, `ui/fonts/DejaVuSans.ttf`, `ui/fonts/default.fnt`, and what is under `locale/` and `shaders/`), for a file that is not there or is a folder, for a place that is taken, for another extension, for a JSON file (a scene, a prefab, a UI document, a puppet) sent to another folder, which names its own files from where it is and can only be renamed there, and for a JSON file of the project that cannot be read at that moment, since it may name the file; `move_failed: <reason>` only when the file did move and something after it went wrong: a JSON file that could not be written and still has the old name, or `project.json` not read again. The scene and the library are then as the disk has them.
+Errors: `file_and_to_required`; `scene_dirty` with unsaved changes in the scene; `puppet_dirty` with unsaved changes in the puppet editor; `prefab_edit_open` while a prefab is edited; `move_refused: <reason>`, with nothing changed, for a path outside the project, with a part that ends in a full stop or a blank, or in `Source`, `Build`, `Behaviours` or `Web` of the project's folder (in any case of their letters) or in a hidden folder, for a file the engine opens by a name of its own (`project.json`, `input.json`, the project's `scene.json` and `startup.txt`, `ui/pause.json`, `ui/fonts/DejaVuSans.ttf`, `ui/fonts/default.fnt`, and what is under `locale/` and `shaders/`), for a file that is not there or is a folder, for a place that is taken, for another extension, for a place where what goes with another file is (a texture's compressed copies, a mesh's virtualized form), for a JSON file (a scene, a prefab, a UI document) sent to another folder, which names its own files from where it is and can only be renamed there, for a puppet that names a file from its own folder sent to another, for a JSON file of the project that cannot be read at that moment, since it may name the file, and for a move that could not be finished and was taken back; `move_failed: <reason>` only when the file did move and something after it went wrong: what was done could not all be taken back, or `project.json` was not read again. The scene and the library are then as the disk has them.
 
 ### Project settings with no tool
 

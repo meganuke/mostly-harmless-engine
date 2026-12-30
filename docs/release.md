@@ -67,9 +67,9 @@ otherwise closes them at once with no message; Build Game copies them into a pac
 the same reason. The debug runtime may not be given away: the Debug editor and player need
 Visual Studio on the machine.
 
-The folder carries no project. The first time the editor is opened on a machine (no project
-named, none open before) it makes `Documents/MostlyHarmless/FirstProject` and starts on it;
-File > New Project and Open Project lead on from there.
+The folder carries no project. Opened with no project named, the editor shows its start
+window (`docs/editor-mcp.md`, Which project). The first time on a machine the window has no
+project to list, and offers to make `Documents/MostlyHarmless/FirstProject`.
 
 What is the user's is kept outside the folder, so a new copy of it opens as the last one was
 left: the projects opened (`editor.json`), where the editor's windows are (`layout.ini`) and

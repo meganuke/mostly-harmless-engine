@@ -93,7 +93,7 @@ Rules for `.mcp.json`:
 
 ## Port
 
-The default port is `1313`. Two editors open at once need two projects with different ports.
+The default port is `1313`. Two editors open at once need two projects with different ports: an editor whose port another program has does not listen, and says so over its viewport.
 
 At launch the editor takes its port from the first of these that is set:
 

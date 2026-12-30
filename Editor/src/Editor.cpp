@@ -2383,7 +2383,8 @@ bool Editor::onUpdate()
         {
             redoEditorHistory();
         }
-        if (ImGui::IsKeyPressed(ImGuiKey_C, false))
+        // Not when the key is the agent panel's: text of its conversation is selected.
+        if (ImGui::IsKeyPressed(ImGuiKey_C, false) && !m_agentPanel.wantsCopyKey())
         {
             copyEditorSelection();
         }
@@ -4172,6 +4173,17 @@ void Editor::drawProjectSettingsModal()
             else
             {
                 ImGui::TextDisabled("Status: stopped");
+                if (!m_mcpStartError.empty())
+                {
+                    // It was asked to listen and could not: an agent does not reach this editor.
+                    ImGui::PushTextWrapPos(0.f);
+                    ImGui::TextColored(
+                        ImVec4(0.93f, 0.76f, 0.38f, 1.f),
+                        "It could not listen: %s. With another editor on the port, choose another port here or close that "
+                        "editor, then press Start MCP.",
+                        m_mcpStartError.c_str());
+                    ImGui::PopTextWrapPos();
+                }
                 ImGui::Text("Next listen: 127.0.0.1:%u", static_cast<unsigned>(m_mcpPort));
                 if (ImGui::Button("Start MCP"))
                 {
@@ -13582,6 +13594,9 @@ bool Editor::reimportMeshFiles(const std::string& meshId, std::string* error, bo
         // A mesh the library had somewhere else than where the importer writes it (moved or
         // renamed since it was brought in, with the content browser or move_file) goes back
         // there: the scenes and the prefabs name it by that file.
+        // A cooked file may be asked about twice (a part of the model and the model itself):
+        // the second time it is where the first put it.
+        std::map<std::string, std::string> placed;
         const auto keepPlace = [&](const std::string& was, const std::string& cooked) -> std::string {
             if (was.empty() || cooked.empty())
             {
@@ -13599,6 +13614,10 @@ bool Editor::reimportMeshFiles(const std::string& meshId, std::string* error, bo
                 std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
                 return text;
             };
+            if (const auto already = placed.find(key(cookedPath)); already != placed.end())
+            {
+                return already->second;
+            }
             if (key(wasPath) == key(cookedPath) || !std::filesystem::is_regular_file(cookedPath, ec))
             {
                 return cooked;
@@ -13610,6 +13629,7 @@ bool Editor::reimportMeshFiles(const std::string& meshId, std::string* error, bo
             {
                 return cooked;
             }
+            placed[key(cookedPath)] = was;
             // Its virtualized form is found beside it, by its name.
             std::filesystem::path cookedVirtual = cookedPath;
             std::filesystem::path wasVirtual = wasPath;
@@ -20074,8 +20094,10 @@ void Editor::startMcpListen()
         mh::logError("MCP start failed: %s", error.c_str());
         setStatus(std::string("MCP start failed: ") + error, 4.0);
         m_mcpEnabled = false;
+        m_mcpStartError = error;
         return;
     }
+    m_mcpStartError.clear();
     setStatus("MCP listening on 127.0.0.1:" + std::to_string(m_mcpPort), 3.0);
     // An agent started in the project folder finds this editor through the project's
     // .mcp.json, which carries the port just opened.
@@ -20088,6 +20110,9 @@ void Editor::startMcpListen()
 
 void Editor::stopMcpListen()
 {
+    // Stopped by hand, or about to be started again: what kept it from listening is told
+    // anew if it still does.
+    m_mcpStartError.clear();
     if (!m_mcp.listening())
     {
         return;

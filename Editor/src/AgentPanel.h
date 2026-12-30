@@ -54,6 +54,12 @@ struct AgentPanelContext
 // that does not begin at a disk's root is looked for from the project's folder.
 std::filesystem::path agentPathNamed(const std::string& word, const std::filesystem::path& project);
 
+// A paragraph of the agent's without the marks of bold ("**"), which the conversation does
+// not draw. Only the marks that are a pair go, one with a letter after it and the next with
+// a letter before it: not those in a span of code, nor those beside a slash, where two stars
+// are a part of a name ("src/**/*.cpp"). False, with `out` left alone, when there is none.
+bool agentBoldMarksOut(const char* begin, const char* end, std::string& out);
+
 // What the panel says of a file that goes with a message: how the agent is given it.
 // picture: the file is a picture by its name; fits: it is no larger than a picture given
 // whole may be; known: an agent runs with its session open, so what it takes is known;
@@ -96,8 +102,12 @@ public:
     std::size_t queued() const { return m_queue.size(); }
     // The files that go with the next message.
     const std::vector<AgentClient::Attachment>& attached() const { return m_attached; }
-    // What of the conversation's text is selected, as a Copy gives it. Empty: nothing.
+    // What of the conversation's text is selected, as a Copy gives it. Empty: nothing, or
+    // nothing of it is on the window (a Copy still takes it: it draws what it takes).
     const std::string& selectedText() const { return m_selectedText; }
+    // Whether Ctrl+C is the conversation's in this frame: it has the keys and something of
+    // it is selected. The editor's own Copy leaves the key alone then.
+    bool wantsCopyKey() const { return m_wantsCopyKey; }
     // What is written in the field and not sent yet.
     const std::string& written() const { return m_input; }
     // The conversation kept for the chosen agent in that project, to go on with; null: none.
@@ -201,7 +211,14 @@ private:
     TextSpot m_selectFrom;
     TextSpot m_selectTo;
     bool m_selecting = false;
+    // A Copy is asked for (the key, the menu) in one frame and taken in the next, which
+    // draws all of what is selected for it.
+    bool m_copyAsked = false;
     bool m_copyNow = false;
+    bool m_wantsCopyKey = false;
+    // The agent was started to go on with a conversation: whether it did is known when it
+    // is ready.
+    bool m_resumeAsked = false;
     std::string m_selectedText;
     bool m_tellSelection = true;
     bool m_focusInput = false;

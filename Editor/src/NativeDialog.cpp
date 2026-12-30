@@ -391,31 +391,7 @@ bool writeClipboardBitmap(const BITMAPINFOHEADER* header, std::size_t bytes, con
     image.width = width;
     image.height = height;
     image.format = mh::PixelFormat::RGBA8Srgb;
-    image.pixels.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u);
-    bool anyAlpha = false;
-    for (int y = 0; y < height; ++y)
-    {
-        const std::uint8_t* row = rows + stride * static_cast<std::size_t>(topFirst ? y : height - 1 - y);
-        std::uint8_t* out = &image.pixels[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) * 4u];
-        for (int x = 0; x < width; ++x)
-        {
-            const std::uint8_t* pixel = row + static_cast<std::size_t>(x) * step;
-            out[0] = pixel[2];
-            out[1] = pixel[1];
-            out[2] = pixel[0];
-            out[3] = step == 4 ? pixel[3] : 255;
-            anyAlpha = anyAlpha || out[3] != 0;
-            out += 4;
-        }
-    }
-    // A picture taken of the screen leaves the fourth byte at nothing: it is not see-through.
-    if (!anyAlpha)
-    {
-        for (std::size_t at = 3; at < image.pixels.size(); at += 4)
-        {
-            image.pixels[at] = 255;
-        }
-    }
+    clipboardRowsToRgba(rows, width, height, stride, step, topFirst, image.pixels);
     return mh::saveImage(file, image);
 }
 } // namespace
@@ -489,7 +465,8 @@ bool clipboardPictureToFile(const std::filesystem::path& file)
     std::string answer;
     runForOutput(
         {"sh", "-c",
-         "wl-paste --type image/png > \"$0\" 2>/dev/null || xclip -selection clipboard -t image/png -o > \"$0\" 2>/dev/null",
+         "timeout 2 wl-paste --type image/png > \"$0\" 2>/dev/null || "
+         "timeout 2 xclip -selection clipboard -t image/png -o > \"$0\" 2>/dev/null",
          file.string()},
         answer);
     const std::uintmax_t size = std::filesystem::file_size(file, ec);
@@ -513,10 +490,23 @@ bool openFolderInFileManager(const std::filesystem::path& folder)
         return false;
     }
 #ifdef _WIN32
-    const std::wstring wide = folder.wstring();
-    const HINSTANCE result = ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    // As a folder and nothing else: with a separator at its end, which no file's name has,
+    // so the system does not take "build" for the "build.bat" beside it, and by the verb that
+    // shows a folder.
+    std::wstring wide = folder.wstring();
+    if (!wide.empty() && wide.back() != L'\\' && wide.back() != L'/')
+    {
+        wide.push_back(L'\\');
+    }
+    const HINSTANCE result = ShellExecuteW(nullptr, L"explore", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     return reinterpret_cast<intptr_t>(result) > 32;
 #elif defined(__APPLE__)
+    // A folder whose name has an ending may be a program (.app) or another package, which
+    // `open` would start: it is shown in the folder it is in.
+    if (folder.has_extension())
+    {
+        return startDetached({"open", "-R", folder.string()});
+    }
     return startDetached({"open", folder.string()});
 #elif defined(__linux__)
     return startDetached({"xdg-open", folder.string()});

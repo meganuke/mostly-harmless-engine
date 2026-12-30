@@ -176,6 +176,10 @@ public:
     static std::string imageType(const std::filesystem::path& file);
     // The most of a picture that is sent whole. A larger one goes as a link to its file.
     static constexpr std::uintmax_t kMostImageBytes = 3750000;
+    // What the `note` of a prompt begins with. An agent that tells a conversation again
+    // (Settings::resumeSession) tells the notes with it, as the user's words: the client
+    // knows them by this beginning and leaves them out.
+    static constexpr const char* kNoteOpening = "From the editor, for context (this is not a request): ";
 
     struct PermissionChoice
     {
@@ -227,7 +231,8 @@ public:
     // The last lines of the program's error stream, and what it wrote to its output that
     // was no message.
     const std::deque<std::string>& log() const { return m_log; }
-    // How the last turn ended: end_turn, max_tokens, max_turn_requests, refusal, cancelled.
+    // How the last turn ended: end_turn, max_tokens, max_turn_requests, refusal, cancelled,
+    // or error when the agent answered the prompt with an error and no turn.
     const std::string& stopReason() const { return m_stopReason; }
     // Whether the agent said it takes pictures in a prompt. One that does not is given a
     // link to the picture's file, which it may read by itself.
@@ -309,6 +314,7 @@ private:
     void voidPermissions();
     void closeTurn();
     void appendText(Item::Kind kind, const nlohmann::json& update);
+    void appendToldUser(const nlohmann::json& update);
     void applyTool(const nlohmann::json& tool);
     void setOptions(const nlohmann::json& options);
     void setModes(const nlohmann::json& modes);
@@ -336,6 +342,8 @@ private:
     bool m_resumed = false;
     // The agent is telling an earlier conversation again (session/load).
     bool m_loading = false;
+    // In that telling, a note was just left out: what follows opens a message of the user's.
+    bool m_toldOpens = false;
     // The session asked for was asked for once: what follows is a new one.
     bool m_resumeTried = false;
     unsigned m_revision = 0;

@@ -1028,9 +1028,15 @@ void Rubble::layFloors()
     // or two slabs side by side that meet inside a cell.
     constexpr float kSame = 0.3f;
     // Nine points of a cell, its middle and eight toward its sides: a floor holds a piece
-    // anywhere in the cell only where it is under all of them.
+    // anywhere in the cell only where it is under all of them. The eight are no further
+    // from the middle than a small cell's are: in a place so large that its cells are
+    // metres wide, a slab would otherwise hold nothing but where it covers such a cell whole.
     constexpr std::uint16_t kWhole = 0x1FF;
     constexpr float kToward = 0.4f;
+    const float toward = std::min(kToward * m_cell, 0.2f);
+    // Two floors side by side are one where they meet: a gap of a few centimetres between
+    // two planks, with a point of a cell over it, is not a hole in the floor.
+    constexpr float kGap = 0.03f;
     struct Part
     {
         std::uint32_t cell = 0;
@@ -1043,13 +1049,19 @@ void Rubble::layFloors()
         // Its two sides as the axes of the rectangle: a point is in it where it is no
         // further than one along each.
         const float across = box.ax * box.bz - box.az * box.bx;
-        const float reachX = std::fabs(box.ax) + std::fabs(box.bx);
-        const float reachZ = std::fabs(box.az) + std::fabs(box.bz);
+        const float reachX = std::fabs(box.ax) + std::fabs(box.bx) + kGap;
+        const float reachZ = std::fabs(box.az) + std::fabs(box.bz) + kGap;
+        const float lengthA = std::sqrt(box.ax * box.ax + box.az * box.az);
+        const float lengthB = std::sqrt(box.bx * box.bx + box.bz * box.bz);
         if (!std::isfinite(box.top) || !std::isfinite(box.x) || !std::isfinite(box.z) || !std::isfinite(across) || !std::isfinite(reachX) ||
-            !std::isfinite(reachZ) || std::fabs(across) < 1.0e-8f)
+            !std::isfinite(reachZ) || std::fabs(across) < 1.0e-8f || lengthA < 1.0e-6f || lengthB < 1.0e-6f)
         {
             continue;
         }
+        // How far along each side a point may be and still be on the floor: to its end, and
+        // the gap past it.
+        const float limitA = 1.0001f + kGap / lengthA;
+        const float limitB = 1.0001f + kGap / lengthB;
         const int x0 = std::max(static_cast<int>(std::floor((box.x - reachX - m_low.x) / m_cell)), 0);
         const int x1 = std::min(static_cast<int>(std::floor((box.x + reachX - m_low.x) / m_cell)), m_mapWidth - 1);
         const int z0 = std::max(static_cast<int>(std::floor((box.z - reachZ - m_low.z) / m_cell)), 0);
@@ -1061,11 +1073,11 @@ void Rubble::layFloors()
                 std::uint16_t covers = 0;
                 for (int point = 0; point < 9; ++point)
                 {
-                    const float px = m_low.x + (static_cast<float>(x) + 0.5f + static_cast<float>(point % 3 - 1) * kToward) * m_cell - box.x;
-                    const float pz = m_low.z + (static_cast<float>(z) + 0.5f + static_cast<float>(point / 3 - 1) * kToward) * m_cell - box.z;
+                    const float px = m_low.x + (static_cast<float>(x) + 0.5f) * m_cell + static_cast<float>(point % 3 - 1) * toward - box.x;
+                    const float pz = m_low.z + (static_cast<float>(z) + 0.5f) * m_cell + static_cast<float>(point / 3 - 1) * toward - box.z;
                     const float alongA = (px * box.bz - pz * box.bx) / across;
                     const float alongB = (box.ax * pz - box.az * px) / across;
-                    if (std::fabs(alongA) <= 1.0001f && std::fabs(alongB) <= 1.0001f)
+                    if (std::fabs(alongA) <= limitA && std::fabs(alongB) <= limitB)
                     {
                         covers = static_cast<std::uint16_t>(covers | (1u << point));
                     }
@@ -1087,21 +1099,28 @@ void Rubble::layFloors()
     {
         const std::uint32_t cell = parts[first].cell;
         // Less than a step over the ground it is no floor: the ground takes the piece
-        // there, and its heap, as with nothing standing on it.
-        const float clear = m_heights[cell] + kFloorClear;
+        // there, and its heap, as with nothing standing on it. The ground a floor is over is
+        // the map's, or, where the map's is a roof with something under it and the floor is
+        // under that roof, what is under it.
+        const float ground = m_heights[cell];
+        const float under = m_heights.size() >= cells * 2 ? m_heights[cells + cell] : none;
         float* tops = &m_floorTops[static_cast<std::size_t>(cell) * static_cast<std::size_t>(kFloors)];
         int kept = 0;
         std::size_t at = first;
         while (at < parts.size() && parts[at].cell == cell)
         {
-            float top = parts[at].top;
+            // Those within kSame of the lowest of them, and no more: tops that go up by
+            // less than that each are not all one floor.
+            const float lowest = parts[at].top;
+            float top = lowest;
             std::uint16_t covers = 0;
-            for (; at < parts.size() && parts[at].cell == cell && parts[at].top - top < kSame; ++at)
+            for (; at < parts.size() && parts[at].cell == cell && parts[at].top - lowest < kSame; ++at)
             {
                 top = std::max(top, parts[at].top);
                 covers = static_cast<std::uint16_t>(covers | parts[at].covers);
             }
-            if (covers != kWhole || top < clear)
+            const float over = top >= ground ? ground : under;
+            if (covers != kWhole || top < over + kFloorClear)
             {
                 continue;
             }

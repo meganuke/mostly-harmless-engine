@@ -1,16 +1,19 @@
 // Tests of the editor's own pieces that need neither its window nor the engine: the search
 // for who uses a material or a mesh (AssetUse), the connection to a running game (RemoteDebugLink,
-// against a game played here), and the agent panel (AgentPanel) drawn with no window
-// (UiHarness), with the simulated agent of AgentTests on the other side.
+// against a game played here), the agent panel (AgentPanel) drawn with no window
+// (UiHarness), with the simulated agent of AgentTests on the other side, and the start
+// window (ProjectStart) drawn the same way.
 //
 //   EditorTests                      runs them
 //   EditorTests --pictures <folder>  also writes there what each window looked like
 
 #include "AgentPanel.h"
 #include "AssetUse.h"
+#include "LocalPort.h"
 #include "ProjectLibrary.h"
 #include "NativeDialog.h"
 #include "ProjectFileMove.h"
+#include "ProjectStart.h"
 #include "RemoteDebugLink.h"
 #include "RemoteDebugView.h"
 #include "UiHarness.h"
@@ -580,16 +583,22 @@ void testProjectFileMove()
         CHECK(refused("art/missing.png", "art/there.png") && refused("art/missing.png.bc7s.dds", "art/there.png.bc7s.dds"));
     }
 
-    // ---- A puppet is JSON under another ending: it is read for names, renamed where it is,
-    // and not moved to another folder.
+    // ---- A puppet is JSON under another ending: it is read for names and renamed where
+    // it is. One written by hand that names its atlas from its own folder stays in it; one
+    // that names it from the project's folder, as the editor writes it, goes to another.
     {
         write("puppets/face.mhpuppet", "{\"texture\": \"../art/slate.png\", \"name\": \"face\"}");
         ProjectFileMove result = moveProjectFile(root, "art/slate.png", "art/chalk.png");
         CHECK(result.ok && std::find(result.rewritten.begin(), result.rewritten.end(), "puppets/face.mhpuppet") != result.rewritten.end());
         CHECK(read("puppets/face.mhpuppet") == "{\"texture\": \"../art/chalk.png\", \"name\": \"face\"}");
-        CHECK(refused("puppets/face.mhpuppet", "art/face.mhpuppet"));
+        CHECK(checkProjectFileMove(root, "puppets/face.mhpuppet", "art/face.mhpuppet").find("../art/chalk.png") != std::string::npos);
+        CHECK(there("puppets/face.mhpuppet"));
         result = moveProjectFile(root, "puppets/face.mhpuppet", "puppets/head.mhpuppet");
         CHECK(result.ok && there("puppets/head.mhpuppet"));
+        write("puppets/hand.mhpuppet", "{\"texture\": \"art/chalk.png\"}");
+        result = moveProjectFile(root, "puppets/hand.mhpuppet", "art/hand.mhpuppet");
+        CHECK(result.ok && there("art/hand.mhpuppet") && !there("puppets/hand.mhpuppet"));
+        CHECK(read("art/hand.mhpuppet") == "{\"texture\": \"art/chalk.png\"}");
     }
 
     // ---- A name is read as the engine reads it. A font named without its extension, by a
@@ -602,12 +611,32 @@ void testProjectFileMove()
         write("ui/hud.json", "{\"widgets\": [{\"font\": \"fonts/title\"}], \"image\": \"sheet.png\"}");
         // The same text where no key says it is a font: some words, not a name.
         write("ui/label.json", "{\"text\": \"fonts/title\"}");
-        write("prefabs/card.json", "{\"image\": \"sheet.png\", \"titleFont\": \"ui/fonts/title\", \"font\": \"ui/fonts/title.ttf\"}");
+        // A UI prefab: a UI document kept in another folder.
+        write("prefabs/card.json", "{\"widgets\": [], \"image\": \"sheet.png\", \"titleFont\": \"ui/fonts/title\", \"font\": \"ui/fonts/title.ttf\"}");
+        // The same text as the font's name in the same file, where it names nothing: a
+        // widget's own words, and a key. Only the font's place changes.
+        write("ui/same.json", "{\"widgets\": [{\"font\": \"fonts/title\", \"text\": \"fonts/title\"}], \"fonts/title\": 1}");
         ProjectFileMove result = moveProjectFile(root, "ui/fonts/title.ttf", "ui/fonts/head.ttf");
-        CHECK(result.ok && result.references == 3);
+        CHECK(result.ok && result.references == 4);
         CHECK(read("ui/hud.json") == "{\"widgets\": [{\"font\": \"fonts/head\"}], \"image\": \"sheet.png\"}");
         CHECK(read("ui/label.json") == "{\"text\": \"fonts/title\"}");
-        CHECK(read("prefabs/card.json") == "{\"image\": \"sheet.png\", \"titleFont\": \"ui/fonts/head\", \"font\": \"ui/fonts/head.ttf\"}");
+        CHECK(read("prefabs/card.json") == "{\"widgets\": [], \"image\": \"sheet.png\", \"titleFont\": \"ui/fonts/head\", \"font\": \"ui/fonts/head.ttf\"}");
+        {
+            const json same = json::parse(read("ui/same.json"), nullptr, false);
+            CHECK(same["widgets"][0]["font"] == "fonts/head" && same["widgets"][0]["text"] == "fonts/title" && same.contains("fonts/title"));
+        }
+        // A font named without its ending is the first the engine finds: with a .ttf of
+        // that name there, the name is not the .fnt's, and stays when the .fnt moves.
+        write("ui/fonts/body.ttf", "face");
+        write("ui/fonts/body.fnt", "pages");
+        write("ui/fonts/note.fnt", "pages");
+        write("ui/text.json", "{\"widgets\": [{\"font\": \"fonts/body\"}, {\"font\": \"fonts/note\"}]}");
+        result = moveProjectFile(root, "ui/fonts/body.fnt", "ui/fonts/plain.fnt");
+        CHECK(result.ok && result.references == 0 && read("ui/text.json") == "{\"widgets\": [{\"font\": \"fonts/body\"}, {\"font\": \"fonts/note\"}]}");
+        result = moveProjectFile(root, "ui/fonts/note.fnt", "ui/fonts/small.fnt");
+        CHECK(result.ok && result.references == 1 && read("ui/text.json") == "{\"widgets\": [{\"font\": \"fonts/body\"}, {\"font\": \"fonts/small\"}]}");
+        result = moveProjectFile(root, "ui/fonts/body.ttf", "ui/fonts/main.ttf");
+        CHECK(result.ok && result.references == 1 && read("ui/text.json") == "{\"widgets\": [{\"font\": \"fonts/main\"}, {\"font\": \"fonts/small\"}]}");
         // Under ui/ still: by its bare name, as before.
         result = moveProjectFile(root, "ui/sheet.png", "ui/atlas.png");
         CHECK(result.ok && result.references == 2);
@@ -617,14 +646,49 @@ void testProjectFileMove()
         CHECK(result.ok && result.references == 2);
         CHECK(json::parse(read("ui/hud.json"), nullptr, false)["image"] == "../art/atlas.png" &&
               json::parse(read("prefabs/card.json"), nullptr, false)["image"] == "art/atlas.png");
-        // Two files of the same path, one from the project's folder and one from a scene's own.
+        // Two files of the same path, one from the project's folder and one beside the JSON
+        // files of a folder. A UI document means the one beside it; a prefab or a scene, the
+        // project's, whatever is beside them; a scene's own document is beside the scene.
         write("tex/own.png", "the project's");
         write("levels/tex/own.png", "the level's");
-        write("levels/four.json", "{\"image\": \"tex/own.png\"}");
+        write("levels/four.json", "{\"widgets\": [], \"image\": \"tex/own.png\"}");
+        write("levels/six.json", "{\"nodes\": [{\"texture\": \"tex/own.png\"}], \"document\": \"tex/own.png\"}");
         write("five.json", "{\"image\": \"tex/own.png\"}");
         result = moveProjectFile(root, "tex/own.png", "tex/theirs.png");
-        CHECK(result.ok && result.references == 1 && (result.rewritten == std::vector<std::string>{"five.json"}));
-        CHECK(read("levels/four.json") == "{\"image\": \"tex/own.png\"}" && read("five.json") == "{\"image\": \"tex/theirs.png\"}" && there("levels/tex/own.png"));
+        CHECK(result.ok && result.references == 2 && (result.rewritten == std::vector<std::string>{"five.json", "levels/six.json"}));
+        CHECK(read("levels/four.json") == "{\"widgets\": [], \"image\": \"tex/own.png\"}" && read("five.json") == "{\"image\": \"tex/theirs.png\"}" && there("levels/tex/own.png"));
+        // (The same text in two places, one of them changed: the file is written again whole.)
+        {
+            const json six = json::parse(read("levels/six.json"), nullptr, false);
+            CHECK(six["nodes"][0]["texture"] == "tex/theirs.png" && six["document"] == "tex/own.png");
+        }
+        result = moveProjectFile(root, "levels/tex/own.png", "levels/tex/level.png");
+        CHECK(result.ok && result.references == 2);
+        CHECK(read("levels/four.json") == "{\"widgets\": [], \"image\": \"tex/level.png\"}");
+        {
+            const json six = json::parse(read("levels/six.json"), nullptr, false);
+            CHECK(six["nodes"][0]["texture"] == "tex/theirs.png" && six["document"] == "tex/level.png");
+        }
+    }
+
+    // ---- A texture named by its compressed copy is named by the copy's new name; a place
+    // where another texture's copies are is taken, whether or not the image has its own; a
+    // folder named web below the project's top is content like any other; and a name the
+    // system would read as another is no name.
+    {
+        write("art/web/tile.png", "tile");
+        write("art/web/tile.png.bc7s.dds", "small");
+        write("art/web/uses.json", "{\"image\": \"art/web/tile.png\", \"copy\": \"art/web/tile.png.bc7s.dds\"}");
+        ProjectFileMove result = moveProjectFile(root, "art/web/tile.png", "art/web/slab.png");
+        CHECK(result.ok && result.references == 2 && there("art/web/slab.png") && there("art/web/slab.png.bc7s.dds"));
+        CHECK(read("art/web/uses.json") == "{\"image\": \"art/web/slab.png\", \"copy\": \"art/web/slab.png.bc7s.dds\"}");
+        CHECK(refused("Web/index.html", "art/index.html") && refused("web/a.png", "art/a.png") && refused("art/web/slab.png", "WEB/slab.png"));
+        // Only its copies are there of "ghost": no image goes under that name.
+        write("art/ghost.png.bc7l.dds", "large");
+        write("art/plain.png", "plain");
+        CHECK(refused("art/plain.png", "art/ghost.png") && there("art/plain.png"));
+        CHECK(refused("art/plain.png", "art/plain2.png.") && refused("art/plain.png", "art/plain2.png ") && refused("art/plain.png.", "art/plain2.png"));
+        CHECK(refused("art./plain.png", "art/plain2.png") && there("art/plain.png"));
     }
 
 #ifdef _WIN32
@@ -642,11 +706,34 @@ void testProjectFileMove()
         {
             CloseHandle(lock);
         }
+        // One that cannot be written again: the move is taken back, and all is as it was.
+        write("holds.json", "{\"image\": \"art/other.png\"}");
         fs::permissions(held, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write, fs::perm_options::remove, ec);
         result = moveProjectFile(root, "art/other.png", "art/another.png");
-        CHECK(!result.ok && result.moved && result.error.find("held.json") != std::string::npos && there("art/another.png") && !there("art/other.png"));
+        CHECK(!result.ok && !result.moved && result.error.find("held.json") != std::string::npos && there("art/other.png") && !there("art/another.png"));
+        CHECK(result.rewritten.empty() && result.alsoMoved.empty() && result.references == 0);
         CHECK(read("held.json") == "{\"image\": \"art/other.png\"}" && !there("held.json.moving"));
+        CHECK(read("holds.json") == "{\"image\": \"art/other.png\"}" && !there("holds.json.moving"));
         fs::permissions(held, fs::perms::owner_write, fs::perm_options::add, ec);
+        // A file that goes with it and does not move: the file is taken back too.
+        write("art/other.png.bc7s.dds", "small");
+        {
+            const fs::path copy = root / "art" / "other.png.bc7s.dds";
+            const HANDLE kept = CreateFileW(copy.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            CHECK(kept != INVALID_HANDLE_VALUE);
+            result = moveProjectFile(root, "art/other.png", "art/another.png");
+            CHECK(!result.ok && !result.moved && result.error.find("other.png.bc7s.dds") != std::string::npos);
+            CHECK(there("art/other.png") && there("art/other.png.bc7s.dds") && !there("art/another.png"));
+            CHECK(read("held.json") == "{\"image\": \"art/other.png\"}" && !there("held.json.moving") && !there("holds.json.moving"));
+            if (kept != INVALID_HANDLE_VALUE)
+            {
+                CloseHandle(kept);
+            }
+        }
+        // Let go of, it all goes.
+        result = moveProjectFile(root, "art/other.png", "art/another.png");
+        CHECK(result.ok && result.moved && result.references == 2 && there("art/another.png") && there("art/another.png.bc7s.dds"));
+        CHECK(read("held.json") == "{\"image\": \"art/another.png\"}" && read("holds.json") == "{\"image\": \"art/another.png\"}");
     }
 #endif
     fs::remove_all(root, ec);
@@ -1193,6 +1280,19 @@ void testRemoteDebugLink()
         CHECK(tickUntil([&]() { return !link.awaitingGame && !link.reloadQueued; }));
         slowPing = false;
         CHECK(link.takeAnswer(asked, answer) && asked.value("scene", std::string()) == "missing.json" && answer.value("error", std::string()) == "scene_not_found");
+        // A reload that still waits is of a scene saved before the one asked for now, which
+        // the game takes at once: the earlier one is not told after it.
+        reloads = game.count("reload_scene");
+        link.reloadQueued = true;
+        link.reloadQueuedScene = "older.json";
+        CHECK(link.reloadScene("level.json") && !link.reloadQueued && link.reloadQueuedScene.empty());
+        CHECK(tickUntil([&]() { return !link.awaitingGame; }));
+        for (int i = 0; i < 5; ++i)
+        {
+            link.tick();
+            sleepFor(20);
+        }
+        CHECK(game.count("reload_scene") == reloads + 1 && link.status == "Reloading level.json");
     }
     {
         // ---- What the panel knows of the game (RemoteDebugView), against a game that
@@ -1559,6 +1659,64 @@ void testAgentPathNamed()
         CHECK(says(true, true, false, true, "to any other") && says(true, true, false, false, "to any other"));
         CHECK(says(false, true, true, true, "as a link") && !says(false, true, true, true, "picture"));
     }
+
+    // A name of another machine is none: asking whether it is there would reach out to it.
+    // (This machine by its number, so that nothing leaves it if the check ever fails.)
+    CHECK(named("//127.0.0.1/share/a.txt").empty() && named("\\\\127.0.0.1\\share\\a.txt").empty());
+    CHECK(named("file:////127.0.0.1/share/a.txt").empty() && named("/\\127.0.0.1/share/a.txt").empty());
+    // A file that is there, named the way that begins as such a name does.
+#ifdef _WIN32
+    CHECK(named(("\\\\?\\" + (project / "src" / "main.cpp").u8string()).c_str()).empty());
+#else
+    CHECK(named(("/" + (project / "src" / "main.cpp").u8string()).c_str()).empty());
+#endif
+    // Nor is one with a byte that is no letter: the "%00" of an address would end the name
+    // early for the system, after it was judged by all of it.
+    {
+        const std::string address = "file:///" + (project / "src" / "main.cpp").generic_u8string();
+        CHECK(agentPathNamed(address, project) == (project / "src" / "main.cpp").lexically_normal());
+        CHECK(agentPathNamed(address + "%00.txt", project).empty() && agentPathNamed(address + "%0A", project).empty());
+        CHECK(agentPathNamed(std::string("src/main.cpp\x01"), project).empty());
+    }
+
+    // The marks of bold go from a paragraph, and nothing else that is two stars: not those
+    // of a span of code, nor those of a name, nor a mark with no pair.
+    {
+        const auto shown = [](const std::string& text) {
+            std::string out;
+            return agentBoldMarksOut(text.data(), text.data() + text.size(), out) ? out : text;
+        };
+        CHECK(shown("a **bold** word") == "a bold word" && shown("**a** and **b**") == "a and b");
+        CHECK(shown("src/**/*.cpp") == "src/**/*.cpp" && shown("a/**/b and c/**/d") == "a/**/b and c/**/d");
+        CHECK(shown("`**kept**` and **gone**") == "`**kept**` and gone");
+        CHECK(shown("2 ** 3 ** 4") == "2 ** 3 ** 4" && shown("**") == "**" && shown("****") == "****" && shown("**open only") == "**open only");
+        const std::string plain = "plain";
+        std::string untouched = "as it was";
+        CHECK(!agentBoldMarksOut(plain.data(), plain.data() + plain.size(), untouched) && untouched == "as it was");
+    }
+
+    // A picture as Windows keeps one in its clipboard, made red, green, blue and how much
+    // shows. Its fourth byte counts only in a picture that uses it.
+    {
+        std::vector<std::uint8_t> rgba;
+        // Taken of the screen: the fourth byte is nothing, and the picture shows whole.
+        const std::uint8_t screen[8] = {10, 20, 30, 0, 40, 50, 60, 0};
+        clipboardRowsToRgba(screen, 2, 1, 8, 4, true, rgba);
+        CHECK(rgba == std::vector<std::uint8_t>({30, 20, 10, 255, 60, 50, 40, 255}));
+        // The byte left at anything: a colour is above it somewhere, so it is not how much shows.
+        const std::uint8_t noise[8] = {10, 20, 30, 0, 40, 50, 60, 200};
+        clipboardRowsToRgba(noise, 2, 1, 8, 4, true, rgba);
+        CHECK(rgba == std::vector<std::uint8_t>({30, 20, 10, 255, 60, 50, 40, 255}));
+        // A see-through picture: red that half shows, its colour given back whole, and a
+        // pixel of which nothing shows.
+        const std::uint8_t through[8] = {0, 0, 128, 128, 0, 0, 0, 0};
+        clipboardRowsToRgba(through, 2, 1, 8, 4, true, rgba);
+        CHECK(rgba == std::vector<std::uint8_t>({255, 0, 0, 128, 0, 0, 0, 0}));
+        // Three bytes a pixel, rows of eight bytes, the last row first.
+        const std::uint8_t upward[16] = {1, 2, 3, 4, 5, 6, 0, 0, 7, 8, 9, 10, 11, 12, 0, 0};
+        clipboardRowsToRgba(upward, 2, 2, 8, 3, false, rgba);
+        CHECK(rgba == std::vector<std::uint8_t>({9, 8, 7, 255, 12, 11, 10, 255, 3, 2, 1, 255, 6, 5, 4, 255}));
+    }
     fs::remove_all(project, ec);
 }
 
@@ -1863,6 +2021,21 @@ void testAgentPanel()
             ui.press(ImGuiKey_C, ImGuiMod_Ctrl);
             ui.frames(2);
             CHECK(ui.clipboard() == "beta");
+            // What is selected and no longer on the window is copied all the same: in a
+            // panel made low, only the end of the conversation shows, and a Copy draws what
+            // it takes.
+            ui.doubleClick(ImVec2(asked.min.x + across("al") + 1.f, asked.middle().y));
+            CHECK(panel.selectedText() == "alpha");
+            const float tall = panelHeight;
+            panelHeight = 150.f;
+            ui.frames(3);
+            CHECK(panel.selectedText().empty() && panel.wantsCopyKey());
+            ui.press(ImGuiKey_C, ImGuiMod_Ctrl);
+            ui.frames(3);
+            CHECK(ui.clipboard() == "alpha");
+            panelHeight = tall;
+            ui.frames(3);
+            CHECK(panel.selectedText() == "alpha");
             // One press on the text: nothing is selected any more. And Escape lets go of what is.
             ui.click(ImVec2(answer.min.x + across("echo: al") + 1.f, y));
             CHECK(panel.selectedText().empty());
@@ -2129,6 +2302,30 @@ void testAgentPanel()
         }
         CHECK(panel.client().state() == AgentClient::State::Ready && ui.find("Send", "Agent") != nullptr && ui.find("Queue", "Agent") == nullptr);
 
+        // A turn the agent could not take at all: what waits does not follow it into the
+        // same answer, and is back in the field.
+        ui.frames(2);
+        write("wait");
+        ui.press(ImGuiKey_Enter);
+        CHECK(drawUntil(ui, [&]() { return panel.client().state() == AgentClient::State::Working; }));
+        write("error");
+        ui.press(ImGuiKey_Enter);
+        write("after the error");
+        ui.press(ImGuiKey_Enter);
+        CHECK(panel.queued() == 2);
+        if (const UiHarness::Item* stop = ui.find("Stop", "Agent"))
+        {
+            ui.click(*stop);
+        }
+        CHECK(drawUntil(ui, [&]() { return panel.queued() == 0 && settled() && panel.client().stopReason() == "error"; }));
+        ui.frames(3);
+        CHECK(panel.written() == "after the error" && lastAgentText() != "echo: after the error");
+        CHECK(panel.client().state() == AgentClient::State::Ready);
+        // Sent again by the user, it goes: the agent is asked once more.
+        ui.press(ImGuiKey_Enter);
+        CHECK(drawUntil(ui, [&]() { return settled() && lastAgentText() == "echo: after the error"; }));
+        CHECK(panel.written().empty() && panel.client().stopReason() == "end_turn");
+
         // The agent's program ends while messages wait: they are back in the field, before
         // what was being written, to be sent again. (Stop left the keys with the field.)
         ui.frames(2);
@@ -2191,6 +2388,51 @@ void testAgentPanel()
             CHECK(false);
         }
         CHECK(keptOnDisk.sessions.empty() && panel.keptSession(context) == nullptr && ui.find("Go on with it", "Agent") == nullptr);
+
+        // A conversation asked for that the agent no longer has. A message written while it
+        // was looked for was meant for it: it is not sent by itself to the one the agent
+        // began in its place, and what is kept stays kept until the user sends something.
+        {
+            AgentPanel gone;
+            gone.load = panel.load;
+            const AgentProfile* chosen = gone.settings().current();
+            CHECK(chosen != nullptr);
+            AgentKeptSession lost;
+            lost.project = context.project.lexically_normal().generic_u8string();
+            lost.agent = chosen ? chosen->name : std::string();
+            lost.sessionId = "sess_gone";
+            lost.title = "of before";
+            keptOnDisk.sessions.push_back(lost);
+            keptFor(gone);
+            shown = &gone;
+            ui.frames(3);
+            CHECK(gone.open && gone.keptSession(context) != nullptr);
+            const UiHarness::Item* again = ui.find("Go on with it", "Agent");
+            CHECK(again != nullptr);
+            if (again)
+            {
+                ui.click(*again);
+            }
+            CHECK(gone.client().state() == AgentClient::State::Starting);
+            gone.submit(context, "for the one of before");
+            CHECK(drawUntil(ui, [&]() { return gone.client().state() == AgentClient::State::Ready; }));
+            ui.frames(3);
+            CHECK(!gone.client().resumed() && gone.written() == "for the one of before");
+            bool said = false;
+            for (const AgentClient::Item& item : gone.client().items())
+            {
+                said = said || item.kind == AgentClient::Item::Kind::User;
+            }
+            CHECK(!said);
+            CHECK(keptOnDisk.sessions.size() == 1 && keptOnDisk.sessions[0].sessionId == "sess_gone");
+            // Sent by the user, it goes to the new conversation, which is then the one kept.
+            gone.submit(context, "hello");
+            CHECK(drawUntil(ui, [&]() { return keptOnDisk.sessions.size() == 1 && keptOnDisk.sessions[0].sessionId == "sess_1"; }));
+            CHECK(keptOnDisk.sessions.size() == 1 && keptOnDisk.sessions[0].title == "hello");
+            shown = &panel;
+            gone.shutdown();
+            keptOnDisk.sessions.clear();
+        }
     }
 
     // The Agents window. An agent another editor added to the file since it was read is
@@ -2305,6 +2547,451 @@ void testAgentPanel()
     }
 }
 
+// ---- The start window (ProjectStart): which projects it offers, and what its buttons do.
+
+void makeProject(const std::filesystem::path& folder, bool scene = true)
+{
+    std::error_code ec;
+    std::filesystem::create_directories(folder, ec);
+    std::ofstream(folder / "project.json") << "{}";
+    if (scene)
+    {
+        std::ofstream(folder / "scene.json") << "{}";
+    }
+}
+
+void testProjectStart()
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path base = g_project.parent_path() / "start";
+    const fs::path work = base / "work";
+    const fs::path other = base / "other place";
+    const fs::path documents = base / "documents";
+    makeProject(work / "Alpha");
+    makeProject(work / "beta");
+    makeProject(work / "Gamma" / "Content");
+    makeProject(work / "NoScene", false);
+    makeProject(work / ".hidden");
+    fs::create_directories(work / "Plain", ec);
+    fs::create_directories(work / "NewProject", ec);
+    std::ofstream(work / "a file.txt") << "x";
+    makeProject(other / "Delta");
+    makeProject(other / "Epsilon");
+    makeProject(base / "engine" / "Content");
+    fs::create_directories(documents, ec);
+
+    // A project's name, and the folder it is kept in beside others: the Content folder of
+    // something is known by that something.
+    CHECK(projectStartName(work / "Alpha") == "Alpha" && projectStartName(work / "Gamma" / "Content") == "Gamma/Content");
+    CHECK(projectStartName(work / "Alpha" / "") == "Alpha");
+    CHECK(projectWorkFolder(work / "Alpha") == work && projectWorkFolder(work / "Gamma" / "Content") == work);
+    CHECK(projectWorkFolder(work / "Alpha" / "") == work);
+
+    // The projects of a folder, by name: a folder with no scene, a hidden one, one that is
+    // no project and a file are none.
+    {
+        const std::vector<fs::path> found = projectsInFolder(work);
+        CHECK(found.size() == 3);
+        if (found.size() == 3)
+        {
+            CHECK(found[0] == work / "Alpha" && found[1] == work / "beta" && found[2] == work / "Gamma" / "Content");
+        }
+        CHECK(projectsInFolder(work, 2).size() == 2);
+        CHECK(projectsInFolder(base / "nowhere").empty() && projectsInFolder(work / "a file.txt").empty());
+    }
+
+    ProjectStartContext context;
+    context.recent = {work / "beta", other / "Delta", work / "beta" / ""};
+    context.sample = base / "engine" / "Content";
+    context.newProjectFolder = documents;
+    std::vector<unsigned short> asked;
+    context.portOf = [](const fs::path& project) -> unsigned short {
+        const std::string name = project.filename().u8string();
+        return name == "Delta" || name == "Alpha" ? 1400 : (name == "beta" ? 1313 : 1500);
+    };
+    context.portTaken = [&](unsigned short port) {
+        asked.push_back(port);
+        return port == 1400;
+    };
+
+    // What is offered: the recent ones first, in their order and each once however it is
+    // written; then the project beside the editor; then those beside each recent one.
+    {
+        const std::vector<ProjectStartEntry> entries = gatherProjectStart(context);
+        std::vector<std::string> names;
+        for (const ProjectStartEntry& entry : entries)
+        {
+            names.push_back((entry.recent ? "*" : "") + entry.name);
+        }
+        const std::vector<std::string> expected{"*beta", "*Delta", "engine/Content", "Alpha", "Gamma/Content", "Epsilon"};
+        CHECK(names == expected);
+        if (names == expected)
+        {
+            CHECK(entries[0].folder == work / "beta" && entries[0].foundIn.empty() && entries[1].foundIn.empty());
+            CHECK(entries[2].foundIn == base.u8string() && entries[3].foundIn == work.u8string() && entries[5].foundIn == other.u8string());
+            CHECK(entries[4].folder == work / "Gamma" / "Content" && entries[4].shown == (work / "Gamma" / "Content").u8string());
+            // The port of each, and whether it is taken: a port is asked about once.
+            CHECK(entries[0].port == 1313 && !entries[0].portTaken && entries[1].port == 1400 && entries[1].portTaken);
+            CHECK(entries[3].port == 1400 && entries[3].portTaken && entries[5].port == 1500 && !entries[5].portTaken);
+        }
+        CHECK(asked.size() == 3);
+    }
+    // With no recent project, those of the folder new projects are made in; and with
+    // nobody to say, no port.
+    {
+        ProjectStartContext first;
+        first.newProjectFolder = other;
+        const std::vector<ProjectStartEntry> entries = gatherProjectStart(first);
+        CHECK(entries.size() == 2);
+        if (entries.size() == 2)
+        {
+            CHECK(entries[0].name == "Delta" && !entries[0].recent && entries[0].port == 0 && !entries[0].portTaken);
+            CHECK(entries[1].name == "Epsilon" && entries[1].foundIn == other.u8string());
+        }
+        // A sample that is no project is not offered.
+        first.sample = work / "Plain";
+        CHECK(gatherProjectStart(first).size() == 2);
+    }
+
+    // What the window asks of the editor, played here.
+    std::vector<fs::path> opened;
+    std::string openError;
+    context.open = [&](const fs::path& folder, std::string& error) {
+        opened.push_back(folder);
+        error = openError;
+        return openError.empty();
+    };
+    fs::path picked;
+    int pickAsked = 0;
+    context.pickFolder = [&](fs::path& folder) {
+        ++pickAsked;
+        folder = picked;
+        return !picked.empty();
+    };
+    struct Made
+    {
+        fs::path parent;
+        std::string name;
+    };
+    std::vector<Made> made;
+    std::string makeError;
+    context.createProject = [&](const fs::path& parent, const std::string& name, fs::path& out, std::string& error) {
+        made.push_back({parent, name});
+        error = makeError;
+        out = parent / fs::u8path(name);
+        return makeError.empty();
+    };
+
+    {
+        UiHarness ui(860, 560);
+        ProjectStart start;
+        ProjectStart::Result result = ProjectStart::Result::None;
+        ui.draw = [&]() {
+            const ProjectStart::Result now = start.draw(context);
+            if (now != ProjectStart::Result::None)
+            {
+                result = now;
+            }
+        };
+        ui.frames(3);
+        const auto press = [&](const char* label) {
+            const UiHarness::Item* item = ui.find(label, "Start");
+            CHECK(item != nullptr);
+            if (item)
+            {
+                ui.click(*item);
+            }
+            return item != nullptr;
+        };
+        const auto writeIn = [&](const char* field, const std::string& text) {
+            const UiHarness::Item* item = ui.find(field, "Start");
+            CHECK(item != nullptr);
+            if (item)
+            {
+                ui.click(ImVec2(item->min.x + 12.f, item->middle().y));
+                ui.press(ImGuiKey_A, ImGuiMod_Ctrl);
+                ui.press(ImGuiKey_Delete);
+                ui.type(text);
+            }
+        };
+
+        // The window is the whole of what it is drawn to, with a row for each project in
+        // the order they are offered, and the buttons under them.
+        const UiHarness::Item* window = ui.findWindow("Start");
+        CHECK(window != nullptr);
+        if (window)
+        {
+            CHECK(nearTo(window->min.x, 0.f) && nearTo(window->min.y, 0.f) && nearTo(window->width(), 860.f) && nearTo(window->height(), 560.f));
+        }
+        {
+            float last = 0.f;
+            bool ordered = true;
+            for (const char* name : {"beta", "Delta", "engine/Content", "Alpha", "Gamma/Content", "Epsilon"})
+            {
+                const UiHarness::Item* row = ui.find(name, "Start");
+                ordered = ordered && row != nullptr && row->inView() && row->min.y > last;
+                last = row ? row->min.y : last;
+            }
+            CHECK(ordered);
+        }
+        CHECK(ui.find("NoScene", "Start") == nullptr && ui.find("Plain", "Start") == nullptr && ui.find(".hidden", "Start") == nullptr);
+        for (const char* button : {"New Project...", "Open Project...", "Refresh", "Quit"})
+        {
+            const UiHarness::Item* item = ui.find(button, "Start");
+            CHECK(item != nullptr && item->inView());
+        }
+        // The fields of a new project are not there until they are asked for.
+        CHECK(ui.find("Create", "Start") == nullptr && ui.find("##name", "Start") == nullptr);
+        keepPicture(ui, "start-1-projects");
+
+        // The filter keeps the rows whose name or folder has what is written, whatever the
+        // case of its letters.
+        writeIn("##filter", "GAM");
+        ui.frames(2);
+        CHECK(ui.find("Gamma/Content", "Start") != nullptr && ui.find("Alpha", "Start") == nullptr && ui.find("beta", "Start") == nullptr);
+        writeIn("##filter", "other place");
+        ui.frames(2);
+        CHECK(ui.find("Delta", "Start") != nullptr && ui.find("Epsilon", "Start") != nullptr && ui.find("Alpha", "Start") == nullptr);
+        writeIn("##filter", "no such project");
+        ui.frames(2);
+        CHECK(ui.find("Delta", "Start") == nullptr && ui.find("beta", "Start") == nullptr);
+        writeIn("##filter", "");
+        ui.frames(2);
+        CHECK(ui.find("Alpha", "Start") != nullptr && ui.find("beta", "Start") != nullptr);
+
+        // A row pressed asks the editor to open its folder. One the editor does not take
+        // leaves the window as it was, with why.
+        openError = "That folder holds no project.";
+        press("Alpha");
+        ui.frames(2);
+        CHECK(opened.size() == 1 && opened.back() == work / "Alpha" && result == ProjectStart::Result::None);
+        CHECK(start.error() == "That folder holds no project." && start.opened().empty());
+        keepPicture(ui, "start-2-refused");
+        openError.clear();
+        press("Gamma/Content");
+        CHECK(opened.size() == 2 && opened.back() == work / "Gamma" / "Content" && result == ProjectStart::Result::Opened);
+        CHECK(start.opened() == work / "Gamma" / "Content" && start.error().empty());
+        result = ProjectStart::Result::None;
+
+        // Open Project asks the system for a folder: none chosen opens nothing, and one
+        // chosen is given to the editor as it is.
+        press("Open Project...");
+        CHECK(pickAsked == 1 && opened.size() == 2 && result == ProjectStart::Result::None);
+        picked = other / "Epsilon";
+        press("Open Project...");
+        CHECK(pickAsked == 2 && opened.size() == 3 && opened.back() == other / "Epsilon" && result == ProjectStart::Result::Opened);
+        result = ProjectStart::Result::None;
+
+        // New Project shows its fields: beside the last project, under a name no folder
+        // there has ("NewProject" is one).
+        press("New Project...");
+        ui.frames(2);
+        CHECK(ui.find("##name", "Start") != nullptr && ui.find("##location", "Start") != nullptr && ui.find("Cancel", "Start") != nullptr);
+        for (const char* button : {"New Project...", "Open Project...", "Refresh", "Quit", "Create"})
+        {
+            const UiHarness::Item* item = ui.find(button, "Start");
+            CHECK(item != nullptr && item->inView());
+        }
+        keepPicture(ui, "start-3-new-project");
+        press("Create");
+        CHECK(made.size() == 1 && result == ProjectStart::Result::Opened);
+        if (made.size() == 1)
+        {
+            CHECK(made[0].parent == work && made[0].name == "NewProject2" && opened.back() == work / "NewProject2");
+        }
+        result = ProjectStart::Result::None;
+
+        // A name written, with blanks round it, and Enter: made under that name.
+        writeIn("##name", "  My Game ");
+        ui.press(ImGuiKey_Enter);
+        CHECK(made.size() == 2 && made.back().name == "My Game" && made.back().parent == work && result == ProjectStart::Result::Opened);
+        result = ProjectStart::Result::None;
+        ui.frames(2);
+
+        // One that cannot be made says why and opens nothing; no name asks for one, and
+        // nothing is made.
+        makeError = "A folder of that name is there already.";
+        press("Create");
+        ui.frames(2);
+        CHECK(made.size() == 3 && result == ProjectStart::Result::None && start.error() == "A folder of that name is there already.");
+        CHECK(opened.size() == 5 && ui.find("Create", "Start") != nullptr);
+        makeError.clear();
+        writeIn("##name", "   ");
+        press("Create");
+        ui.frames(2);
+        CHECK(made.size() == 3 && result == ProjectStart::Result::None && start.error() == "A new project needs a name.");
+
+        // The button beside Location asks the system for the folder.
+        writeIn("##name", "Elsewhere");
+        picked = other;
+        press("...");
+        ui.frames(2);
+        press("Create");
+        CHECK(made.size() == 4 && result == ProjectStart::Result::Opened);
+        if (made.size() == 4)
+        {
+            CHECK(made.back().parent == other && made.back().name == "Elsewhere");
+        }
+        result = ProjectStart::Result::None;
+        ui.frames(2);
+
+        // Cancel takes the fields away.
+        press("Cancel");
+        ui.frames(2);
+        CHECK(ui.find("Create", "Start") == nullptr && ui.find("##name", "Start") == nullptr && ui.find("New Project...", "Start") != nullptr);
+
+        // A project made on the disk meanwhile is there after Refresh, and the ports are
+        // asked about again.
+        makeProject(work / "Zeta");
+        ui.frames(2);
+        CHECK(ui.find("Zeta", "Start") == nullptr);
+        const std::size_t askedBefore = asked.size();
+        press("Refresh");
+        ui.frames(2);
+        CHECK(ui.find("Zeta", "Start") != nullptr && asked.size() > askedBefore);
+
+        // Quit leaves with no project.
+        CHECK(result == ProjectStart::Result::None);
+        press("Quit");
+        CHECK(result == ProjectStart::Result::Closed);
+    }
+
+    // With no project to offer, the fields of a new one are there at once: the first
+    // project, in the folder the editor names for it.
+    {
+        ProjectStartContext first;
+        first.newProjectFolder = documents;
+        first.createProject = context.createProject;
+        first.open = context.open;
+        UiHarness ui(860, 560);
+        ProjectStart start;
+        ProjectStart::Result result = ProjectStart::Result::None;
+        ui.draw = [&]() {
+            const ProjectStart::Result now = start.draw(first);
+            if (now != ProjectStart::Result::None)
+            {
+                result = now;
+            }
+        };
+        ui.frames(3);
+        CHECK(start.entries().empty() && ui.find("##name", "Start") != nullptr);
+        // Nobody to ask for a folder: no button that would.
+        CHECK(ui.find("Open Project...", "Start") == nullptr && ui.find("...", "Start") == nullptr && ui.find("Quit", "Start") != nullptr);
+        keepPicture(ui, "start-4-first");
+        const std::size_t before = made.size();
+        if (const UiHarness::Item* create = ui.find("Create", "Start"))
+        {
+            ui.click(*create);
+        }
+        CHECK(made.size() == before + 1 && result == ProjectStart::Result::Opened);
+        if (made.size() == before + 1)
+        {
+            CHECK(made.back().parent == documents && made.back().name == "FirstProject" && start.opened() == documents / "FirstProject");
+        }
+    }
+
+    // Whether a port of this computer is taken, asked of the system: one a program listens
+    // on as the editor does, letting its address be used again, and the same port let go.
+    {
+#ifdef _WIN32
+        WSADATA data{};
+        const bool network = WSAStartup(MAKEWORD(2, 2), &data) == 0;
+        CHECK(network);
+#endif
+        const Socket listener = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        CHECK(listener != kNoSocket);
+        int yes = 1;
+        ::setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof(yes));
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_port = 0;
+        ::inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+        const bool listening =
+            ::bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 && ::listen(listener, 4) == 0;
+        CHECK(listening);
+#ifdef _WIN32
+        int length = sizeof(address);
+#else
+        socklen_t length = sizeof(address);
+#endif
+        unsigned short port = 0;
+        if (::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length) == 0)
+        {
+            port = ntohs(address.sin_port);
+        }
+        CHECK(port != 0 && localPortTaken(port));
+        closeNow(listener);
+        CHECK(!localPortTaken(port) && !localPortTaken(0));
+
+        // The port the editor's MCP server listens on is its own. A second one that asks
+        // for it is refused and told why, and so is a program that asks as editors did
+        // before, letting its address be used again, which on Windows was given the port
+        // and listened beside the first.
+        const auto portOf = [](unsigned long long held) -> unsigned short {
+            sockaddr_in bound{};
+#ifdef _WIN32
+            int size = sizeof(bound);
+#else
+            socklen_t size = sizeof(bound);
+#endif
+            return ::getsockname(static_cast<Socket>(held), reinterpret_cast<sockaddr*>(&bound), &size) == 0 ? ntohs(bound.sin_port)
+                                                                                                           : static_cast<unsigned short>(0);
+        };
+        std::string why;
+        bool taken = true;
+        const unsigned long long first = listenOnLocalPort(0, why, &taken);
+        CHECK(first != kNoLocalListener && why.empty() && !taken);
+        const unsigned short own = first != kNoLocalListener ? portOf(first) : static_cast<unsigned short>(0);
+        CHECK(own != 0 && localPortTaken(own));
+        if (own != 0)
+        {
+            const unsigned long long second = listenOnLocalPort(own, why, &taken);
+            CHECK(second == kNoLocalListener && taken);
+            CHECK(why == "port " + std::to_string(own) + " is in use by another program");
+            closeLocalListener(second);
+
+            const Socket older = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            ::setsockopt(older, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof(yes));
+            sockaddr_in same{};
+            same.sin_family = AF_INET;
+            same.sin_port = htons(own);
+            ::inet_pton(AF_INET, "127.0.0.1", &same.sin_addr);
+            CHECK(older != kNoSocket && ::bind(older, reinterpret_cast<sockaddr*>(&same), sizeof(same)) != 0);
+            closeNow(older);
+
+            // It listens: a client is taken. Let go of with the client still there, as when
+            // the server is stopped in the middle of a call, the port is to be had again at
+            // once: Start MCP after Stop MCP, and an editor opened again on its project.
+            const Socket client = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            CHECK(client != kNoSocket && ::connect(client, reinterpret_cast<sockaddr*>(&same), sizeof(same)) == 0);
+            CHECK(readable(static_cast<Socket>(first), 2000));
+            const Socket served = ::accept(static_cast<Socket>(first), nullptr, nullptr);
+            CHECK(served != kNoSocket);
+            closeNow(served);
+            closeLocalListener(first);
+            CHECK(!localPortTaken(own));
+            const unsigned long long again = listenOnLocalPort(own, why, &taken);
+            CHECK(again != kNoLocalListener && !taken && why.empty());
+            closeNow(client);
+            closeLocalListener(again);
+            CHECK(!localPortTaken(own));
+        }
+        else
+        {
+            closeLocalListener(first);
+        }
+        closeLocalListener(kNoLocalListener);
+#ifdef _WIN32
+        if (network)
+        {
+            WSACleanup();
+        }
+#endif
+    }
+    fs::remove_all(base, ec);
+}
+
 int runTests(const std::vector<std::string>& arguments)
 {
     // A failed check is on the screen at once, whatever happens to the run after it.
@@ -2340,6 +3027,7 @@ int runTests(const std::vector<std::string>& arguments)
     testHarness();
     testAgentPathNamed();
     testAgentPanel();
+    testProjectStart();
 
     std::filesystem::remove_all(g_project.parent_path(), ec);
     if (g_failed > 0)

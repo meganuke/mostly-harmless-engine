@@ -39,8 +39,10 @@ Linux uses the `linux` configure preset with `linux-debug` and `linux-release`, 
 `mac` with `mac-debug` and `mac-release`. The other libraries are downloaded when CMake
 configures.
 
-The first time the editor starts it makes a project in `Documents/MostlyHarmless/FirstProject`
-and opens it. File > New Project makes another one. A project is a folder with its scenes, its
+The editor starts on a window that asks which project to open: the recent ones, those in the
+folders beside them, a new one, or any folder. The first time it offers to make one in
+`Documents/MostlyHarmless/FirstProject`. Started with a project's folder as its argument, it
+opens that project at once. A project is a folder with its scenes, its
 assets and a `Behaviours/` folder of C++ gameplay code, which the editor compiles and reloads.
 File > Build Game packages it for Windows or for the browser.
 

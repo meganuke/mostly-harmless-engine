@@ -16,7 +16,7 @@ engine works in a project folder, which has its own `AGENTS.md`, and reads the g
 | `Web/` | The browser player (Emscripten, WebGPU) |
 | `Bench/` | `Bench`, timed and correctness scenes that need a GPU |
 | `tools/mh_editor_mcp/` | The Python MCP server that forwards tools to the running editor |
-| `Content/` | The sample project the editor opens from a checkout |
+| `Content/` | The sample project, which the editor's start window lists from a checkout |
 | `docs/` | Documentation; `docs/llms.txt` is its index |
 
 `ARCHITECTURE.md` explains how the engine works inside. Read the section of the subsystem you are
@@ -66,9 +66,10 @@ prints `AgentTests passed`, and its tests are in `Editor/tests/AgentTests.cpp`.
 `build/bin/Debug/EditorTests.exe` does the same for the editor's own pieces that need neither
 its window nor the engine: who uses a material or a mesh (`AssetUse`), a file of the project
 moved with the JSON that names it (`ProjectFileMove`), the connection to a running game and what
-the Remote debugger panel asks over it (`RemoteDebugLink`, `RemoteDebugView`) and the agent
+the Remote debugger panel asks over it (`RemoteDebugLink`, `RemoteDebugView`), the agent
 panel's two windows (`AgentPanel`), which it draws with no window and no GPU
-(`Editor/tests/UiHarness`) against the simulated agent of `AgentTests`.
+(`Editor/tests/UiHarness`) against the simulated agent of `AgentTests`, and the start window
+that asks which project to open (`ProjectStart`), drawn the same way.
 It prints `EditorTests passed`, and its tests are in `Editor/tests/EditorTests.cpp`.
 `EditorTests.exe --pictures <folder>` also writes there a PNG of each window it drew: look at
 them after changing one. Add a test there for what you change in the editor when it can be
@@ -83,7 +84,8 @@ editor's other windows, which are drawn by the `Editor` class, are not checked b
 To try a change in a running program:
 
 - Do not start, stop or click on the user's editor. Without a window, `Editor.exe --build-game
-  <project>` and `Editor.exe --build-web <project> [dev]` package a project.
+  <project>` and `Editor.exe --build-web <project> [dev]` package a project. `Editor.exe` with
+  no argument opens the start window on the user's screen.
 - Work on a copy of a project in a scratch folder, not on the user's project.
 - `Game.exe --debug-port <n> <project>` runs a project with the debug server on.
 

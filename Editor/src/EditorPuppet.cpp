@@ -942,6 +942,64 @@ bool Editor::puppetEditorHas(const std::string& file) const
     return m_puppetEditor && m_puppetEditor->open && m_puppetEditor->file == file;
 }
 
+bool Editor::puppetEditorChanged() const
+{
+    return m_puppetEditor && m_puppetEditor->open && m_puppetEditor->changed;
+}
+
+void Editor::puppetsAfterMove(const std::string& from, const std::string& to, const std::vector<std::string>& rewritten)
+{
+    const auto key = [](std::string file) {
+        std::replace(file.begin(), file.end(), '\\', '/');
+        std::transform(file.begin(), file.end(), file.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return file;
+    };
+    const auto puppet = [&](const std::string& file) {
+        const std::string name = key(file);
+        const std::string ending = ".mhpuppet";
+        return name.size() > ending.size() && name.compare(name.size() - ending.size(), ending.size(), ending) == 0;
+    };
+    // What the engine keeps of a puppet's file is of the file as it was: under its old
+    // name, and with the old name of its atlas.
+    std::vector<std::string> changed;
+    if (puppet(from))
+    {
+        mh::PuppetAsset::forget(mh::pathFromUtf8(from));
+        changed.push_back(to);
+    }
+    for (const std::string& file : rewritten)
+    {
+        if (puppet(file))
+        {
+            changed.push_back(file);
+        }
+    }
+    for (const std::string& file : changed)
+    {
+        mh::PuppetAsset::forget(mh::pathFromUtf8(file));
+    }
+    if (!m_puppetEditor || !m_puppetEditor->open || m_puppetEditor->file.empty())
+    {
+        return;
+    }
+    // The editor's own copy: of the file under its old name, which a Save would write
+    // again, or with the old name of the atlas in it.
+    const std::string open = key(m_puppetEditor->file);
+    if (open == key(from))
+    {
+        openPuppetEditor(to);
+        return;
+    }
+    for (const std::string& file : changed)
+    {
+        if (open == key(file))
+        {
+            openPuppetEditor(m_puppetEditor->file);
+            return;
+        }
+    }
+}
+
 void Editor::openPuppetEditor(const std::string& file)
 {
     if (!m_puppetEditor)

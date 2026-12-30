@@ -2,7 +2,10 @@
 
 #include "BehaviourModule.h"
 #include "GameBuild.h"
+#include "LocalPort.h"
+#include "NativeDialog.h"
 #include "ProjectFolder.h"
+#include "ProjectStartWindow.h"
 #include "TextureCompress.h"
 
 #include "MostlyHarmless/Log.h"
@@ -31,12 +34,14 @@
 #endif
 #endif
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cwchar>
 #include <filesystem>
 #include <string>
 #include <system_error>
+#include <vector>
 
 namespace
 {
@@ -119,20 +124,12 @@ std::filesystem::path engineRootAboveEditor()
     return {};
 }
 
-// No project was named, none was open the last time and there is none beside the editor: the
-// first start of a distribution, which carries no project. The editor cannot open without one,
-// so it makes Documents/MostlyHarmless/FirstProject (or opens it, when it is there from an
-// earlier time) and starts on it. File > New Project and Open Project lead on from there.
-void openFirstProject()
+// The user's Documents folder, or nothing when the system does not say where it is.
+std::filesystem::path documentsFolder()
 {
-    std::error_code ec;
-    if (std::filesystem::is_regular_file(mh::contentDir() / "scene.json", ec))
-    {
-        return;
-    }
+    std::filesystem::path documents;
 #ifdef _WIN32
     PWSTR documentsText = nullptr;
-    std::filesystem::path documents;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, KF_FLAG_CREATE, nullptr, &documentsText)) && documentsText)
     {
         documents = documentsText;
@@ -140,7 +137,6 @@ void openFirstProject()
     CoTaskMemFree(documentsText);
 #else
     // The desktop's Documents folder when it says where that is, or Documents in the home folder.
-    std::filesystem::path documents;
     if (const char* named = std::getenv("XDG_DOCUMENTS_DIR"); named && named[0] == '/')
     {
         documents = named;
@@ -150,6 +146,21 @@ void openFirstProject()
         documents = std::filesystem::path(home) / "Documents";
     }
 #endif
+    return documents;
+}
+
+// For when the start window cannot be shown, no project was open the last time and there is
+// none beside the editor. The editor cannot open without a project, so it makes
+// Documents/MostlyHarmless/FirstProject (or opens it, when it is there from an earlier time)
+// and starts on it.
+void openFirstProject()
+{
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(mh::contentDir() / "scene.json", ec))
+    {
+        return;
+    }
+    const std::filesystem::path documents = documentsFolder();
     if (documents.empty())
     {
         mh::logError("No project to open, and the Documents folder was not found to make one in");
@@ -181,9 +192,77 @@ void openFirstProject()
     mh::logInfo("No project was open before; made %s to start on", mh::pathToUtf8(made).c_str());
 }
 
-unsigned long useStartupProject(unsigned short& port)
+// No project was named on the command line: the start window asks which (ProjectStart), with
+// the user's recent projects, those beside them, a new one and any folder. flagPort is the
+// port --mcp-port gave, which whatever project is chosen would be opened on, or 0. Opened
+// leaves the chosen project as the one the editor reads.
+ProjectStartWindowResult chooseStartProject(unsigned short flagPort)
+{
+    ProjectStartContext context;
+    std::filesystem::path last;
+    readEditorHub(last, context.recent);
+    if (!last.empty() && std::find(context.recent.begin(), context.recent.end(), last) == context.recent.end())
+    {
+        context.recent.insert(context.recent.begin(), last);
+    }
+    // The project beside the editor: the sample of a checkout.
+    context.sample = mh::contentDir();
+    const std::filesystem::path documents = documentsFolder();
+    if (!documents.empty())
+    {
+        context.newProjectFolder = documents / "MostlyHarmless";
+    }
+    // The port a project would be opened on, as useStartupProject finds it.
+    const unsigned short environment = flagPort != 0 ? static_cast<unsigned short>(0) : portFromEnvironment();
+    context.portOf = [flagPort, environment](const std::filesystem::path& project) -> unsigned short {
+        if (flagPort != 0)
+        {
+            return flagPort;
+        }
+        const unsigned short own = projectMcpPort(project);
+        if (own != 0)
+        {
+            return own;
+        }
+        return environment != 0 ? environment : kDefaultMcpPort;
+    };
+    context.portTaken = [](unsigned short port) { return localPortTaken(port); };
+    context.pickFolder = [](std::filesystem::path& folder) { return pickFolderDialog(folder, L"Open project"); };
+    context.createProject = [](const std::filesystem::path& parent, const std::string& name, std::filesystem::path& made,
+                               std::string& error) {
+        std::error_code ec;
+        std::filesystem::create_directories(parent, ec);
+        const std::filesystem::path engineRoot = engineRootAboveEditor();
+        const std::filesystem::path inputTemplate =
+            engineRoot.empty() ? std::filesystem::path() : engineRoot / "Content" / "input.json";
+        return createProjectFolder(parent, name, made, error, inputTemplate);
+    };
+    context.open = [](const std::filesystem::path& folder, std::string& error) {
+        if (mh::tryUseProjectDirectory(folder))
+        {
+            return true;
+        }
+        error = "That folder holds no project: it needs project.json and scene.json, in it or in its Content folder.";
+        return false;
+    };
+    std::string error;
+    const ProjectStartWindowResult result = runProjectStartWindow(context, error);
+    if (result == ProjectStartWindowResult::Failed)
+    {
+        mh::logError("The start window could not be shown (%s)", error.c_str());
+    }
+    else if (result == ProjectStartWindowResult::Opened)
+    {
+        mh::logInfo("Project chosen in the start window: %s", mh::pathToUtf8(mh::contentDir()).c_str());
+    }
+    return result;
+}
+
+// leave: the user closed the start window without a project, so no editor is opened.
+unsigned long useStartupProject(unsigned short& port, bool& leave)
 {
     port = 0;
+    leave = false;
     unsigned long waitPid = 0;
     bool sawPortFlag = false;
     bool openedProject = false;
@@ -333,6 +412,17 @@ unsigned long useStartupProject(unsigned short& port)
 #endif
     if (!openedProject)
     {
+        const ProjectStartWindowResult chosen = chooseStartProject(sawPortFlag ? port : static_cast<unsigned short>(0));
+        if (chosen == ProjectStartWindowResult::Closed)
+        {
+            leave = true;
+            return waitPid;
+        }
+        openedProject = chosen == ProjectStartWindowResult::Opened;
+    }
+    if (!openedProject)
+    {
+        // The start window could not be shown: the project that was open the last time.
         std::filesystem::path last;
         std::vector<std::filesystem::path> recent;
         if (readEditorHub(last, recent) && !last.empty())
@@ -860,7 +950,13 @@ int main(int argc, char** argv)
     }
 #endif
     unsigned short mcpPort = 0;
-    const unsigned long previousEditor = useStartupProject(mcpPort);
+    bool leave = false;
+    const unsigned long previousEditor = useStartupProject(mcpPort, leave);
+    if (leave)
+    {
+        mh::logInfo("The start window was closed with no project chosen");
+        return 0;
+    }
     if (!previousEditorExited(previousEditor))
     {
         mh::logError("The previous editor did not exit. This window was not opened.");

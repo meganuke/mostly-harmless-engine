@@ -1758,7 +1758,7 @@ int Swarm::navFloorCells() const
     int count = 0;
     for (const std::uint8_t floor : m_navFloor)
     {
-        count += floor ? 1 : 0;
+        count += (floor & kNavFloor) ? 1 : 0;
     }
     return count;
 }
@@ -1825,7 +1825,7 @@ const Navigation* Swarm::findNavigation() const
     return fits ? fits : widest;
 }
 
-bool Swarm::navFloorIn(const Navigation& navigation, std::size_t cell) const
+bool Swarm::navPointAt(const Navigation& navigation, std::size_t cell, int point, vector3& out) const
 {
     const vector3 low = boxMin();
     const int x = static_cast<int>(cell % static_cast<std::size_t>(m_mapWidth));
@@ -1839,16 +1839,89 @@ bool Swarm::navFloorIn(const Navigation& navigation, std::size_t cell) const
     // Its middle, and then four points toward its corners: a way the navigation has that is
     // narrower than a cell, as through a door, does not always go over the middle of one.
     constexpr float kOff[5][2] = {{0.f, 0.f}, {-0.3f, -0.3f}, {0.3f, -0.3f}, {-0.3f, 0.3f}, {0.3f, 0.3f}};
-    for (const auto& off : kOff)
+    vector3 at{low.x + (static_cast<float>(x) + 0.5f + kOff[point][0]) * m_mapCell, ground,
+               low.z + (static_cast<float>(z) + 0.5f + kOff[point][1]) * m_mapCell};
+    float floor = 0.f;
+    bool found = navigation.floorAt(at, floor) && std::fabs(floor - ground) <= within;
+    // The navigation looks for its floor a metre and a half up and down from where it is
+    // asked. What is further than that from the map's ground, and still within what is
+    // taken for the same ground, is asked for from nearer to it.
+    for (float off = 1.5f; !found && off < within + 1.5f; off += 1.5f)
     {
-        const vector3 at{low.x + (static_cast<float>(x) + 0.5f + off[0]) * m_mapCell, ground, low.z + (static_cast<float>(z) + 0.5f + off[1]) * m_mapCell};
-        float floor = 0.f;
-        if (navigation.floorAt(at, floor) && std::fabs(floor - ground) <= within)
+        for (const float way : {1.f, -1.f})
         {
-            return true;
+            at.y = ground + way * std::min(off, within);
+            if (navigation.floorAt(at, floor) && std::fabs(floor - ground) <= within)
+            {
+                found = true;
+                break;
+            }
         }
     }
-    return false;
+    if (found)
+    {
+        out = vector3{at.x, floor, at.z};
+    }
+    return found;
+}
+
+std::uint8_t Swarm::navCellOf(const Navigation& navigation, std::size_t cell) const
+{
+    vector3 own[5];
+    int count = 0;
+    for (int point = 0; point < 5; ++point)
+    {
+        count += navPointAt(navigation, cell, point, own[count]) ? 1 : 0;
+    }
+    if (count == 0)
+    {
+        return 0;
+    }
+    std::uint8_t told = kNavFloor;
+    // And whether it is walked to from the cell before it along x, and along z. A wall
+    // thinner than a cell leaves floor in the cells either side of it, and nothing in the
+    // map's own ground when no middle of a cell is under it: what tells it is that no point
+    // of the one cell is reached in a straight line from a point of the other.
+    const int x = static_cast<int>(cell % static_cast<std::size_t>(m_mapWidth));
+    const int z = static_cast<int>(cell / static_cast<std::size_t>(m_mapWidth));
+    for (int side = 0; side < 2; ++side)
+    {
+        const int nx = x - (side == 0 ? 1 : 0);
+        const int nz = z - (side == 1 ? 1 : 0);
+        if (nx < 0 || nz < 0)
+        {
+            continue;
+        }
+        const std::size_t other = static_cast<std::size_t>(nz) * static_cast<std::size_t>(m_mapWidth) + static_cast<std::size_t>(nx);
+        // The two middles first: in the open that is all there is to ask.
+        vector3 theirs[5];
+        int had = navPointAt(navigation, other, 0, theirs[0]) ? 1 : 0;
+        bool joined = false;
+        for (int i = 0; i < count && had > 0 && !joined; ++i)
+        {
+            joined = navigation.lineClear(own[i], theirs[0]);
+        }
+        if (!joined)
+        {
+            for (int point = 1; point < 5; ++point)
+            {
+                had += navPointAt(navigation, other, point, theirs[had]) ? 1 : 0;
+            }
+            for (int j = 0; j < had && !joined; ++j)
+            {
+                for (int i = 0; i < count && !joined; ++i)
+                {
+                    joined = navigation.lineClear(own[i], theirs[j]);
+                }
+            }
+        }
+        // With no floor in the other there is nothing to walk to: its own cost says so.
+        if (had > 0 && !joined)
+        {
+            told = static_cast<std::uint8_t>(told | (side == 0 ? kNavCutX : kNavCutZ));
+        }
+    }
+    return told;
 }
 
 void Swarm::watchNavigation(float dt)
@@ -1865,13 +1938,24 @@ void Swarm::watchNavigation(float dt)
     const Navigation* navigation = findNavigation();
     const bool usable = navigation && navigation->baked() && cells > 0 && m_heights.size() == cells;
     bool again = false;
+    // A bake the navigation has to do counts as on its way while it is being done, or for a
+    // while when it has not begun: one that never begins (a navigation nobody updates) is
+    // not waited for without end.
+    constexpr float kPendingLimit = 3.f;
+    const bool baking = navigation && navigation->baking();
+    const bool pending = navigation && navigation->bakePending() && !baking;
+    m_navPendingFor = pending ? m_navPendingFor + std::max(dt, 0.f) : 0.f;
+    const bool changing = baking || (pending && m_navPendingFor <= kPendingLimit);
     if (!usable)
     {
-        // It is gone, or was never there: the way is the swarm's own.
+        // It is gone, or was never there: the way is the swarm's own. One that is there
+        // and about to be baked for the first time is waited for.
         m_navReading.clear();
         m_navReadingOn = false;
         m_navPatch = false;
-        m_navWaiting = false;
+        m_navPatchLate = false;
+        m_navWaiting = navigation != nullptr && !navigation->baked() && changing;
+        m_navFlowsWait = m_navWaiting;
         if (!m_navFloor.empty())
         {
             m_navFloor.clear();
@@ -1881,14 +1965,16 @@ void Swarm::watchNavigation(float dt)
     }
     else
     {
-        // Its floor is about to change: what is read now would be read again.
-        const bool changing = navigation->bakePending() || navigation->baking();
+        // (`changing`: its floor is about to change, and what is read now would be read again.)
         const std::uint64_t serial = navigation->serial();
         const std::uint64_t seen = navigation->revision();
         const bool current = m_navFloor.size() == cells && serial == m_navSerial && seen == m_navSeen;
-        if (m_navReadingOn && (current || serial != m_navReadingSerial || seen != m_navReadingSeen || m_navReading.size() != cells))
+        if (m_navReadingOn && (current || serial != m_navReadingSerial || m_navReading.size() != cells))
         {
-            // Of another navigation, or of this one as it was.
+            // Of another navigation, or of another map. A reading of this one as it was a
+            // moment ago goes on to its end all the same: begun again at every change, it
+            // would never be done on a map that takes longer to read than the navigation
+            // takes to change, and then it is read once more.
             m_navReadingOn = false;
         }
         if (!current && !m_navReadingOn && (!changing || m_navFloor.empty()))
@@ -1907,7 +1993,7 @@ void Swarm::watchNavigation(float dt)
             const auto started = std::chrono::steady_clock::now();
             while (m_navNext < cells)
             {
-                m_navReading[m_navNext] = navFloorIn(*navigation, m_navNext) ? 1 : 0;
+                m_navReading[m_navNext] = navCellOf(*navigation, m_navNext);
                 ++m_navNext;
                 if ((m_navNext & 63u) == 0 &&
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count() >= kReadMs)
@@ -1920,10 +2006,14 @@ void Swarm::watchNavigation(float dt)
                 m_navFloor.swap(m_navReading);
                 m_navReading.clear();
                 m_navReadingOn = false;
-                m_navSerial = serial;
-                m_navSeen = seen;
-                // The whole was read on the ground as it is now.
-                m_navPatch = false;
+                // Read as the navigation was when the reading began: changed since, it is
+                // not the one read, and is read again.
+                m_navSerial = m_navReadingSerial;
+                m_navSeen = m_navReadingSeen;
+                // The whole was read on the ground as it is now, but for a part whose ground
+                // changed while it was read: that part is read once more.
+                m_navPatch = m_navPatchLate;
+                m_navPatchLate = false;
                 again = true;
             }
         }
@@ -1931,18 +2021,22 @@ void Swarm::watchNavigation(float dt)
         {
             // The ground of a part changed and the navigation is as it was read: its floor
             // is read again there, on the new ground.
-            for (int z = std::max(m_navPatchBox[1], 0); z <= std::min(m_navPatchBox[3], m_mapDepth - 1); ++z)
+            // And one cell further along x and z: what those tell of the cell before them is
+            // of a cell of this part.
+            for (int z = std::max(m_navPatchBox[1], 0); z <= std::min(m_navPatchBox[3] + 1, m_mapDepth - 1); ++z)
             {
-                for (int x = std::max(m_navPatchBox[0], 0); x <= std::min(m_navPatchBox[2], m_mapWidth - 1); ++x)
+                for (int x = std::max(m_navPatchBox[0], 0); x <= std::min(m_navPatchBox[2] + 1, m_mapWidth - 1); ++x)
                 {
                     const std::size_t cell = static_cast<std::size_t>(z) * static_cast<std::size_t>(m_mapWidth) + static_cast<std::size_t>(x);
-                    m_navFloor[cell] = navFloorIn(*navigation, cell) ? 1 : 0;
+                    m_navFloor[cell] = navCellOf(*navigation, cell);
                 }
             }
             m_navPatch = false;
             again = true;
         }
-        m_navWaiting = changing || m_navReadingOn;
+        m_navWaiting = changing || m_navReadingOn || m_navPatch;
+        // With no floor read for this map yet, the way waits for the one being read.
+        m_navFlowsWait = m_navReadingOn && m_navFloor.size() != cells;
     }
     if (again && !m_flowNeeded)
     {
@@ -2120,6 +2214,8 @@ void Swarm::startFlow(int level)
             }
         }
     }
+    // The cost of the ground alone, before what the held up add to it.
+    const std::vector<float> plainCost = areaCost;
     if (level >= 1)
     {
         // The ways that keep off the held up: a cell packed with them costs crowdCost times
@@ -2148,9 +2244,13 @@ void Swarm::startFlow(int level)
         m_flow.stepCost = areaCost;
         for (std::size_t cell = 0; cell < cells; ++cell)
         {
-            if (!m_navFloor[cell])
+            if (!(m_navFloor[cell] & kNavFloor))
             {
-                m_flow.stepCost[cell] = std::max(areaCost[cell], 1000.f);
+                // The cost of the ground alone is raised, and what the held up add on top
+                // stays on top: a way that keeps off them does so here too.
+                const float plain = plainCost[cell];
+                const float held = plain > 0.f && areaCost[cell] > plain ? areaCost[cell] / plain : 1.f;
+                m_flow.stepCost[cell] = std::max(plain, 1000.f) * held;
             }
         }
     }
@@ -2258,7 +2358,22 @@ bool Swarm::stepFlow(double budgetMs)
                 // cost, what is off it is dear to cross; what the way then is in metres of
                 // walking is kept beside it.
                 const float walked = length * 0.5f * (areaCost[from] + areaCost[cell]);
-                length = stepCost.size() == cells ? length * 0.5f * (stepCost[from] + stepCost[cell]) : walked;
+                if (stepCost.size() == cells)
+                {
+                    float dear = 0.5f * (stepCost[from] + stepCost[cell]);
+                    // Through what the navigation does not walk through between the two
+                    // cells (a step straight on crosses one side, one to a corner may cross
+                    // any of the four round it): as dear as where it has no floor.
+                    if (m_navFloor.size() == cells && navCutStep(x, z, nx, nz))
+                    {
+                        dear = std::max(dear, 1000.f);
+                    }
+                    length *= dear;
+                }
+                else
+                {
+                    length = walked;
+                }
                 const float total = entry.first + length;
                 if (total < cost[from])
                 {
@@ -2351,6 +2466,12 @@ bool Swarm::stepFlow(double budgetMs)
                         {
                             continue;
                         }
+                        // Nor with one the navigation is not walked to from here: its way
+                        // is that of the other side of what stands between the two.
+                        if (m_flow.stepCost.size() == cells && m_navFloor.size() == cells && navCutStep(x, z, nx, nz))
+                        {
+                            continue;
+                        }
                         sumX += way[other * 2];
                         sumZ += way[other * 2 + 1];
                     }
@@ -2365,6 +2486,28 @@ bool Swarm::stepFlow(double budgetMs)
                 {
                     smooth[cell * 2] = way[cell * 2];
                     smooth[cell * 2 + 1] = way[cell * 2 + 1];
+                }
+                // Beside what the navigation does not walk through, the way has no part
+                // toward it: the map's own ground has nothing there to stop who is sent at
+                // it, and the mean of the ways round a cell would send them a little that way.
+                if (m_flow.stepCost.size() == cells && m_navFloor.size() == cells)
+                {
+                    float wayX = smooth[cell * 2];
+                    float wayZ = smooth[cell * 2 + 1];
+                    if ((wayZ > 0.f && z + 1 < depth && navCut(x, z, x, z + 1)) || (wayZ < 0.f && z > 0 && navCut(x, z, x, z - 1)))
+                    {
+                        wayZ = 0.f;
+                    }
+                    if ((wayX > 0.f && x + 1 < width && navCut(x, z, x + 1, z)) || (wayX < 0.f && x > 0 && navCut(x, z, x - 1, z)))
+                    {
+                        wayX = 0.f;
+                    }
+                    const float left = std::sqrt(wayX * wayX + wayZ * wayZ);
+                    if (left > 1.0e-4f)
+                    {
+                        smooth[cell * 2] = wayX / left;
+                        smooth[cell * 2 + 1] = wayZ / left;
+                    }
                 }
             }
         }
@@ -2481,12 +2624,19 @@ void Swarm::update(float dt, const Matrix4& world, PhysicsWorld* physics)
         m_emptyBakes = 0;
         m_bakeNeeded = false;
         m_flowNeeded = true;
-        // The navigation's floor is read again on the new map.
-        m_navFloor.clear();
+        // The navigation's floor is read again on the new map. Until it is, the one read
+        // before is gone by when the map has the cells it had; with none, the way waits for
+        // the reading (watchNavigation), so that the crowd does not walk for a while as if
+        // there were no navigation.
+        if (m_navFloor.size() != static_cast<std::size_t>(m_mapWidth) * static_cast<std::size_t>(m_mapDepth))
+        {
+            m_navFloor.clear();
+        }
         m_navSerial = 0;
         m_navReading.clear();
         m_navReadingOn = false;
         m_navPatch = false;
+        m_navPatchLate = false;
         m_navLookIn = 0.f;
     }
     else if (m_patchNeeded && physics)
@@ -2518,6 +2668,9 @@ void Swarm::update(float dt, const Matrix4& world, PhysicsWorld* physics)
                 m_navPatchBox[2] = x1;
                 m_navPatchBox[3] = z1;
             }
+            // While the whole floor is being read, some of this part was read already, on
+            // the ground as it was: the part is read again when the reading is done.
+            m_navPatchLate = m_navPatchLate || m_navReadingOn;
             m_navLookIn = 0.f;
         }
         if (!m_flowNeeded)
@@ -2529,7 +2682,11 @@ void Swarm::update(float dt, const Matrix4& world, PhysicsWorld* physics)
     {
         watchNavigation(dt);
     }
-    if (m_flowNeeded)
+    else
+    {
+        m_navFlowsWait = false;
+    }
+    if (m_flowNeeded && !m_navFlowsWait)
     {
         buildFlow();
         m_flowNeeded = false;

@@ -780,6 +780,25 @@ struct SimulatedAgent
                 refuse(id, -32002, "Resource not found");
                 return;
             }
+            const char* told = "From the editor, for context (this is not a request): the open scene is a.json; no node is selected.";
+            if (wanted == "sess_plain")
+            {
+                // An agent that names no message: what the editor told with each, the words,
+                // a file that went with them, and two messages of the user's one after the other.
+                session = wanted;
+                chunk("user_message_chunk", told);
+                chunk("user_message_chunk", "first words");
+                json link = json::object();
+                link["sessionUpdate"] = "user_message_chunk";
+                link["content"]["type"] = "resource_link";
+                link["content"]["uri"] = "file:///project/notes.txt";
+                link["content"]["name"] = "notes.txt";
+                update(std::move(link));
+                chunk("user_message_chunk", std::string(told) + "\nsecond words");
+                chunk("agent_message_chunk", "plain answer");
+                respond(id, json::object());
+                return;
+            }
             // The one it keeps, and the one it gives every new session.
             if (wanted != "sess_kept" && wanted != "sess_1")
             {
@@ -789,7 +808,9 @@ struct SimulatedAgent
             sessionCwd = params.value("cwd", std::string());
             servers = params.value("mcpServers", json::array());
             session = wanted;
-            // The conversation of before, told again, and then the answer.
+            // The conversation of before, told again, and then the answer. What the editor
+            // told with the first message comes back as the user's words.
+            chunk("user_message_chunk", told, "u1");
             chunk("user_message_chunk", "an earlier ", "u1");
             chunk("user_message_chunk", "question", "u1");
             chunk("agent_thought_chunk", "thought then");
@@ -1459,6 +1480,8 @@ void testHandshakeAndTurns()
     CHECK(client.state() == AgentClient::State::Ready);
     CHECK(client.items().back().kind == AgentClient::Item::Kind::Notice && client.items().back().status == "error");
     CHECK(client.items().back().text == "Internal error: boom");
+    // How it ended is told, for who has more messages to send.
+    CHECK(client.stopReason() == "error");
     CHECK(turn(client, "limit"));
     CHECK(client.stopReason() == "max_tokens");
     CHECK(client.items().back().kind == AgentClient::Item::Kind::Notice && client.items().back().status == "warning");
@@ -1549,6 +1572,23 @@ void testHandshakeAndTurns()
             }
             return pump(other, [&]() { return other.state() == AgentClient::State::Ready || other.state() == AgentClient::State::Failed; });
         };
+        // An agent that names no message. What the editor told with a message is not the
+        // user's words, alone or in one piece with them; the words open a message, so two of
+        // the user's one after the other are two; and a file goes with the words before it.
+        {
+            AgentClient plain;
+            CHECK(resumedWith(plain, "keeps", "sess_plain"));
+            CHECK(plain.resumed() && plain.items().size() == 3);
+            if (plain.items().size() == 3)
+            {
+                using Kind = AgentClient::Item::Kind;
+                CHECK(plain.items()[0].kind == Kind::User && plain.items()[0].text.compare(0, 12, "first words\n") == 0);
+                CHECK(plain.items()[0].text.find("notes.txt") != std::string::npos && plain.items()[0].text.find("From the editor") == std::string::npos);
+                CHECK(plain.items()[1].kind == Kind::User && plain.items()[1].text == "second words");
+                CHECK(plain.items()[2].kind == Kind::Agent && plain.items()[2].text == "plain answer");
+            }
+            plain.stop();
+        }
         AgentClient again;
         CHECK(resumedWith(again, "keeps", "sess_kept"));
         CHECK(again.state() == AgentClient::State::Ready && again.keepsSessions() && again.resumed() && again.sessionId() == "sess_kept");

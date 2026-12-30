@@ -25,7 +25,9 @@ public:
     McpHost(const McpHost&) = delete;
     McpHost& operator=(const McpHost&) = delete;
 
-    // Bind 127.0.0.1:port. Returns false if already listening or bind failed.
+    // Listens on 127.0.0.1:port, for this editor alone. False, with why, when it listens
+    // already or the port cannot be had: "port N is in use by another program" when
+    // another editor, or anything else, has it.
     bool start(unsigned short port, std::string& error);
     void stop();
 

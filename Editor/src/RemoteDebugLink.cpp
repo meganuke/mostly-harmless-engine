@@ -300,6 +300,10 @@ bool RemoteDebugLink::reloadScene(const std::string& sceneFile, int timeoutMs)
         reloadQueuedScene = sceneFile;
         return true;
     }
+    // A reload that still waits to be told is of a scene saved before this one: it is not
+    // told after it. (If the game's port gives this one up, this is the one that waits.)
+    reloadQueued = false;
+    reloadQueuedScene.clear();
     nlohmann::json body = {{"type", "reload_scene"}};
     if (!sceneFile.empty())
     {

@@ -348,6 +348,14 @@ void Editor::drawViewport()
         savePos.y += 16.f;
         ImGui::GetWindowDrawList()->AddText(savePos, IM_COL32(180, 220, 140, 255), m_saveStatus.c_str());
     }
+    if (!m_mcpStartError.empty())
+    {
+        // Until it listens or is stopped by hand: an agent does not reach this editor.
+        ImVec2 mcpPos = textPos;
+        mcpPos.y += 32.f;
+        const std::string notice = "MCP is not listening: " + m_mcpStartError + "  (Project Settings > MCP)";
+        ImGui::GetWindowDrawList()->AddText(mcpPos, IM_COL32(237, 194, 97, 255), notice.c_str());
+    }
 
     ImGui::End();
     ImGui::PopStyleVar();

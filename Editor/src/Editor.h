@@ -719,6 +719,13 @@ private:
     void drawPuppetEditor();
     // True while the puppet editor is open on that file.
     bool puppetEditorHas(const std::string& file) const;
+    // True while the puppet editor has changes that are not saved.
+    bool puppetEditorChanged() const;
+    // After a file of the project was moved (`from` to `to`, from the project's folder) and
+    // the files that named it rewritten (`rewritten`): the puppets among them are read anew
+    // by whoever draws them, and the puppet editor, when the one it has open is the file
+    // that moved or names it, has it open as it is now.
+    void puppetsAfterMove(const std::string& from, const std::string& to, const std::vector<std::string>& rewritten);
     // Every puppet of the scene that draws that file reads it again.
     void reloadPuppetFile(const std::string& file);
     // A picture for ImGui to draw, and letting it go.
@@ -824,6 +831,9 @@ private:
     mh::BehaviourSystem m_behaviours;
     McpHost m_mcp;
     bool m_mcpEnabled = true;
+    // Why the MCP server does not listen, while it was asked to and could not. Shown over
+    // the viewport and in Project Settings until it listens or is stopped by hand.
+    std::string m_mcpStartError;
     unsigned short m_mcpPort = 1313;
     int m_mcpPortField = 1313;
     BehaviourModule m_behaviourModule;

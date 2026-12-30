@@ -8,9 +8,12 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <fstream>
+#include <thread>
 #include <iterator>
 #include <string>
 #include <system_error>
@@ -186,19 +189,59 @@ nlohmann::json readHubJson()
     }
 }
 
+// Writes a file of the user's whole: into another file beside it, which then takes its
+// place. Editors that are open at once share these files, and each reads one before it
+// writes it: one read while it was half written would come back empty, and what the others
+// had in it would be lost with the next write.
+bool writeUserFileWhole(const std::filesystem::path& path, const std::string& text)
+{
+    static std::atomic<unsigned> counter{0};
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    std::filesystem::path beside = path;
+#ifdef _WIN32
+    const unsigned long process = GetCurrentProcessId();
+#else
+    const unsigned long process = static_cast<unsigned long>(getpid());
+#endif
+    beside += ".writing-" + std::to_string(process) + "-" + std::to_string(counter.fetch_add(1));
+    {
+        std::ofstream file(beside, std::ios::trunc | std::ios::binary);
+        if (!file)
+        {
+            return false;
+        }
+        file << text;
+        file.close();
+        if (file.fail())
+        {
+            std::filesystem::remove(beside, ec);
+            return false;
+        }
+    }
+    // Another editor may hold the file for the moment it reads it.
+    for (int attempt = 0; attempt < 25; ++attempt)
+    {
+        std::filesystem::rename(beside, path, ec);
+        if (!ec)
+        {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(8));
+    }
+    std::filesystem::remove(beside, ec);
+    return false;
+}
+
 bool writeHubJson(const nlohmann::json& json)
 {
     const auto path = editorHubFile();
-    std::error_code ec;
-    std::filesystem::create_directories(path.parent_path(), ec);
-    std::ofstream file(path, std::ios::trunc | std::ios::binary);
-    if (!file)
+    if (!writeUserFileWhole(path, json.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n"))
     {
         mh::logError("Could not write %s", pathToUtf8(path).c_str());
         return false;
     }
-    file << json.dump(2) << '\n';
-    return static_cast<bool>(file);
+    return true;
 }
 
 std::string defaultSceneJson(const std::string& name)
@@ -739,16 +782,7 @@ nlohmann::json readEditorUserFile(const char* name)
 
 bool writeEditorUserFile(const char* name, const nlohmann::json& json)
 {
-    const std::filesystem::path path = editorUserFile(name);
-    std::error_code ec;
-    std::filesystem::create_directories(path.parent_path(), ec);
-    std::ofstream file(path, std::ios::trunc | std::ios::binary);
-    if (!file)
-    {
-        return false;
-    }
-    file << json.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) << '\n';
-    return static_cast<bool>(file);
+    return writeUserFileWhole(editorUserFile(name), json.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n");
 }
 
 bool relaunchEditor(

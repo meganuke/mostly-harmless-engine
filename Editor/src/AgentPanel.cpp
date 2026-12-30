@@ -558,14 +558,8 @@ void drawMarkdown(const std::string& text)
         const char* words = bullet ? first + 2 : first;
         const char* shownBegin = words;
         const char* shownEnd = end;
-        static const char kBold[] = "**";
-        if (std::search(words, end, kBold, kBold + 2) != end)
+        if (agentBoldMarksOut(words, end, plain))
         {
-            plain.assign(words, end);
-            for (std::size_t mark = plain.find(kBold); mark != std::string::npos; mark = plain.find(kBold, mark))
-            {
-                plain.erase(mark, 2);
-            }
             shownBegin = plain.data();
             shownEnd = plain.data() + plain.size();
         }
@@ -760,6 +754,60 @@ const char* agentFileHint(bool picture, bool fits, bool known, bool takes)
                  : "This agent takes no pictures: it is given a link to the file, which it reads by itself.";
 }
 
+bool agentBoldMarksOut(const char* begin, const char* end, std::string& out)
+{
+    // The marks that are a pair: one with a letter after it, and the next with a letter
+    // before it. Not in a span of code, and not beside a slash, where two stars are a part
+    // of a name ("src/**/*.cpp").
+    const std::size_t size = static_cast<std::size_t>(end - begin);
+    const auto letter = [&](std::size_t at) {
+        const char c = begin[at];
+        return c != ' ' && c != '\t' && c != '*' && c != '/' && c != '\\';
+    };
+    std::vector<std::size_t> marks;
+    std::size_t open = std::string::npos;
+    bool code = false;
+    for (std::size_t at = 0; at + 1 < size; ++at)
+    {
+        if (begin[at] == '`')
+        {
+            code = !code;
+            continue;
+        }
+        if (code || begin[at] != '*' || begin[at + 1] != '*')
+        {
+            continue;
+        }
+        if (open == std::string::npos)
+        {
+            if (at + 2 < size && letter(at + 2))
+            {
+                open = at;
+            }
+        }
+        else if (at > open + 2 && letter(at - 1))
+        {
+            marks.push_back(open);
+            marks.push_back(at);
+            open = std::string::npos;
+        }
+        ++at;
+    }
+    if (marks.empty())
+    {
+        return false;
+    }
+    out.clear();
+    std::size_t from = 0;
+    for (const std::size_t mark : marks)
+    {
+        out.append(begin + from, begin + mark);
+        from = mark + 2;
+    }
+    out.append(begin + from, end);
+    return true;
+}
+
 std::filesystem::path agentPathNamed(const std::string& given, const std::filesystem::path& project)
 {
     std::string word = given;
@@ -807,6 +855,22 @@ std::filesystem::path agentPathNamed(const std::string& given, const std::filesy
     // Something of a path about it, and no address of another kind.
     if (word.size() < 2 || word.size() > 1024 || word.find("://") != std::string::npos ||
         word.find_first_of("./\\") == std::string::npos)
+    {
+        return {};
+    }
+    // No byte that is no letter: the "%00" of an address would end the name early for the
+    // system, after the name was judged by all of it.
+    for (const char letter : word)
+    {
+        if (static_cast<unsigned char>(letter) < 0x20 || letter == 0x7F)
+        {
+            return {};
+        }
+    }
+    // No name of another machine ("//host/share", "\\\\host\\share"): asking whether it is there
+    // reaches out to that machine, as the user, and waits for it.
+    const auto separator = [](char letter) { return letter == '/' || letter == '\\'; };
+    if (separator(word[0]) && separator(word[1]))
     {
         return {};
     }
@@ -1012,6 +1076,7 @@ void AgentPanel::keepSession(const AgentPanelContext& context)
 
 bool AgentPanel::start(const AgentPanelContext& context, const std::string& resume)
 {
+    m_resumeAsked = !resume.empty();
     const AgentProfile* profile = settings().current();
     if (!profile)
     {
@@ -1051,8 +1116,10 @@ void AgentPanel::submit(const AgentPanelContext& context, const std::string& wor
     }
     // Back where the user can send it again: what could not go.
     const auto back = [&]() {
-        m_input = words;
-        m_attached = files;
+        // Before what is being written, and through setWritten: a field that is being
+        // written in would write its own text over what is put in it.
+        setWritten(blank(m_input) ? words : (blank(words) ? m_input : words + "\n\n" + m_input));
+        m_attached.insert(m_attached.begin(), files.begin(), files.end());
     };
     switch (m_client.state())
     {
@@ -1114,7 +1181,14 @@ void AgentPanel::sendWaiting(const AgentPanelContext& context)
         return;
     }
     const State state = m_client.state();
+    // The conversation asked for did not come back and the agent began another: what was
+    // written for the one is not sent to the other by itself.
+    const bool another = state == State::Ready && m_resumeAsked && !m_client.resumed();
     if (state == State::Ready)
+    {
+        m_resumeAsked = false;
+    }
+    if (state == State::Ready && !another)
     {
         const std::string words = std::move(m_waiting);
         const std::vector<AgentClient::Attachment> files = std::move(m_waitingFiles);
@@ -1122,7 +1196,7 @@ void AgentPanel::sendWaiting(const AgentPanelContext& context)
         m_waitingFiles.clear();
         submit(context, words, files);
     }
-    else if (state == State::Failed || state == State::Stopped)
+    else if (another || state == State::Failed || state == State::Stopped)
     {
         // Not sent: back where the user can send it again.
         setWritten(m_input.empty() ? m_waiting : (m_waiting.empty() ? m_input : m_waiting + "\n\n" + m_input));
@@ -1139,9 +1213,12 @@ void AgentPanel::sendQueued(const AgentPanelContext& context)
         return;
     }
     const State state = m_client.state();
-    if (state == State::Ready)
+    // A turn the agent could not take at all (its limit of use, its service away): the next
+    // message would go the same way, and the one after it.
+    const bool refused = state == State::Ready && m_client.stopReason() == "error";
+    if (state == State::Ready && !refused)
     {
-        // The turn ended, however it did: the next message goes, one a turn.
+        // The turn ended, by itself or stopped by the user: the next message goes, one a turn.
         const Queued next = std::move(m_queue.front());
         m_queue.erase(m_queue.begin());
         const std::string written = m_input;
@@ -1160,10 +1237,10 @@ void AgentPanel::sendQueued(const AgentPanelContext& context)
         setWritten(now);
         m_attached.insert(m_attached.end(), attachedNow.begin(), attachedNow.end());
     }
-    else if (state == State::Failed || state == State::Stopped)
+    else if (refused || state == State::Failed || state == State::Stopped)
     {
-        // The agent is gone: what waited is back where the user can send it again, before
-        // what was being written.
+        // The agent is gone, or takes no message: what waited is back where the user can send
+        // it again, before what was being written.
         std::string words;
         std::vector<AgentClient::Attachment> files;
         for (const Queued& queued : m_queue)
@@ -1329,29 +1406,33 @@ void AgentPanel::endText(const AgentPanelContext& context)
     {
         m_selectTo = m_selectFrom;
     }
-    m_selectedText = m_selectFrom == m_selectTo ? std::string() : runs->gathered;
+    const bool selected = !(m_selectFrom == m_selectTo);
+    m_selectedText = selected ? runs->gathered : std::string();
     // Copy: the key, with the conversation the window the keys go to and no field being
-    // written in, or the menu of the frame before.
-    const bool key = !m_selectedText.empty() && !io.WantTextInput &&
-                     ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_C);
-    if (m_copyNow && !m_selectedText.empty())
+    // written in, or the menu. What is selected and off the window has no text until it is
+    // drawn, so a Copy is asked for in one frame and taken in the next, which draws all of it.
+    const bool ours = selected && !io.WantTextInput && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    m_wantsCopyKey = ours;
+    const bool key = ours && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_C);
+    if (m_copyNow)
     {
-        // Asked for a frame ago, so that what is selected and off the window was drawn too.
-        ImGui::SetClipboardText(m_selectedText.c_str());
+        if (!m_selectedText.empty())
+        {
+            ImGui::SetClipboardText(m_selectedText.c_str());
+        }
         m_copyNow = false;
     }
-    else if (key)
+    if (key || m_copyAsked)
     {
-        m_copyNow = true;
-    }
-    else if (m_selectedText.empty())
-    {
-        m_copyNow = false;
+        m_copyNow = selected;
+        m_copyAsked = false;
     }
 }
 
 void AgentPanel::draw(const AgentPanelContext& context)
 {
+    // Said anew by the conversation when it is drawn with the keys and something selected.
+    m_wantsCopyKey = false;
     settings();
     readKept();
     m_client.update();
@@ -1403,7 +1484,8 @@ void AgentPanel::draw(const AgentPanelContext& context)
         // Kept at the end while the user is there, and brought to it by what they send and by
         // a change of state. (Both numbers are of the frame before, so text that has just
         // come does not count as scrolled.)
-        if (m_forceEnd > 0 || ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 2.f)
+        // Not while a selection is dragged, which takes the conversation where the pointer goes.
+        if (m_forceEnd > 0 || (!m_selecting && ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 2.f))
         {
             ImGui::SetScrollHereY(1.f);
         }
@@ -1967,9 +2049,10 @@ void AgentPanel::drawConversation()
         const std::string& whole = item.text.empty() ? item.title : item.text;
         if (!whole.empty() && ImGui::BeginPopupContextItem("copy"))
         {
-            if (!m_selectedText.empty() && ImGui::MenuItem("Copy what is selected"))
+            if (!(m_selectFrom == m_selectTo) && ImGui::MenuItem("Copy what is selected"))
             {
-                m_copyNow = true;
+                // Taken by the next frame: of this one, the pieces off the window are passed already.
+                m_copyAsked = true;
             }
             if (ImGui::MenuItem("Copy"))
             {

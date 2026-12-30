@@ -16,13 +16,18 @@
 // byte for byte, when the string is found in it as it is (and written again whole when it
 // is not).
 //
-// A name is read as the engine reads it: beside the JSON file first, then, for a bare file
-// name, under ui/, then from the project's folder; the first of those that is a file is the
-// one the string means, so a string that names another file of the JSON's own folder is
-// left alone. A font may be named without its extension, by a value whose key has "font" in
-// it: it is still named without it. A text that is found to name the file is changed
-// wherever that JSON file has it. The JSON files read are the .json, the puppets
-// (.mhpuppet) and the clips (.mhclip).
+// A name is read as the engine reads it. A UI document (a JSON file with "widgets") looks
+// beside itself first, then, for a bare file name, under ui/, then from the project's
+// folder. Any other file names what it uses from the project's folder, and from its own
+// only what is not found there; but for a scene's "document", which is beside the scene.
+// The first of those places that has a file is the one the string means, so a string that
+// names another file of that path is left alone. A font may be named without its
+// extension, by a value whose key has "font" in it: the engine tries .ttf, .otf, .ttc and
+// then .fnt, so the name is the file's only when no earlier one of those is there, and it
+// is still named without it. A string is changed in the place it was found: the same text
+// elsewhere in the file, where it names nothing, stays. The JSON files read are the .json,
+// the puppets (.mhpuppet) and the clips (.mhclip). A puppet is moved to another folder
+// unless it names a file from its own.
 //
 // What goes with the file: the compressed copies of an image (<file>.bc7s.dds,
 // <file>.bc7l.dds), which are the texture itself in a project that keeps its textures
@@ -35,8 +40,9 @@ struct ProjectFileMove
 {
     bool ok = false;
     // The file is where it was asked to go. False: nothing was changed, and `error` says
-    // why. True with `ok` false: it moved, and a JSON file that names it could not be
-    // written and still has the old name (`error` says which).
+    // why. A move is done whole or not at all: when a file that goes with it does not move,
+    // or a JSON file that names it cannot be written, what was done is taken back. True
+    // with `ok` false: that could not all be taken back (`error` says what stopped it).
     bool moved = false;
     std::string error;
     // The file as it was moved, from the project's folder: the image, when a compressed
@@ -56,8 +62,9 @@ struct ProjectFileMove
 };
 
 // `from` and `to` are paths from the project's folder. Refused, with nothing changed: a path
-// that is empty, leaves the project, or lies in Source, Build, Behaviours (in any case of
-// their letters), a Web folder or a folder whose name begins with a dot; a file the engine
+// that is empty, leaves the project, has a part that ends in a full stop or a blank, or lies
+// in Source, Build, Behaviours or Web of the project's folder (in any case of their
+// letters) or in a folder whose name begins with a dot; a file the engine
 // opens by a name of its own (project.json, input.json, scene.json and startup.txt of the
 // project's folder, ui/pause.json, the two fonts ui/fonts/DejaVuSans.ttf and
 // ui/fonts/default.fnt, and what is under locale/ and shaders/); a file that is not there

@@ -161,11 +161,14 @@ public:
     // under it, before the ground; it raises no heap there and does not slide. When the
     // floor a piece lies on is no longer among those given, the piece falls again.
     //
-    // A floor counts in the cells of the map it covers from side to side, alone or with
-    // others whose tops are within 0.3 m of its own: a cell that is only partly under a
-    // floor has none, so a piece beside the edge of a slab, or on a wall thinner than a
-    // cell, falls past it. kFloors heights a cell, the highest. One less than kFloorClear
-    // over the map's ground is no floor: the ground under it takes the piece, and its heap.
+    // A floor counts in the cells of the map it covers the middle of (nine points, 0.4 of a
+    // cell from the middle and never more than 0.2 m), alone or with others: floors side by
+    // side are one where they meet, with a gap of up to 6 cm between them, and those whose
+    // tops are within 0.3 m of the lowest of them are one floor. A cell that is only partly
+    // under a floor has none, so a piece beside the edge of a slab, or on a wall thinner
+    // than a cell, falls past it. kFloors heights a cell, the highest. One less than
+    // kFloorClear over the ground is no floor: the ground under it takes the piece, and its
+    // heap. The ground is the map's, or what the map has under it for a floor under a roof.
     // It needs the map: with no physics world there are no floors. What comes up from under
     // a floor passes through it.
     void setFloors(std::vector<RubbleFloor> floors);

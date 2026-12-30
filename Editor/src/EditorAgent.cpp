@@ -15,7 +15,12 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <system_error>
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 namespace
 {
@@ -25,12 +30,35 @@ const char* const kAgentSettingsFile = "agents.json";
 const char* const kAgentKeptFile = "agent-panel.json";
 
 // Where a picture pasted from the clipboard is written, to go with a message as a file: in
-// the system's folder for what does not last, a name for each.
+// a folder of the user's own for what does not last, a name for each. Nothing when there is
+// no such folder.
 std::filesystem::path pastedPictureFile()
 {
     static int count = 0;
     std::error_code ec;
+#ifdef _WIN32
+    // The temporary folder is the user's own.
     const std::filesystem::path folder = std::filesystem::temp_directory_path(ec) / "mh-agent-pasted";
+#else
+    // The temporary folder may be everybody's: the folder the session has for the user
+    // alone, or one named for the user, which nobody else reads or writes in.
+    std::filesystem::path folder;
+    if (const char* own = std::getenv("XDG_RUNTIME_DIR"); own && own[0] == '/')
+    {
+        folder = std::filesystem::path(own) / "mh-agent-pasted";
+    }
+    else
+    {
+        folder = std::filesystem::temp_directory_path(ec) / ("mh-agent-pasted-" + std::to_string(static_cast<unsigned long>(getuid())));
+    }
+    std::filesystem::create_directories(folder, ec);
+    std::filesystem::permissions(folder, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, ec);
+    if (ec)
+    {
+        // Somebody else's folder of that name: nothing is written in it.
+        return {};
+    }
+#endif
     const auto now = std::chrono::system_clock::now().time_since_epoch();
     const long long stamp = static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now).count());
     return folder / ("pasted-" + std::to_string(stamp) + "-" + std::to_string(++count) + ".png");
@@ -140,7 +168,8 @@ std::string Editor::agentSelectionNote()
     {
         scene = "scene.json";
     }
-    std::string note = "From the editor, for context (this is not a request): ";
+    // By the beginning the client knows a note by when an agent tells a conversation again.
+    std::string note = AgentClient::kNoteOpening;
     note += m_prefabEdit ? "a prefab is open for editing" : ("the open scene is " + scene);
     if (m_selected)
     {
@@ -205,7 +234,7 @@ void Editor::drawAgentPanel()
     };
     context.pastePicture = [](std::filesystem::path& file) {
         file = pastedPictureFile();
-        return clipboardPictureToFile(file);
+        return !file.empty() && clipboardPictureToFile(file);
     };
     m_agentPanel.draw(context);
 }

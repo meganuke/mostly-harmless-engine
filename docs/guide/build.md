@@ -53,7 +53,7 @@ The engine's own player, in `bin/Game/<Config>`, is always `Game.exe`. Play in t
 | `webTitle` | `build.web.title` | `""` uses the window title. |
 | `webVersion` | `build.web.version` | |
 | `maxTextureSize` | `graphics.maxTextureSize` | The longest side in pixels of a material texture in a package. 0 is no limit. |
-| `platforms` | `graphics.platforms` | What the game has of its own on a platform: `{"web": {"textureCompression": "none", "maxTextureSize": 1024}}`. A value given takes the place of the one the platform had; `null` for a value goes back to the project's, and `null` for a platform clears all it has. See "Graphics for each platform". |
+| `platforms` | `graphics.platforms` | What the game has of its own on a platform: `{"web": {"textureCompression": "none", "maxTextureSize": 1024}}`. A value given takes the place of the one the platform had; `null` for a value goes back to the project's, and `null` for a platform clears all it has that the editor takes; what was written there by hand that it does not take stays as it was written. See "Graphics for each platform". |
 
 - An icon is a PNG inside the project, given as a path from the project folder, for example `set_build_settings(icon="Content/icon.png")`. It cannot be in `Source`, `Build` or `Web`. Copy the file into the project first.
 - `""` removes the icon, and the engine's icon is used.

@@ -4,6 +4,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstddef>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <system_error>
@@ -320,6 +321,7 @@ bool AgentClient::start(const Settings& settings, std::string& error)
     m_keepsSessions = false;
     m_resumed = false;
     m_loading = false;
+    m_toldOpens = false;
     m_resumeTried = false;
     m_agentVersion.clear();
     m_sessionId.clear();
@@ -927,6 +929,7 @@ void AgentClient::handleResult(const Pending& pending, const json& result)
     case Call::LoadSession:
         // The conversation was told again before this answer: the session is open.
         m_loading = false;
+        m_toldOpens = false;
         m_resumed = true;
         if (const json* options = member(result, "configOptions"))
         {
@@ -1017,6 +1020,7 @@ void AgentClient::handleError(const Pending& pending, const json& error)
         return;
     case Call::LoadSession:
         m_loading = false;
+        m_toldOpens = false;
         m_sessionId.clear();
         // What it told of the conversation before it gave up is not the conversation.
         m_items.clear();
@@ -1060,6 +1064,8 @@ void AgentClient::handleError(const Pending& pending, const json& error)
             setState(State::SignIn);
             return;
         }
+        // How the turn ended, for who decides what goes next (stopReason).
+        m_stopReason = "error";
         addNotice("error", "The agent could not answer", why);
         setState(State::Ready);
         return;
@@ -1085,7 +1091,7 @@ void AgentClient::handleUpdate(const json& update)
     {
         // The user's words of an earlier run, told again with the rest of the conversation.
         // In a turn of this run they are the words this client sent, and it has them.
-        appendText(Item::Kind::User, update);
+        appendToldUser(update);
     }
     else if (kind == "tool_call" || kind == "tool_call_update")
     {
@@ -1355,6 +1361,60 @@ void AgentClient::appendText(Item::Kind kind, const json& update)
     if (item.id.empty())
     {
         item.id = id;
+    }
+    item.text += piece;
+    ++m_revision;
+}
+
+// A piece of a message of the user's that the agent tells again. A message was sent as a
+// note (left out here), the words, and a link or a picture for each file. The words open a
+// message, and what is no words goes with the message before it; when the agent names the
+// messages, a piece goes with the message of its name.
+void AgentClient::appendToldUser(const json& update)
+{
+    const json* content = member(update, "content");
+    if (!content)
+    {
+        return;
+    }
+    std::string piece = blockText(*content);
+    const bool words = text(*content, "type") == "text";
+    const std::size_t opening = std::strlen(kNoteOpening);
+    if (words && piece.compare(0, opening, kNoteOpening) == 0)
+    {
+        // The note is a line. An agent may tell it in one piece with the words after it.
+        const std::size_t line = piece.find('\n');
+        const std::size_t rest = line == std::string::npos ? std::string::npos : piece.find_first_not_of("\r\n", line);
+        piece = rest == std::string::npos ? std::string() : piece.substr(rest);
+        m_toldOpens = true;
+    }
+    if (piece.empty())
+    {
+        return;
+    }
+    const std::string id = text(update, "messageId");
+    const bool after = !m_items.empty() && m_items.back().kind == Item::Kind::User;
+    bool goesOn = false;
+    if (after && !id.empty() && !m_items.back().id.empty())
+    {
+        goesOn = m_items.back().id == id;
+    }
+    else
+    {
+        goesOn = after && !words && !m_toldOpens;
+    }
+    m_toldOpens = false;
+    if (!goesOn)
+    {
+        m_items.emplace_back();
+        m_items.back().kind = Item::Kind::User;
+        m_items.back().id = id;
+    }
+    Item& item = m_items.back();
+    // Words told in pieces are one text; a link or a picture has a line of its own.
+    if (goesOn && !words && !item.text.empty())
+    {
+        item.text += "\n";
     }
     item.text += piece;
     ++m_revision;

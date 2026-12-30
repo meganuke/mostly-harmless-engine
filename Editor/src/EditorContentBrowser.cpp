@@ -331,6 +331,10 @@ std::string Editor::contentMoveRefusal(const std::string& from, const std::strin
     {
         return "scene_dirty: save the scene first. The files that name the file are rewritten on disk, and the scene is read again from its own";
     }
+    if (puppetEditorChanged())
+    {
+        return "puppet_dirty: save the puppet that is being edited first, or close it. A puppet that names the file is rewritten on disk, and the editor reads it again";
+    }
     const std::string refused = checkProjectFileMove(mh::contentDir(), from, to);
     return refused.empty() ? std::string() : "move_refused: " + refused;
 }
@@ -394,6 +398,8 @@ bool Editor::moveContentFile(const std::string& from, const std::string& to, std
         }
         libraryRead = m_library.load(m_library.path());
     }
+    // The puppets among what changed, before the scene is read again with them.
+    puppetsAfterMove(result.from, result.to, result.rewritten);
     // What the library says of its files changed: the prefabs the scene has by their file,
     // and the windows that show the project's own paths (its icons, its scenes, its splash).
     scene().clearPrefabCatalog();
@@ -424,7 +430,18 @@ bool Editor::moveContentFile(const std::string& from, const std::string& to, std
             {
                 mh::ui::Document loaded;
                 std::string uiError;
-                if (mh::ui::loadDocument(uiPath.string(), loaded, uiError))
+                // The engine takes the path as text of the system's own letters: a name with
+                // a letter those do not have cannot be given to it, and is not opened again.
+                std::string uiName;
+                try
+                {
+                    uiName = uiPath.string();
+                }
+                catch (const std::exception&)
+                {
+                    setStatus("The UI document was moved, and cannot be opened under its new name", 6.0);
+                }
+                if (!uiName.empty() && mh::ui::loadDocument(uiName, loaded, uiError))
                 {
                     teardownUiPreview();
                     m_uiDocument = std::move(loaded);

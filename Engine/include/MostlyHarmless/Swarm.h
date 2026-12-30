@@ -541,8 +541,10 @@ public:
     // done as one.
     void rebake(const vector3& boxMin, const vector3& boxMax);
     // Whether a way asked for with rebake(boxMin, boxMax) is still being worked out. With
-    // setNavMesh, also while the scene's navigation has a bake to do or its floor is being
-    // read: the way is not the last one until then.
+    // setNavMesh, also while the scene's navigation bakes or has a bake to do (its first
+    // among them), and while its floor is being read: the way is not the last one until
+    // then. A bake the navigation has to do and does not begin is waited for three seconds
+    // and no more, so this does not stay true for a navigation nobody updates.
     bool rebaking() const { return m_patchNeeded || (m_flowRunning && !m_flowCrowdOnly) || m_navWaiting; }
     // The ground under a point of the world as the swarm has it (the bottom of the box
     // before the first bake and outside it).
@@ -1034,9 +1036,47 @@ private:
     // the navigation's floor is to be read again there.
     bool m_navPatch = false;
     int m_navPatchBox[4] = {0, 0, 0, 0};
+    // The ground of a part changed while the floor was being read: that part is read again
+    // once the reading is done, some of it having been read on the ground as it was.
+    bool m_navPatchLate = false;
+    // For how long the navigation has had a bake to do that it has not begun.
+    float m_navPendingFor = 0.f;
+    // The way waits for the navigation's floor: there is none read for this map yet, and
+    // one is on its way.
+    bool m_navFlowsWait = false;
     const Navigation* findNavigation() const;
     // Whether the navigation has floor in a cell of the map, at its ground.
-    bool navFloorIn(const Navigation& navigation, std::size_t cell) const;
+    // What m_navFloor has of a cell: whether the navigation has floor in it, and whether
+    // the cell before it along x, and along z, is not walked to from it in a straight line
+    // (something the navigation does not walk through stands between the two).
+    static constexpr std::uint8_t kNavFloor = 1;
+    static constexpr std::uint8_t kNavCutX = 2;
+    static constexpr std::uint8_t kNavCutZ = 4;
+    // One of the five points of a cell the navigation is asked at, when it has floor there:
+    // the point on that floor.
+    bool navPointAt(const Navigation& navigation, std::size_t cell, int point, vector3& out) const;
+    std::uint8_t navCellOf(const Navigation& navigation, std::size_t cell) const;
+    // Whether the navigation has something it does not walk through between two cells that
+    // are side by side.
+    bool navCut(int ax, int az, int bx, int bz) const
+    {
+        const std::size_t width = static_cast<std::size_t>(m_mapWidth);
+        if (ax != bx)
+        {
+            return (m_navFloor[static_cast<std::size_t>(az) * width + static_cast<std::size_t>(ax > bx ? ax : bx)] & kNavCutX) != 0;
+        }
+        return (m_navFloor[static_cast<std::size_t>(az > bz ? az : bz) * width + static_cast<std::size_t>(ax)] & kNavCutZ) != 0;
+    }
+    // The same for a step from a cell to one of the eight round it: one straight on crosses
+    // one side, one to a corner may cross any of the four sides that meet there.
+    bool navCutStep(int x, int z, int nx, int nz) const
+    {
+        if (x == nx || z == nz)
+        {
+            return (x != nx || z != nz) && navCut(x, z, nx, nz);
+        }
+        return navCut(x, z, nx, z) || navCut(x, z, x, nz) || navCut(nx, z, nx, nz) || navCut(x, nz, nx, nz);
+    }
     void watchNavigation(float dt);
 };
 
