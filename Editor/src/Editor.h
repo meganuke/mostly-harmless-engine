@@ -330,6 +330,9 @@ private:
     // again gets a picture of its own. Two are made a frame at most; false until this one is,
     // and for a file that cannot be read as an image.
     bool contentThumbnail(const std::string& relative, const std::string& stamp, std::uint64_t& texture, int& width, int& height);
+    // The picture of a file anywhere on the disk, for the agent panel: read once for the
+    // file as it is (its size and the time it was written), 256 pixels at its longest.
+    bool filePicture(const std::filesystem::path& file, std::uint64_t& texture, int& width, int& height);
     // The agent panel (EditorAgent.cpp, AgentPanel): a conversation with a coding agent that
     // works in the project's folder. Off until View, Agent turns it on.
     void setUpAgentPanel();

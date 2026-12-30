@@ -730,7 +730,7 @@ The node of a wheel is moved in the world every frame: up and down with the susp
 | `limitedSlip` | number | `1.4` | How much faster one wheel of an axle may turn than the other before all the torque goes to the slower one. At least 1, which locks the two together. |
 | `antiRoll` | number | `1000` | N/m of the bar between the two suspensions of an axle. 0 is none. |
 | `maxTilt` | number | `180` | Degrees the vehicle may lean from upright, 1 to 180. 180 lets it roll over. |
-| `centerOfMass` | `[x, y, z]` | `[0, 0, 0]` | Metres the centre of mass is moved from the middle of the collider, along the node's axes. The mass does not change. |
+| `centerOfMass` | `[x, y, z]` | `[0, 0, 0]` | Metres the centre of mass is moved from the middle of the collider, along the node's axes. The mass does not change, and the joints that hold the body stay at their anchors. The body is harder to turn the farther the centre goes, which makes the springs a little stiffer: the vehicle rests a few centimetres higher. |
 | `wheelCast` | string | `"cylinder"` | `"cylinder"` casts the wheel's shape; `"ray"` casts one ray down the middle of the wheel. |
 | `wheels` | array of objects | `[]` | The wheels, with the keys of the table above. |
 

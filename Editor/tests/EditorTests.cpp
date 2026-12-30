@@ -1546,6 +1546,19 @@ void testAgentPathNamed()
     CHECK(named("src/other.cpp").empty() && named("main").empty() && named("src").empty() && named("").empty() && named(".").empty());
     CHECK(named("https://example.com/src/main.cpp").empty() && named("12:30").empty() && named("...").empty());
     CHECK(agentPathNamed("src/main.cpp", fs::path()).empty() && agentPathNamed(std::string("src/ma\xC3"), project).empty());
+
+    // What is said of a file that goes with a message. A picture goes whole only when it
+    // fits and the agent that runs takes pictures; with no agent running that is not known.
+    {
+        const auto says = [](bool picture, bool fits, bool known, bool takes, const char* part) {
+            return std::string(agentFileHint(picture, fits, known, takes)).find(part) != std::string::npos;
+        };
+        CHECK(says(true, true, true, true, "as a picture.") && !says(true, true, true, true, "link"));
+        CHECK(says(true, true, true, false, "takes no pictures") && says(true, true, true, false, "link"));
+        CHECK(says(true, false, true, true, "Too large") && says(true, false, false, false, "Too large"));
+        CHECK(says(true, true, false, true, "to any other") && says(true, true, false, false, "to any other"));
+        CHECK(says(false, true, true, true, "as a link") && !says(false, true, true, true, "picture"));
+    }
     fs::remove_all(project, ec);
 }
 
@@ -1608,13 +1621,20 @@ void testAgentPanel()
         AgentProfile simulated;
         simulated.name = "Simulated";
         simulated.command = agentProgram.u8string();
-        simulated.arguments = {"--agent", "basic"};
+        // As the plain one, and it brings a session back when asked to.
+        simulated.arguments = {"--agent", "keeps"};
         onDisk.agents.push_back(simulated);
         onDisk.chosen = "Simulated";
     }
     int saves = 0;
     float panelWidth = 470.f;
     float panelHeight = 800.f;
+    // What the panel keeps beside the agents, as its file has it.
+    AgentPanelKept keptOnDisk;
+    const auto keptFor = [&](AgentPanel& one) {
+        one.loadKept = [&]() { return agentPanelKeptFromJson(agentPanelKeptToJson(keptOnDisk)); };
+        one.saveKept = [&](const AgentPanelKept& kept) { keptOnDisk = kept; };
+    };
     AgentPanel panel;
     panel.open = true;
     // Read as the file is: what a reader takes of what was written.
@@ -1623,14 +1643,19 @@ void testAgentPanel()
         onDisk = settings;
         ++saves;
     };
+    keptFor(panel);
+    AgentPanel* shown = &panel;
     ui.draw = [&]() {
         // The panel's window, where the editor would have it docked. No Agents window here:
         // a place asked for it would land on the panel's own Begin while it is closed.
-        ImGui::SetNextWindowPos(ImVec2(10.f, 10.f), ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(panelWidth, panelHeight), ImGuiCond_Always);
-        ImGui::Begin("Agent");
-        ImGui::End();
-        panel.draw(context);
+        if (shown->open)
+        {
+            ImGui::SetNextWindowPos(ImVec2(10.f, 10.f), ImGuiCond_Always);
+            ImGui::SetNextWindowSize(ImVec2(panelWidth, panelHeight), ImGuiCond_Always);
+            ImGui::Begin("Agent");
+            ImGui::End();
+        }
+        shown->draw(context);
     };
     const auto settled = [&]() {
         const AgentClient::State state = panel.client().state();
@@ -1653,6 +1678,15 @@ void testAgentPanel()
     CHECK(reachable(ui.find("Tell it what is selected", "Agent"), window));
     CHECK(reachable(ui.find("Stop agent", "Agent"), window));
     keepPicture(ui, "agent-1-conversation");
+    // Kept for the next run of the editor: that the panel is shown, and this conversation,
+    // by the user's first words in it, as the last of this agent in this project.
+    CHECK(keptOnDisk.open && keptOnDisk.sessions.size() == 1);
+    if (keptOnDisk.sessions.size() == 1)
+    {
+        const AgentKeptSession& last = keptOnDisk.sessions[0];
+        CHECK(last.agent == "Simulated" && last.sessionId == "sess_1" && last.title == "hello" &&
+              last.project == g_project.lexically_normal().generic_u8string());
+    }
     // The field and the button beside it have round corners: at a corner of each the
     // window shows through, and a little way in it is the field, or the button.
     {
@@ -1910,6 +1944,77 @@ void testAgentPanel()
         // The same again is the same file once.
         letGo(shot, over);
         CHECK(panel.attached().size() == 1);
+        // With the pointer on its name, the picture is shown. (Here a picture that is not
+        // the interface's own font is drawn as a white rectangle: 120 by 60 of it.)
+        {
+            const auto white = [&]() {
+                const std::vector<std::uint8_t> picture = ui.picture();
+                int count = 0;
+                for (std::size_t at = 0; at + 3 < picture.size(); at += 4)
+                {
+                    count += picture[at] == 255 && picture[at + 1] == 255 && picture[at + 2] == 255 ? 1 : 0;
+                }
+                return count;
+            };
+            int asked = 0;
+            context.picture = [&](const std::filesystem::path& file, std::uint64_t& texture, int& width, int& height) {
+                ++asked;
+                texture = 99;
+                width = 120;
+                height = 60;
+                return file == shot;
+            };
+            const UiHarness::Item* cross = ui.find("x##file", "Agent");
+            CHECK(cross != nullptr);
+            if (cross)
+            {
+                ui.moveMouse(ImVec2(10.f, 700.f));
+                const int before = white();
+                ui.moveMouse(ImVec2(cross->max.x + 14.f, cross->middle().y));
+                ui.frames(2);
+                CHECK(asked > 0 && white() - before > 120 * 60 * 9 / 10);
+                keepPicture(ui, "agent-6-picture-hint");
+                ui.moveMouse(ImVec2(10.f, 700.f));
+            }
+            context.picture = nullptr;
+        }
+        // A picture the clipboard holds is pasted into the field as a file of the message.
+        // A text there is pasted as text, as the field does by itself.
+        {
+            const std::filesystem::path pasted = g_project / "pasted picture.png";
+            int pastes = 0;
+            context.pastePicture = [&](std::filesystem::path& file) {
+                ++pastes;
+                std::ofstream out(pasted, std::ios::binary);
+                out << "\x89PNG-pasted";
+                file = pasted;
+                return true;
+            };
+            if (const UiHarness::Item* prompt = ui.find("##prompt", "Agent"))
+            {
+                ui.click(*prompt);
+                ImGui::SetClipboardText("some words");
+                ui.press(ImGuiKey_V, ImGuiMod_Ctrl);
+                CHECK(panel.written() == "some words" && pastes == 0 && panel.attached().size() == 1);
+                ImGui::SetClipboardText("");
+                ui.press(ImGuiKey_V, ImGuiMod_Ctrl);
+                CHECK(pastes == 1 && panel.attached().size() == 2 && panel.attached()[1].file == pasted && panel.written() == "some words");
+                // Taken out again, and the field emptied, for what follows.
+                const std::vector<const UiHarness::Item*> crosses = ui.findAll("x##file", "Agent");
+                if (crosses.size() == 2)
+                {
+                    ui.click(*crosses[1]);
+                }
+                if (const UiHarness::Item* field = ui.find("##prompt", "Agent"))
+                {
+                    ui.click(*field);
+                    ui.press(ImGuiKey_A, ImGuiMod_Ctrl);
+                    ui.press(ImGuiKey_Delete);
+                }
+                CHECK(panel.attached().size() == 1 && panel.written().empty());
+            }
+            context.pastePicture = nullptr;
+        }
         // The button asks for one.
         CHECK(ui.find("+##attach", "Agent") == nullptr);
         context.pickFile = [&](std::filesystem::path& file) {
@@ -2046,6 +2151,48 @@ void testAgentPanel()
         CHECK(false);
     }
 
+    // ---- The conversation is gone on with after the agent's program has ended, as after
+    // the editor was closed: the agent is asked to bring it back, and tells it again.
+    {
+        ui.frames(3);
+        window = ui.findWindow("Agent");
+        const AgentKeptSession* last = panel.keptSession(context);
+        CHECK(last != nullptr && last->sessionId == "sess_1" && last->title == "hello");
+        const UiHarness::Item* goOn = ui.find("Go on with it", "Agent");
+        CHECK(reachable(goOn, window) && reachable(ui.find("Forget it", "Agent"), window));
+        keepPicture(ui, "agent-9-go-on");
+        if (goOn)
+        {
+            ui.click(*goOn);
+        }
+        CHECK(drawUntil(ui, settled));
+        CHECK(panel.client().state() == AgentClient::State::Ready && panel.client().resumed() && panel.client().sessionId() == "sess_1");
+        // What the agent told again, and nothing of the conversation that was on the window.
+        const std::vector<AgentClient::Item>& items = panel.client().items();
+        CHECK(items.size() == 5 && items[0].kind == AgentClient::Item::Kind::User && items[0].text == "an earlier question" &&
+              items[4].text == "the last answer");
+        CHECK(ui.find("Go on with it", "Agent") == nullptr);
+        // It goes on: the next message is part of it, and it is still the one kept.
+        panel.submit(context, "alpha beta");
+        CHECK(answered("echo: alpha beta") && panel.client().items().size() == 7);
+        CHECK(keptOnDisk.sessions.size() == 1 && keptOnDisk.sessions[0].sessionId == "sess_1" && keptOnDisk.sessions[0].title == "an earlier question");
+        ui.frames(2);
+        keepPicture(ui, "agent-10-gone-on");
+        // Forgotten: the offer goes, and so does what was kept.
+        panel.client().stop();
+        ui.frames(3);
+        if (const UiHarness::Item* forget = ui.find("Forget it", "Agent"))
+        {
+            ui.click(*forget);
+            ui.frames(2);
+        }
+        else
+        {
+            CHECK(false);
+        }
+        CHECK(keptOnDisk.sessions.empty() && panel.keptSession(context) == nullptr && ui.find("Go on with it", "Agent") == nullptr);
+    }
+
     // The Agents window. An agent another editor added to the file since it was read is
     // there when the window is opened, and a name written with blanks round it is kept
     // without them, with the chosen agent following its new name.
@@ -2131,6 +2278,31 @@ void testAgentPanel()
     }
 
     panel.shutdown();
+
+    // ---- The next run of the editor: the panel was shown when the last one ended, and is
+    // shown again by itself. Closed, it stays closed in the run after that.
+    {
+        CHECK(keptOnDisk.open);
+        AgentPanel next;
+        next.load = panel.load;
+        keptFor(next);
+        CHECK(!next.open);
+        shown = &next;
+        ui.frames(3);
+        CHECK(next.open && ui.findWindow("Agent") != nullptr);
+        next.open = false;
+        ui.frames(2);
+        CHECK(!keptOnDisk.open);
+        AgentPanel after;
+        after.load = panel.load;
+        keptFor(after);
+        shown = &after;
+        ui.frames(3);
+        CHECK(!after.open && ui.findWindow("Agent") == nullptr);
+        shown = &panel;
+        next.shutdown();
+        after.shutdown();
+    }
 }
 
 int runTests(const std::vector<std::string>& arguments)

@@ -317,6 +317,10 @@ bool AgentClient::start(const Settings& settings, std::string& error)
     m_error.clear();
     m_agentName.clear();
     m_takesImages = false;
+    m_keepsSessions = false;
+    m_resumed = false;
+    m_loading = false;
+    m_resumeTried = false;
     m_agentVersion.clear();
     m_sessionId.clear();
     m_stopReason.clear();
@@ -885,6 +889,7 @@ void AgentClient::handleResult(const Pending& pending, const json& result)
         }
         // What it takes in a prompt beside text and links, which every agent takes.
         m_takesImages = false;
+        m_keepsSessions = false;
         if (const json* capabilities = member(result, "agentCapabilities"))
         {
             if (const json* inPrompt = member(*capabilities, "promptCapabilities"))
@@ -892,6 +897,8 @@ void AgentClient::handleResult(const Pending& pending, const json& result)
                 const json* image = member(*inPrompt, "image");
                 m_takesImages = image && image->is_boolean() && image->get<bool>();
             }
+            const json* load = member(*capabilities, "loadSession");
+            m_keepsSessions = load && load->is_boolean() && load->get<bool>();
         }
         m_signInMethods.clear();
         if (const json* methods = member(result, "authMethods"); methods && methods->is_array())
@@ -917,6 +924,23 @@ void AgentClient::handleResult(const Pending& pending, const json& result)
         openSession();
         return;
     }
+    case Call::LoadSession:
+        // The conversation was told again before this answer: the session is open.
+        m_loading = false;
+        m_resumed = true;
+        if (const json* options = member(result, "configOptions"))
+        {
+            setOptions(*options);
+        }
+        else if (const json* modes = member(result, "modes"))
+        {
+            setModes(*modes);
+        }
+        // What the telling left unfinished is as it was left: nothing of it runs now.
+        closeTurn();
+        ++m_revision;
+        setState(State::Ready);
+        return;
     case Call::NewSession:
     {
         m_sessionId = text(result, "sessionId");
@@ -991,6 +1015,23 @@ void AgentClient::handleError(const Pending& pending, const json& error)
     case Call::Initialize:
         fail("The agent did not take the editor's greeting: " + why);
         return;
+    case Call::LoadSession:
+        m_loading = false;
+        m_sessionId.clear();
+        // What it told of the conversation before it gave up is not the conversation.
+        m_items.clear();
+        m_permissions.clear();
+        m_waitingPermissions.clear();
+        if (wantsSignIn && !m_signInMethods.empty())
+        {
+            // Asked for again once the user has signed in.
+            m_resumeTried = false;
+            setState(State::SignIn);
+            return;
+        }
+        addNotice("warning", "A new conversation", "The agent did not bring the earlier one back: " + why);
+        openSession();
+        return;
     case Call::NewSession:
         if (!wantsSignIn)
         {
@@ -1039,6 +1080,12 @@ void AgentClient::handleUpdate(const json& update)
     else if (kind == "agent_thought_chunk")
     {
         appendText(Item::Kind::Thought, update);
+    }
+    else if (kind == "user_message_chunk" && m_loading)
+    {
+        // The user's words of an earlier run, told again with the rest of the conversation.
+        // In a turn of this run they are the words this client sent, and it has them.
+        appendText(Item::Kind::User, update);
     }
     else if (kind == "tool_call" || kind == "tool_call_update")
     {
@@ -1166,6 +1213,22 @@ void AgentClient::openSession()
     json params = json::object();
     params["cwd"] = m_settings.project.u8string();
     params["mcpServers"] = std::move(servers);
+    // The session to go on with, asked for once: the agent tells its conversation again
+    // and then answers. Without it, or after it, a new session.
+    if (!m_settings.resumeSession.empty() && !m_resumeTried)
+    {
+        m_resumeTried = true;
+        if (m_keepsSessions)
+        {
+            params["sessionId"] = m_settings.resumeSession;
+            m_sessionId = m_settings.resumeSession;
+            m_loading = true;
+            request("session/load", std::move(params), Call::LoadSession);
+            setState(State::Starting);
+            return;
+        }
+        addNotice("warning", "A new conversation", "This agent does not bring an earlier conversation back.");
+    }
     request("session/new", std::move(params), Call::NewSession);
     setState(State::Starting);
 }

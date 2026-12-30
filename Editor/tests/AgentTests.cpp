@@ -161,6 +161,8 @@ struct SimulatedAgent
     bool authenticated = false;
     int signInTries = 0;
     std::string sessionCwd;
+    // The session that is open: the one it opened, or the one it was asked to go on with.
+    std::string session = "sess_1";
     json servers = json::array();
     std::string mode = "ask";
     std::string model = "fast";
@@ -208,12 +210,12 @@ struct SimulatedAgent
         send(message);
     }
 
-    void update(json content, const char* session = "sess_1") const
+    void update(json content, const char* named = nullptr) const
     {
         json message = json::object();
         message["jsonrpc"] = "2.0";
         message["method"] = "session/update";
-        message["params"]["sessionId"] = session;
+        message["params"]["sessionId"] = named ? std::string(named) : session;
         message["params"]["update"] = std::move(content);
         send(message);
     }
@@ -361,7 +363,7 @@ struct SimulatedAgent
         message["jsonrpc"] = "2.0";
         message["id"] = waitingId;
         message["method"] = "session/request_permission";
-        message["params"]["sessionId"] = "sess_1";
+        message["params"]["sessionId"] = session;
         message["params"]["toolCall"]["toolCallId"] = toolId;
         message["params"]["toolCall"]["content"] = json::array();
         message["params"]["toolCall"]["content"].push_back(diff);
@@ -521,7 +523,7 @@ struct SimulatedAgent
             ask["jsonrpc"] = "2.0";
             ask["id"] = waitingId;
             ask["method"] = "fs/read_text_file";
-            ask["params"]["sessionId"] = "sess_1";
+            ask["params"]["sessionId"] = session;
             ask["params"]["path"] = "/project/notes.txt";
             send(ask);
             waiting = Waiting::ClientAnswer;
@@ -726,11 +728,15 @@ struct SimulatedAgent
             {
                 result["agentCapabilities"]["promptCapabilities"]["image"] = true;
             }
+            if (scenario == "keeps" || scenario == "keeps-auth")
+            {
+                result["agentCapabilities"]["loadSession"] = true;
+            }
             result["agentInfo"]["name"] = "sim";
             result["agentInfo"]["title"] = "Simulated Agent";
             result["agentInfo"]["version"] = "0.1";
             result["authMethods"] = json::array();
-            if (scenario == "auth")
+            if (scenario == "auth" || scenario == "keeps-auth")
             {
                 json own = json::object();
                 own["id"] = "agent-login";
@@ -757,9 +763,46 @@ struct SimulatedAgent
             authenticated = true;
             respond(id, json::object());
         }
+        else if (method == "session/load" && (scenario == "keeps" || scenario == "keeps-auth"))
+        {
+            if (scenario == "keeps-auth" && !authenticated)
+            {
+                refuse(id, -32000, "Authentication required");
+                return;
+            }
+            const std::string wanted = params.value("sessionId", std::string());
+            if (wanted == "sess_half")
+            {
+                // Some of it told, and then the session is not there after all.
+                session = wanted;
+                chunk("user_message_chunk", "half a question", "u1");
+                session = "sess_1";
+                refuse(id, -32002, "Resource not found");
+                return;
+            }
+            // The one it keeps, and the one it gives every new session.
+            if (wanted != "sess_kept" && wanted != "sess_1")
+            {
+                refuse(id, -32002, "Resource not found");
+                return;
+            }
+            sessionCwd = params.value("cwd", std::string());
+            servers = params.value("mcpServers", json::array());
+            session = wanted;
+            // The conversation of before, told again, and then the answer.
+            chunk("user_message_chunk", "an earlier ", "u1");
+            chunk("user_message_chunk", "question", "u1");
+            chunk("agent_thought_chunk", "thought then");
+            chunk("agent_message_chunk", "an earlier answer", "m1");
+            chunk("user_message_chunk", "and another", "u2");
+            chunk("agent_message_chunk", "the last answer", "m2");
+            json result = json::object();
+            result["configOptions"] = options();
+            respond(id, result);
+        }
         else if (method == "session/new")
         {
-            if ((scenario == "auth" || scenario == "auth-none") && !authenticated)
+            if ((scenario == "auth" || scenario == "auth-none" || scenario == "keeps-auth") && !authenticated)
             {
                 refuse(id, -32000, "Authentication required");
                 return;
@@ -1491,6 +1534,79 @@ void testHandshakeAndTurns()
         // Started again with the first agent's program, it no longer says it takes them.
         CHECK(startReady(seeing, "basic") && !seeing.takesImages());
         seeing.stop();
+    }
+
+    // A session of an earlier run is gone on with: the agent tells the conversation again,
+    // the user's words with it, and then takes the next message as part of it.
+    {
+        const auto resumedWith = [&](AgentClient& other, const char* scenario, const char* session) {
+            AgentClient::Settings settings = settingsFor(scenario);
+            settings.resumeSession = session;
+            std::string why;
+            if (!other.start(settings, why))
+            {
+                return false;
+            }
+            return pump(other, [&]() { return other.state() == AgentClient::State::Ready || other.state() == AgentClient::State::Failed; });
+        };
+        AgentClient again;
+        CHECK(resumedWith(again, "keeps", "sess_kept"));
+        CHECK(again.state() == AgentClient::State::Ready && again.keepsSessions() && again.resumed() && again.sessionId() == "sess_kept");
+        CHECK(again.items().size() == 5);
+        if (again.items().size() == 5)
+        {
+            using Kind = AgentClient::Item::Kind;
+            CHECK(again.items()[0].kind == Kind::User && again.items()[0].text == "an earlier question");
+            CHECK(again.items()[1].kind == Kind::Thought && again.items()[2].kind == Kind::Agent && again.items()[2].text == "an earlier answer");
+            CHECK(again.items()[3].kind == Kind::User && again.items()[3].text == "and another");
+            CHECK(again.items()[4].kind == Kind::Agent && again.items()[4].text == "the last answer");
+        }
+        CHECK(!again.options().empty());
+        // And the conversation goes on. The user's words of this run are shown once.
+        CHECK(again.prompt("hello", error));
+        CHECK(pump(again, [&]() { return again.state() == AgentClient::State::Ready; }));
+        CHECK(again.items().size() == 5 + 4 && again.items()[5].kind == AgentClient::Item::Kind::User && again.items()[5].text == "hello");
+        again.stop();
+
+        // A session the agent no longer has: a new one, and a notice that says so. What
+        // the agent told before it gave up is not kept.
+        for (const char* gone : {"sess_gone", "sess_half"})
+        {
+            AgentClient fresh;
+            CHECK(resumedWith(fresh, "keeps", gone));
+            CHECK(fresh.state() == AgentClient::State::Ready && !fresh.resumed() && fresh.sessionId() == "sess_1");
+            CHECK(fresh.items().size() == 1 && fresh.items()[0].kind == AgentClient::Item::Kind::Notice &&
+                  fresh.items()[0].title == "A new conversation" && fresh.items()[0].text.find("Resource not found") != std::string::npos);
+            fresh.stop();
+        }
+        // An agent that brings none back is not asked to: a new session, and a notice.
+        AgentClient plain;
+        CHECK(resumedWith(plain, "basic", "sess_kept"));
+        CHECK(plain.state() == AgentClient::State::Ready && !plain.keepsSessions() && !plain.resumed() && plain.sessionId() == "sess_1");
+        CHECK(plain.items().size() == 1 && plain.items()[0].title == "A new conversation" &&
+              plain.items()[0].text.find("does not bring") != std::string::npos);
+        plain.stop();
+        // One that wants a sign-in first: the session is asked for again once it is given.
+        AgentClient signedIn;
+        {
+            AgentClient::Settings settings = settingsFor("keeps-auth");
+            settings.resumeSession = "sess_kept";
+            std::string why;
+            CHECK(signedIn.start(settings, why));
+            CHECK(pump(signedIn, [&]() { return signedIn.state() == AgentClient::State::SignIn; }));
+            CHECK(signedIn.items().empty());
+            // The first try is refused by this agent, the second goes through.
+            CHECK(signedIn.signIn("agent-login", why));
+            CHECK(pump(signedIn, [&]() { return signedIn.state() == AgentClient::State::SignIn && !signedIn.error().empty(); }));
+            CHECK(signedIn.signIn("agent-login", why));
+            CHECK(pump(signedIn, [&]() { return signedIn.state() == AgentClient::State::Ready; }));
+            CHECK(signedIn.resumed() && signedIn.sessionId() == "sess_kept" && signedIn.items().size() == 5);
+            signedIn.stop();
+        }
+        // Without a session to go on with, such an agent begins a new one as any does.
+        AgentClient newOne;
+        CHECK(startReady(newOne, "keeps") && newOne.keepsSessions() && !newOne.resumed() && newOne.items().empty());
+        newOne.stop();
     }
 
     // Options: the agent's answer is the whole list again, and one may go with another.

@@ -3954,7 +3954,9 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
     };
     std::unordered_map<Vehicle*, VehicleRecord> m_vehicles;
 
-    // Puts a shape on a body and keeps the mass it had.
+    // Puts a shape on a body and keeps the mass it had. A joint keeps its anchor measured from
+    // the centre of mass of the body, so the joints of this one are told how far it went:
+    // their anchors stay where they are in the body.
     void swapBodyShape(JPH::BodyID id, const JPH::Shape* shape)
     {
         JPH::BodyInterface& bodies = m_system.GetBodyInterfaceNoLock();
@@ -3965,12 +3967,25 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener, public JPH::Chara
         }
         JPH::MotionProperties* motion = body->GetMotionPropertiesUnchecked();
         const float inverseMass = motion ? motion->GetInverseMass() : 0.f;
+        const JPH::Vec3 centreBefore = body->GetShape()->GetCenterOfMass();
         bodies.SetShape(id, shape, false, JPH::EActivation::DontActivate);
         if (motion && inverseMass > 0.f)
         {
             JPH::MassProperties mass = shape->GetMassProperties();
             mass.ScaleToMass(1.f / inverseMass);
             motion->SetMassProperties(motion->GetAllowedDOFs(), mass);
+        }
+        const JPH::Vec3 moved = shape->GetCenterOfMass() - centreBefore;
+        if (moved.LengthSq() > 0.f)
+        {
+            for (auto& entry : m_joints)
+            {
+                JointRecord& joint = entry.second;
+                if (joint.constraint && (joint.first == id || joint.second == id))
+                {
+                    joint.constraint->NotifyShapeChanged(id, moved);
+                }
+            }
         }
     }
 

@@ -49,13 +49,14 @@ The agents the editor knows how to start, each by the command its makers give:
 
 ### The window
 
-View → Agent shows the panel. The first time it goes beside the Inspector; where the user puts it afterwards is kept with the rest of the layout. The agent goes on working while the panel is not shown, and ends when the editor closes.
+View → Agent shows the panel. The first time it goes beside the Inspector; where the user puts it afterwards is kept with the rest of the layout. A panel that was shown when the editor closed is shown again when it opens. The agent goes on working while the panel is not shown, and ends when the editor closes.
 
 - **The agent and Start.** The list at the top chooses the agent that Start runs. Writing a message while no agent runs starts the chosen one, and the message goes to it when it is ready. "Stop agent" ends the agent's program; the conversation stays to be read, and Start begins a new one.
 - **Options.** Under the agent's name are the options the agent offers for the session, such as its mode, its model and how much it thinks: a list each, or a switch. They are the agent's, so they differ from one agent to another.
 - **Writing.** Enter sends. Shift+Enter and Ctrl+Enter begin a new line; on a Mac, Cmd+Enter and Ctrl+Enter do. A message that begins with `/` lists the agent's commands that begin the same way.
 - **While the agent answers.** The buttons are Queue and Stop. A message sent then, with Enter or with Queue, waits in a queue shown over the field, and goes by itself when the agent ends its turn, one message a turn, in the order they were sent. The cross beside a message takes it out. Stop asks the agent to stop what it is doing and keeps the agent; the turn then ends, and the next message of the queue goes. If the agent's program ends while messages wait, they are put back in the field, before what was being written.
-- **Files.** A file let go of over the panel, or chosen with the `+` button, goes with the next message: its name is shown over the field, with a cross that takes it out, and up to eight go with one message. A picture (PNG, JPEG, GIF, WebP, up to 3.75 MB) is given whole to an agent that says it takes pictures. Any other file, a larger picture, and every file for an agent that does not take pictures, goes as a link to the file, which the agent reads by itself.
+- **Files.** A file let go of over the panel, or chosen with the `+` button, goes with the next message: its name is shown over the field, with a cross that takes it out, and up to eight go with one message. A picture (PNG, JPEG, GIF, WebP, up to 3.75 MB) is given whole to an agent that says it takes pictures. Any other file, a larger picture, and every file for an agent that does not take pictures, goes as a link to the file, which the agent reads by itself. The pointer over a file's name shows its whole path and which of the two ways it goes, and the picture when it is one.
+- **A picture from the clipboard.** Ctrl+V in the field (Cmd+V on a Mac) pastes the text the clipboard holds. When it holds a picture and no text, the picture goes with the next message as a file, like one chosen with `+`.
 - **"Tell it what is selected".** With it on, a message goes with a line that says which scene is open and which node is selected, marked as context and not as a request. The line is not shown in the conversation. A message that begins with `/` goes without it: a command has to open its message.
 - **Tokens.** Once the agent tells, the bottom right shows how much of its context the session uses.
 
@@ -98,15 +99,26 @@ An agent that wants a sign-in before it opens a session says so in the panel. A 
 
 The panel shows why: the program's exit code and the last line it wrote to its error stream, with the rest of what it wrote folded under it, and "Start again". A message that was waiting for the agent goes back to where it is written.
 
+### Going on with a conversation
+
+The panel keeps the last conversation with each agent in each project, from one run of the editor to the next. While no agent runs and the chosen agent has one in the open project, the panel names it by the user's first words in it, with two buttons:
+
+- **Go on with it** starts the agent and asks it to bring that conversation back. The agent tells it again, and it is shown as it was: the user's messages, the answers, the tools.
+- **Forget it** takes it out of what is kept. The agent's own copy is the agent's.
+
+A message written in the field begins a new conversation instead, which is then the one kept. Not every agent brings a conversation back, and an agent may no longer have one: the agent then begins a new conversation, and a notice says so.
+
+What is kept is the agent's name for the conversation and the user's first words, not the conversation: that stays with the agent. It is in `agent-panel.json`, beside `agents.json`, with whether the panel was shown.
+
 ## Inside
 
 | File in `Editor/src` | What it is |
 | --- | --- |
 | `AgentProcess` | Starts a program and holds its three pipes. |
 | `AgentClient` | Speaks the protocol and keeps the conversation. |
-| `AgentSettings` | The user's agents and how they are written to a file. |
+| `AgentSettings` | The user's agents, what the panel keeps between runs, and how both are written to a file. |
 | `AgentPanel` | The two windows. It draws what the client keeps. |
-| `EditorAgent.cpp` | The editor's side: what the panel is told each frame, the font of the conversation, the file of the agents. |
+| `EditorAgent.cpp` | The editor's side: what the panel is told each frame, the font of the conversation, the files of the agents and of what the panel keeps. |
 
 The first four depend on nothing of the editor's or the engine's. `AgentTests` checks the first three without a window, and `EditorTests` draws the panel's two windows with none and checks them (`docs/testing.md`).
 
@@ -153,11 +165,18 @@ One thread may read the output, another the error stream and a third write and c
 3. The client sends `session/new` with the project's folder as `cwd` and the MCP servers. Each server is given by the full path of its program (`findProgram`), its arguments and its variables.
 4. With the session's id the state is `Ready`.
 
+With `Settings::resumeSession`, the id of an earlier session, step 3 is `session/load` with that id, the same `cwd` and the same servers, when the agent said it brings sessions back (`agentCapabilities.loadSession`):
+
+- The agent tells the conversation again as updates, the user's messages among them (`user_message_chunk`), and then answers. The state is `Ready`, and `resumed()` is true.
+- An agent that answers with an error has its pieces of the conversation taken out, and the client sends `session/new`: a notice says why the earlier one did not come back.
+- An agent that did not say `loadSession` is not asked: the client sends `session/new`, and a notice says the agent brings none back.
+- An agent that wants a sign-in first is asked for the same session again after it.
+
 | State | Meaning |
 | --- | --- |
 | `Stopped` | No program. |
 | `Starting` | The program runs and the session is not open yet. |
-| `SignIn` | The agent answered `session/new` or a prompt with "authentication required" (-32000) and offers ways to sign in. |
+| `SignIn` | The agent answered `session/new`, `session/load` or a prompt with "authentication required" (-32000) and offers ways to sign in. |
 | `Ready` | Waits for a prompt. |
 | `Working` | Answers a prompt. |
 | `Failed` | The program ended or the session did not open. `error()` says why. |
@@ -175,6 +194,7 @@ What it keeps, with `revision()` going up at every change:
 | `stopReason()` | How the last turn ended. |
 | `usedTokens()`, `contextTokens()` | The session's context in use and its size, once the agent tells. |
 | `agentName()`, `agentVersion()`, `sessionId()` | What the agent said of itself, and the session. |
+| `keepsSessions()`, `resumed()` | Whether the agent said it brings a session back, and whether the open session is one it brought back. |
 
 - Pieces of one message are one `Agent` item; another message id, or anything in between, begins a new one.
 - An update of a tool changes only what it names, and a list it names takes the place of the one before.
@@ -201,7 +221,7 @@ What does not belong to the conversation:
 - An update of a kind the client does not know, an update that names another session, a notification it does not know and an answer to nothing it asked are left alone.
 - A line of the output that is no JSON object goes to `log()`.
 - A line of more than 64 MB ends the conversation.
-- The user's own words that the agent sends back (`user_message_chunk`) are not shown a second time.
+- The user's own words that the agent sends back (`user_message_chunk`) are not shown a second time. While a session is brought back they are the user's messages of the conversation, and are kept.
 
 When the program ends:
 
@@ -221,18 +241,27 @@ When the program ends:
 - `splitArguments` and `joinArguments` turn the Arguments field into a list and back. Inside double quotes a backslash keeps the quote or the backslash after it; anywhere else it is a backslash, as in a Windows path.
 - `splitEnvironment` and `joinEnvironment` do the same for the Environment field. A line with no `=` or no name is left out, and a name given twice keeps the last value.
 
+`AgentPanelKept` is what the panel keeps beside the agents: `open`, whether it was shown, and `sessions`, the last conversation of each agent in each project as an `AgentKeptSession` (the project's folder, the agent's name, the agent's id of the session and the user's first words in it).
+
+- `keep` puts a conversation last in the list, in the place of the one its agent had in its project. The list holds 200: the oldest go.
+- `find` and `forget` take the project and the agent.
+- `agentPanelKeptToJson` and `agentPanelKeptFromJson` are the file's form: `{ "open": true, "sessions": [ { "project", "agent", "sessionId", "title" } ] }`. Reading takes what is well formed and leaves the rest out.
+
 ### AgentPanel
 
 `AgentPanel` owns the client and the settings and draws two windows, "Agent" and "Agents". The editor calls `draw(context)` once a frame whether the panel is shown or not, which is also where the client's `update()` is called.
 
-`AgentPanelContext` is what the editor tells it: the project's folder, the editor's version, the line about the selection, the font of the conversation, a function that gives the MCP servers of a session when an agent is started, the files let go of over the editor's window in the frame and where, a function that asks the user for a file (`pickFile`) and one that opens a file or a folder the conversation names (`openPath`). Without `pickFile` the panel has no `+` button, and without `openPath` a name is no more than text.
+`AgentPanelContext` is what the editor tells it: the project's folder, the editor's version, the line about the selection, the font of the conversation, a function that gives the MCP servers of a session when an agent is started, the files let go of over the editor's window in the frame and where, a function that asks the user for a file (`pickFile`), one that opens a file or a folder the conversation names (`openPath`), one that gives a picture's file as a texture to draw (`picture`) and one that writes the clipboard's picture to a file (`pastePicture`). Without `pickFile` the panel has no `+` button, without `openPath` a name is no more than text, without `picture` a picture that goes with a message is shown by its name alone, and without `pastePicture` only text is pasted.
 
 - `load` and `save` read and write the user's agents; the editor sets them to the `agents.json` file. The panel reads the file again when the Agents window is opened and before every write, and writes what `mergeAgentSettings` gives: the file may have been written by another editor that is open. What it takes as last written is what a reading of the file gives back, so an agent added empty, which has no command yet and is not read from the file, stays in the window until it has one.
+- `loadKept` and `saveKept` read and write the `AgentPanelKept`; the editor sets them to the `agent-panel.json` file. The panel reads it at its first `draw`, which is where `open` becomes true when it was kept so, and writes it when `open` changes and when the conversation to keep does. A write is made over what the file has at that moment: another editor that is open keeps its own conversations there.
+- A conversation is kept once the user has said something in it, under the project's folder and the name of the agent that runs, and known by the first line of the user's first message, up to 80 letters. `keptSession(context)` gives the one of the chosen agent in the project, and `start(context, resume)` starts the agent with a session to go on with.
 - A message sent while no agent runs starts the chosen agent and waits in the panel until the state is `Ready`. If the agent does not start, the message goes back to the field.
 - A message sent while the state is `Working` goes to the queue (`queued()`), and `sendQueued` sends the first of it in the frame the state is `Ready` again. With the state `Stopped` or `Failed` the queue goes back to the field.
 - A text put in the field from outside it (`setWritten`) makes the field anew: a field that is being written in keeps its own text, and would write it over what was put.
 - Each text of the conversation is a run (`TextRuns`): laid out in lines as the interface wraps a text, with a button of no look over it that takes the press, so that a drag selects and does not move the window. A place in the text is a piece of the conversation, a run of it and a byte of the run (`TextSpot`), and what is selected is from one place to another. The letters of a run are only there while it is drawn, so what is selected is gathered as the runs are drawn (`selectedText()`), and a Copy is taken a frame after it is asked for, with the selected pieces that are off the window drawn for it.
 - `agentPathNamed(word, project)` gives the file or the folder a word names, or nothing. The disk is asked once for each word the pointer comes to with the key held.
+- `agentFileHint` gives what is said of a file that goes with a message: a link, a picture, a picture too large to go whole, or, while no agent runs, that it depends on the agent.
 - A piece of the conversation that is off the window and has not changed keeps its height and is not laid out again.
 - The conversation stays at its end while the user is there, and is brought to it by a message sent and by a change of state.
 
@@ -240,10 +269,12 @@ When the program ends:
 
 `EditorAgent.cpp` holds what ties the panel to the editor:
 
-- `setUpAgentPanel` runs once, after the interface is made. It sets the panel's `load` and `save`, and adds a second font, DejaVu Sans at 15 pixels, for the conversation: the interface's own font has only Latin-1, and an agent writes arrows, dashes and ticks. The font is the player's `ui/fonts/DejaVuSans.ttf`, looked for beside the game the editor packages and in the engine's `Content` folder. Without the file the conversation uses the interface's font.
+- `setUpAgentPanel` runs once, after the interface is made. It sets the panel's `load` and `save` and its `loadKept` and `saveKept`, and adds a second font, DejaVu Sans at 15 pixels, for the conversation: the interface's own font has only Latin-1, and an agent writes arrows, dashes and ticks. The font is the player's `ui/fonts/DejaVuSans.ttf`, looked for beside the game the editor packages and in the engine's `Content` folder. Without the file the conversation uses the interface's font.
 - `agentSelectionNote` writes the line about the open scene and the selected node, with the node's path as the MCP tools take it.
 - `agentMcpServers` gives the editor's server as `.mcp.json` does (`uv run --directory <engine>/tools/mh_editor_mcp python -m mh_editor_mcp`, with `MH_EDITOR_HOST` and `MH_EDITOR_PORT`), `uv` by the whole path it has in the editor's `PATH`, or says why not.
 - `Editor::onEvent` keeps the files let go of over the editor's window (`SDL_DROPFILE`) with where the pointer was, and `drawAgentPanel` gives them to the panel, which takes those let go of over its own window. No other window of the editor takes a file that way.
 - `pickFile` is the system's dialog for any file (`openAnyFileDialog`), with pictures offered first.
+- `picture` is `Editor::filePicture`: the file read once for what it is (its size and the time it was written) as a picture of 256 pixels at its longest, kept with the Asset Library's pictures.
+- `pastePicture` is `clipboardPictureToFile` (`NativeDialog`), which writes a PNG into `mh-agent-pasted` in the system's folder for temporary files, a file for each picture pasted. On Windows it takes the clipboard's PNG as it is, or its bitmap; on macOS it asks `osascript` for the clipboard as a PNG; on Linux it asks `wl-paste`, then `xclip`.
 - `openPath` is `openNamedPath`: the program the system has for the file when its extension is one of those that are read or looked at, the file manager for a folder, and the file shown in its folder for anything else.
 - The panel is closed with the editor: `onShutDown` stops the agent before the interface is taken down.

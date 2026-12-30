@@ -61,6 +61,37 @@ const std::vector<AgentProfile>& knownAgents();
 nlohmann::json agentSettingsToJson(const AgentSettings& settings);
 AgentSettings agentSettingsFromJson(const nlohmann::json& stored);
 
+// What the agent panel keeps from one run of the editor to the next beside the agents:
+// whether it was shown, and the last conversation with each agent in each project, for the
+// user to go on with.
+struct AgentKeptSession
+{
+    // The project's folder and the agent's name: one conversation is kept for the two.
+    std::string project;
+    std::string agent;
+    // The agent's id of the session (AgentClient::sessionId), and the user's first words
+    // in it, to know it by.
+    std::string sessionId;
+    std::string title;
+};
+
+struct AgentPanelKept
+{
+    bool open = false;
+    // The last one kept is the last of the list. No more than kMost: the oldest go.
+    std::vector<AgentKeptSession> sessions;
+    static constexpr std::size_t kMost = 200;
+
+    const AgentKeptSession* find(const std::string& project, const std::string& agent) const;
+    // Keeps a conversation as the last of its agent in its project. False when it was so already.
+    bool keep(const AgentKeptSession& session);
+    bool forget(const std::string& project, const std::string& agent);
+};
+
+// As it is written to a file and read back. Reading takes what is well formed.
+nlohmann::json agentPanelKeptToJson(const AgentPanelKept& kept);
+AgentPanelKept agentPanelKeptFromJson(const nlohmann::json& stored);
+
 // Arguments as one line of text and back. An argument with a blank or a quote in it is
 // written between double quotes, with a backslash before each quote and backslash inside.
 std::string joinArguments(const std::vector<std::string>& arguments);

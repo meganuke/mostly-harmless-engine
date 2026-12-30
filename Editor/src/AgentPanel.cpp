@@ -742,6 +742,24 @@ const char* stateWords(State state)
 }
 } // namespace
 
+const char* agentFileHint(bool picture, bool fits, bool known, bool takes)
+{
+    if (!picture)
+    {
+        return "Goes to the agent as a link to the file, which it reads by itself.";
+    }
+    if (!fits)
+    {
+        return "Too large to go as a picture: the agent is given a link to the file, which it reads by itself.";
+    }
+    if (!known)
+    {
+        return "Goes as a picture to an agent that takes pictures, and as a link to the file to any other.";
+    }
+    return takes ? "Goes to the agent as a picture."
+                 : "This agent takes no pictures: it is given a link to the file, which it reads by itself.";
+}
+
 std::filesystem::path agentPathNamed(const std::string& given, const std::filesystem::path& project)
 {
     std::string word = given;
@@ -905,7 +923,94 @@ void AgentPanel::shutdown()
     m_client.stop();
 }
 
-bool AgentPanel::start(const AgentPanelContext& context)
+namespace
+{
+// A project's folder as what is kept names it.
+std::string projectKey(const std::filesystem::path& project)
+{
+    return project.lexically_normal().generic_u8string();
+}
+} // namespace
+
+void AgentPanel::readKept()
+{
+    if (m_keptRead)
+    {
+        return;
+    }
+    m_keptRead = true;
+    if (loadKept)
+    {
+        m_kept = loadKept();
+        // Shown when the editor was last closed: shown again.
+        open = open || m_kept.open;
+    }
+    m_kept.open = open;
+}
+
+void AgentPanel::storeKept(const std::function<bool(AgentPanelKept&)>& change)
+{
+    // Over what the file has now: another editor that is open keeps its own there.
+    AgentPanelKept now = loadKept ? loadKept() : m_kept;
+    now.open = m_kept.open;
+    const bool changed = change(now);
+    m_kept = now;
+    if (changed && saveKept)
+    {
+        saveKept(now);
+    }
+}
+
+const AgentKeptSession* AgentPanel::keptSession(const AgentPanelContext& context)
+{
+    readKept();
+    const AgentProfile* profile = settings().current();
+    return profile ? m_kept.find(projectKey(context.project), profile->name) : nullptr;
+}
+
+void AgentPanel::keepSession(const AgentPanelContext& context)
+{
+    const State state = m_client.state();
+    if ((state != State::Ready && state != State::Working) || m_client.sessionId().empty() || m_client.revision() == m_keptRevision)
+    {
+        return;
+    }
+    m_keptRevision = m_client.revision();
+    // A conversation is one to go on with once the user has said something in it. It is
+    // known by its first words.
+    const Item* first = nullptr;
+    for (const Item& item : m_client.items())
+    {
+        if (item.kind == Item::Kind::User)
+        {
+            first = &item;
+            break;
+        }
+    }
+    if (!first)
+    {
+        return;
+    }
+    AgentKeptSession session;
+    session.project = projectKey(context.project);
+    session.agent = m_runningName;
+    session.sessionId = m_client.sessionId();
+    const char* begin = first->text.data();
+    const std::size_t line = std::min(first->text.find('\n'), first->text.size());
+    session.title.assign(begin, cutAt(begin, begin + line, 80));
+    if (session.title.empty() && !first->attached.empty())
+    {
+        session.title = "[" + first->attached.front() + "]";
+    }
+    const AgentKeptSession* have = m_kept.find(session.project, session.agent);
+    if (have && have->sessionId == session.sessionId && have->title == session.title)
+    {
+        return;
+    }
+    storeKept([&](AgentPanelKept& kept) { return kept.keep(session); });
+}
+
+bool AgentPanel::start(const AgentPanelContext& context, const std::string& resume)
 {
     const AgentProfile* profile = settings().current();
     if (!profile)
@@ -919,6 +1024,8 @@ bool AgentPanel::start(const AgentPanelContext& context)
     wanted.launch.environment = profile->environment;
     wanted.project = context.project;
     wanted.clientVersion = context.editorVersion;
+    wanted.resumeSession = resume;
+    m_keptRevision = 0;
     m_mcpNote.clear();
     if (context.mcpServers)
     {
@@ -1246,10 +1353,18 @@ void AgentPanel::endText(const AgentPanelContext& context)
 void AgentPanel::draw(const AgentPanelContext& context)
 {
     settings();
+    readKept();
     m_client.update();
+    keepSession(context);
     sendWaiting(context);
     sendQueued(context);
     drawSettingsWindow(context);
+    // Whether it is shown is kept for the next run of the editor.
+    if (open != m_kept.open)
+    {
+        m_kept.open = open;
+        storeKept([](AgentPanelKept&) { return true; });
+    }
     if (!open)
     {
         return;
@@ -1487,6 +1602,32 @@ void AgentPanel::drawState(const AgentPanelContext& context)
     if (!m_mcpNote.empty() && state != State::Stopped)
     {
         wrappedColored(kWarn, m_mcpNote);
+    }
+    // The conversation kept for this agent in this project: gone on with when the agent
+    // brings it back.
+    if (state == State::Stopped || state == State::Failed)
+    {
+        if (const AgentKeptSession* last = keptSession(context))
+        {
+            const std::string agent = last->agent;
+            const std::string session = last->sessionId;
+            wrappedColored(kDim, "The last conversation with " + agent + " in this project: " + last->title);
+            if (ImGui::Button("Go on with it"))
+            {
+                start(context, session);
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip(
+                    "Starts the agent and asks it to bring that conversation back.\nA message written below begins a new one instead.");
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Forget it"))
+            {
+                const std::string project = projectKey(context.project);
+                storeKept([&](AgentPanelKept& kept) { return kept.forget(project, agent); });
+            }
+        }
     }
     switch (state)
     {
@@ -1954,13 +2095,27 @@ void AgentPanel::drawInput(const AgentPanelContext& context)
             ImGui::TextUnformatted(file.file.filename().u8string().c_str());
             if (ImGui::IsItemHovered())
             {
-                const bool whole = m_client.takesImages() && !AgentClient::imageType(file.file).empty();
-                ImGui::SetTooltip(
-                    "%s\n%s", file.file.u8string().c_str(),
-                    whole ? "Goes to the agent as a picture."
-                          : (AgentClient::imageType(file.file).empty()
-                                 ? "Goes to the agent as a link to the file, which it reads by itself."
-                                 : "Goes as a link to the file unless the agent says it takes pictures: it then reads it by itself."));
+                const bool picture = !AgentClient::imageType(file.file).empty();
+                std::error_code sizeError;
+                const std::uintmax_t bytes = picture ? std::filesystem::file_size(file.file, sizeError) : 0;
+                const bool fits = picture && !sizeError && bytes <= AgentClient::kMostImageBytes;
+                const State now = m_client.state();
+                const bool known = now == State::Ready || now == State::Working;
+                ImGui::BeginTooltip();
+                // The picture itself, no larger than a hint should be.
+                std::uint64_t texture = 0;
+                int wide = 0;
+                int tall = 0;
+                if (picture && context.picture && context.picture(file.file, texture, wide, tall) && texture != 0 && wide > 0 && tall > 0)
+                {
+                    const float scale = std::min(1.f, 240.f / static_cast<float>(std::max(wide, tall)));
+                    ImGui::Image(
+                        static_cast<ImTextureID>(texture), ImVec2(static_cast<float>(wide) * scale, static_cast<float>(tall) * scale),
+                        ImVec2(0.f, 0.f), ImVec2(1.f, 1.f));
+                }
+                ImGui::TextUnformatted(file.file.u8string().c_str());
+                ImGui::TextUnformatted(agentFileHint(picture, fits, known, m_client.takesImages()));
+                ImGui::EndTooltip();
             }
             ImGui::PopID();
         }
@@ -1999,6 +2154,17 @@ void AgentPanel::drawInput(const AgentPanelContext& context)
     {
         ImGui::SetKeyboardFocusHere();
         m_focusInput = false;
+    }
+    // A picture pasted: the field takes a text the clipboard holds by itself, and with no
+    // text there the picture it may hold goes with the message as a file.
+    if (context.pastePicture && m_inputActive && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V))
+    {
+        const char* text = ImGui::GetClipboardText();
+        std::filesystem::path file;
+        if ((!text || text[0] == '\0') && context.pastePicture(file))
+        {
+            attach(file);
+        }
     }
     // Enter sends. With Ctrl, Shift or the system's own key (Cmd, or Ctrl on a Mac, where
     // the interface has the two the other way round) it begins a new line: the field

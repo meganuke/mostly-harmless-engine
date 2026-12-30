@@ -8982,6 +8982,32 @@ bool Editor::contentThumbnail(const std::string& relative, const std::string& st
     return true;
 }
 
+bool Editor::filePicture(const std::filesystem::path& file, std::uint64_t& texture, int& width, int& height)
+{
+    texture = 0;
+    width = 0;
+    height = 0;
+    std::error_code ec;
+    const std::uintmax_t size = std::filesystem::file_size(file, ec);
+    if (ec)
+    {
+        return false;
+    }
+    const auto written = std::filesystem::last_write_time(file, ec);
+    // Kept with the library's pictures, under the file's whole name and what it was when read.
+    const std::string key = "file:" + pathToUtf8(file) + "|" + std::to_string(size) + "|" +
+                            std::to_string(ec ? 0 : static_cast<long long>(written.time_since_epoch().count()));
+    const LibraryThumbView picture = libraryTextureThumb(key, file, mh::ColorSpace::sRGB, 256);
+    if (picture.texture == 0 || picture.width <= 0 || picture.height <= 0)
+    {
+        return false;
+    }
+    texture = picture.texture;
+    width = picture.width;
+    height = picture.height;
+    return true;
+}
+
 bool Editor::tileSheetPicture(const std::string& file, std::uint64_t& texture, int& width, int& height)
 {
     texture = 0;

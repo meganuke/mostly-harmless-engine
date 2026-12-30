@@ -1,6 +1,12 @@
 #include "NativeDialog.h"
 
+#include <cstdint>
+#include <fstream>
+#include <system_error>
+
 #ifdef _WIN32
+#include "MostlyHarmless/Image.h"
+#include "MostlyHarmless/ImageImporter.h"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -345,6 +351,156 @@ bool openAnyFileDialog(std::filesystem::path& outPath)
     return linuxFileDialog(DialogKind::Open, "Send a file with the message", "", "", {}, outPath);
 #else
     (void)outPath;
+    return false;
+#endif
+}
+
+#ifdef _WIN32
+namespace
+{
+// A picture as Windows keeps one in the clipboard (a header, then rows of blue, green and
+// red, the last row first unless the height is below zero), written as a PNG.
+bool writeClipboardBitmap(const BITMAPINFOHEADER* header, std::size_t bytes, const std::filesystem::path& file)
+{
+    if (bytes < sizeof(BITMAPINFOHEADER) || header->biSize < sizeof(BITMAPINFOHEADER) || header->biSize > bytes ||
+        header->biPlanes != 1 || header->biWidth <= 0 || header->biHeight == 0 || header->biWidth > 16384 ||
+        header->biHeight > 16384 || header->biHeight < -16384)
+    {
+        return false;
+    }
+    const bool fields = header->biCompression == BI_BITFIELDS;
+    if ((header->biBitCount != 24 && header->biBitCount != 32) || (header->biCompression != BI_RGB && !(fields && header->biBitCount == 32)))
+    {
+        return false;
+    }
+    const int width = header->biWidth;
+    const int height = header->biHeight < 0 ? -header->biHeight : header->biHeight;
+    const bool topFirst = header->biHeight < 0;
+    const std::size_t step = header->biBitCount / 8u;
+    const std::size_t stride = ((static_cast<std::size_t>(width) * header->biBitCount + 31u) / 32u) * 4u;
+    // After the header: the three masks of a header of the first kind that names them, and
+    // the colours of a table, which a picture of this depth seldom has.
+    const std::size_t offset = header->biSize + (fields && header->biSize == sizeof(BITMAPINFOHEADER) ? 12u : 0u) +
+                               static_cast<std::size_t>(header->biClrUsed) * 4u;
+    if (offset > bytes || stride * static_cast<std::size_t>(height) > bytes - offset)
+    {
+        return false;
+    }
+    const std::uint8_t* rows = reinterpret_cast<const std::uint8_t*>(header) + offset;
+    mh::Image image;
+    image.width = width;
+    image.height = height;
+    image.format = mh::PixelFormat::RGBA8Srgb;
+    image.pixels.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u);
+    bool anyAlpha = false;
+    for (int y = 0; y < height; ++y)
+    {
+        const std::uint8_t* row = rows + stride * static_cast<std::size_t>(topFirst ? y : height - 1 - y);
+        std::uint8_t* out = &image.pixels[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) * 4u];
+        for (int x = 0; x < width; ++x)
+        {
+            const std::uint8_t* pixel = row + static_cast<std::size_t>(x) * step;
+            out[0] = pixel[2];
+            out[1] = pixel[1];
+            out[2] = pixel[0];
+            out[3] = step == 4 ? pixel[3] : 255;
+            anyAlpha = anyAlpha || out[3] != 0;
+            out += 4;
+        }
+    }
+    // A picture taken of the screen leaves the fourth byte at nothing: it is not see-through.
+    if (!anyAlpha)
+    {
+        for (std::size_t at = 3; at < image.pixels.size(); at += 4)
+        {
+            image.pixels[at] = 255;
+        }
+    }
+    return mh::saveImage(file, image);
+}
+} // namespace
+#endif
+
+bool clipboardPictureToFile(const std::filesystem::path& file)
+{
+    std::error_code ec;
+    std::filesystem::create_directories(file.parent_path(), ec);
+#ifdef _WIN32
+    if (!OpenClipboard(nullptr))
+    {
+        return false;
+    }
+    bool written = false;
+    // As a PNG, when the program that put it there gave one: as it is.
+    const UINT png = RegisterClipboardFormatW(L"PNG");
+    if (png != 0 && IsClipboardFormatAvailable(png))
+    {
+        if (const HANDLE handle = GetClipboardData(png))
+        {
+            const SIZE_T size = GlobalSize(handle);
+            if (const void* bytes = GlobalLock(handle))
+            {
+                if (size > 8)
+                {
+                    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+                    out.write(static_cast<const char*>(bytes), static_cast<std::streamsize>(size));
+                    out.close();
+                    written = !out.fail();
+                }
+                GlobalUnlock(handle);
+            }
+        }
+    }
+    if (!written && IsClipboardFormatAvailable(CF_DIB))
+    {
+        if (const HANDLE handle = GetClipboardData(CF_DIB))
+        {
+            const SIZE_T size = GlobalSize(handle);
+            if (const void* bytes = GlobalLock(handle))
+            {
+                written = writeClipboardBitmap(static_cast<const BITMAPINFOHEADER*>(bytes), size, file);
+                GlobalUnlock(handle);
+            }
+        }
+    }
+    CloseClipboard();
+    return written;
+#elif defined(__APPLE__)
+    // The system's own way to read the clipboard as a PNG, through osascript.
+    std::string place = "\"";
+    for (const char c : file.string())
+    {
+        if (c == '"' || c == '\\')
+        {
+            place += '\\';
+        }
+        place += c;
+    }
+    place += '"';
+    std::string answer;
+    const int code = runForOutput(
+        {"osascript", "-e", "set png to (the clipboard as \xC2\xAB" "class PNGf\xC2\xBB)", "-e",
+         "set f to open for access POSIX file " + place + " with write permission", "-e", "set eof f to 0", "-e", "write png to f", "-e",
+         "close access f"},
+        answer);
+    return code == 0 && std::filesystem::file_size(file, ec) > 8 && !ec;
+#elif defined(__linux__)
+    // Wayland's clipboard, or X's: whichever of the two tools is there and has a picture.
+    std::string answer;
+    runForOutput(
+        {"sh", "-c",
+         "wl-paste --type image/png > \"$0\" 2>/dev/null || xclip -selection clipboard -t image/png -o > \"$0\" 2>/dev/null",
+         file.string()},
+        answer);
+    const std::uintmax_t size = std::filesystem::file_size(file, ec);
+    if (ec || size <= 8)
+    {
+        std::filesystem::remove(file, ec);
+        return false;
+    }
+    return true;
+#else
+    (void)file;
     return false;
 #endif
 }

@@ -359,6 +359,101 @@ std::vector<std::string> splitArguments(const std::string& line)
     return arguments;
 }
 
+const AgentKeptSession* AgentPanelKept::find(const std::string& project, const std::string& agent) const
+{
+    for (auto it = sessions.rbegin(); it != sessions.rend(); ++it)
+    {
+        if (it->project == project && it->agent == agent)
+        {
+            return &*it;
+        }
+    }
+    return nullptr;
+}
+
+bool AgentPanelKept::keep(const AgentKeptSession& session)
+{
+    if (session.project.empty() || session.agent.empty() || session.sessionId.empty())
+    {
+        return false;
+    }
+    if (!sessions.empty() && sessions.back().project == session.project && sessions.back().agent == session.agent &&
+        sessions.back().sessionId == session.sessionId && sessions.back().title == session.title)
+    {
+        return false;
+    }
+    forget(session.project, session.agent);
+    sessions.push_back(session);
+    if (sessions.size() > kMost)
+    {
+        sessions.erase(sessions.begin(), sessions.begin() + static_cast<std::ptrdiff_t>(sessions.size() - kMost));
+    }
+    return true;
+}
+
+bool AgentPanelKept::forget(const std::string& project, const std::string& agent)
+{
+    const std::size_t before = sessions.size();
+    sessions.erase(
+        std::remove_if(
+            sessions.begin(), sessions.end(),
+            [&](const AgentKeptSession& kept) { return kept.project == project && kept.agent == agent; }),
+        sessions.end());
+    return sessions.size() != before;
+}
+
+nlohmann::json agentPanelKeptToJson(const AgentPanelKept& kept)
+{
+    nlohmann::json stored = nlohmann::json::object();
+    stored["open"] = kept.open;
+    stored["sessions"] = nlohmann::json::array();
+    for (const AgentKeptSession& session : kept.sessions)
+    {
+        nlohmann::json entry = nlohmann::json::object();
+        entry["project"] = session.project;
+        entry["agent"] = session.agent;
+        entry["sessionId"] = session.sessionId;
+        entry["title"] = session.title;
+        stored["sessions"].push_back(std::move(entry));
+    }
+    return stored;
+}
+
+AgentPanelKept agentPanelKeptFromJson(const nlohmann::json& stored)
+{
+    AgentPanelKept kept;
+    if (!stored.is_object())
+    {
+        return kept;
+    }
+    const auto open = stored.find("open");
+    kept.open = open != stored.end() && open->is_boolean() && open->get<bool>();
+    const auto sessions = stored.find("sessions");
+    if (sessions == stored.end() || !sessions->is_array())
+    {
+        return kept;
+    }
+    const auto words = [](const nlohmann::json& entry, const char* key) {
+        const auto found = entry.find(key);
+        return found != entry.end() && found->is_string() ? found->get<std::string>() : std::string();
+    };
+    for (const nlohmann::json& entry : *sessions)
+    {
+        if (!entry.is_object())
+        {
+            continue;
+        }
+        AgentKeptSession session;
+        session.project = words(entry, "project");
+        session.agent = words(entry, "agent");
+        session.sessionId = words(entry, "sessionId");
+        session.title = words(entry, "title");
+        // One for each agent in each project: the later of two is the one kept.
+        kept.keep(session);
+    }
+    return kept;
+}
+
 std::string joinEnvironment(const std::vector<std::pair<std::string, std::string>>& environment)
 {
     std::string text;

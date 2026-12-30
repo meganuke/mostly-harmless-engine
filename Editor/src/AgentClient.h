@@ -46,6 +46,11 @@ public:
         std::vector<McpServer> mcpServers;
         // The editor's version, as the agent is told it.
         std::string clientVersion;
+        // A session of this agent's to go on with, by its id (sessionId() of an earlier
+        // run): the agent is asked to bring it back, and tells the conversation again.
+        // Empty: a new session. An agent that cannot bring one back, or that does not have
+        // this one any more, begins a new session, and a notice says so.
+        std::string resumeSession;
     };
 
     enum class State
@@ -227,6 +232,10 @@ public:
     // Whether the agent said it takes pictures in a prompt. One that does not is given a
     // link to the picture's file, which it may read by itself.
     bool takesImages() const { return m_takesImages; }
+    // Whether the agent said it brings a session back (Settings::resumeSession), and
+    // whether the session that is open is one it brought back.
+    bool keepsSessions() const { return m_keepsSessions; }
+    bool resumed() const { return m_resumed; }
     // Tokens of the session's context in use and its size; 0 until the agent tells.
     long long usedTokens() const { return m_usedTokens; }
     long long contextTokens() const { return m_contextTokens; }
@@ -257,6 +266,7 @@ private:
     {
         Initialize,
         NewSession,
+        LoadSession,
         Authenticate,
         Prompt,
         SetOption,
@@ -322,6 +332,12 @@ private:
     long long m_usedTokens = 0;
     long long m_contextTokens = 0;
     bool m_takesImages = false;
+    bool m_keepsSessions = false;
+    bool m_resumed = false;
+    // The agent is telling an earlier conversation again (session/load).
+    bool m_loading = false;
+    // The session asked for was asked for once: what follows is a new one.
+    bool m_resumeTried = false;
     unsigned m_revision = 0;
     // The options are the agent's modes of the older kind, set with session/set_mode.
     bool m_modesAsOption = false;

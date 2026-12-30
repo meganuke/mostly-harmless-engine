@@ -4223,6 +4223,111 @@ void testVehicles()
     std::filesystem::remove(path, ignored);
 }
 
+// Vehicles tied by a joint. A vehicle moves the centre of mass of its body after the joint
+// is made, and again when the game changes it: the joint stays where its anchor says.
+void testVehicleJoints()
+{
+    const auto tiltOf = [](const mh::Node& node) {
+        const mh::vector3 up = node.rotation().rotate({0.f, 1.f, 0.f});
+        return std::acos(std::clamp(up.y, -1.f, 1.f)) * 57.29578f;
+    };
+    struct Car
+    {
+        mh::Node* node = nullptr;
+        mh::Vehicle* vehicle = nullptr;
+    };
+    // Where the second body is, seen from the first: what a weld keeps.
+    const auto seenFrom = [](const mh::Node& first, const mh::Node& second) {
+        return first.rotation().conjugated().rotate(second.position() - first.position());
+    };
+    const auto addFloor = [](mh::Scene& scene) {
+        mh::Node* floor = scene.createEmptyNode(&scene.root(), "Floor");
+        floor->setPosition({0.f, -0.5f, 0.f});
+        scene.addCollider(floor)->setHalfExtents({200.f, 0.5f, 200.f});
+    };
+    const auto addCar = [](mh::Scene& scene, const char* name, float z, const mh::vector3& centre) {
+        Car car;
+        car.node = scene.createEmptyNode(&scene.root(), name);
+        car.node->setPosition({0.f, 1.f, z});
+        mh::Collider* chassis = scene.addCollider(car.node);
+        chassis->setHalfExtents({0.9f, 0.4f, 2.f});
+        chassis->setMotionType(mh::MotionType::Dynamic);
+        chassis->setMassOverride(1200.f);
+        car.vehicle = scene.addVehicle(car.node);
+        car.vehicle->setCenterOfMass(centre);
+        return car;
+    };
+    const auto ticks = [](mh::Scene& scene, int count) {
+        mh::Node* roots[1] = {&scene.root()};
+        for (int i = 0; i < count; ++i)
+        {
+            scene.physics().tick(roots, 1, true);
+        }
+    };
+
+    // Two equal cars welded in a line, the centre of mass of one 40 cm lower than the
+    // other's: they stand level, one behind the other.
+    {
+        mh::Scene scene;
+        scene.physics().setSingleThreaded(true);
+        addFloor(scene);
+        const Car front = addCar(scene, "Front", 0.f, {0.f, 0.f, 0.f});
+        const Car back = addCar(scene, "Back", 4.4f, {0.f, -0.4f, 0.f});
+        mh::Joint* weld = scene.addJoint(back.node);
+        weld->setKind(mh::Joint::Kind::Fixed);
+        weld->setOther("Front");
+        weld->setAnchor({0.f, 0.f, -2.2f});
+        ticks(scene, 300);
+        CHECK(weld->built());
+        CHECK(front.vehicle->built() && back.vehicle->built());
+        CHECK(tiltOf(*front.node) < 0.5f);
+        CHECK(tiltOf(*back.node) < 0.5f);
+        CHECK(near(back.node->position().z - front.node->position().z, 4.4f, 0.03f));
+        CHECK(near(back.node->position().y, front.node->position().y, 0.03f));
+
+        // The same with the centre of mass moved while the weld holds: the vehicle is made
+        // again, and the weld is where it was.
+        back.vehicle->setCenterOfMass({0.f, 0.3f, 0.f});
+        ticks(scene, 300);
+        CHECK(weld->built());
+        CHECK(back.vehicle->built());
+        CHECK(tiltOf(*front.node) < 0.5f);
+        CHECK(tiltOf(*back.node) < 0.5f);
+        CHECK(near(back.node->position().z - front.node->position().z, 4.4f, 0.03f));
+        CHECK(near(back.node->position().y, front.node->position().y, 0.03f));
+
+        // And with the vehicle taken away, which gives the body its own centre of mass back:
+        // the body has no wheels now and hangs from the weld, in the same place of the other.
+        CHECK(scene.removeObject(back.vehicle));
+        ticks(scene, 120);
+        CHECK(weld->built());
+        const mh::vector3 hung = seenFrom(*front.node, *back.node);
+        CHECK(near(hung.x, 0.f, 0.03f) && near(hung.y, 0.f, 0.03f) && near(hung.z, 4.4f, 0.03f));
+    }
+
+    // A car pinned to the world by the middle of its body: moving its centre of mass forward
+    // does not drag it along the floor.
+    {
+        mh::Scene scene;
+        scene.physics().setSingleThreaded(true);
+        addFloor(scene);
+        const Car car = addCar(scene, "Pinned", 0.f, {0.f, 0.f, 0.f});
+        ticks(scene, 240);
+        mh::Joint* pin = scene.addJoint(car.node);
+        pin->setKind(mh::Joint::Kind::Ball);
+        ticks(scene, 60);
+        CHECK(pin->built());
+        const mh::vector3 at = car.node->position();
+        car.vehicle->setCenterOfMass({0.f, 0.f, 0.4f});
+        ticks(scene, 300);
+        CHECK(pin->built());
+        CHECK(car.vehicle->built());
+        CHECK(near(car.node->position().z, at.z, 0.03f));
+        CHECK(near(car.node->position().x, at.x, 0.03f));
+        CHECK(near(car.node->position().y, at.y, 0.03f));
+    }
+}
+
 // A soft body fills the mesh of its node with a grid of points, falls, squashes, carries the
 // node and the drawn mesh with it, holds up and pushes rigid bodies, and follows a node the
 // game moves.
@@ -49082,6 +49187,14 @@ int main()
         std::printf(g_failed ? "%d check(s) failed\n" : "tail checks passed\n", g_failed);
         return g_failed ? 1 : 0;
     }
+    // MH_TEST_ONLY=vehicles runs the vehicle checks alone.
+    if (const char* only = std::getenv("MH_TEST_ONLY"); only && std::string(only) == "vehicles")
+    {
+        testVehicles();
+        testVehicleJoints();
+        std::printf(g_failed ? "%d check(s) failed\n" : "vehicle checks passed\n", g_failed);
+        return g_failed ? 1 : 0;
+    }
     // MH_TEST_ONLY=video runs the video checks alone.
     if (const char* only = std::getenv("MH_TEST_ONLY"); only && std::string(only) == "video")
     {
@@ -49287,6 +49400,7 @@ int main()
     testPackSections();
     testJoints();
     testVehicles();
+    testVehicleJoints();
     testSoftBodies();
     testSoftBodyRead();
     testPhysicsContactsAndCompounds();

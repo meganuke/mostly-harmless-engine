@@ -14,12 +14,27 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <system_error>
 
 namespace
 {
 // Beside the editor's list of projects, outside every project.
 const char* const kAgentSettingsFile = "agents.json";
+// Whether the panel was shown, and the last conversation of each agent in each project.
+const char* const kAgentKeptFile = "agent-panel.json";
+
+// Where a picture pasted from the clipboard is written, to go with a message as a file: in
+// the system's folder for what does not last, a name for each.
+std::filesystem::path pastedPictureFile()
+{
+    static int count = 0;
+    std::error_code ec;
+    const std::filesystem::path folder = std::filesystem::temp_directory_path(ec) / "mh-agent-pasted";
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    const long long stamp = static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now).count());
+    return folder / ("pasted-" + std::to_string(stamp) + "-" + std::to_string(++count) + ".png");
+}
 
 // A file the conversation names, opened as the user asked by a click on its name. The name
 // came from the agent's text, so only what is read or looked at is opened with the program
@@ -76,6 +91,13 @@ void Editor::setUpAgentPanel()
         if (!writeEditorUserFile(kAgentSettingsFile, agentSettingsToJson(settings)))
         {
             mh::logError("Could not write the agents' settings (%s)", kAgentSettingsFile);
+        }
+    };
+    m_agentPanel.loadKept = []() { return agentPanelKeptFromJson(readEditorUserFile(kAgentKeptFile)); };
+    m_agentPanel.saveKept = [](const AgentPanelKept& kept) {
+        if (!writeEditorUserFile(kAgentKeptFile, agentPanelKeptToJson(kept)))
+        {
+            mh::logError("Could not write what the agent panel keeps (%s)", kAgentKeptFile);
         }
     };
 
@@ -178,5 +200,12 @@ void Editor::drawAgentPanel()
     context.dropY = m_dropY;
     context.pickFile = [](std::filesystem::path& file) { return openAnyFileDialog(file); };
     context.openPath = [](const std::filesystem::path& path) { openNamedPath(path); };
+    context.picture = [this](const std::filesystem::path& file, std::uint64_t& texture, int& width, int& height) {
+        return filePicture(file, texture, width, height);
+    };
+    context.pastePicture = [](std::filesystem::path& file) {
+        file = pastedPictureFile();
+        return clipboardPictureToFile(file);
+    };
     m_agentPanel.draw(context);
 }

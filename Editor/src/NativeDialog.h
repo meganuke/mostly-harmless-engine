@@ -70,6 +70,9 @@ bool openSceneJsonFileDialog(std::filesystem::path& outPath, const std::filesyst
 bool saveSceneJsonFileDialog(std::filesystem::path& outPath, const std::filesystem::path& defaultPath = {});
 // Any file, with pictures offered first: one to send to the agent with a message.
 bool openAnyFileDialog(std::filesystem::path& outPath);
+// Writes the picture the system's clipboard holds to that file, as a PNG. False when the
+// clipboard holds no picture, or it could not be written.
+bool clipboardPictureToFile(const std::filesystem::path& file);
 // Opens an existing file in the OS default app. False if the path is missing or the shell refuses.
 bool openPathInDefaultApp(const std::filesystem::path& path);
 // Shows an existing folder in the system's file manager. False if it is missing or the shell refuses.

@@ -4,6 +4,7 @@
 #include "AgentSettings.h"
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -37,6 +38,13 @@ struct AgentPanelContext
     // Opens a file or a folder that the conversation names. May be empty: a name is then
     // no more than text.
     std::function<void(const std::filesystem::path& path)> openPath;
+    // A picture's file as something the interface draws: its texture and its size in
+    // pixels, the first row at the top. False when it is none, or is not read yet. May be
+    // empty: a picture that goes with a message is then shown by its name alone.
+    std::function<bool(const std::filesystem::path& file, std::uint64_t& texture, int& width, int& height)> picture;
+    // Writes the picture the system's clipboard holds to a file of its own choosing and
+    // gives the file. False when the clipboard holds no picture. May be empty.
+    std::function<bool(std::filesystem::path& file)> pastePicture;
 };
 
 // The file or the folder a word of the conversation names, or nothing when it names none
@@ -45,6 +53,12 @@ struct AgentPanelContext
 // "a.cpp#L42"), and of a Markdown link it is what is between its round brackets. A name
 // that does not begin at a disk's root is looked for from the project's folder.
 std::filesystem::path agentPathNamed(const std::string& word, const std::filesystem::path& project);
+
+// What the panel says of a file that goes with a message: how the agent is given it.
+// picture: the file is a picture by its name; fits: it is no larger than a picture given
+// whole may be; known: an agent runs with its session open, so what it takes is known;
+// takes: that agent takes pictures.
+const char* agentFileHint(bool picture, bool fits, bool known, bool takes);
 
 // The editor's window for working with a coding agent: which agent, the conversation, what
 // the agent asks leave for, and what the user writes to it. A second window, "Agents", is
@@ -56,6 +70,10 @@ public:
     // lasts as long as the editor does.
     std::function<AgentSettings()> load;
     std::function<void(const AgentSettings&)> save;
+    // What the panel keeps beside them: whether it was shown, and the last conversation of
+    // each agent in each project. Without these, nothing of it lasts.
+    std::function<AgentPanelKept()> loadKept;
+    std::function<void(const AgentPanelKept&)> saveKept;
 
     // Whether the window is shown. The agent goes on working while it is not.
     bool open = false;
@@ -82,6 +100,8 @@ public:
     const std::string& selectedText() const { return m_selectedText; }
     // What is written in the field and not sent yet.
     const std::string& written() const { return m_input; }
+    // The conversation kept for the chosen agent in that project, to go on with; null: none.
+    const AgentKeptSession* keptSession(const AgentPanelContext& context);
 
     // A place in the conversation's text: which piece of the conversation, which run of
     // text of it as it is drawn, and how many bytes into that run.
@@ -111,7 +131,13 @@ private:
         std::vector<AgentClient::Attachment> files;
     };
 
-    bool start(const AgentPanelContext& context);
+    // resume: the id of a session of the agent's to go on with.
+    bool start(const AgentPanelContext& context, const std::string& resume = {});
+    // Reads what is kept, once; writes a change to it over what the file has now, which
+    // another editor that is open may have written.
+    void readKept();
+    void storeKept(const std::function<bool(AgentPanelKept&)>& change);
+    void keepSession(const AgentPanelContext& context);
     void sendWaiting(const AgentPanelContext& context);
     void sendQueued(const AgentPanelContext& context);
     void takeDropped(const AgentPanelContext& context);
@@ -165,6 +191,11 @@ private:
     // Which field the field is (setWritten), and whether it had the keys in the last frame.
     int m_inputEpoch = 0;
     bool m_inputActive = false;
+    // What is kept from one run to the next, and what of the session that is open was
+    // last kept: the client's revision then.
+    AgentPanelKept m_kept;
+    bool m_keptRead = false;
+    unsigned m_keptRevision = 0;
     // The selection of the conversation's text: from where the button went down to where
     // the pointer is. The same place twice: nothing.
     TextSpot m_selectFrom;
