@@ -258,7 +258,9 @@ void Editor::refreshContentBrowser()
             entry.picture = extension == ".png" || extension == ".jpg" || extension == ".jpeg" || extension == ".tga" || extension == ".bmp";
             std::error_code dateError;
             const std::filesystem::file_time_type written = file->last_write_time(dateError);
-            entry.stamp = std::to_string(entry.size) + "|" + (dateError ? std::string("0") : std::to_string(written.time_since_epoch().count()));
+            // The count is a 128-bit integer on macOS, which to_string does not take.
+            entry.stamp = std::to_string(entry.size) + "|" +
+                          (dateError ? std::string("0") : std::to_string(static_cast<long long>(written.time_since_epoch().count())));
         }
         const std::string key = lowerAscii(entry.relative);
         for (std::size_t i = 0; i < m_library.assets().size(); ++i)
